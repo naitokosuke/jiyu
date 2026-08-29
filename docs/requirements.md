@@ -121,8 +121,10 @@ TLD を差し替えるオプションは用意するが、既定は `.localhost`
 - DB や言語サーバーは自動除外
   種別判定は副作用を避け、DB などへ破壊的・非冪等なリクエストを送らない
 - ポート・プロセス名・パターンによる無視リストを設定可能
-- 開通ポートから PID と CWD を特定し、Git 情報からリポジトリ名・Worktree 名（またはブランチ名）を特定
+- 開通ポートから PID と CWD を特定し、Git 情報からリポジトリ名とブランチ名を特定
+  URL のラベルにはブランチ名を用い、detached HEAD などブランチ名を特定できない場合は Worktree のディレクトリ名へフォールバック
 - `https://<repo>.<branch>.localhost:8443` のサブドメインルーティングを自動生成・更新（標準ポート有効時はポートを省く）
+  linked worktree ではない通常のクローンも同じ形式で扱い、ラベルにはチェックアウト中のブランチ名を用いる
 - サブドメイン名は DNS ラベルとして正規化（非対応文字の変換、小文字化、長さ上限、衝突時の一意化）
   正規化前の文字列をシェルや `/etc/hosts` へ渡す前にサニタイズし、インジェクションを防止
 - 短命プロセスや検知の揺れに対し、URL の払い出し・撤去はデバウンスで安定化
@@ -194,6 +196,8 @@ API へ届く Origin を統一 Origin に揃えるには、jiyu がリクエス�
 - 応答では、API が返す `Access-Control-Allow-Origin` を、ブラウザが実際に送った Origin へ書き戻す
   ブラウザは自身の Origin と `Access-Control-Allow-Origin` を突き合わせるため、統一 Origin のまま返すと拒否される
 - `Access-Control-Allow-Credentials` が `true` の応答では `Access-Control-Allow-Origin` にワイルドカードを使えないため、書き戻しは Worktree ごとの完全一致の値とする
+- 書き戻しを適用した応答には `Vary: Origin` を付与する（上流が返していない場合は追加する）
+  `Access-Control-Allow-Origin` の値が Worktree ごとに異なるため、これを欠くとブラウザの HTTP キャッシュが他の Worktree 向けの応答を再利用し、拒否が生じる
 - プリフライト（`OPTIONS`）の応答にも同じ書き戻しを適用する
 - 書き戻しは Worktree ごとに独立しているため、複数の Worktree が同時に API へアクセスできる
 - 変換が適用されたリクエストは、変換前後の Origin をともにログと UI で常時可視化する
@@ -265,6 +269,9 @@ Root CA の生成と信頼ストア登録
 - 標準ポート設定
 - 自動起動
 - 外部コマンドの有無
+- 予約ポートの占有状態（他プロセスが占有していれば占有元の PID とプロセス名）
+- フレームワーク設定から推定した予約候補
+- `server.strictPort` を `true` に設定したプロジェクトと予約の併用不可
 
 OS アップデート後の再セットアップ導線を含む
 
@@ -274,7 +281,7 @@ OS アップデート後の再セットアップ導線を含む
 
 - ポート
 - PID
-- Worktree 名
+- リポジトリ名とブランチ名
 - 割り当て HTTPS URL
 
 ### jiyu watch
@@ -328,7 +335,8 @@ TOML、YAML、JSON、PKL など複数の形式をサポート
 ### 名前解決
 
 macOS 26 以降、systemd-resolved を備えた Linux、全 OS の Chrome / Firefox / Edge は追加設定なしで動作
-macOS 15 以前は `/etc/resolver/localhost` を要し、Safari と curl は縮退
+macOS 15 以前は、ブラウザ内蔵解決を持つ Chrome / Firefox / Edge のみ追加設定なしで動作し、OS リゾルバに依存する Safari と curl は `/etc/resolver/localhost` の設定を要する
+設定を拒否した場合は Safari と curl での解決が失敗し、Chrome / Firefox / Edge のみの利用へ縮退
 glibc 単体や musl / Alpine は `/etc/hosts` 追記へ縮退
 
 ### 証明書信頼
