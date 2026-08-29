@@ -91,3 +91,14 @@ dotnet/runtime も RFC 6761 準拠の `*.localhost` loopback 解決を .NET 11 �
 
 RFC 6761 の規定、dotnet/runtime の issue、hotel の経緯は一次情報で確認できた
 .NET の対応は issue 段階で、リリースへの反映は未確定
+
+## 多ラベル `.local` の mDNS 登録
+
+mDNS のホスト名広告は単一ラベル（`foo.local`）が基本であるため、LAN 用 URL に要る多ラベル名（`<repo>.<branch>.local`）を登録できるかをローカル実機（macOS 26.5.2）で実測した
+`dns-sd -P` で `jiyutest.local`、`foo.bar.local`、`a.foo.bar.local` を順に広告したところ、3 例とも登録に成功した
+いずれも `dns-sd -Q` が A レコードを返し、`dscacheutil` と `ping`（`getaddrinfo` 経路）でも 127.0.0.1 へ解決した
+ラベル数による差は観測されず、多ラベル名は Bonjour で扱える
+
+macOS / Bonjour での登録と自ホストからの解決は実機で確認できた
+広告した端末自身での解決であるため、LAN 上の別端末（とくに iOS / Android）からの解決は未確認である
+Linux の Avahi での多ラベル登録も未検証で、いずれも[残課題](open-questions.md)とする

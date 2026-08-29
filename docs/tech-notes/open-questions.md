@@ -4,3 +4,5 @@
 - Safari 実機での `http://*.localhost` の isSecureContext 実測（WebKit ソース上は 2020-11 から trustworthy 扱いを確認済み、詳細は [名前解決](name-resolution.md)）
 - macOS でのワイルドカード証明書と完全一致リーフの実ブラウザ動作（コード解釈は確認済み、実測は未実施）
 - Bun 1.3 系での `NODE_EXTRA_CA_CERTS` 単独動作の安定性
+- Linux での予約ポートの bind 挙動（macOS ではワイルドカード bind が予約と同居することを実機確認済み、詳細は [ポート検知とプロセス特定](port-detection.md)）
+- LAN 上の別端末（iOS / Android）からの多ラベル `.local` 名の解決可否と、Linux の Avahi での多ラベル登録可否（macOS / Bonjour では登録・解決とも実機確認済み、詳細は [名前解決](name-resolution.md)）
