@@ -1,0 +1,42 @@
+# 名前解決を OS とブラウザの組み込み解決に委ねる
+
+## 状態
+
+採用
+
+## 文脈
+
+`<repo>.<branch>.localhost` を loopback へ解決させる必要がある
+方法は、常駐 DNS を全クライアントに向ける、`/etc/hosts` へ名前ごとに書き込む、OS とブラウザの組み込み解決に任せる、の三つに分かれる
+
+`/etc/hosts` への書き込みは URL を払い出すたびに特権を要し、日常運用を非特権で完結させる方針と両立しない
+
+## 決定
+
+追加設定なしで解決できる環境ではそれに委ね、成立しない環境でのみ補助設定を段階的に足す
+
+macOS 26 以降、systemd-resolved を備えた Linux、全 OS の Chrome、Firefox、Edge は追加設定なしで解決する
+macOS 15 以前は、初回に一度だけ `/etc/resolver/localhost` を設置して内蔵 DNS へ向ける
+最終フォールバックは `/etc/hosts` への個別追記とし、既定では使わず明示要求時のみ登録と撤去を行う
+
+## 根拠
+
+Chrome は 2015 年以降、Firefox は 84 以降、`.localhost` 終端の名前を OS リゾルバも hosts も見ずに loopback へ解決する
+Safari はブラウザ内ハードコードを持たず OS リゾルバに依存するため、macOS 26 の OS 合成が入るまでは解決に失敗する
+
+`/etc/resolver/<domain>` はドメイン単位の supplemental resolver をポート指定つきで定義でき、設置に root が要るのは一度きりである
+puma-dev がこの方式で非特権ポートの自前 DNS を長年運用している
+
+## 帰結
+
+macOS 15 以前で `/etc/resolver/localhost` の設置を拒否すると、Safari と curl では解決が失敗し、Chrome、Firefox、Edge のみの利用へ縮退する
+glibc 単体や musl（Alpine）は loopback を合成しないため、`/etc/hosts` 追記へ縮退する
+
+ブランチ名を `/etc/hosts` やシェルへ渡す前のサニタイズが要る
+portless はブランチ名を未サニタイズで `/etc/hosts` へ渡してコマンドインジェクションを招いた
+
+macOS 15 実機での `/etc/resolver/localhost` の有効性と、macOS 26 が resolver 定義と OS 合成のどちらを優先するかは未検証である
+
+## 参照
+
+[名前解決](../tech-notes/name-resolution.md)、[実機で検証すべき残課題](../tech-notes/open-questions.md)

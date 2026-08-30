@@ -1,0 +1,27 @@
+# `jiyu` アーキテクチャ決定記録
+
+[requirements.md](../requirements.md) が「何を満たすか」を述べるのに対し、この階層は「なぜその手段を選んだか」を残す
+要件の文面から技術的な選択とその根拠を切り離し、決定ごとに 1 ファイルとする
+
+各記録は、文脈、決定、根拠、帰結の順で書く
+根拠の裏付けとなる調査結果と出典は [技術ノート](../tech-notes/README.md)にあり、各記録の末尾から参照する
+
+未検証の事項は帰結に明示し、[実機で検証すべき残課題](../tech-notes/open-questions.md)と対応させる
+断定できるのは実機または一次情報で確認した範囲に限る
+
+## 記録
+
+- [純 Rust の単一バイナリで実装する](0001-pure-rust-single-binary.md)
+- [既定 TLD に `.localhost` を使う](0002-default-tld-localhost.md)
+- [名前解決を OS とブラウザの組み込み解決に委ねる](0003-name-resolution.md)
+- [SNI ごとに完全一致のリーフ証明書を発行する](0004-certificate-issuance.md)
+- [信頼ストアへの登録を OS の標準経路へ委譲し、失敗を縮退として扱う](0005-trust-store-registration.md)
+- [既定を非特権ポートとし、標準ポートを任意で有効化する](0006-standard-ports.md)
+- [開発サーバーの検知を適応間隔のポーリングで行う](0007-polling-detection.md)
+- [統一 Origin を予約ポートの占有とヘッダーの双方向変換で実現する](0008-unified-origin.md)
+- [SSR ランタイムの CA 信頼を環境変数の注入で行う](0009-ssr-ca-env.md)
+- [制御 API を Unix ドメインソケットで公開する](0010-control-api-uds.md)
+- [設定ファイルの形式に TOML と JSON を採る](0011-config-formats.md)
+- [LAN 公開を OS の mDNS 実装への登録で実現する](0012-lan-mdns.md)
+- [外部 API のインターセプトをブラウザ単位のプロキシで行う](0013-browser-scoped-proxy-intercept.md)
+- [フレームワーク互換をフレームワークごとの個別検証で担保する](0014-framework-compat.md)
