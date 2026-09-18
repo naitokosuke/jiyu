@@ -27,8 +27,9 @@ jiyu notices the server, names it after the repository and branch, and serves it
 
 ## Setup
 
-Once per machine, run `jiyu init`, and once per project, run `jiyu setup`
-After that, you only use your normal dev command
+Run `jiyu init` once per machine
+After that, you only use your normal dev command; projects need no per-project setup
+`jiyu setup` is only for approving a jiyu project config that a repository ships with
 
 jiyu targets macOS and Linux and ships as a single binary through Homebrew or an install script
 
