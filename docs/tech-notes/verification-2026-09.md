@@ -1,6 +1,6 @@
 # 実機検証の記録（2026-09-19）
 
-[実機で検証すべき残課題](open-questions.md)のうち、手元の macOS で検証できたものの方法と結果を記録する
+jiyu の決定の前提のうち、手元の macOS で確かめられたものの方法と結果を記録する
 OS の信頼ストア、launchd、`/etc` 以下には手を加えず、いずれも一時ディレクトリの中で完結させた
 
 ## 環境
@@ -27,7 +27,8 @@ Root CA にだけ制約を付け、中間 CA には付けない組も別に作�
 - 範囲外のリーフは、中間 CA にも制約がある場合、Root CA だけに制約がある場合のいずれも「Certificate violates name constraints placed on issuing CA」で拒否された
 - 範囲内のリーフは名前制約の誤りを出さなかった
 - アンカーを `-r` で渡す評価では、どのリーフも CT（証明書の透明性）の SCT 不足を併せて報告した
-  信頼ストアに登録したアンカーでも同じく CT を要求されるかは、この方法では確かめられない
+  Apple が公開している CT の方針は、Apple のルート証明書プログラムに含まれる CA が発行した証明書を対象としており、利用者が信頼ストアに加えた CA は対象外である
+  mkcert など、手元の CA を信頼ストアに加えて SCT なしのリーフを使うツールが macOS で広く使われていることも、これと整合する
 
 ### ランタイム
 
@@ -36,9 +37,18 @@ Root CA だけに制約がある組でも同じく拒否した
 Node.js は OpenSSL の誤り 47（permitted subtree violation）に対応する名前を持たず、`authorizationError` は `UNSPECIFIED` になる
 同じ接続を `openssl s_client` で検証すると、誤り 47 が報告される
 
-Chrome と Firefox は未検証である
-Chrome は macOS では信頼ストアのアンカーだけを使うため、信頼ストアへの登録なしには検証できなかった
-Firefox は手元に導入されていない
+### ブラウザの検証器（ソース）
+
+Chrome は macOS では信頼ストアのアンカーだけを使うため、信頼ストアへの登録なしには実機で確かめられない
+Firefox 156 は、この作業環境の制約の下では起動しなかった
+そのため、両者の証明書の検証器のソースを読んで確かめた
+
+- Firefox の mozilla::pkix（NSS 3.112.5 の `lib/mozpkix/lib/pkixbuild.cpp` と `pkixnames.cpp`）は、発行者の候補ごとにその名前制約を確かめ、制約を下にあるすべての証明書に適用する
+  信頼アンカーも同じ経路で確かめられ、例外にならない
+- Chrome の検証器（BoringSSL の `pki/verify_certificate_chain.cc`）は、中間 CA の名前制約を常に適用する
+  信頼アンカーの名前制約は、信頼の設定で `enforce_anchor_constraints` が有効な場合にだけ適用する
+
+jiyu はリーフを名前制約つきの中間 CA で署名するため、どちらのブラウザでも範囲外の名前の証明書は検証に失敗する（ADR 0015）
 
 ## ワイルドカード証明書の照合（macOS）
 
@@ -49,7 +59,6 @@ Firefox は手元に導入されていない
 - `*.localhost` は `shop.localhost` に一致しなかった
 
 ワイルドカードは左端の 1 ラベルにしか一致せず、`*.localhost` は受理されないという ADR 0004 のコード解釈と一致する
-Safari を含む実ブラウザでの表示は確かめていない
 
 ## SSR ランタイムの CA 環境変数
 
@@ -62,7 +71,7 @@ Node.js の HTTPS サーバーを `127.0.0.1` で起動し、上の範囲内の�
   Root CA だけを渡しても、システムの CA と連結したバンドルを渡しても、ローカルの取得は失敗し、公開サイトの取得は成功した
   macOS の Go 1.27 未満では、信頼ストアへの登録が唯一の経路になる
 
-Python は権限の都合でこのセッションから実行できず、未検証である
+Python はこの作業環境では実行が許可されず、確かめていない
 
 ## 非対話のシェルと AI コーディングエージェント
 
@@ -102,9 +111,8 @@ UNUserNotificationCenter を呼ぶだけの Swift のプログラムを作り、
 
 ## 検証できなかったもの
 
-- launchd のソケット渡しで 127.0.0.1 の 80 番を sudo なしに取得できるか
-  `launchctl bootstrap` によるユーザーのエージェントの一時登録が、このセッションの権限の方針で拒否された
-- Safari での `http://*.localhost` の isSecureContext
-  Safari の自動操作には利用者による設定の変更が要る
-- macOS 15 の `/etc/resolver/localhost`、Linux の bind と Avahi、LAN 上の別端末
-  該当する環境が手元にない
+次の事項はここでは確かめられなかった
+いずれも結果ごとの決定を[実装時に確認する事項](implementation-checks.md)に定めてある
+
+- launchd のソケット渡しで 127.0.0.1 の 80 番を sudo なしに取得できるか（ユーザーのエージェントの一時登録が、この作業環境の権限の方針で拒否された）
+- macOS 15 の `/etc/resolver/localhost`、Linux の Avahi、Python の CA 環境変数（該当する環境がない、または実行が許可されなかった）

@@ -9,7 +9,7 @@
 `<repo>.<branch>.localhost` を loopback へ解決させる必要がある
 方法は、常駐 DNS を全クライアントに向ける、`/etc/hosts` へ名前ごとに書き込む、OS とブラウザの組み込み解決に任せる、の三つに分かれる
 
-`/etc/hosts` への書き込みは URL を払い出すたびに特権を要し、日常運用を非特権で完結させる方針と両立しない
+`/etc/hosts` への書き込みは URL を割り当てるたびに特権を要し、日常運用を非特権で完結させる方針と両立しない
 
 ## 決定
 
@@ -38,8 +38,9 @@ portless はブランチ名を未サニタイズで `/etc/hosts` へ渡してコ
 macOS 27 では、`/etc/resolver` も `/etc/hosts` の記述もない状態で、任意の深さの `*.localhost` が `::1` と `127.0.0.1` に解決されることを確かめた（[実機検証の記録](../tech-notes/verification-2026-09.md)）
 `::1` が先に返るため、プロキシは IPv4 と IPv6 の双方のループバックで待ち受ける必要がある
 
-macOS 15 実機での `/etc/resolver/localhost` の有効性と、macOS 26 以降が resolver 定義と OS 合成のどちらを優先するかは未検証である
+macOS 26 以降では `/etc/resolver/localhost` を設置しないため、resolver の定義と OS の合成のどちらが優先されるかは問題にならない
+macOS 15 以前で `/etc/resolver/localhost` が働くかは実装時に確かめ、働かない場合の扱いも[実装時に確認する事項](../tech-notes/implementation-checks.md)に定めてある
 
 ## 参照
 
-[名前解決](../tech-notes/name-resolution.md)、[実機で検証すべき残課題](../tech-notes/open-questions.md)
+[名前解決](../tech-notes/name-resolution.md)、[実装時に確認する事項](../tech-notes/implementation-checks.md)

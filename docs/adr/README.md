@@ -6,8 +6,8 @@
 各記録は、文脈、決定、根拠、帰結の順で書く
 根拠の裏付けとなる調査結果と出典は [技術ノート](../tech-notes/README.md)にあり、各記録の末尾から参照する
 
-未検証の事項は帰結に明示し、[実機で検証すべき残課題](../tech-notes/open-questions.md)と対応させる
 断定できるのは実機または一次情報で確認した範囲に限る
+実機でしか確かめられない事項は、結果がどちらであっても要件を満たす決定を先に定め、[実装時に確認する事項](../tech-notes/implementation-checks.md)にまとめる
 
 ## 記録
 
@@ -22,11 +22,12 @@
 - [SSR ランタイムの CA 信頼をシェルのフックで設定する](0009-ssr-ca-env.md)
 - [制御 API を Unix ドメインソケットで公開する](0010-control-api-uds.md)
 - [設定ファイルの形式に TOML と JSON を採る](0011-config-formats.md)
-- [同一ネットワークへの公開を OS の mDNS 実装への登録で実現する](0012-lan-mdns.md)
-- [外部 API のインターセプトをブラウザ単位のプロキシで行う](0013-browser-scoped-proxy-intercept.md)
+- [同一ネットワークへの公開を単一ラベルの `.local` 名の mDNS 登録で実現する](0012-lan-mdns.md)
+- [外部 API のインターセプトを jiyu が起動する専用のブラウザの中だけで行う](0013-browser-scoped-proxy-intercept.md)
 - [フレームワーク互換をフレームワークごとの個別検証で担保する](0014-framework-compat.md)
 - [Root CA の効力を名前制約つきの中間 CA で jiyu の名前に限定する](0015-ca-name-constraints.md)
 - [プロジェクトの承認を設定ファイルの内容と結び付けて記録する](0016-project-approval.md)
-- [払い出す名前をリポジトリ、ブランチ、作業ディレクトリから組み立て、停止後も保持する](0017-url-naming.md)
-- [URL を知らせるのは初回の払い出しに限り、ブラウザを前面に出さずに開く](0018-first-assignment-notice.md)
+- [割り当てる名前をリポジトリ、ブランチ、作業ディレクトリから組み立て、停止後も保持する](0017-url-naming.md)
+- [URL を知らせるのは初回の割り当てに限り、ブラウザを前面に出さずに開く](0018-first-assignment-notice.md)
 - [macOS では jiyu init で最小の app bundle を生成し、通知の送信元とする](0019-macos-app-bundle.md)
+- [統一 Origin へ戻る認証の応答を、state の対応表でログインを始めた Worktree へ転送する](0020-auth-redirect-routing.md)

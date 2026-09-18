@@ -15,7 +15,7 @@ Bun は下限を 1.2.3 以上かつ 1.3 系なら 1.3.2 以上とするのが安
 
 ## 置換型
 
-Python（`SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`）、Go（`SSL_CERT_FILE`）、Ruby（`SSL_CERT_FILE`）、curl（`CURL_CA_BUNDLE`）はいずれも既定を置換する
+Python（`SSL_CERT_FILE` と `REQUESTS_CA_BUNDLE`）、Go（`SSL_CERT_FILE`）、Ruby（`SSL_CERT_FILE`）、curl（`CURL_CA_BUNDLE`）はいずれも既定を置換する
 ローカル CA 単体を渡すと公開 API 呼び出しが検証に失敗するため、システム CA との連結バンドルが要る
 Go は macOS で長らく環境変数を無視しており、尊重するのは 2026-08-19 リリースの 1.27 以降である
 Java は環境変数で信頼を差し込めず keytool が要る

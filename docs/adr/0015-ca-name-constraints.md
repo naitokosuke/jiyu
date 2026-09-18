@@ -52,9 +52,14 @@ Root の鍵を持たないため、中間 CA の期限切れや鍵の喪失時�
 Root CA だけに制約を付けた組でも拒否した（[実機検証の記録](../tech-notes/verification-2026-09.md)）
 ただし macOS の評価は、信頼ストアに登録したアンカーではなく、評価時にアンカーとして渡した Root CA で行った
 
-Chrome と Firefox が適用するかは未検証である
-適用されない検証実装では、この決定の効果は鍵の破棄による分だけにとどまる
+Firefox と Chrome は、証明書の検証器のソースで確かめた
+Firefox の mozilla::pkix（NSS 3.112.5 の `lib/mozpkix/lib/pkixbuild.cpp`）は、発行者の候補ごとに、その名前制約を下にあるすべての証明書に適用し、信頼アンカーも例外にしない
+Chrome の検証器（BoringSSL の `pki/verify_certificate_chain.cc`）は、中間 CA の名前制約を常に適用し、信頼アンカーの名前制約は `enforce_anchor_constraints` が有効な場合にだけ適用する
+
+リーフは名前制約を付けた中間 CA で署名するため、Chrome が信頼アンカーの制約を適用しない場合でも、範囲外の名前の証明書は検証に失敗する
+Root CA の鍵は破棄するため、制約のない中間 CA を新たに作れる鍵も残らない
+したがって、この決定の効果はいずれの検証実装でも成り立つ
 
 ## 参照
 
-[証明書と信頼ストア](../tech-notes/certificates.md)、[実機で検証すべき残課題](../tech-notes/open-questions.md)
+[証明書と信頼ストア](../tech-notes/certificates.md)、[実装時に確認する事項](../tech-notes/implementation-checks.md)

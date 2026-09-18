@@ -24,7 +24,7 @@ jiyu は起動に介在しないため、同じ方式では普段の起動で SS
 変数は、既定の CA に追加される型と、既定の CA を置き換える型で扱いを分ける
 
 - 追加型（`NODE_EXTRA_CA_CERTS`、`DENO_CERT` など）は、どのディレクトリでも常に設定する
-- 置換型（`SSL_CERT_FILE` など）は、jiyu が URL を払い出したことのあるリポジトリのディレクトリにいる間だけ設定し、出たら元の値へ戻す
+- 置換型（`SSL_CERT_FILE` など）は、jiyu が URL を割り当てたことのあるリポジトリのディレクトリにいる間だけ設定し、出たら元の値へ戻す
 
 プロジェクトの承認は要さない
 
@@ -56,7 +56,7 @@ Python の `SSL_CERT_FILE` と `REQUESTS_CA_BUNDLE`、Go と Ruby の `SSL_CERT_
 ローカルの CA だけを渡すと、今度は公開 API の呼び出しが検証に失敗する
 
 追加型の変数を常に設定しても、既定の CA はそのまま残り、加わるのは jiyu の CA だけである
-jiyu の CA は名前制約で jiyu が払い出す名前に限られるため（[ADR 0015](0015-ca-name-constraints.md)）、それ以外の名前の検証結果は変わらない
+jiyu の CA は名前制約で jiyu が割り当てる名前に限られるため（[ADR 0015](0015-ca-name-constraints.md)）、それ以外の名前の検証結果は変わらない
 常に設定しておけば、新しいリポジトリや新しい Worktree での最初の起動から SSR が動く
 
 置換型の変数を常時設定すると、手元のすべてのツールの信頼先が jiyu の生成したバンドルに変わり、OS 側の CA 更新に追従しなくなる
@@ -77,7 +77,7 @@ macOS の `/etc/ssl/cert.pem` は存在するがユーザーが追加した CA �
 起動への非介在の例外になるが、起動コマンドとプロジェクトのファイルは変えない
 シェルの設定ファイルへの追記は `jiyu init` で内容を提示して同意を得て行い、`jiyu uninstall` で取り除く
 
-置換型の変数は、jiyu がまだ URL を払い出していないリポジトリでの最初の起動には間に合わない
+置換型の変数は、jiyu がまだ URL を割り当てていないリポジトリでの最初の起動には間に合わない
 この起動で置換型の変数を要するランタイム（Python、Ruby など）の SSR が失敗した場合は、開発サーバーを起動し直せば効く
 追加型の変数で足りる Node.js、Bun、Deno は、最初の起動から効く
 
@@ -97,8 +97,8 @@ Java は環境変数で信頼を差し込めず `keytool` が要るため、こ�
 
 pip は 24.2 以降 truststore 経由でシステムの証明書を見るため、信頼ストアへの登録が代替経路になる
 
-Bun 1.3 系での `NODE_EXTRA_CA_CERTS` 単独動作と、Python の各経路は未検証である
+Python と Ruby の置換型の変数は実装時の結合テストで確かめ、効かない場合は信頼ストアへの登録を併用する経路を `jiyu doctor` に示す（[実装時に確認する事項](../tech-notes/implementation-checks.md)）
 
 ## 参照
 
-[SSR ランタイムの CA 環境変数](../tech-notes/ssr-ca-env.md)、[競合と差別化](../tech-notes/prior-art.md)、[実機で検証すべき残課題](../tech-notes/open-questions.md)
+[SSR ランタイムの CA 環境変数](../tech-notes/ssr-ca-env.md)、[競合と差別化](../tech-notes/prior-art.md)、[実装時に確認する事項](../tech-notes/implementation-checks.md)

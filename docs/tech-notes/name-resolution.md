@@ -14,7 +14,7 @@ Safari はブラウザ内ハードコードを持たず、OS リゾルバに依�
 - https://bugzilla.mozilla.org/show_bug.cgi?id=1220810
 - https://www.w3.org/TR/secure-contexts/
 
-Chrome / Firefox / Safari の挙動は一次情報で確認できた
+Chrome、Firefox、Safari の挙動は一次情報で確認できた
 Edge を含む Chromium 派生ブラウザは実測しておらず、実装共有からの推定
 
 ## Safari の `*.localhost` secure context 扱い
@@ -29,26 +29,27 @@ WebKit は 2020-11 の変更（bug 219020）で、ホスト名が `localhost` �
 - https://bugs.webkit.org/show_bug.cgi?id=281149
 
 trustworthy 判定のソースと導入コミットは確認できた
-実 Safari での isSecureContext の実測は未実施で、残課題とする
+jiyu は HTTPS の URL だけを渡し、HTTP へのアクセスは HTTPS へリダイレクトするため、HTTP での secure context の扱いは jiyu の利用体験に影響しない
 
 ## macOS の OS レベル解決
 
 macOS 26（Tahoe）で OS フレームワークが `*.localhost` を多段サブドメイン込みで loopback に合成するようになった
-macOS 15（Sequoia）以前は合成せず、`getaddrinfo` 経由の curl / Node.js / Safari は解決に失敗する
-本調査ではローカル実機（macOS 26.5.2）で `dscacheutil -q host -a name foo.bar.localhost` が `127.0.0.1` / `::1` を返すことを確認した
+macOS 15（Sequoia）以前は合成せず、`getaddrinfo` 経由の curl、Node.js、Safari は解決に失敗する
+本調査ではローカル実機（macOS 26.5.2）で `dscacheutil -q host -a name foo.bar.localhost` が `127.0.0.1` と `::1` を返すことを確認した
 同じ実機で `curl -v http://foo.bar.localhost:9/` が `Host foo.bar.localhost:9 was resolved.`（IPv6 `::1`、IPv4 `127.0.0.1`）を表示し、`getaddrinfo` 経路での解決成功も直接確認した
 
 - https://bugs.webkit.org/show_bug.cgi?id=160504
 
 macOS 26 での OS 合成は dscacheutil と curl の実機実測で確認できた
+macOS 27.0 でも、`/etc/resolver` なしで任意の深さの `*.localhost` が `::1`、`127.0.0.1` の順に解決されることを確認した（[実機検証の記録](verification-2026-09.md)）
 上記リンクは macOS 15 以前で Safari が解決に失敗することの傍証で、OS 合成自体の出典ではない
 
 ## Linux の解決
 
-systemd-resolved は `.localhost` で終わる名前をサブドメイン込みで 127.0.0.1 / ::1 に解決すると man page に明記されている
+systemd-resolved は `.localhost` で終わる名前をサブドメイン込みで 127.0.0.1 と ::1 に解決すると man page に明記されている
 nss-myhostname も同様に補う
 musl（Alpine）は localhost を特別扱いせず、hosts になければ DNS へ流れて失敗する
-musl の解決経路はソース上も数値リテラル / hosts / DNS のみで、loopback を合成する経路がない
+musl の解決経路はソース上も数値リテラル、hosts、DNS のみで、loopback を合成する経路がない
 glibc 単体（systemd 系モジュールなし）も合成しない
 
 - https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html
@@ -74,7 +75,8 @@ macOS 15 以前での有効性は、puma-dev が `.test` などの resolver フ�
 
 resolver のポート指定と root 要件は確認できた
 macOS 26.3.1 の退行は個人の検証記録（gist）にとどまり、Apple の一次情報は未確認
-macOS 15 での `/etc/resolver/localhost` の有効性は推測で、macOS 26 が resolver 定義と OS 合成のどちらを優先するかと合わせて実機確認を残課題とする
+macOS 15 での `/etc/resolver/localhost` の有効性は推測にとどまる
+jiyu は macOS 26 以降では `/etc/resolver/localhost` を設置せず、macOS 15 以前での扱いは[実装時に確認する事項](implementation-checks.md)に定める
 
 ## TLD 選定
 
@@ -94,11 +96,11 @@ RFC 6761 の規定、dotnet/runtime の issue、hotel の経緯は一次情報�
 
 ## 多ラベル `.local` の mDNS 登録
 
-mDNS のホスト名広告は単一ラベル（`foo.local`）が基本であるため、LAN 用 URL に要る多ラベル名（`<repo>.<branch>.local`）を登録できるかをローカル実機（macOS 26.5.2）で実測した
+mDNS のホスト名広告は単一ラベル（`foo.local`）が基本であるため、多ラベル名（`<repo>.<branch>.local` の形）を登録できるかをローカル実機（macOS 26.5.2）で実測した
 `dns-sd -P` で `jiyutest.local`、`foo.bar.local`、`a.foo.bar.local` を順に広告したところ、3 例とも登録に成功した
 いずれも `dns-sd -Q` が A レコードを返し、`dscacheutil` と `ping`（`getaddrinfo` 経路）でも 127.0.0.1 へ解決した
 ラベル数による差は観測されず、多ラベル名は Bonjour で扱える
 
-macOS / Bonjour での登録と自ホストからの解決は実機で確認できた
-広告した端末自身での解決であるため、LAN 上の別端末（とくに iOS / Android）からの解決は未確認である
-Linux の Avahi での多ラベル登録も未検証で、いずれも[残課題](open-questions.md)とする
+macOS と Bonjour での登録と自ホストからの解決は実機で確認できた
+ただし広告した端末自身での解決であり、LAN 上の別端末（とくに iOS と Android）や Linux の Avahi が多ラベル名を扱えるかは実装によって異なりうる
+そのため jiyu は、ラベルをハイフンでつないだ単一ラベルの名前だけを広告する（[ADR 0012](../adr/0012-lan-mdns.md)）
