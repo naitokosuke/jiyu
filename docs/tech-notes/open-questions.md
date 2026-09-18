@@ -7,4 +7,6 @@
 - macOS の launchd のソケット渡しで、127.0.0.1 限定の 80 / 443 を sudo なしに取得できるか（[標準ポート 80 / 443](privileged-ports.md) はブログ記述のみで実測未実施、取得できない場合は標準ポートの有効化が LAN 公開を伴う）
 - LaunchAgent として動くデーモンにローカルネットワーク許可を与える経路（[デーモン常駐](daemon.md) の UX 不安定は推測にとどまる）
 - Linux での予約ポートの bind 挙動（macOS ではワイルドカード bind が予約と同居することを実機確認済み、詳細は [ポート検知とプロセス特定](port-detection.md)）
-- LAN 上の別端末（iOS / Android）からの多ラベル `.local` 名の解決可否と、Linux の Avahi での多ラベル登録可否（macOS / Bonjour では登録・解決とも実機確認済み、詳細は [名前解決](name-resolution.md)）
+- LAN 上の別端末からの多ラベル `.local` 名の解決可否と、Linux の Avahi での多ラベル登録可否（macOS / Bonjour では登録・解決とも実機確認済み、詳細は [名前解決](name-resolution.md)）
+- ローカルで信頼させた Root CA と中間 CA の名前制約を、macOS の信頼評価、Chrome、Firefox が実際に適用するか（[ADR](../adr/0015-ca-name-constraints.md)）
+- zsh、bash、fish のフックで設定した CA 環境変数が、各ランタイムの SSR からの fetch に効くか（[ADR](../adr/0009-ssr-ca-env.md)）
