@@ -6,7 +6,7 @@
 
 ## 文脈
 
-払い出す URL の TLD を選ぶ
+割り当てる URL の TLD を選ぶ
 候補は `.localhost`、`.test`、`.local`、実在 TLD である
 
 ## 決定
@@ -25,7 +25,7 @@ RFC 6761 がサブドメイン込みの loopback 解決を規定しており、C
 
 ## 帰結
 
-LAN 公開機能では `<repo>.<branch>.local` を mDNS のホスト名として広告するが、これは払い出し URL の TLD とは別の用途である
+同一ネットワークへの公開では `<repo>-<branch>.local` のような名前を mDNS のホスト名として広告するが、これは割り当てる URL の TLD とは別の用途である（[ADR 0012](0012-lan-mdns.md)）
 
 ## 参照
 

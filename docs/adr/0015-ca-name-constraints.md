@@ -14,7 +14,7 @@ jiyu の Root CA は OS とブラウザの信頼ストアに登録され、最�
 
 ## 決定
 
-初回セットアップで Root CA と中間 CA を生成し、双方に名前制約（Name Constraints）を付ける
+`jiyu init` で Root CA と中間 CA を生成し、双方に名前制約（Name Constraints）を付ける
 許可する範囲は次に限る
 
 - DNS 名は `localhost`、`local`、設定で差し替えた TLD
@@ -48,9 +48,18 @@ Root の鍵を持たないため、中間 CA の期限切れや鍵の喪失時�
 鍵が漏れた場合の被害はゼロにはならない
 範囲内の名前（利用者が開発中に使う名前と、プライベートアドレス上のサービス）は偽装されうる
 
-macOS の信頼評価、Chrome、Firefox が、ローカルで信頼させた Root CA と中間 CA の名前制約を実際に適用するかは未検証である
-適用されない検証実装では、この決定の効果は鍵の破棄による分だけにとどまる
+2026-09-19 に macOS 27 で、macOS の信頼評価、Node.js、Bun が、Root CA と中間 CA の双方の名前制約を適用し、範囲外のリーフを拒否することを確かめた
+Root CA だけに制約を付けた組でも拒否した（[実機検証の記録](../tech-notes/verification-2026-09.md)）
+ただし macOS の評価は、信頼ストアに登録したアンカーではなく、評価時にアンカーとして渡した Root CA で行った
+
+Firefox と Chrome は、証明書の検証器のソースで確かめた
+Firefox の mozilla::pkix（NSS 3.112.5 の `lib/mozpkix/lib/pkixbuild.cpp`）は、発行者の候補ごとに、その名前制約を下にあるすべての証明書に適用し、信頼アンカーも例外にしない
+Chrome の検証器（BoringSSL の `pki/verify_certificate_chain.cc`）は、中間 CA の名前制約を常に適用し、信頼アンカーの名前制約は `enforce_anchor_constraints` が有効な場合にだけ適用する
+
+リーフは名前制約を付けた中間 CA で署名するため、Chrome が信頼アンカーの制約を適用しない場合でも、範囲外の名前の証明書は検証に失敗する
+Root CA の鍵は破棄するため、制約のない中間 CA を新たに作れる鍵も残らない
+したがって、この決定の効果はいずれの検証実装でも成り立つ
 
 ## 参照
 
-[証明書と信頼ストア](../tech-notes/certificates.md)、[実機で検証すべき残課題](../tech-notes/open-questions.md)
+[証明書と信頼ストア](../tech-notes/certificates.md)、[実装時に確認する事項](../tech-notes/implementation-checks.md)
