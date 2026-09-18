@@ -69,5 +69,5 @@ Chrome は実効 TLD（未知 TLD 含む）直下のワイルドカードを拒�
 - https://raw.githubusercontent.com/chromium/chromium/main/net/cert/x509_certificate.cc
 - https://raw.githubusercontent.com/mozilla/gecko-dev/master/security/nss/lib/mozpkix/lib/pkixnames.cpp
 
-コードに基づく解釈として確認できた（実ブラウザでの動作実測はしていない）
+コードに基づく解釈として確認でき、macOS 27 の信頼評価でも同じ結果を確かめた（[実機検証の記録](verification-2026-09.md)）
 SNI ごとに完全一致のリーフを発行すればワイルドカードの制約を回避でき、これを基本方式とする

@@ -62,7 +62,8 @@ jiyu はリーフを名前制約つきの中間 CA で署名するため、ど�
 
 ## SSR ランタイムの CA 環境変数
 
-Node.js の HTTPS サーバーを `127.0.0.1` で起動し、上の範囲内のリーフを提示させて、各ランタイムから `https://web.shop.main.localhost:<port>/` と `https://example.com/` を取得した
+Node.js の HTTPS サーバーを `127.0.0.1` で起動し、上の範囲内のリーフを提示させて、各ランタイムから `https://web.shop.main.localhost:<port>/` を取得した
+Deno と Go では、同じ設定のまま公開サイト（`https://example.com/`）も取得した
 
 - Node.js 26.9.0 は `NODE_EXTRA_CA_CERTS` だけで、組み込みの `fetch` と `https` の双方が成功した
 - Bun 1.4.2 も `NODE_EXTRA_CA_CERTS` だけで、`fetch` と `https` の双方が成功した

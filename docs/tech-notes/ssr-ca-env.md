@@ -34,3 +34,10 @@ macOS の `/etc/ssl/cert.pem` は存在するがユーザー追加 CA を含ま�
 pip は 24.2 以降 truststore 経由でシステム証明書と certifi を併用するため、OS ストア登録が代替経路になる
 
 確度は確認できた（ローカル実機）
+
+## 実機での確認
+
+2026-09-19 に macOS 27 で、Node.js 26.9.0 と Bun 1.4.2 が `NODE_EXTRA_CA_CERTS` だけで、Deno 2.9.6 が `DENO_CERT` だけでローカルの CA を信頼することを確認した
+Deno では、同じ設定のまま公開サイトの取得も失敗しないことを確認した
+macOS の Go 1.26.7 は、`SSL_CERT_FILE` に何を渡しても無視した
+詳細は[実機検証の記録](verification-2026-09.md)にある
