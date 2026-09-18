@@ -16,7 +16,14 @@
 純 Rust で実装し、単一の実行可能バイナリとして配布する
 外部依存の事前インストールを前提にしない
 
-信頼ストアへの登録だけは例外とし、OS 標準のコマンド（macOS の `security`、Linux はディストリごとの更新コマンド）へ委譲する
+OS との接点のうち、次のものだけは OS に標準で入っているコマンドへ委譲する
+
+- 信頼ストアへの登録（macOS の `security`、Linux のディストリごとの更新コマンドと `certutil`）
+- 通知用の app bundle の署名（macOS の `codesign`、[ADR 0019](0019-macos-app-bundle.md)）
+- ブラウザで URL を開くこと（macOS の `open`、Linux の `xdg-open`）
+
+`jiyu browser` は、利用者の手元にある Chrome とその派生、または Firefox を起動する（[ADR 0013](0013-browser-scoped-proxy-intercept.md)）
+
 Git 情報の取得には、libgit2 バインディングの git2 ではなく純 Rust の gix を使う
 
 ## 帰結
