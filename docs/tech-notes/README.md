@@ -16,3 +16,4 @@
 - [設定ファイルと crate](config-files.md)
 - [競合と差別化](prior-art.md)
 - [実機で検証すべき残課題](open-questions.md)
+- [実機検証の記録（2026-09-19）](verification-2026-09.md)

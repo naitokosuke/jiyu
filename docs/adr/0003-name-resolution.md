@@ -35,7 +35,10 @@ glibc 単体や musl（Alpine）は loopback を合成しないため、`/etc/ho
 ブランチ名を `/etc/hosts` やシェルへ渡す前のサニタイズが要る
 portless はブランチ名を未サニタイズで `/etc/hosts` へ渡してコマンドインジェクションを招いた
 
-macOS 15 実機での `/etc/resolver/localhost` の有効性と、macOS 26 が resolver 定義と OS 合成のどちらを優先するかは未検証である
+macOS 27 では、`/etc/resolver` も `/etc/hosts` の記述もない状態で、任意の深さの `*.localhost` が `::1` と `127.0.0.1` に解決されることを確かめた（[実機検証の記録](../tech-notes/verification-2026-09.md)）
+`::1` が先に返るため、プロキシは IPv4 と IPv6 の双方のループバックで待ち受ける必要がある
+
+macOS 15 実機での `/etc/resolver/localhost` の有効性と、macOS 26 以降が resolver 定義と OS 合成のどちらを優先するかは未検証である
 
 ## 参照
 
