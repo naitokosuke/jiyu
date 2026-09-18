@@ -22,7 +22,9 @@ mitmproxy は明示プロキシと CONNECT 傍受、mitm.it での CA 配布 UX 
 設計された縮退モードを持つのは Caddy のみである
 
 sptth は登録失敗で起動自体が失敗し、slim は初回起動が失敗し、portless は trust のコードパスが exit 1 する
-ただし portless と slim は失敗後の再実行で信頼状態を再検証しないため、未信頼 CA のまま成功表示で動き続ける
+slim は失敗後の再実行で信頼状態を再検証しないため、未信頼 CA のまま成功表示で動き続ける
+portless は 2026-09-16 時点のソース（05d8a9a）で、プロキシを起動するコマンドのたびに `security verify-cert` などで信頼状態を検証し、未信頼なら登録を試みる
+拒否の記録はなく、拒否した利用者にも毎回試みる
 slim では「✓ 表示なのに信頼されておらず、doctor が検出しても修復コマンドがない」という報告が open のまま残る
 
 Caddy は登録失敗をエラーログにとどめて稼働を継続し、`skip_install_trust` での明示スキップと `caddy trust` / `caddy untrust` での再試行・撤去を備え、設定ロードのたびに信頼状態を検証して未信頼のときだけ再登録する
@@ -35,6 +37,7 @@ jiyu の `certutil` 対応はこの先行例に倣う
 - https://github.com/Jxck/sptth
 - https://github.com/nilbuild/slim/issues/24
 - https://github.com/vercel-labs/portless/issues/336
+- https://github.com/vercel-labs/portless/blob/main/packages/portless/src/certs.ts
 - https://raw.githubusercontent.com/caddyserver/caddy/master/modules/caddypki/pki.go
 - https://github.com/caddyserver/caddy/issues/4248
 
@@ -47,7 +50,7 @@ puma-dev は macOS 15 で DNS が止まり、Sierra で証明書信頼が外れ�
 localias は Sequoia の multicast 許可変更で mDNS 対応を迫られた
 portless はブランチ名を未サニタイズで `/etc/hosts` へ渡してコマンドインジェクションを招き、弱い署名の証明書を発行した時期があった
 同種ツールは Vite の `allowedHosts` によるプロキシ経由アクセス拒否をほぼ全員が踏んでいる
-これらを要件（`jiyu doctor` と再セットアップ、ブランチ名サニタイズ、SHA-256 以上、フレームワーク互換）に反映した
+これらを要件（`jiyu doctor` と `jiyu doctor --fix` による修復、ブランチ名サニタイズ、SHA-256 以上、フレームワーク互換）に反映した
 
 - https://github.com/puma/puma-dev/issues/345
 - https://github.com/peterldowns/localias
