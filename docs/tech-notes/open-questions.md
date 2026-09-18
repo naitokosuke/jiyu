@@ -10,3 +10,5 @@
 - LAN 上の別端末からの多ラベル `.local` 名の解決可否と、Linux の Avahi での多ラベル登録可否（macOS / Bonjour では登録・解決とも実機確認済み、詳細は [名前解決](name-resolution.md)）
 - ローカルで信頼させた Root CA と中間 CA の名前制約を、macOS の信頼評価、Chrome、Firefox が実際に適用するか（[ADR](../adr/0015-ca-name-constraints.md)）
 - zsh、bash、fish のフックで設定した CA 環境変数が、各ランタイムの SSR からの fetch に効くか（[ADR](../adr/0009-ssr-ca-env.md)）
+- ad hoc 署名の最小 app bundle から UNUserNotificationCenter で通知を出し、クリックを受け取れるか（[ADR](../adr/0019-macos-app-bundle.md)）と、同じ bundle で LaunchAgent のデーモンにローカルネットワーク許可を与えられるか
+- AI コーディングエージェント（Claude Code など）がコマンドを実行する非対話のシェルで、`.zshenv` と `config.fish` に置いた判定が読まれ、起動時の作業ディレクトリが Worktree になっているか（[ADR](../adr/0009-ssr-ca-env.md)）
