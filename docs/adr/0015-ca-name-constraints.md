@@ -14,7 +14,7 @@ jiyu の Root CA は OS とブラウザの信頼ストアに登録され、最�
 
 ## 決定
 
-初回セットアップで Root CA と中間 CA を生成し、双方に名前制約（Name Constraints）を付ける
+`jiyu init` で Root CA と中間 CA を生成し、双方に名前制約（Name Constraints）を付ける
 許可する範囲は次に限る
 
 - DNS 名は `localhost`、`local`、設定で差し替えた TLD
