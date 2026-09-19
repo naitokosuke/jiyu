@@ -6,6 +6,7 @@ jiyu は設計段階にあり、ここにある文書は実現したときの姿
 ## 文書
 
 - [jiyu が変える開発の日常](why-jiyu.md)
+- [利用ガイド](guide/README.md)
 - [要件定義書](requirements.md)
 - [アーキテクチャ決定記録](adr/README.md)
 - [技術ノート](tech-notes/README.md)
