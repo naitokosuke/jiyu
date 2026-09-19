@@ -95,7 +95,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)));
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Default::default());
     let mut view = handles.view.clone();
     tokio::spawn(detector::run(handles.tx.clone()));
 

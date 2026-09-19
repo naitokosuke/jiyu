@@ -53,29 +53,40 @@ impl Store {
         }
     }
 
-    /// Replaces the file with `records`, so that a crash or a power loss
-    /// leaves either the old or the new contents, never a partial file.
+    /// Replaces the file with `records`.
     pub fn save(&self, records: Vec<Record>) -> io::Result<()> {
-        let dir = self.path.parent().expect("the store path has a parent directory");
-        fs::create_dir_all(dir)?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-
         let file = AssignmentsFile {
             version: SCHEMA_VERSION,
             records,
         };
-        let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
-        let tmp = self.path.with_extension("json.tmp");
-        let mut out = File::create(&tmp)?;
-        out.write_all(&bytes)?;
-        out.sync_all()?;
-        fs::rename(&tmp, &self.path)?;
-        sync_dir(dir)
+        write_json(&self.path, &file)
     }
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
+/// Replaces the file at `path` with `value` as JSON, so that a crash or a
+/// power loss leaves either the old or the new contents, never a partial
+/// file. The directory is made private to the owner.
+pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let dir = path.parent().expect("a data file has a parent directory");
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    let mut out = File::create(&tmp)?;
+    out.write_all(&bytes)?;
+    out.sync_all()?;
+    fs::rename(&tmp, path)?;
     File::open(dir)?.sync_all()
+}
+
+/// Reads JSON from `path`, or `T::default()` when the file is missing or
+/// unreadable. For small records where starting over is harmless.
+pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

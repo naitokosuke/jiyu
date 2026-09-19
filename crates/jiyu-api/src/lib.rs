@@ -23,6 +23,23 @@ pub struct Servers {
     pub stopped: Vec<StoppedName>,
     /// Listening processes that got no URL, with the reason.
     pub excluded: Vec<ExcludedServer>,
+    /// Every checked part of jiyu, working or not.
+    #[serde(default)]
+    pub health: Vec<HealthStatus>,
+}
+
+/// A part of jiyu that can degrade, and its state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthStatus {
+    pub item: String,
+    pub ok: bool,
+    pub cause: Option<String>,
+    /// The command that fixes it; absent when it works or was turned down.
+    pub fix: Option<String>,
+    /// The user turned it down in `jiyu init`.
+    pub declined: bool,
+    /// It used to work and stopped.
+    pub lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
