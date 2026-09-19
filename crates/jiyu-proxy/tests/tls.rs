@@ -14,7 +14,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_pki::{Authority, Resolver, ca};
 use jiyu_proxy::routes::shared;
-use jiyu_proxy::{Proxy, Routes};
+use jiyu_proxy::{Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,15 +35,13 @@ async fn https_proxy_to(dev: SocketAddr) -> Setup {
     let root = authority.root().clone();
     let resolver = Resolver::new(authority, "localhost", |host| host == HOST_NAME);
 
-    let routes: Routes = [(
-        HOST_NAME.to_owned(),
-        Upstream {
-            addr: dev,
-            scheme: Scheme::Http,
-        },
-    )]
-    .into_iter()
-    .collect();
+    let upstream = Upstream {
+        addr: dev,
+        scheme: Scheme::Http,
+    };
+    let routes: Routes = [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
+        .into_iter()
+        .collect();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = listener.local_addr().unwrap();
     let config = jiyu_proxy::tls_config(Arc::new(resolver));

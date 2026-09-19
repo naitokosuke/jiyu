@@ -5,30 +5,32 @@
 //! (WebSocket for HMR) are relayed byte for byte after both sides switch
 //! protocols.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode, Uri, Version};
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use jiyu_core::server::Scheme;
+use jiyu_core::server::{Scheme, Upstream};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-use crate::routes::SharedRoutes;
+use crate::guide::{self, Situation};
+use crate::routes::{Route, SharedRoutes};
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -56,23 +58,47 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a client may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a request waits for a dev server that stopped answering to come
+/// back, before the browser gets the guide page. A dev server restarting
+/// after a save is usually back well within this, so the browser never sees
+/// the guide page; detection itself takes up to about 1.5 s to notice.
+pub const RESTART_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub restart_grace: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: CONNECT_TIMEOUT,
+            restart_grace: RESTART_GRACE,
+        }
+    }
+}
+
 pub struct Proxy {
     routes: SharedRoutes,
-    http: Client<HttpConnector, Incoming>,
+    http: Client<HttpConnector, Body>,
     /// For dev servers that listen with HTTPS. Their certificates are not
     /// verified; see `jiyu_pki::loopback`.
-    https: Client<HttpsConnector<HttpConnector>, Incoming>,
+    https: Client<HttpsConnector<HttpConnector>, Body>,
+    restart_grace: Duration,
+    /// Names whose dev server refused a connection, with that server's PID.
+    suspects: Mutex<HashMap<String, u32>>,
 }
 
 impl Proxy {
     pub fn new(routes: SharedRoutes) -> Self {
-        Self::with_connect_timeout(routes, CONNECT_TIMEOUT)
+        Self::with_timeouts(routes, Timeouts::default())
     }
 
-    pub fn with_connect_timeout(routes: SharedRoutes, timeout: Duration) -> Self {
+    pub fn with_timeouts(routes: SharedRoutes, timeouts: Timeouts) -> Self {
         let mut connector = HttpConnector::new();
         connector.set_nodelay(true);
-        connector.set_connect_timeout(Some(timeout));
+        connector.set_connect_timeout(Some(timeouts.connect));
         connector.enforce_http(false);
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
@@ -84,7 +110,156 @@ impl Proxy {
             routes,
             http: Client::builder(executor.clone()).build(connector),
             https: Client::builder(executor).build(tls),
+            restart_grace: timeouts.restart_grace,
+            suspects: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn current_server(&self, host: &str) -> Option<(Upstream, u32)> {
+        self.routes.load().running(host)
+    }
+
+    fn is_suspect(&self, host: &str, pid: u32) -> bool {
+        let mut suspects = self.suspects.lock().unwrap_or_else(|p| p.into_inner());
+        match suspects.get(host) {
+            Some(&failed) if failed == pid => true,
+            Some(_) => {
+                // Detection has reported another process since; trust it.
+                suspects.remove(host);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn mark_suspect(&self, host: &str, pid: u32) {
+        self.suspects
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(host.to_owned(), pid);
+    }
+
+    /// Waits up to the restart grace for detection to report a dev server
+    /// for `host` other than `failed_pid`.
+    async fn wait_for_new_server(&self, host: &str, failed_pid: u32) -> Option<(Upstream, u32)> {
+        let mut changes = self.routes.subscribe();
+        let deadline = tokio::time::Instant::now() + self.restart_grace;
+        loop {
+            if let Some((upstream, pid)) = self.current_server(host)
+                && pid != failed_pid
+            {
+                return Some((upstream, pid));
+            }
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return None },
+                _ = tokio::time::sleep_until(deadline) => return None,
+            }
+        }
+    }
+
+    async fn send(
+        &self,
+        request: Request<Body>,
+    ) -> Result<Response<Incoming>, hyper_util::client::legacy::Error> {
+        if request.uri().scheme_str() == Some("https") {
+            self.https.request(request).await
+        } else {
+            self.http.request(request).await
+        }
+    }
+
+    /// What the browser gets when the dev server cannot be reached: the
+    /// guide page for a page navigation, a short status for anything else.
+    fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
+        if navigation {
+            return guide::page(host, situation, self.routes.load().running_hosts());
+        }
+        match situation {
+            Situation::Unassigned => text(
+                StatusCode::NOT_FOUND,
+                &format!("No dev server has the name {host}.\n"),
+            ),
+            Situation::Stopped => text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("The dev server for {host} is not running.\n"),
+            ),
+            Situation::NotAnswering => text(
+                StatusCode::BAD_GATEWAY,
+                &format!("The dev server for {host} is not answering.\n"),
+            ),
+        }
+    }
+}
+
+/// Answers the paths jiyu reserves on every name.
+fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Body> {
+    if guide::is_cross_site(req.headers()) {
+        return text(
+            StatusCode::FORBIDDEN,
+            "Requests from other sites are not allowed here.\n",
+        );
+    }
+    if req.uri().path() == guide::EVENTS_PATH && req.method() == Method::GET {
+        return guide::events(proxy.routes.clone(), host);
+    }
+    text(StatusCode::NOT_FOUND, "Not found.\n")
+}
+
+/// The parts of a forwarded request that do not depend on which dev server
+/// it goes to, so it can be sent again after a restart.
+struct Template {
+    method: Method,
+    path: String,
+    headers: HeaderMap,
+}
+
+impl Template {
+    fn new(mut parts: hyper::http::request::Parts, upgrade: bool, conn: &Conn, hops: u32) -> Self {
+        // HTTP/2 carries the name in the URI rather than in Host.
+        let authority = parts.headers.get(header::HOST).cloned().or_else(|| {
+            parts
+                .uri
+                .authority()
+                .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
+        });
+        strip_hop_by_hop(&mut parts.headers, upgrade);
+        if let Some(authority) = authority {
+            // The dev server sees the name the browser used (ADR 0014).
+            parts.headers.insert(header::HOST, authority.clone());
+            parts.headers.insert("x-forwarded-host", authority);
+        }
+        parts
+            .headers
+            .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
+        append_forwarded_for(&mut parts.headers, conn.peer);
+        parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+            .to_owned();
+        Self {
+            method: parts.method,
+            path,
+            headers: parts.headers,
+        }
+    }
+
+    fn request(&self, upstream: Upstream, body: Body) -> Request<Body> {
+        let scheme = match upstream.scheme {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+        };
+        let uri = Uri::try_from(format!("{scheme}://{}{}", upstream.addr, self.path))
+            .expect("an address and a path form a URI");
+        let mut request = Request::new(body);
+        *request.method_mut() = self.method.clone();
+        *request.uri_mut() = uri;
+        // Dev servers speak HTTP/1.1 to jiyu whatever the browser used.
+        *request.version_mut() = Version::HTTP_11;
+        *request.headers_mut() = self.headers.clone();
+        request
     }
 }
 
@@ -226,56 +401,53 @@ async fn handle(
         return Ok(text(StatusCode::LOOP_DETECTED, &body));
     }
 
-    let Some(upstream) = proxy.routes.load().get(&host) else {
-        return Ok(text(
-            StatusCode::NOT_FOUND,
-            &format!("No dev server is assigned to {host}.\n"),
-        ));
+    if req.uri().path().starts_with(guide::RESERVED_PREFIX) {
+        return Ok(reserved(&proxy, &req, host));
+    }
+
+    let navigation = guide::is_navigation(req.headers());
+    let Some((mut upstream, mut pid)) = proxy.current_server(&host) else {
+        let situation = match proxy.routes.load().get(&host) {
+            Some(Route::Stopped) => Situation::Stopped,
+            _ => Situation::Unassigned,
+        };
+        return Ok(proxy.unavailable(&host, situation, navigation));
     };
+    // After a failed connection, nothing is sent to that process again until
+    // detection reports a server for this name anew; the port may meanwhile
+    // belong to another process, even another user's (docs/design/README.md).
+    if proxy.is_suspect(&host, pid) {
+        match proxy.wait_for_new_server(&host, pid).await {
+            Some(server) => (upstream, pid) = server,
+            None => return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation)),
+        }
+    }
 
     let upgrade = wants_upgrade(req.headers());
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
+    // Only a request without a body can be sent again after a failed
+    // connection; a body is consumed by the first attempt.
+    let retryable = req.body().is_end_stream();
+    let (parts, body) = req.into_parts();
+    let template = Template::new(parts, upgrade, &conn, hops);
 
-    let (mut parts, body) = req.into_parts();
-    // HTTP/2 carries the name in the URI rather than in Host.
-    let authority = parts.headers.get(header::HOST).cloned().or_else(|| {
-        parts
-            .uri
-            .authority()
-            .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
-    });
-    strip_hop_by_hop(&mut parts.headers, upgrade);
-    let scheme = match upstream.scheme {
-        Scheme::Http => "http",
-        Scheme::Https => "https",
-    };
-    let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    parts.uri = Uri::try_from(format!("{scheme}://{}{path}", upstream.addr))
-        .expect("an address and a path form a URI");
-    // Dev servers speak HTTP/1.1 to jiyu whatever the browser used.
-    parts.version = Version::HTTP_11;
-    if let Some(authority) = authority {
-        // The dev server sees the name the browser used (ADR 0014).
-        parts.headers.insert(header::HOST, authority.clone());
-        parts.headers.insert("x-forwarded-host", authority);
+    let mut result = proxy.send(template.request(upstream, body.boxed())).await;
+    if retryable && matches!(&result, Err(err) if err.is_connect()) {
+        // Most often the dev server is restarting after a file was saved.
+        proxy.mark_suspect(&host, pid);
+        if let Some((new_upstream, _)) = proxy.wait_for_new_server(&host, pid).await {
+            upstream = new_upstream;
+            result = proxy.send(template.request(upstream, empty())).await;
+        }
     }
-    parts
-        .headers
-        .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
-    append_forwarded_for(&mut parts.headers, conn.peer);
-    parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
-
-    let request = Request::from_parts(parts, body);
-    let result = match upstream.scheme {
-        Scheme::Http => proxy.http.request(request).await,
-        Scheme::Https => proxy.https.request(request).await,
-    };
     let mut res = match result {
         Ok(res) => res,
         Err(err) => {
             tracing::debug!(%host, %err, "forwarding failed");
-            let body = format!("The dev server for {host} is not answering.\n");
-            return Ok(text(StatusCode::BAD_GATEWAY, &body));
+            if err.is_connect() {
+                proxy.mark_suspect(&host, pid);
+            }
+            return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
         }
     };
 
@@ -371,17 +543,7 @@ fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
 }
 
 fn text(status: StatusCode, body: &str) -> Response<Body> {
-    let mut res = Response::new(
-        Full::new(Bytes::from(body.to_owned()))
-            .map_err(|never| match never {})
-            .boxed(),
-    );
-    *res.status_mut() = status;
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    res
+    guide::text(status, body)
 }
 
 fn empty() -> Body {
