@@ -7,6 +7,37 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+# Lints every crate inherits with `[lints] workspace = true`. The set follows
+# what uv, ruff, and oxc share: pedantic minus the lints meant for published
+# library APIs, and a few restriction lints picked one by one.
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Manners for published library APIs; jiyu's crates are not published.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+# Noise more often than help.
+similar_names = "allow"
+too_many_lines = "allow"
+# Restriction lints, picked one by one.
+dbg_macro = "warn"
+todo = "warn"
+# Output goes through tracing; the CLI's own output is allowed where it is written.
+print_stdout = "warn"
+print_stderr = "warn"
+exit = "warn"
+get_unwrap = "warn"
+undocumented_unsafe_blocks = "warn"
+empty_drop = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+# Nursery, the one worth having.
+redundant_clone = "warn"
+
 [workspace.dependencies]
 jiyu-api = { path = "crates/jiyu-api" }
 jiyu-core = { path = "crates/jiyu-core" }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use jiyu::daemon::{detector, state};
 use jiyu_api::Servers;
+use jiyu_core::health::Health;
 use jiyu_core::registry::Registry;
 use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use tokio::sync::watch;
@@ -95,7 +96,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Default::default());
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));

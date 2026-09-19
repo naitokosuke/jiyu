@@ -1,7 +1,7 @@
 //! Deciding whether a listening socket speaks HTTP or HTTPS (ADR 0007).
 //!
 //! The checks go from passive to active: first wait to see whether the
-//! server speaks first (SSH, MySQL, SMTP do), then send an HTTP request, and
+//! server speaks first (SSH, `MySQL`, SMTP do), then send an HTTP request, and
 //! only then try a TLS handshake.
 
 use std::net::SocketAddr;
@@ -18,7 +18,7 @@ pub use jiyu_core::server::Scheme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Classification {
     Web(Scheme),
-    /// The server sent data before receiving anything, as SSH and MySQL do.
+    /// The server sent data before receiving anything, as SSH and `MySQL` do.
     SpeaksFirst,
     /// The server answered, but not with HTTP.
     NotHttp,
@@ -108,7 +108,7 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: 
                     Answer::Other
                 };
             }
-            Ok(Ok(0)) | Ok(Err(_)) => return Answer::Other,
+            Ok(Ok(0) | Err(_)) => return Answer::Other,
             Ok(Ok(n)) => filled += n,
         }
     }

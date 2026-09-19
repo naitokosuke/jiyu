@@ -1,6 +1,6 @@
 //! Receiving listening sockets that launchd bound for the daemon (ADR 0006).
 //!
-//! A user LaunchAgent with a `Sockets` entry gets loopback ports 80 and 443
+//! A user `LaunchAgent` with a `Sockets` entry gets loopback ports 80 and 443
 //! without sudo: launchd binds them and hands the descriptors over. This was
 //! confirmed on macOS 27.0 (docs/tech-notes/verification-2026-09.md).
 
@@ -24,7 +24,7 @@ pub fn activate_sockets(name: &str) -> io::Result<Vec<TcpListener>> {
     let mut fds: *mut c_int = std::ptr::null_mut();
     let mut count: usize = 0;
     // SAFETY: the pointers are valid for writes; launchd allocates the array.
-    let err = unsafe { launch_activate_socket(name.as_ptr(), &mut fds, &mut count) };
+    let err = unsafe { launch_activate_socket(name.as_ptr(), &raw mut fds, &raw mut count) };
     match err {
         0 => {}
         // Not a launchd job, or no socket of this name.

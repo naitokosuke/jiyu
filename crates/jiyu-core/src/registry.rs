@@ -107,7 +107,9 @@ impl Registry {
             .filter(same_place)
             .map(|r| r.key.ordinal)
             .collect();
+        // One more candidate than there are used ordinals, so one is free.
         (0..)
+            .take(used.len() + 1)
             .find(|n| !used.contains(n))
             .expect("an unused ordinal exists")
     }

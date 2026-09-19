@@ -281,7 +281,7 @@ mod tests {
         std::fs::create_dir(&config_dir).unwrap();
         let link = config_dir.join("config.toml");
         std::os::unix::fs::symlink(store.join("a.toml"), &link).unwrap();
-        let live = Live::new(config_dir.clone());
+        let live = Live::new(config_dir);
         assert!(!live.get().notifications);
 
         std::fs::remove_file(&link).unwrap();

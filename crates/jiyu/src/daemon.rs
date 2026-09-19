@@ -37,7 +37,7 @@ pub mod state;
 const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How often the OS trust store is asked about jiyu's root (docs/design/README.md).
-const TRUST_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const TRUST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 
 /// Where the proxy listens until the standard ports arrive: the unprivileged
 /// `port` (ADR 0006), on both loopbacks, since an assigned name may resolve
@@ -171,7 +171,7 @@ pub async fn run() -> anyhow::Result<()> {
 /// Binds each address, logging the ones that fail. A proxy that cannot
 /// listen on one address must not stop the rest of the daemon.
 /// The standard-port sockets launchd bound for the `name` entry of the
-/// LaunchAgent, or, when the daemon was not started that way, its own
+/// `LaunchAgent`, or, when the daemon was not started that way, its own
 /// listeners on the unprivileged `fallback` addresses (ADR 0006). The flag
 /// tells whether they are the standard ports.
 async fn listeners(name: &str, fallback: &[String]) -> (Vec<TcpListener>, bool) {
@@ -481,7 +481,7 @@ async fn announce(
             {
                 Ok(Ok(())) => tracing::info!(url = %announcement.url, "opened in the browser"),
                 Ok(Err(err)) => {
-                    tracing::warn!(url = %announcement.url, %err, "opening in the browser failed")
+                    tracing::warn!(url = %announcement.url, %err, "opening in the browser failed");
                 }
                 Err(err) => tracing::warn!(%err, "opening in the browser panicked"),
             }

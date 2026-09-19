@@ -4,6 +4,11 @@
 //! recommended choice (requirements: `jiyu init`). Steps that need an
 //! authorization dialog or a password run here, right after the user's
 //! command, never from the daemon (ADR 0005).
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI talks to the user on the terminal"
+)]
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -69,7 +74,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         let ports = install_agent(&home, &socket).await?;
         match ports {
             Ports::Loopback | Ports::Ipv4Only => {
-                println!("✓ jiyu starts at login and serves on ports 80 and 443.")
+                println!("✓ jiyu starts at login and serves on ports 80 and 443.");
             }
             Ports::None => println!(
                 "! jiyu starts at login, but launchd could not open ports 80 and 443 (another program may use them).\n  \
@@ -176,7 +181,7 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
 fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
     match notifications::query(false)? {
         None => {
-            println!("! jiyu.app is missing, so jiyu cannot show notifications; run `jiyu doctor --fix`.")
+            println!("! jiyu.app is missing, so jiyu cannot show notifications; run `jiyu doctor --fix`.");
         }
         Some(Permission::Allowed) => {
             Choices::set(&[Item::Notifications], false)?;
@@ -194,7 +199,7 @@ fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
                 println!("  Answer macOS's prompt in the top right corner of the screen.");
                 match notifications::query(true)? {
                     Some(Permission::Allowed) => {
-                        println!("✓ jiyu shows a notification when a dev server gets a new URL.")
+                        println!("✓ jiyu shows a notification when a dev server gets a new URL.");
                     }
                     Some(Permission::Denied) => println!(
                         "- Notifications stay off. Turn them on later in System Settings > Notifications > jiyu."
@@ -210,7 +215,7 @@ fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes the LaunchAgent and loads it, asking launchd for the standard
+/// Writes the `LaunchAgent` and loads it, asking launchd for the standard
 /// ports on both loopbacks first, then IPv4 only, then none. Returns what
 /// worked.
 pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
@@ -297,7 +302,7 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
     anyhow::bail!("the jiyu daemon did not start; see {}", log.display())
 }
 
-/// Variables the daemon needs to see as this shell does. A LaunchAgent does
+/// Variables the daemon needs to see as this shell does. A `LaunchAgent` does
 /// not inherit the shell's environment (docs/design/README.md).
 fn environment() -> Vec<(String, String)> {
     ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
@@ -317,21 +322,21 @@ pub(crate) struct Asker {
 
 impl Asker {
     /// For a terminal, asks; otherwise, or with `--yes`, takes the default.
-    pub fn new(assume_yes: bool) -> Self {
+    pub(crate) fn new(assume_yes: bool) -> Self {
         Self {
             assume_yes: assume_yes || !std::io::stdin().is_terminal(),
         }
     }
 
     /// Asks a yes/no question; Enter means yes.
-    pub fn yes(&self, question: &str) -> anyhow::Result<bool> {
+    pub(crate) fn yes(&self, question: &str) -> anyhow::Result<bool> {
         self.ask(question, true)
     }
 
     /// Asks a yes/no question; Enter means no. For turning on something the
     /// user turned down before, which must not happen without an explicit
     /// answer (requirements: jiyu doctor).
-    pub fn explicit_yes(&self, question: &str) -> anyhow::Result<bool> {
+    pub(crate) fn explicit_yes(&self, question: &str) -> anyhow::Result<bool> {
         self.ask(question, false)
     }
 

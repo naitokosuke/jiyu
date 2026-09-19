@@ -139,8 +139,7 @@ fn canonical(path: &Path) -> PathBuf {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "root".to_owned())
+        .map_or_else(|| "root".to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

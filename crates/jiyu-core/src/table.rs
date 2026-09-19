@@ -157,7 +157,9 @@ impl Table {
         if !taken(base) {
             return base.clone();
         }
+        // One more candidate than there are names, so one is free.
         (2..)
+            .take(self.entries.len() + 1)
             .map(|n| base.with_suffix(n))
             .find(|name| !taken(name))
             .expect("an unused suffix exists")

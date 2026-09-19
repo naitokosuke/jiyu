@@ -17,13 +17,13 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub const HOST_NAME: &str = "main.shop.localhost";
+pub(crate) const HOST_NAME: &str = "main.shop.localhost";
 
 /// A fake dev server over plain HTTP:
 /// - `/echo` answers with the request's Host, forwarding headers, and path.
 /// - `/stream` sends one chunk, waits, then sends another.
 /// - `/upgrade` switches protocols and echoes bytes back.
-pub async fn dev_server(bind: &str) -> SocketAddr {
+pub(crate) async fn dev_server(bind: &str) -> SocketAddr {
     let listener = TcpListener::bind(bind).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -37,7 +37,7 @@ pub async fn dev_server(bind: &str) -> SocketAddr {
 
 /// The same dev server, listening with HTTPS and a self-signed certificate,
 /// as Vite does with its basic SSL plugin.
-pub async fn dev_server_https() -> SocketAddr {
+pub(crate) async fn dev_server_https() -> SocketAddr {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
     let config =
@@ -159,6 +159,6 @@ impl hyper::body::Body for ChannelBody {
     }
 }
 
-pub async fn body_text(res: Response<Incoming>) -> String {
+pub(crate) async fn body_text(res: Response<Incoming>) -> String {
     String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
 }

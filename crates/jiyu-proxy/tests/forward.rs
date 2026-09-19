@@ -34,6 +34,10 @@ async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
     addr
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "reads as the route handed to proxy_to, which takes none for no route"
+)]
 fn http(addr: SocketAddr) -> Option<Upstream> {
     Some(Upstream {
         addr,

@@ -80,7 +80,10 @@ impl Resolver {
             return None;
         }
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(cached) = state.cache.get_mut(&host)
             && now.duration_since(cached.issued) < renew_after()
@@ -161,7 +164,7 @@ impl ResolvesServerCert for Resolver {
 
 /// Leaves are replaced once half their lifetime has passed.
 fn renew_after() -> Duration {
-    Duration::from_secs(LEAF_LIFETIME.whole_seconds() as u64 / 2)
+    LEAF_LIFETIME.unsigned_abs() / 2
 }
 
 fn is_dns_label(label: &str) -> bool {

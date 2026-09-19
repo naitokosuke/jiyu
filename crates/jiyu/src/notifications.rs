@@ -4,6 +4,11 @@
 //! The CLI is not in the bundle, so it cannot ask the notification center
 //! itself. It runs the bundle's copy of jiyu with a hidden subcommand,
 //! `jiyu notification-permission`, and reads the answer.
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "notification-permission prints its answer for jiyu init to read"
+)]
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
