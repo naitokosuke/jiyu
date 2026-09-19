@@ -4,8 +4,5 @@
   "type": "module",
   "scripts": {
     "dev": "vp run -r --parallel dev"
-  },
-  "devDependencies": {
-    "vite-plus": "0.3.2"
   }
 }

@@ -11,7 +11,14 @@ nix develop
 (cd node && pnpm install)
 ```
 
-`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、Python を用意し、`node/node_modules/.bin` を `PATH` に加えて `vp` を使えるようにする
+`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、Python と、Vite+ の `vp` を用意する
+Vite+ は nixpkgs にまだないため、[nix-vite-plus](https://github.com/ryoppippi/nix-vite-plus) から入れる
+
+`vp` は起動のたびに自身の環境を整える
+devShell はその置き場所を `playground/.vp` に向け（`VP_HOME`）、シェルの設定ファイルを書き換えないようにしている（`VP_SELF_SETUP_NO_MODIFY_PATH=1`）
+初回の `vp` は `.vp` にシムを作るだけで、ホームディレクトリには何も書かない
+
+nix-vite-plus が対応するのは aarch64-darwin、aarch64-linux、x86_64-linux で、Intel の Mac は対象外である
 
 ## 起動
 
