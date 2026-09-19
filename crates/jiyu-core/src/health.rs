@@ -27,21 +27,26 @@ pub enum Item {
     Autostart,
     /// Desktop notifications (ADR 0019).
     Notifications,
+    /// The shell hook that sets SSR CA variables (ADR 0009).
+    ShellHook,
 }
 
 impl Item {
-    pub const ALL: [Item; 4] = [
+    pub const ALL: [Item; 5] = [
         Item::Trust,
         Item::StandardPorts,
         Item::Autostart,
         Item::Notifications,
+        Item::ShellHook,
     ];
 
     /// The command that fixes the item.
     pub fn fix(self) -> &'static str {
         match self {
             Item::Trust => "jiyu trust",
-            Item::StandardPorts | Item::Autostart | Item::Notifications => "jiyu doctor --fix",
+            Item::StandardPorts | Item::Autostart | Item::Notifications | Item::ShellHook => {
+                "jiyu doctor --fix"
+            }
         }
     }
 }

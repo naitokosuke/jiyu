@@ -344,6 +344,7 @@ pub fn item_name(item: Item) -> &'static str {
         Item::StandardPorts => "standard ports",
         Item::Autostart => "start at login",
         Item::Notifications => "notifications",
+        Item::ShellHook => "shell hook",
     }
 }
 

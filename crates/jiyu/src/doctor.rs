@@ -14,7 +14,7 @@ use jiyu_platform::trust;
 
 use crate::choices::Choices;
 use crate::init::{Asker, install_agent};
-use crate::{ca, client, notifications};
+use crate::{ca, client, notifications, ssr};
 
 /// One line of the report.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +42,8 @@ pub enum Fix {
     Agent,
     /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
     Notifications,
+    /// Add the hook line to the shells that lack it.
+    ShellHook,
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
@@ -84,6 +86,16 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                     agent_done = true;
                 }
                 Fix::Agent => {}
+                Fix::ShellHook => {
+                    Choices::set(&[Item::ShellHook], false)?;
+                    let home = std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+                    let missing: Vec<_> = ssr::shells_in_use(&home)
+                        .into_iter()
+                        .filter(|s| !ssr::is_installed(&home, *s))
+                        .collect();
+                    crate::init::install_shell_hooks(&home, &missing)?;
+                }
                 Fix::Notifications => {
                     Choices::set(&[Item::Notifications], false)?;
                     // macOS asks only once; after a "Don't Allow", only
@@ -190,12 +202,36 @@ async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         fix: (!trusted).then_some(Fix::Trust),
     });
 
+    findings.push(shell_hook_finding(&home, &state_for));
     findings.push(config_finding(&crate::config::dir()?));
     findings.push(name_resolution());
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
     }
     Ok(findings)
+}
+
+/// Whether the shells in use source the hook that sets SSR CA variables.
+fn shell_hook_finding(home: &std::path::Path, state_for: &impl Fn(bool, Item) -> State) -> Finding {
+    let shells = ssr::shells_in_use(home);
+    let (installed, missing): (Vec<_>, Vec<_>) = shells.iter().partition(|s| ssr::is_installed(home, **s));
+    let names = |shells: &[&ssr::Shell]| shells.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
+    let ok = !shells.is_empty() && missing.is_empty();
+    Finding {
+        title: "SSR trust",
+        state: state_for(ok, Item::ShellHook),
+        detail: if shells.is_empty() {
+            "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`".to_owned()
+        } else if ok {
+            format!("set by the hook in {}", names(&installed))
+        } else {
+            format!(
+                "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
+                names(&missing)
+            )
+        },
+        fix: (!ok && !shells.is_empty()).then_some(Fix::ShellHook),
+    }
 }
 
 /// Whether the config file can be read. The daemon keeps its last good

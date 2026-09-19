@@ -69,6 +69,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     tokio::spawn(detector::run(handles.tx.clone(), config.clone()));
     tokio::spawn(save_on_change(store, handles.records.clone()));
+    let ssr = crate::ssr::Files::new(&data_dir);
+    tokio::spawn(write_repos_on_change(ssr.clone(), handles.records.clone()));
     tokio::spawn(save_history_on_change(handles.health_history.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
     let (notify_urls, urls) = mpsc::unbounded_channel();
@@ -134,6 +136,16 @@ pub async fn run() -> anyhow::Result<()> {
     let ca_dir = data_dir.join("ca");
     match tls_config(&ca_dir, handles.routes.clone()) {
         Ok(config) => {
+            // Made again at every start, so the bundle follows the OS's CAs
+            // and the hooks follow this version of jiyu (ADR 0009).
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = ssr.write_hooks() {
+                    tracing::error!(err = format!("{err:#}"), "writing the shell hooks failed");
+                }
+                if let Err(err) = ssr.write_bundle() {
+                    tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
+                }
+            });
             for listener in listeners("https", &fallback_addrs(ports.https)).await.0 {
                 tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
@@ -302,6 +314,23 @@ async fn save_on_change(store: Store, mut records: watch::Receiver<Vec<Record>>)
             Ok(Ok(())) => {}
             Ok(Err(err)) => tracing::error!(%err, "saving the assignments failed"),
             Err(err) => tracing::error!(%err, "saving the assignments panicked"),
+        }
+    }
+}
+
+/// Keeps the list of repositories with a URL, which the shell hook reads to
+/// decide where the replacing CA variables apply (ADR 0009).
+async fn write_repos_on_change(files: crate::ssr::Files, mut records: watch::Receiver<Vec<Record>>) {
+    loop {
+        let latest = records.borrow_and_update().clone();
+        let files = files.clone();
+        match tokio::task::spawn_blocking(move || files.write_repos(&latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "writing the repository list failed"),
+            Err(err) => tracing::error!(%err, "writing the repository list panicked"),
+        }
+        if records.changed().await.is_err() {
+            return;
         }
     }
 }
