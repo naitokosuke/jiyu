@@ -1,5 +1,6 @@
 //! Listener roles, TLS termination, forwarding, and guide pages.
 
+pub mod compat;
 pub mod forward;
 pub mod guide;
 pub mod routes;

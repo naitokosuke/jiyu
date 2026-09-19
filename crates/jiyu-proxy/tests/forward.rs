@@ -152,3 +152,32 @@ async fn upgraded_connections_are_relayed_both_ways() {
     io.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"hot update");
 }
+
+#[tokio::test]
+async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let page = send(
+        proxy,
+        get("/vite-blocked")
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    let html = body_text(page).await;
+    assert!(html.contains("Vite turned this name away"));
+    assert!(html.contains("allowedHosts: [..., '.localhost']"));
+
+    // A script or fetch keeps the dev server's own answer.
+    let fetch = send(
+        proxy,
+        get("/vite-blocked")
+            .header("sec-fetch-mode", "cors")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(fetch.status(), StatusCode::FORBIDDEN);
+    assert!(body_text(fetch).await.starts_with("Blocked request."));
+}
