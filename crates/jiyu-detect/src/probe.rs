@@ -290,9 +290,11 @@ mod tests {
 
     #[tokio::test]
     async fn closed_port() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        // Bound but not listening: connections are refused, and the port stays
+        // reserved so a test running in parallel cannot start listening on it.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
         assert_eq!(classify(addr, FAST).await, Classification::Refused);
     }
 }
