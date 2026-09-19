@@ -42,3 +42,19 @@ The documents are written in Japanese
 - [Requirements](docs/requirements.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Tech notes](docs/tech-notes/README.md)
+
+## Acknowledgments
+
+jiyu stands on the work of many people who solved these problems before us, and we are deeply grateful to all of them
+Reading their code and their issue trackers shaped almost every decision in the documents above
+
+- [portless](https://github.com/vercel-labs/portless) showed that naming dev servers after Worktree branches is what people want, and its proxy taught us how to carry WebSockets over HTTP/2 and catch proxy loops
+- [Caddy](https://github.com/caddyserver/caddy) is our model for a local CA: a short-lived intermediate, trust checks on every start, and staying up when the trust store refuses
+- [slim](https://github.com/nilbuild/slim) showed how to serve ports 80 and 443 from an unprivileged process and how a waiting page can reload itself
+- [sptth](https://github.com/Jxck/sptth) showed that DNS, a CA, and a proxy fit in one small Rust binary
+- [OrbStack](https://orbstack.dev) set the bar for detecting ports and giving them domains and HTTPS automatically
+- [localias](https://github.com/peterldowns/localias) showed a design that asks for sudo only when needed and shares names over mDNS
+- [mitmproxy](https://github.com/mitmproxy/mitmproxy) showed how to hand out a CA and intercept traffic in a way people can follow
+- [puma-dev](https://github.com/puma/puma-dev) taught us, through its long history of OS updates, what `jiyu doctor --fix` has to repair
+
+Thank you
