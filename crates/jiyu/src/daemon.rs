@@ -37,7 +37,7 @@ pub mod state;
 const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How often the OS trust store is asked about jiyu's root (docs/design/README.md).
-const TRUST_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const TRUST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 
 /// Where the proxy listens until the standard ports arrive: the unprivileged
 /// `port` (ADR 0006), on both loopbacks, since an assigned name may resolve
