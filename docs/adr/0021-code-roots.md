@@ -2,7 +2,7 @@
 
 ## 状態
 
-採用
+置き換え（[ADR 0022](0022-dev-server-identification.md) に置き換えた。コードの置き場は尋ねず、Git の Worktree の中かどうかと祖先のプロセスで見分ける）
 
 ## 文脈
 

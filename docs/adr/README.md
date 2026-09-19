@@ -32,3 +32,4 @@
 - [macOS では jiyu init で最小の app bundle を生成し、通知の送信元とする](0019-macos-app-bundle.md)
 - [統一 Origin へ戻る認証の応答を、state の対応表でログインを始めた Worktree へ転送する](0020-auth-redirect-routing.md)
 - [開発サーバーの候補を、jiyu init で決めたコードの置き場の中に限る](0021-code-roots.md)
+- [開発サーバーを、明示、登録、推測の順に見分ける](0022-dev-server-identification.md)
