@@ -34,7 +34,7 @@ portless は弱い署名の証明書を発行していた時期があり、署�
 ## 帰結
 
 発行はホスト名ごとになり、証明書の枚数は Worktree の数に比例する
-macOS 27 の信頼評価では、`*.main.localhost` が `web.main.localhost` にだけ一致して `a.web.main.localhost` に一致せず、`*.localhost` は `shop.localhost` に一致しないことを確かめた（[実機検証の記録](../tech-notes/verification-2026-09.md)）
+macOS 27 の信頼評価では、`*.shop.localhost` が `fix-cart.shop.localhost` にだけ一致して `api.main.shop.localhost` に一致せず、`*.localhost` は `shop.localhost` に一致しないことを確かめた（[実機検証の記録](../tech-notes/verification-2026-09.md)）
 jiyu はワイルドカード証明書を使わないため、ブラウザごとのワイルドカードの扱いの違いは利用体験に影響しない
 
 ## 参照

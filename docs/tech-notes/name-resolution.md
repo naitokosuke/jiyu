@@ -41,7 +41,7 @@ macOS 15（Sequoia）以前は合成せず、`getaddrinfo` 経由の curl、Node
 - https://bugs.webkit.org/show_bug.cgi?id=160504
 
 macOS 26 での OS 合成は dscacheutil と curl の実機実測で確認できた
-macOS 27.0 でも、`/etc/resolver` なしで任意の深さの `*.localhost` が `::1`、`127.0.0.1` の順に解決されることを確認した（[実機検証の記録](verification-2026-09.md)）
+macOS 27.0 でも、`/etc/resolver` なしで任意の深さの `*.localhost` が `::1` と `127.0.0.1` に解決されることを確認した（返る順序は呼び出し方によって異なる）（[実機検証の記録](verification-2026-09.md)）
 上記リンクは macOS 15 以前で Safari が解決に失敗することの傍証で、OS 合成自体の出典ではない
 
 ## Linux の解決

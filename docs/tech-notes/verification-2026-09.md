@@ -15,8 +15,8 @@ OS の信頼ストア、launchd、`/etc` 以下には手を加えず、いずれ
 
 ### 検証用の CA
 
-Root CA と中間 CA の双方に、ADR 0015 と同じ範囲の名前制約（DNS 名 `localhost` と `local`、IP アドレス `127.0.0.0/8` と `192.168.0.0/16`）を付けて生成した
-中間 CA で、範囲内の名前（`web.shop.main.localhost`）と範囲外の名前（`example.com`）のリーフを署名した
+Root CA と中間 CA の双方に、ADR 0015 と同じ範囲の名前制約（DNS 名 `localhost` と `local`、IP アドレス `127.0.0.0/8` と `::1`）を付けて生成した
+中間 CA で、範囲内の名前（`api.main.shop.localhost`）と範囲外の名前（`example.com`）のリーフを署名した
 Root CA にだけ制約を付け、中間 CA には付けない組も別に作った
 
 ### macOS の信頼評価
@@ -54,15 +54,15 @@ jiyu はリーフを名前制約つきの中間 CA で署名するため、ど�
 
 同じく `security verify-cert` で、ホスト名の照合だけを確かめた
 
-- `*.main.localhost` は `web.main.localhost` に一致した
-- `*.main.localhost` は `a.web.main.localhost` に一致しなかった
+- `*.shop.localhost` は `fix-cart.shop.localhost` に一致した
+- `*.shop.localhost` は `api.main.shop.localhost` に一致しなかった
 - `*.localhost` は `shop.localhost` に一致しなかった
 
 ワイルドカードは左端の 1 ラベルにしか一致せず、`*.localhost` は受理されないという ADR 0004 のコード解釈と一致する
 
 ## SSR ランタイムの CA 環境変数
 
-Node.js の HTTPS サーバーを `127.0.0.1` で起動し、上の範囲内のリーフを提示させて、各ランタイムから `https://web.shop.main.localhost:<port>/` を取得した
+Node.js の HTTPS サーバーを `127.0.0.1` で起動し、上の範囲内のリーフを提示させて、各ランタイムから `https://api.main.shop.localhost:<port>/` を取得した
 Deno と Go では、同じ設定のまま公開サイト（`https://example.com/`）も取得した
 
 - Node.js 26.9.0 は `NODE_EXTRA_CA_CERTS` だけで、組み込みの `fetch` と `https` の双方が成功した
@@ -107,8 +107,8 @@ UNUserNotificationCenter を呼ぶだけの Swift のプログラムを作り、
 
 ## 名前解決（macOS 27）
 
-`/etc/resolver` は存在せず、`/etc/hosts` にも該当の記述はない状態で、`dscacheutil` と Node.js の `dns.lookup` が `shop.localhost`、`web.shop.main.localhost`、`a.b.c.d.localhost` をいずれも `::1` と `127.0.0.1` に解決した
-返る順序は `::1` が先だった
+`/etc/resolver` は存在せず、`/etc/hosts` にも該当の記述はない状態で、`dscacheutil` と Node.js の `dns.lookup` が `shop.localhost`、`fix-cart.shop.localhost`、`api.main.shop.localhost`、`a.b.c.d.localhost` をいずれも `::1` と `127.0.0.1` に解決した
+`dscacheutil` は `::1` を先に返し、Node.js の `dns.lookup` は `127.0.0.1` を先に返したことがあり、順序は呼び出し方によって異なった
 
 ## 検証できなかったもの
 
