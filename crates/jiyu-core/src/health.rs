@@ -144,6 +144,11 @@ impl Health {
         notice
     }
 
+    /// Whether `item` worked at its last check; `None` before any check.
+    pub fn is_ok(&self, item: Item) -> Option<bool> {
+        self.current.get(&item).map(|s| s.ok)
+    }
+
     /// Every checked item, in a fixed order.
     pub fn statuses(&self) -> Vec<Status> {
         self.current.values().cloned().collect()

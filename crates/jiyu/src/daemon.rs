@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -13,15 +14,18 @@ use axum::extract::connect_info::{self, ConnectInfo};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::IncomingStream;
-use jiyu_api::{API_VERSION, SERVERS_PATH, STATUS_PATH, Servers, Status};
+use jiyu_api::{API_VERSION, EVENTS_PATH, Event, SERVERS_PATH, STATUS_PATH, Servers, Status};
 use jiyu_core::health::{Check, Health, History, Item};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Record;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::{Stream, StreamExt};
 
 use crate::store::Store;
 
@@ -58,6 +62,7 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(save_on_change(store, handles.records.clone()));
     tokio::spawn(save_history_on_change(handles.health_history.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
+    tokio::spawn(announce(handles.announcements));
 
     let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
     report(
@@ -115,6 +120,7 @@ pub async fn run() -> anyhow::Result<()> {
         .serve(
             Api {
                 servers: handles.view,
+                events: handles.events,
             },
             shutdown_signal(),
         )
@@ -279,13 +285,15 @@ async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Receive
 #[derive(Clone)]
 pub struct Api {
     pub servers: watch::Receiver<Arc<Servers>>,
+    pub events: broadcast::Sender<Event>,
 }
 
 impl Api {
     /// An API with nothing detected, for tests.
     pub fn empty() -> Self {
         let (_tx, servers) = watch::channel(Arc::new(Servers::default()));
-        Self { servers }
+        let (events, _) = broadcast::channel(16);
+        Self { servers, events }
     }
 }
 
@@ -344,8 +352,51 @@ fn router(api: Api) -> Router {
     Router::new()
         .route(STATUS_PATH, get(status))
         .route(SERVERS_PATH, get(servers))
+        .route(EVENTS_PATH, get(events))
         .with_state(api)
         .layer(middleware::from_fn(require_same_user))
+}
+
+/// Streams events as they happen. A subscriber that falls behind skips
+/// what it missed; `jiyu watch` shows the list again when it reconnects.
+async fn events(State(api): State<Api>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let stream = BroadcastStream::new(api.events.subscribe()).filter_map(|event| {
+        let event = event.ok()?;
+        let json = serde_json::to_string(&event).ok()?;
+        Some(Ok(SseEvent::default().data(json)))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// Opens each newly assigned URL in the browser, without taking the focus,
+/// if the dev server shows a page (ADR 0018). Checked after the URL is
+/// assigned, so a slow first page never delays the URL.
+async fn announce(mut announcements: mpsc::UnboundedReceiver<state::Announcement>) {
+    while let Some(announcement) = announcements.recv().await {
+        tokio::spawn(async move {
+            let upstream = announcement.upstream;
+            let page = jiyu_detect::page::serves_html(
+                upstream.addr,
+                upstream.scheme,
+                &announcement.host,
+                jiyu_detect::page::PAGE_TIMEOUT,
+            )
+            .await;
+            if !page {
+                tracing::info!(url = %announcement.url, "not opening: it shows no page");
+                return;
+            }
+            let url = announcement.url.clone();
+            match tokio::task::spawn_blocking(move || jiyu_platform::desktop::open_in_background(&url)).await
+            {
+                Ok(Ok(())) => tracing::info!(url = %announcement.url, "opened in the browser"),
+                Ok(Err(err)) => {
+                    tracing::warn!(url = %announcement.url, %err, "opening in the browser failed")
+                }
+                Err(err) => tracing::warn!(%err, "opening in the browser panicked"),
+            }
+        });
+    }
 }
 
 async fn servers(State(api): State<Api>) -> Json<Servers> {

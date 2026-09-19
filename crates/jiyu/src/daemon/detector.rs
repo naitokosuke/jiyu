@@ -1,7 +1,7 @@
 //! The detection loop: scan listeners, settle changes, probe new servers,
 //! and report to the core (ADR 0007).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use jiyu_core::server::{ServerId, Upstream};
@@ -40,6 +40,9 @@ pub async fn run(core: mpsc::Sender<Msg>) {
     let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
     let (probe_tx, mut probe_rx) = mpsc::channel::<ProbeResult>(64);
     let mut next_scan = Instant::now();
+    // Servers seen in the first scan were running before the daemon started
+    // (after `jiyu init`, or across a restart); their URLs are not announced.
+    let mut preexisting: Option<HashSet<ServerId>> = None;
 
     loop {
         let wake = [
@@ -55,7 +58,8 @@ pub async fn run(core: mpsc::Sender<Msg>) {
         tokio::select! {
             _ = sleep_until(wake) => {}
             Some(result) = probe_rx.recv() => {
-                handle_probe(result, &settler, &latest, &mut retries, &core).await;
+                let announce = preexisting.as_ref().is_none_or(|ids| !ids.contains(&result.id));
+                handle_probe(result, announce, &settler, &latest, &mut retries, &core).await;
                 continue;
             }
         }
@@ -77,7 +81,10 @@ pub async fn run(core: mpsc::Sender<Msg>) {
             next_scan = now + SCAN_INTERVAL;
 
             match scanned {
-                Ok(found) => latest = found,
+                Ok(found) => {
+                    latest = found;
+                    preexisting.get_or_insert_with(|| latest.keys().copied().collect());
+                }
                 Err(err) => {
                     tracing::warn!(%err, "scanning listeners failed");
                     continue;
@@ -158,6 +165,7 @@ fn start_probe(candidate: Candidate, attempt: u32, results: mpsc::Sender<ProbeRe
 
 async fn handle_probe(
     result: ProbeResult,
+    announce: bool,
     settler: &Settler,
     latest: &Scanned,
     retries: &mut BTreeMap<ServerId, (Instant, u32)>,
@@ -180,6 +188,7 @@ async fn handle_probe(
                     placement,
                     upstream,
                     process_name: candidate.process_name.clone(),
+                    announce,
                 };
                 send(core, msg).await;
                 return;
