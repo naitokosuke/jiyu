@@ -369,7 +369,7 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     }
     // A symlink means another tool (home-manager, a dotfiles manager) owns
     // the file; writing through it would edit, or fail to edit, their copy.
-    if let Ok(target) = fs::read_link(&path) {
+    if let Some(target) = managed_link(&path, home) {
         return Ok(Installed::Managed {
             path,
             target,
@@ -386,6 +386,26 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     }
     fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     Ok(Installed::Added(path))
+}
+
+/// Where `path` really lives when it, or a directory between it and `home`,
+/// is a symlink: GNU Stow links whole directories such as `~/.config/fish`
+/// into a dotfiles repository, and home-manager links single files.
+fn managed_link(path: &Path, home: &Path) -> Option<PathBuf> {
+    if let Ok(target) = fs::read_link(path) {
+        return Some(target);
+    }
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d == home || !d.starts_with(home) {
+            return None;
+        }
+        if let Ok(target) = fs::read_link(d) {
+            return Some(target);
+        }
+        dir = d.parent();
+    }
+    None
 }
 
 /// What installing the hook line did.
@@ -678,6 +698,20 @@ mod tests {
         let installed = install(&files, tmp.path(), Shell::Bash).unwrap();
         assert!(matches!(&installed, Installed::Managed { line, .. } if line.contains(MARKER)));
         assert_eq!(fs::read_to_string(&managed).unwrap(), "export EDITOR=vi\n");
+    }
+
+    /// GNU Stow links a whole directory into the dotfiles repository.
+    #[test]
+    fn a_linked_config_directory_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        let repo_fish = tmp.path().join("dotfiles/fish");
+        fs::create_dir_all(&repo_fish).unwrap();
+        fs::create_dir_all(tmp.path().join(".config")).unwrap();
+        std::os::unix::fs::symlink(&repo_fish, tmp.path().join(".config/fish")).unwrap();
+        let installed = install(&files, tmp.path(), Shell::Fish).unwrap();
+        assert!(matches!(installed, Installed::Managed { .. }));
+        assert!(!repo_fish.join("conf.d/jiyu.fish").exists());
     }
 
     #[test]
