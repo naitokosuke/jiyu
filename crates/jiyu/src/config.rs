@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use anyhow::Context;
+use jiyu_core::devcmd::DevCommands;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -19,14 +20,56 @@ pub struct Config {
     pub open_in_browser: bool,
     /// Show a desktop notification for a newly assigned URL.
     pub notifications: bool,
+    /// Commands that start a dev server, on top of the presets (ADR 0023).
+    pub dev_commands: Vec<String>,
+    /// Presets to turn off, written as they appear in `jiyu_core::devcmd::PRESETS`.
+    pub disabled_presets: Vec<String>,
     pub ports: Ports,
     pub ignore: Ignore,
+}
+
+impl Config {
+    /// The commands that make a listening process a dev server.
+    pub fn commands(&self) -> DevCommands {
+        DevCommands::new(&self.disabled_presets, &self.dev_commands)
+    }
+}
+
+/// A project's own registered commands, from `jiyu.toml` or `jiyu.json` at
+/// the root of its worktree. Only this key is read here; the rest of the
+/// project settings belong to features that came later.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ProjectConfig {
+    dev_commands: Vec<String>,
+}
+
+pub fn project_dev_commands(root: &Path) -> Vec<String> {
+    let Located { path: Some(path), .. } = project_file(root) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match parse::<ProjectConfig>(&path, &text) {
+        Ok(project) => project.dev_commands,
+        Err(err) => {
+            tracing::warn!(file = %path.display(), err = format!("{err:#}"), "the project config could not be read");
+            Vec::new()
+        }
+    }
+}
+
+fn project_file(root: &Path) -> Located {
+    located(root.join("jiyu.toml"), root.join("jiyu.json"))
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             open_in_browser: true,
+            dev_commands: Vec::new(),
+            disabled_presets: Vec::new(),
             notifications: true,
             ports: Ports::default(),
             ignore: Ignore::default(),
@@ -83,8 +126,12 @@ pub struct Located {
 /// Finds the config file in `dir`: `config.toml` first, then `config.json`.
 /// With both present, the JSON file is ignored (ADR 0011).
 pub fn locate(dir: &Path) -> Located {
-    let toml = dir.join("config.toml");
-    let json = dir.join("config.json");
+    located(dir.join("config.toml"), dir.join("config.json"))
+}
+
+/// The TOML file if it is there, else the JSON one; with both, the JSON
+/// file is reported as ignored (ADR 0011).
+fn located(toml: PathBuf, json: PathBuf) -> Located {
     match (toml.is_file(), json.is_file()) {
         (true, true) => Located {
             path: Some(toml),
@@ -119,7 +166,7 @@ pub fn load(dir: &Path) -> anyhow::Result<Config> {
     parse(&path, &text).with_context(|| format!("reading {}", path.display()))
 }
 
-fn parse(path: &Path, text: &str) -> anyhow::Result<Config> {
+fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
     if path.extension().is_some_and(|e| e == "json") {
         Ok(serde_json::from_str(text)?)
     } else {
@@ -208,6 +255,35 @@ mod tests {
     }
 
     #[test]
+    fn registered_commands_come_from_the_config_and_the_project() {
+        let config: Config =
+            toml::from_str("dev_commands = [\"ruby server.rb\"]\ndisabled_presets = [\"cargo run\"]\n")
+                .unwrap();
+        let commands = config.commands();
+        let ruby = [vec!["ruby".to_owned(), "server.rb".to_owned()]];
+        assert_eq!(commands.find(&ruby), Some("ruby server.rb"));
+        assert_eq!(commands.find(&[vec!["cargo".to_owned(), "run".to_owned()]]), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(project_dev_commands(dir.path()).is_empty());
+        std::fs::write(dir.path().join("jiyu.toml"), "dev_commands = [\"make serve\"]\n").unwrap();
+        assert_eq!(project_dev_commands(dir.path()), ["make serve"]);
+    }
+
+    /// A project config also carries settings for features that came later;
+    /// reading the commands must not fail on them.
+    #[test]
+    fn unknown_keys_in_a_project_config_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("jiyu.toml"),
+            "dev_commands = [\"./bin/server\"]\n[unified_origin]\nvalue = \"http://localhost:3000\"\n",
+        )
+        .unwrap();
+        assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
+    }
+
+    #[test]
     fn a_misspelled_key_is_an_error() {
         assert!(toml::from_str::<Config>("open_in_brwser = false").is_err());
     }
@@ -215,7 +291,7 @@ mod tests {
     #[test]
     fn json_works_too() {
         let path = Path::new("config.json");
-        let config = parse(
+        let config: Config = parse(
             path,
             r#"{"notifications": false, "ignore": {"processes": ["storybook"]}}"#,
         )

@@ -46,6 +46,11 @@ open_in_browser = true
 # デスクトップ通知を出す
 notifications = true
 
+# 開発サーバーとみなすコマンド（preset に加えて登録する）
+dev_commands = ["ruby server.rb", "./bin/server"]
+# 使わない preset
+disabled_presets = ["python -m http.server"]
+
 # 標準ポートを使えないときの待ち受けポート
 [ports]
 http = 8480
@@ -57,7 +62,11 @@ ports = [9229]
 processes = ["storybook"]
 ```
 
+最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server` である
+プロジェクト設定（リポジトリの直下の `jiyu.toml`）にも `dev_commands` を書ける
+
 デーモンは設定ファイルが変わると読み直すため、再起動は要らない
+ただし、開発サーバーの登録は、そのあとに起動した開発サーバーから効く
 ただし待ち受けポートは起動時に一度だけ使うため、`jiyu daemon stop && jiyu daemon start` で反映する
 無視リストは、それ以降に検知した開発サーバーに効き、すでに URL を割り当てた開発サーバーには起動し直したときに効く
 

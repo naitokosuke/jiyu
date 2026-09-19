@@ -35,7 +35,17 @@ fn helper_http_server() {
 }
 
 fn spawn_server(cwd: &Path) -> Child {
-    Command::new(std::env::current_exe().unwrap())
+    // The marker `jiyu run` sets: this helper is a dev server, whatever
+    // command started it (ADR 0023).
+    spawn_server_marked(cwd, true)
+}
+
+fn spawn_server_marked(cwd: &Path, marked: bool) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if marked {
+        command.env(jiyu_platform::listen::RUN_MARKER, "1");
+    }
+    command
         .args(["--exact", "helper_http_server", "--nocapture"])
         .env(SERVE_ENV, "1")
         .current_dir(cwd)
@@ -134,4 +144,69 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
             .iter()
             .any(|n| n.url == "https://main.shop.localhost")
     );
+}
+
+/// A repository where nothing registers the command that starts the server.
+fn started_in_a_worktree(config_dir: &Path, root: &Path) -> (watch::Receiver<Arc<Servers>>, Child) {
+    git(root, &["init", "-q"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
+    tokio::spawn(detector::run(handles.tx, config));
+    let server = spawn_server_marked(root, false);
+    (view, server)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shop");
+    std::fs::create_dir(&root).unwrap();
+    let (mut view, mut server) = started_in_a_worktree(&tmp.path().join("config"), &root);
+    let pid = server.id();
+
+    let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
+    let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
+    assert!(
+        excluded.reason.starts_with("not started by a registered command"),
+        "{}",
+        excluded.reason
+    );
+    // The command line is shown, so the user knows what to register.
+    assert!(
+        excluded.reason.contains("helper_http_server"),
+        "{}",
+        excluded.reason
+    );
+    assert!(servers.running.iter().all(|r| r.pid != pid));
+
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_registered_in_the_config_gets_a_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shop");
+    std::fs::create_dir(&root).unwrap();
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir(&config_dir).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("dev_commands = [\"{}\"]\n", exe.display()),
+    )
+    .unwrap();
+
+    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root);
+    let pid = server.id();
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
+    assert_eq!(
+        servers.running.iter().find(|r| r.pid == pid).unwrap().url,
+        "https://main.shop.localhost"
+    );
+
+    server.kill().unwrap();
+    server.wait().unwrap();
 }

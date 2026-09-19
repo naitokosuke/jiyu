@@ -48,13 +48,12 @@ pub enum Exclusion {
     KnownService { name: String },
     /// The working directory could not be read, so the server cannot be named.
     UnknownDirectory,
-    /// Part of an application bundle (`AirPlay` in Control Center, a launcher,
-    /// an editor's helper), not a dev server.
-    AppBundle,
-    /// Runs from `/`, as apps started by launchd do; dev servers run in a project.
-    RootDirectory,
     /// Matched the user's ignore list in the config file.
     Ignored { rule: String },
+    /// Not started by a registered command (ADR 0023). Carries the command
+    /// lines of the process and its ancestors, so the user can see what to
+    /// register.
+    NotRegistered { commands: Vec<String> },
 }
 
 impl std::fmt::Display for Exclusion {
@@ -65,9 +64,18 @@ impl std::fmt::Display for Exclusion {
             Exclusion::Docker => write!(f, "published by Docker"),
             Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
-            Exclusion::AppBundle => write!(f, "part of an application, not a dev server"),
-            Exclusion::RootDirectory => write!(f, "runs from /, not from a project"),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
+            Exclusion::NotRegistered { commands } => {
+                write!(f, "not started by a registered command")?;
+                if let Some(ran) = commands.first() {
+                    write!(f, " (ran: {ran}")?;
+                    if let Some(under) = commands.get(1) {
+                        write!(f, ", under: {under}")?;
+                    }
+                    write!(f, ")")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -183,14 +191,9 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
             name: (*name).to_owned(),
         });
     }
-    // An app inside a framework is an interpreter, not an application: the
-    // python3 of macOS runs as Python3.framework/.../Python.app.
-    if candidate.executable.contains(".app/Contents/") && !candidate.executable.contains(".framework/") {
-        return Some(Exclusion::AppBundle);
-    }
-    if cwd.parent().is_none() {
-        return Some(Exclusion::RootDirectory);
-    }
+    // What the process was started by decides the rest (ADR 0023); the
+    // command lines are read only for the candidates that get this far.
+    let _ = cwd;
     None
 }
 
@@ -287,50 +290,35 @@ mod tests {
         );
     }
 
-    /// Found on a real Mac: apps started by launchd listen on loopback, answer
-    /// HTTP, and run from `/`. Control Center's `AirPlay` receiver is one.
+    /// Apps and processes running from `/` are no longer excluded here:
+    /// whether a registered command started them decides (ADR 0023), and
+    /// that is read later, for the candidates that get this far.
     #[test]
-    fn excludes_applications_and_processes_running_from_root() {
+    fn where_a_process_runs_from_no_longer_excludes_it() {
         let mut control_center = socket(737, "ControlCenter", "0.0.0.0:7000");
         control_center.executable =
             "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter".into();
-        let mut orca = socket(13472, "Orca", "127.0.0.1:6768");
-        orca.executable = "/Applications/Orca.app/Contents/MacOS/Orca".into();
-        let helper = socket(988, "Raycast Backend", "127.0.0.1:7265");
         let dev = socket(2000, "node", "127.0.0.1:5173");
+        let processes = BTreeMap::from([in_dir(737, "/"), in_dir(2000, "/Users/a/src/shop")]);
 
-        let processes = BTreeMap::from([
-            in_dir(737, "/"),
-            in_dir(13472, "/"),
-            in_dir(988, "/"),
-            in_dir(2000, "/Users/a/src/shop"),
-        ]);
-        let (candidates, excluded) = sort(&[control_center, orca, helper, dev], &processes, DAEMON, ME);
+        let (candidates, excluded) = sort(&[control_center, dev], &processes, DAEMON, ME);
 
-        assert_eq!(candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(), [2000]);
-        let reasons: Vec<_> = excluded.into_iter().map(|(c, r)| (c.id.pid, r)).collect();
         assert_eq!(
-            reasons,
-            [
-                (737, Exclusion::AppBundle),
-                (988, Exclusion::RootDirectory),
-                (13472, Exclusion::AppBundle),
-            ]
+            candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(),
+            [737, 2000]
         );
+        assert!(excluded.is_empty());
     }
 
-    /// Found on a real Mac: `python3 -m http.server` with the python3 of
-    /// macOS runs as an app inside Python3.framework.
     #[test]
-    fn an_interpreter_inside_a_framework_is_a_dev_server() {
-        let mut python = socket(84792, "Python", "127.0.0.1:8931");
-        python.executable = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework\
-                             /Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
-            .into();
-        let processes = BTreeMap::from([in_dir(84792, "/Users/a/src/shop")]);
-        let (candidates, excluded) = sort(&[python], &processes, DAEMON, ME);
-        assert_eq!(candidates.len(), 1);
-        assert!(excluded.is_empty());
+    fn an_unregistered_process_says_what_it_ran() {
+        let reason = Exclusion::NotRegistered {
+            commands: vec!["node server.js".into(), "zsh".into()],
+        };
+        assert_eq!(
+            reason.to_string(),
+            "not started by a registered command (ran: node server.js, under: zsh)"
+        );
     }
 
     #[test]

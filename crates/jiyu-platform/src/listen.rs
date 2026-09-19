@@ -46,6 +46,23 @@ pub struct ProcessInfo {
     pub cwd: Option<PathBuf>,
 }
 
+/// The environment variable `jiyu run` sets, which its children inherit
+/// (ADR 0023).
+pub const RUN_MARKER: &str = "JIYU_RUN";
+
+/// How far up the process tree to read. A dev server is a few levels below
+/// the shell that started it.
+const MAX_ANCESTORS: usize = 16;
+
+/// A process's command line and those of its ancestors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lineage {
+    /// The process itself first, then its ancestors.
+    pub commands: Vec<Vec<String>>,
+    /// Started under `jiyu run`.
+    pub marked: bool,
+}
+
 /// Reads process details, reusing buffers between calls.
 pub struct Processes {
     system: System,
@@ -84,6 +101,46 @@ impl Processes {
             })
             .collect()
     }
+
+    /// Reads the command line of `pid` and of its ancestors, and whether it
+    /// runs under `jiyu run`.
+    ///
+    /// Only the marker is read from the environment; the rest of a process's
+    /// environment may hold secrets and is not kept.
+    pub fn lineage(&mut self, pid: u32) -> Lineage {
+        let mut lineage = Lineage::default();
+        let mut next = Some(Pid::from_u32(pid));
+        for step in 0..MAX_ANCESTORS {
+            let Some(current) = next.take() else { break };
+            // The environment is only read for the process itself; children
+            // inherit the marker, so an ancestor cannot add one it lacks.
+            let mut kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+            if step == 0 {
+                kind = kind.with_environ(UpdateKind::Always);
+            }
+            self.system
+                .refresh_processes_specifics(ProcessesToUpdate::Some(&[current]), true, kind);
+            let Some(process) = self.system.process(current) else {
+                break;
+            };
+            if step == 0 {
+                lineage.marked = process
+                    .environ()
+                    .iter()
+                    .any(|entry| entry.as_encoded_bytes().starts_with(RUN_MARKER.as_bytes()));
+            }
+            let command: Vec<String> = process
+                .cmd()
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            if !command.is_empty() {
+                lineage.commands.push(command);
+            }
+            next = process.parent().filter(|parent| parent.as_u32() > 1);
+        }
+        lineage
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +157,23 @@ mod tests {
             .find(|s| s.addr == addr)
             .expect("own listener is listed");
         assert_eq!(ours.pid, std::process::id());
+    }
+
+    #[test]
+    fn reads_the_command_lines_of_this_process_and_its_ancestors() {
+        let lineage = Processes::new().lineage(std::process::id());
+        let own = lineage.commands.first().expect("the process itself is read");
+        assert!(
+            own[0].contains("jiyu_platform") || own[0].contains("deps"),
+            "the test binary names itself: {own:?}"
+        );
+        assert!(
+            lineage.commands.len() > 1,
+            "the test runner is an ancestor: {:?}",
+            lineage.commands
+        );
+        // The marker is only set by `jiyu run`.
+        assert!(!lineage.marked);
     }
 
     #[test]

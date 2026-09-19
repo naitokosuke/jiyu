@@ -23,6 +23,12 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PROBES: u32 = 60;
 
+/// How many command lines to show when a server was not registered.
+const MAX_SHOWN_COMMANDS: usize = 3;
+
+/// How much of each command line to show.
+const MAX_COMMAND_CHARS: usize = 80;
+
 struct ProbeResult {
     id: ServerId,
     attempt: u32,
@@ -35,6 +41,8 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Some(Processes::new());
+    // What the command lines said about each server, so they are read once.
+    let mut decided = Some(HashMap::new());
     let mut settler = Settler::new(SETTLE);
     let mut latest: HashMap<ServerId, (Candidate, Option<Exclusion>)> = HashMap::new();
     let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
@@ -71,14 +79,16 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
                 .is_some_and(|d| Instant::from_std(d) <= now)
         {
             let mut owned = processes.take().expect("processes are returned after each scan");
-            let ignore = config.get().ignore;
-            let (owned, scanned) = tokio::task::spawn_blocking(move || {
-                let result = scan(&mut owned, own_pid, own_uid, &ignore);
-                (owned, result)
+            let mut known = decided.take().expect("decisions are returned after each scan");
+            let settings = config.get();
+            let (owned, known, scanned) = tokio::task::spawn_blocking(move || {
+                let result = scan(&mut owned, own_pid, own_uid, &settings, &mut known);
+                (owned, known, result)
             })
             .await
             .expect("the scan does not panic");
             processes = Some(owned);
+            decided = Some(known);
             next_scan = now + SCAN_INTERVAL;
 
             match scanned {
@@ -133,7 +143,8 @@ fn scan(
     processes: &mut Processes,
     own_pid: u32,
     own_uid: u32,
-    ignore: &crate::config::Ignore,
+    settings: &crate::config::Config,
+    decided: &mut HashMap<ServerId, Option<Exclusion>>,
 ) -> Result<Scanned, listen::ListError> {
     let sockets = listen::listening_tcp()?;
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
@@ -141,16 +152,81 @@ fn scan(
     pids.dedup();
     let infos = processes.inspect(&pids).into_iter().collect();
     let (candidates, excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid);
-    Ok(candidates
+    let commands = settings.commands();
+    let scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
-            let ignored = ignore
+            let exclusion = settings
+                .ignore
                 .rule_for(c.id.port, &c.process_name)
-                .map(|rule| Exclusion::Ignored { rule });
-            (c.id, (c, ignored))
+                .map(|rule| Exclusion::Ignored { rule })
+                .or_else(|| {
+                    // Reading the command lines costs a system call per
+                    // ancestor, so each server is decided once.
+                    decided
+                        .entry(c.id)
+                        .or_insert_with(|| registration(processes, &c, &commands))
+                        .clone()
+                });
+            (c.id, (c, exclusion))
         })
         .chain(excluded.into_iter().map(|(c, reason)| (c.id, (c, Some(reason)))))
-        .collect())
+        .collect();
+    decided.retain(|id, _| scanned.contains_key(id));
+    Ok(scanned)
+}
+
+/// Whether a registered command started this server (ADR 0023). `None` means
+/// it did, so nothing excludes it.
+fn registration(
+    processes: &mut Processes,
+    candidate: &Candidate,
+    commands: &jiyu_core::devcmd::DevCommands,
+) -> Option<Exclusion> {
+    let lineage = processes.lineage(candidate.id.pid);
+    if lineage.marked {
+        tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
+        return None;
+    }
+    // A project registers its own commands for everyone working on it.
+    let project = candidate
+        .cwd
+        .as_deref()
+        .and_then(|cwd| git::place(cwd).worktree)
+        .map(|root| crate::config::project_dev_commands(&root))
+        .unwrap_or_default();
+    let commands = if project.is_empty() {
+        commands.clone()
+    } else {
+        commands.with(&project)
+    };
+    if let Some(matched) = commands.find(&lineage.commands) {
+        tracing::debug!(
+            pid = candidate.id.pid,
+            command = matched,
+            "started by a registered command"
+        );
+        return None;
+    }
+    Some(Exclusion::NotRegistered {
+        commands: lineage
+            .commands
+            .iter()
+            .take(MAX_SHOWN_COMMANDS)
+            .map(|words| shorten(&words.join(" ")))
+            .collect(),
+    })
+}
+
+/// A command line short enough to read in `jiyu ls --all`. An app's can run
+/// to thousands of characters (Visual Studio Code's helpers do), and what
+/// matters is the start, which says what to register.
+fn shorten(command: &str) -> String {
+    if command.chars().count() <= MAX_COMMAND_CHARS {
+        return command.to_owned();
+    }
+    let kept: String = command.chars().take(MAX_COMMAND_CHARS).collect();
+    format!("{kept}…")
 }
 
 fn start_probe(candidate: Candidate, attempt: u32, results: mpsc::Sender<ProbeResult>) {
@@ -232,5 +308,19 @@ fn first_retry(retries: &BTreeMap<ServerId, (Instant, u32)>) -> Option<Instant> 
 async fn send(core: &mpsc::Sender<Msg>, msg: Msg) {
     if core.send(msg).await.is_err() {
         tracing::error!("the core has stopped; detection results are dropped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_command_lines_are_cut_but_keep_their_start() {
+        let long = format!("/Applications/Code Helper {}", "--flag=value ".repeat(40));
+        let shown = shorten(&long);
+        assert!(shown.starts_with("/Applications/Code Helper --flag"));
+        assert_eq!(shown.chars().count(), MAX_COMMAND_CHARS + 1);
+        assert_eq!(shorten("vite"), "vite");
     }
 }
