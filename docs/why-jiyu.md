@@ -13,6 +13,7 @@ Worktree を三つ並べて開発サーバーを起動すると、`localhost:517
 
 jiyu は同じ三つに `https://shop.main.localhost`、`https://shop.fix-cart.localhost`、`https://shop.new-checkout.localhost` を割り当てる
 URL にポート番号は付かず、読めばリポジトリとブランチが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
+標準ポートを使えない環境でも、jiyu は裏側で別のポートに切り替え、jiyu の表示や操作でポート番号を目にすることはない
 モノレポで API も一緒に起動すれば、`https://api.shop.main.localhost` のように、パッケージの名前が付いた URL が設定なしで増える
 
 ## 起動コマンドを一文字も変えない
@@ -33,7 +34,7 @@ HTTPS であることで、`Secure` 属性のクッキー、Service Worker、ク
 SSR のサーバー側から自分自身の HTTPS を呼ぶ場合も、Node.js、Deno、Bun、Python などのランタイムが jiyu の認証局を信頼する
 プロジェクトごとの準備は要らず、エージェントが起動した開発サーバーでも同じように動く
 
-この認証局は、jiyu が割り当てる名前（`localhost`、`local`、プライベートアドレス）の証明書しか作れないように制約する
+この認証局は、jiyu が割り当てる名前（`localhost` と `local` の下の名前）とループバックのアドレスの証明書しか作れないように制約する
 手元の認証局を信頼させることが、任意のサイトの通信を偽装できる鍵を置くことにならないようにするためである
 
 ## 変えられない CORS 許可リストを越えられる
