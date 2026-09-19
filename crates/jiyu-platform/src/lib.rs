@@ -1,5 +1,6 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+pub mod listen;
 pub mod paths;
 
 /// Real user ID of the current process.

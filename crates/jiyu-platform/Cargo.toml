@@ -6,4 +6,6 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+listeners.workspace = true
+sysinfo.workspace = true
 thiserror.workspace = true
