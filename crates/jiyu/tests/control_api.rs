@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use jiyu::client;
 use jiyu::daemon::{Api, ControlServer};
-use jiyu_api::{API_VERSION, ExcludedServer, Servers};
+use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -111,7 +111,8 @@ async fn serves_the_latest_view_of_servers() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
     let (tx, servers) = watch::channel(Arc::new(Servers::default()));
-    let daemon = Running::start_with(&path, Api { servers }).await;
+    let events = Api::empty().events;
+    let daemon = Running::start_with(&path, Api { servers, events }).await;
 
     assert_eq!(client::servers(&path).await.unwrap(), Servers::default());
 
@@ -127,5 +128,48 @@ async fn serves_the_latest_view_of_servers() {
     tx.send_replace(Arc::new(view.clone()));
     assert_eq!(client::servers(&path).await.unwrap(), view);
 
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn streams_events_as_they_happen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let api = Api::empty();
+    let sender = api.events.clone();
+    let daemon = Running::start_with(&path, api).await;
+
+    let reader = tokio::spawn({
+        let path = path.clone();
+        async move {
+            let mut received = Vec::new();
+            client::events(&path, |event| {
+                received.push(event);
+                received.len() < 2
+            })
+            .await
+            .unwrap();
+            received
+        }
+    });
+    // Send only once the reader is subscribed.
+    while sender.receiver_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let first = Event::Assigned {
+        url: "https://main.shop.localhost".into(),
+        first: true,
+    };
+    let second = Event::Stopped {
+        url: "https://main.shop.localhost".into(),
+    };
+    sender.send(first.clone()).unwrap();
+    sender.send(second.clone()).unwrap();
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, [first, second]);
     daemon.stop().await;
 }

@@ -27,6 +27,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Open the URL of the dev server in the current worktree in the browser
+    Open,
+    /// Follow URLs and problems as they come and go
+    Watch,
     /// Print the URL of the dev server in the current worktree
     Url {
         /// Print every running URL in the current worktree
@@ -104,6 +108,8 @@ async fn main() -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Open => open().await,
+        Command::Watch => watch().await,
         Command::Url { all } => {
             let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
             let here = jiyu_detect::git::place(&std::env::current_dir()?);
@@ -162,4 +168,67 @@ fn trust() -> anyhow::Result<ExitCode> {
         eprintln!("Check Keychain Access, or add {} by hand.", root.display());
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// `jiyu open`: the URL for the current directory, or one chosen from a list.
+async fn open() -> anyhow::Result<ExitCode> {
+    let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    let here = jiyu_detect::git::place(&std::env::current_dir()?);
+    let url = match cli::url(&servers, &here, false) {
+        UrlChoice::Urls(urls) => urls.into_iter().next(),
+        UrlChoice::Ambiguous(urls) => choose(&urls)?,
+        // Nothing runs here: offer every running URL (requirements: jiyu open).
+        UrlChoice::StoppedOnly(_) | UrlChoice::Nothing => {
+            let all: Vec<String> = servers.running.iter().map(|s| s.url.clone()).collect();
+            if all.is_empty() {
+                eprintln!("No dev servers are running.");
+                return Ok(ExitCode::FAILURE);
+            }
+            eprintln!("No dev server is running here.");
+            choose(&all)?
+        }
+    };
+    let Some(url) = url else {
+        return Ok(ExitCode::FAILURE);
+    };
+    jiyu_platform::desktop::open(&url)?;
+    println!("{url}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Asks the user to pick one of `urls` by number.
+fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
+    use std::io::{BufRead, IsTerminal, Write};
+    for (i, url) in urls.iter().enumerate() {
+        eprintln!("  {}. {url}", i + 1);
+    }
+    if !std::io::stdin().is_terminal() {
+        eprintln!("Run this in a terminal to choose one.");
+        return Ok(None);
+    }
+    eprint!("Open which? [1-{}] ", urls.len());
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|i| urls.get(i).cloned()))
+}
+
+/// `jiyu watch`: the current list, then each change as it happens.
+async fn watch() -> anyhow::Result<ExitCode> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    let servers = client::servers(&socket).await?;
+    print!("{}", cli::ls(&servers, false));
+    println!("\nWatching for changes (Ctrl+C to stop)…");
+    client::events(&socket, |event| {
+        println!("{}", cli::event_line(&event));
+        true
+    })
+    .await?;
+    eprintln!("The jiyu daemon closed the connection.");
+    Ok(ExitCode::FAILURE)
 }

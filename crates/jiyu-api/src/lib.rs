@@ -7,6 +7,35 @@ pub const API_VERSION: u32 = 1;
 
 pub const STATUS_PATH: &str = "/v1/status";
 pub const SERVERS_PATH: &str = "/v1/servers";
+/// Server-Sent Events, one JSON [`Event`] per `data:` line.
+pub const EVENTS_PATH: &str = "/v1/events";
+
+/// Something that happened, in the order it happened (`jiyu watch`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// A dev server got its URL. `first` is true the first time this URL exists.
+    Assigned {
+        url: String,
+        first: bool,
+    },
+    Stopped {
+        url: String,
+    },
+    /// A kept URL was removed because its worktree, branch, or directory is gone.
+    Reclaimed {
+        url: String,
+    },
+    /// A part of jiyu stopped working.
+    Problem {
+        item: String,
+        cause: String,
+    },
+    /// A part of jiyu works again.
+    Recovered {
+        item: String,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {

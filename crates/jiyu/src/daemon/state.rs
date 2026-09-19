@@ -9,14 +9,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jiyu_api::{ExcludedServer, HealthStatus, Place, RunningServer, Servers, StoppedName};
+use jiyu_api::{Event, ExcludedServer, HealthStatus, Place, RunningServer, Servers, StoppedName};
 use jiyu_core::health::{Check, Health, History, Item};
 use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Key, Record};
 use jiyu_proxy::{Route, Routes, SharedRoutes};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 /// TLD of every assigned name (ADR 0002). Configurable later.
 pub const TLD: &str = "localhost";
@@ -29,6 +29,9 @@ pub enum Msg {
         placement: Placement,
         upstream: Upstream,
         process_name: String,
+        /// False for servers already running when the daemon started; their
+        /// URLs are listed, not announced (ADR 0018).
+        announce: bool,
     },
     /// A server stopped listening.
     Down { id: ServerId },
@@ -44,6 +47,14 @@ pub enum Msg {
     Health { item: Item, check: Check },
 }
 
+/// A URL assigned for the first time, to be opened and announced (ADR 0018).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announcement {
+    pub url: String,
+    pub host: String,
+    pub upstream: Upstream,
+}
+
 pub struct Handles {
     pub tx: mpsc::Sender<Msg>,
     /// Route snapshot the proxy reads on every request.
@@ -51,6 +62,11 @@ pub struct Handles {
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
     pub health_history: watch::Receiver<BTreeMap<Item, History>>,
+    /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
+    /// events and should read the view again (docs/design/README.md).
+    pub events: broadcast::Sender<Event>,
+    /// First assignments, which must not be missed.
+    pub announcements: mpsc::UnboundedReceiver<Announcement>,
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
@@ -59,16 +75,22 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         registry,
         excluded: BTreeMap::new(),
         health,
+        events: Vec::new(),
+        announcements: Vec::new(),
     };
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry.table().records());
     let (history_tx, health_history) = watch::channel(state.health.history().clone());
+    let (events, _) = broadcast::channel(256);
+    let (announce_tx, announcements) = mpsc::unbounded_channel();
     let publish = Publish {
         routes: routes.clone(),
         view: view_tx,
         records: records_tx,
         history: history_tx,
+        events: events.clone(),
+        announcements: announce_tx,
     };
     tokio::spawn(state.run(rx, publish));
     Handles {
@@ -77,6 +99,8 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         view,
         records,
         health_history,
+        events,
+        announcements,
     }
 }
 
@@ -86,12 +110,17 @@ struct Publish {
     view: watch::Sender<Arc<Servers>>,
     records: watch::Sender<Vec<Record>>,
     history: watch::Sender<BTreeMap<Item, History>>,
+    events: broadcast::Sender<Event>,
+    announcements: mpsc::UnboundedSender<Announcement>,
 }
 
 struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
     health: Health,
+    /// Produced while handling a message, sent after it.
+    events: Vec<Event>,
+    announcements: Vec<Announcement>,
 }
 
 impl State {
@@ -102,6 +131,13 @@ impl State {
             // Routing first; saving to disk must not delay it.
             publish.routes.publish(self.routes());
             publish.view.send_replace(Arc::new(self.view()));
+            for announcement in self.announcements.drain(..) {
+                let _ = publish.announcements.send(announcement);
+            }
+            for event in self.events.drain(..) {
+                // No subscriber is fine.
+                let _ = publish.events.send(event);
+            }
             if persist {
                 publish.records.send_replace(self.registry.table().records());
             }
@@ -119,14 +155,27 @@ impl State {
     fn handle(&mut self, msg: Msg, now: u64) -> bool {
         match msg {
             Msg::Health { item, check } => {
+                let was_ok = self.health.is_ok(item);
+                let failing_cause = match &check {
+                    Check::Failing { cause } => Some(cause.clone()),
+                    Check::Ok => None,
+                };
                 if let Some(notice) = self.health.report(item, check) {
-                    // Desktop notifications arrive in step 6; until then, log it.
+                    // Desktop notifications arrive with the app bundle; until then, log it.
                     tracing::warn!(
                         ?item,
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
                     );
+                }
+                let name = item_name(item).to_owned();
+                match (was_ok, failing_cause) {
+                    (Some(false), None) => self.events.push(Event::Recovered { item: name }),
+                    (None | Some(true), Some(cause)) => {
+                        self.events.push(Event::Problem { item: name, cause })
+                    }
+                    _ => {}
                 }
                 false
             }
@@ -135,25 +184,40 @@ impl State {
                 placement,
                 upstream,
                 process_name,
+                announce,
             } => {
                 self.excluded.remove(&id);
                 let assigned = self.registry.up(id, placement, upstream, process_name, now);
                 let url = url(&assigned.name);
                 if assigned.first {
                     tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
+                    if announce {
+                        self.announcements.push(Announcement {
+                            url: url.clone(),
+                            host: assigned.name.host(TLD),
+                            upstream,
+                        });
+                    }
                 } else {
                     tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
                 }
                 for record in assigned.reclaimed {
                     tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
+                    self.events.push(Event::Reclaimed { url: url_of(&record) });
                 }
+                self.events.push(Event::Assigned {
+                    url,
+                    first: assigned.first,
+                });
                 true
             }
             Msg::Down { id } => {
                 self.excluded.remove(&id);
                 match self.registry.down(id, now) {
                     Some(running) => {
-                        tracing::info!(url = %url(&running.name), "server stopped");
+                        let url = url(&running.name);
+                        tracing::info!(%url, "server stopped");
+                        self.events.push(Event::Stopped { url });
                         true
                     }
                     None => false,
@@ -172,6 +236,7 @@ impl State {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
                 for record in &reclaimed {
                     tracing::info!(url = %url_of(record), "reclaimed a URL whose worktree, branch, or directory is gone");
+                    self.events.push(Event::Reclaimed { url: url_of(record) });
                 }
                 !reclaimed.is_empty()
             }
@@ -320,7 +385,97 @@ mod tests {
             registry: Registry::new(Table::new(DEFAULT_LIMIT)),
             excluded: BTreeMap::new(),
             health: Health::default(),
+            events: Vec::new(),
+            announcements: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_new_urls_of_servers_started_later_are_announced() {
+        let mut state = state();
+        state.handle(up(1, "main"), 1);
+        assert_eq!(state.announcements.len(), 1);
+        assert_eq!(state.announcements[0].url, "https://main.shop.localhost");
+        assert_eq!(state.announcements[0].host, "main.shop.localhost");
+
+        // The same URL again, after a restart, is not announced.
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        );
+        state.handle(up(2, "main"), 3);
+        assert_eq!(state.announcements.len(), 1);
+
+        // A new URL for a server already running when the daemon started is not either.
+        let Msg::Up {
+            id,
+            placement,
+            upstream,
+            process_name,
+            ..
+        } = up(3, "fix")
+        else {
+            unreachable!()
+        };
+        state.handle(
+            Msg::Up {
+                id,
+                placement,
+                upstream,
+                process_name,
+                announce: false,
+            },
+            4,
+        );
+        assert_eq!(state.announcements.len(), 1);
+    }
+
+    #[test]
+    fn events_follow_what_happened() {
+        let mut state = state();
+        state.handle(up(1, "main"), 1);
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        );
+        let failing = Check::Failing {
+            cause: "untrusted".into(),
+        };
+        state.handle(
+            Msg::Health {
+                item: Item::Trust,
+                check: failing,
+            },
+            3,
+        );
+        state.handle(
+            Msg::Health {
+                item: Item::Trust,
+                check: Check::Ok,
+            },
+            4,
+        );
+        assert_eq!(
+            state.events,
+            [
+                Event::Assigned {
+                    url: "https://main.shop.localhost".into(),
+                    first: true
+                },
+                Event::Stopped {
+                    url: "https://main.shop.localhost".into()
+                },
+                Event::Problem {
+                    item: "trust".into(),
+                    cause: "untrusted".into()
+                },
+                Event::Recovered { item: "trust".into() },
+            ]
+        );
     }
 
     #[test]
@@ -363,6 +518,7 @@ mod tests {
                 scheme: Scheme::Http,
             },
             process_name: "node".into(),
+            announce: true,
         }
     }
 

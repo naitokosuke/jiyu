@@ -1,5 +1,6 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+pub mod desktop;
 pub mod launchd;
 pub mod listen;
 pub mod paths;

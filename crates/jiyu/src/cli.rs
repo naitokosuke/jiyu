@@ -64,6 +64,19 @@ pub fn ls(servers: &Servers, all: bool) -> String {
     out
 }
 
+/// One line of `jiyu watch` for an event.
+pub fn event_line(event: &jiyu_api::Event) -> String {
+    use jiyu_api::Event;
+    match event {
+        Event::Assigned { url, first: true } => format!("+ {url}  (new)"),
+        Event::Assigned { url, first: false } => format!("+ {url}"),
+        Event::Stopped { url } => format!("- {url}  (stopped)"),
+        Event::Reclaimed { url } => format!("x {url}  (removed: its worktree, branch, or directory is gone)"),
+        Event::Problem { item, cause } => format!("! {item}: {cause}"),
+        Event::Recovered { item } => format!("✓ {item} works again"),
+    }
+}
+
 /// `repo  branch`, or the directory outside Git.
 fn describe(place: &Place) -> String {
     match (&place.worktree, &place.branch) {
@@ -256,6 +269,30 @@ mod tests {
         let out = ls(&servers, false);
         assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
         assert!(!out.contains("start at login"));
+    }
+
+    #[test]
+    fn watch_lines_say_what_happened() {
+        use jiyu_api::Event;
+        let url = || "https://main.shop.localhost".to_owned();
+        assert_eq!(
+            event_line(&Event::Assigned {
+                url: url(),
+                first: true
+            }),
+            "+ https://main.shop.localhost  (new)"
+        );
+        assert_eq!(
+            event_line(&Event::Stopped { url: url() }),
+            "- https://main.shop.localhost  (stopped)"
+        );
+        assert_eq!(
+            event_line(&Event::Problem {
+                item: "trust".into(),
+                cause: "untrusted".into()
+            }),
+            "! trust: untrusted"
+        );
     }
 
     #[test]
