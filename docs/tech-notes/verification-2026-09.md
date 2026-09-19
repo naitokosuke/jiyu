@@ -103,7 +103,17 @@ UNUserNotificationCenter を呼ぶだけの Swift のプログラムを作り、
 - bundle の実行ファイルをシンボリックリンクにすると、`codesign` が「main executable must be a regular file」として署名を拒否した
 - ハードリンクにすると署名はできたが、署名後の実行ファイルは別の inode に置き換わり、元のファイルは変わらなかった
 
-通知の許可の要求、通知の表示、クリックの受け取りは、画面上の操作を要するため検証していない
+実装後に、jiyu 自身の bundle（`~/.local/share/jiyu/jiyu.app`）で、画面上の操作を含めて次を確かめた
+
+- bundle の実行ファイルから許可を要求すると、macOS の確認が表示され、許可できた
+  ただし `requestAuthorizationWithOptions` の完了は、確認への応答を待たずに「Notifications are not allowed for this application」のエラーを返した
+  許可の状態は要求の後に読み直して判断する
+- LaunchAgent から起動した bundle のデーモンが出した通知は、送信元が jiyu として表示された
+- 通知のクリックは、デーモンが main スレッドで main dispatch queue を回した状態で、通知センターの delegate に届き、NSPasteboard への書き込みで URL をコピーできた
+- 割り当てから通知の表示までは約 1 秒だった（同時の割り当てをまとめる待ち時間を含む）
+
+同じ検証の中で、macOS 付属の `python3` の本体が `Python3.framework` の中の `Python.app` であり、アプリケーションとして除外されていたことが分かった
+framework の中の `.app` は除外しないようにした
 
 ## 名前解決（macOS 27）
 

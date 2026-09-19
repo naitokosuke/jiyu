@@ -74,8 +74,12 @@ pub fn permission_command(request: bool) -> anyhow::Result<ExitCode> {
         bail!("this command only works in jiyu.app");
     }
     if request && notify::permission()? == Permission::NotDetermined {
-        // An unanswered prompt still records the answer later.
-        notify::request_permission(ANSWER_TIMEOUT)?;
+        // An unanswered prompt still records the answer later. On macOS 27
+        // the request can fail with "not allowed" while the prompt is still
+        // shown and answered, so the permission read afterwards decides.
+        if let Err(err) = notify::request_permission(ANSWER_TIMEOUT) {
+            tracing::debug!(%err, "requesting the notification permission failed");
+        }
     }
     println!("{}", name(notify::permission()?));
     Ok(ExitCode::SUCCESS)
