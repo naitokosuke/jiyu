@@ -101,7 +101,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
-    let proxy = jiyu_proxy::Proxy::new(handles.routes.clone(), "http");
+    let proxy = jiyu_proxy::Proxy::new(handles.routes.clone());
     tokio::spawn(jiyu_proxy::serve(proxy_listener, Arc::new(proxy)));
 
     let mut server = spawn_server(&root);

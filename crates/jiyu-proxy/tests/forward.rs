@@ -1,15 +1,15 @@
-//! The proxy against real fake dev servers.
+//! The proxy over plain HTTP against real fake dev servers.
 
-use std::convert::Infallible;
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use http_body_util::{BodyExt, Empty, Full};
-use hyper::body::{Bytes, Frame, Incoming};
+use common::{HOST_NAME, body_text, dev_server, dev_server_https};
+use http_body_util::{BodyExt, Empty};
+use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONNECTION, HOST, UPGRADE};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::server::{Scheme, Upstream};
@@ -18,125 +18,20 @@ use jiyu_proxy::{Proxy, Routes};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const HOST_NAME: &str = "main.shop.localhost";
-
-/// A fake dev server:
-/// - `/echo` answers with the request's Host, forwarding headers, and path.
-/// - `/stream` sends one chunk, waits, then sends another.
-/// - `/upgrade` switches protocols and echoes bytes back.
-async fn dev_server(bind: &str) -> SocketAddr {
-    let listener = TcpListener::bind(bind).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let service = service_fn(dev_route);
-                let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .with_upgrades()
-                    .await;
-            });
-        }
-    });
-    addr
-}
-
-type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
-
-async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {
-    let header = |name: &str| {
-        req.headers()
-            .get(name)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default()
-    };
-    match req.uri().path() {
-        "/echo" => {
-            let body = format!(
-                "host={} xfh={} xfp={} xff={} hops={} path={}",
-                header("host"),
-                header("x-forwarded-host"),
-                header("x-forwarded-proto"),
-                header("x-forwarded-for"),
-                header("x-jiyu-hops"),
-                req.uri().path_and_query().unwrap(),
-            );
-            Ok(Response::new(Full::new(Bytes::from(body)).boxed()))
-        }
-        "/stream" => {
-            let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(2);
-            tokio::spawn(async move {
-                let _ = tx
-                    .send(Ok(Frame::data(Bytes::from_static(b"data: first\n\n"))))
-                    .await;
-                tokio::time::sleep(Duration::from_millis(800)).await;
-                let _ = tx
-                    .send(Ok(Frame::data(Bytes::from_static(b"data: second\n\n"))))
-                    .await;
-            });
-            let body = ChannelBody(rx).boxed();
-            let mut res = Response::new(body);
-            res.headers_mut()
-                .insert("content-type", "text/event-stream".parse().unwrap());
-            Ok(res)
-        }
-        "/upgrade" => {
-            let on_upgrade = hyper::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let mut io = TokioIo::new(on_upgrade.await.unwrap());
-                let mut buf = [0u8; 64];
-                loop {
-                    let n = io.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    io.write_all(&buf[..n]).await.unwrap();
-                }
-            });
-            let mut res = Response::new(Empty::new().boxed());
-            *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-            res.headers_mut().insert(CONNECTION, "upgrade".parse().unwrap());
-            res.headers_mut().insert(UPGRADE, "echo".parse().unwrap());
-            Ok(res)
-        }
-        _ => Ok(Response::new(Empty::new().boxed())),
-    }
-}
-
-/// A body that yields frames as they arrive on a channel.
-struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, Infallible>>);
-
-impl hyper::body::Body for ChannelBody {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        self.0.poll_recv(cx)
-    }
-}
-
-async fn proxy_to(upstream: Option<SocketAddr>) -> SocketAddr {
-    let routes: Routes = upstream
-        .map(|addr| {
-            (
-                HOST_NAME.to_owned(),
-                Upstream {
-                    addr,
-                    scheme: Scheme::Http,
-                },
-            )
-        })
-        .into_iter()
-        .collect();
+async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
+    let routes: Routes = upstream.map(|u| (HOST_NAME.to_owned(), u)).into_iter().collect();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let proxy = Proxy::with_connect_timeout(shared(routes), "https", Duration::from_millis(300));
+    let proxy = Proxy::with_connect_timeout(shared(routes), Duration::from_millis(300));
     tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
     addr
+}
+
+fn http(addr: SocketAddr) -> Option<Upstream> {
+    Some(Upstream {
+        addr,
+        scheme: Scheme::Http,
+    })
 }
 
 async fn send(proxy: SocketAddr, req: Request<Empty<Bytes>>) -> Response<Incoming> {
@@ -152,18 +47,14 @@ fn get(path: &str) -> hyper::http::request::Builder {
     Request::get(path).header(HOST, format!("{HOST_NAME}:8480"))
 }
 
-async fn body_text(res: Response<Incoming>) -> String {
-    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
-}
-
 #[tokio::test]
 async fn forwards_with_the_original_host_and_forwarding_headers() {
-    let proxy = proxy_to(Some(dev_server("127.0.0.1:0").await)).await;
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let res = send(proxy, get("/echo?a=1").body(Empty::new()).unwrap()).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
         body_text(res).await,
-        format!("host={HOST_NAME}:8480 xfh={HOST_NAME}:8480 xfp=https xff=127.0.0.1 hops=1 path=/echo?a=1")
+        format!("host={HOST_NAME}:8480 xfh={HOST_NAME}:8480 xfp=http xff=127.0.0.1 hops=1 path=/echo?a=1")
     );
 }
 
@@ -173,9 +64,25 @@ async fn reaches_a_dev_server_listening_only_on_ipv6() {
         return; // No IPv6 loopback on this machine.
     };
     drop(listener);
-    let proxy = proxy_to(Some(dev_server("[::1]:0").await)).await;
+    let proxy = proxy_to(http(dev_server("[::1]:0").await)).await;
     let res = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn reaches_a_dev_server_listening_with_https() {
+    let upstream = Upstream {
+        addr: dev_server_https().await,
+        scheme: Scheme::Https,
+    };
+    let proxy = proxy_to(Some(upstream)).await;
+    let res = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        body_text(res)
+            .await
+            .starts_with(&format!("host={HOST_NAME}:8480 "))
+    );
 }
 
 #[tokio::test]
@@ -189,14 +96,14 @@ async fn unknown_host_is_not_found() {
 async fn stopped_dev_server_is_a_bad_gateway() {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let proxy = proxy_to(Some(socket.local_addr().unwrap())).await;
+    let proxy = proxy_to(http(socket.local_addr().unwrap())).await;
     let res = send(proxy, get("/").body(Empty::new()).unwrap()).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]
 async fn a_request_looping_through_jiyu_is_stopped() {
-    let proxy = proxy_to(Some(dev_server("127.0.0.1:0").await)).await;
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let req = get("/echo")
         .header("x-jiyu-hops", "5")
         .body(Empty::new())
@@ -206,7 +113,7 @@ async fn a_request_looping_through_jiyu_is_stopped() {
 
 #[tokio::test]
 async fn streamed_responses_are_not_held_back() {
-    let proxy = proxy_to(Some(dev_server("127.0.0.1:0").await)).await;
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let res = send(proxy, get("/stream").body(Empty::new()).unwrap()).await;
     let started = Instant::now();
     let mut body = res.into_body();
@@ -223,7 +130,7 @@ async fn streamed_responses_are_not_held_back() {
 
 #[tokio::test]
 async fn upgraded_connections_are_relayed_both_ways() {
-    let proxy = proxy_to(Some(dev_server("127.0.0.1:0").await)).await;
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let req = get("/upgrade")
         .header(CONNECTION, "upgrade")
         .header(UPGRADE, "echo")

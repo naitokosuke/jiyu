@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 gix = { version = "0.87", default-features = false, features = ["sha1"] }
 jiyu-core.workspace = true
+jiyu-pki.workspace = true
 jiyu-platform.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["io-util", "time"] }
