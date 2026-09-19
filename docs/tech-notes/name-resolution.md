@@ -96,7 +96,7 @@ RFC 6761 の規定、dotnet/runtime の issue、hotel の経緯は一次情報�
 
 ## 多ラベル `.local` の mDNS 登録
 
-mDNS のホスト名広告は単一ラベル（`foo.local`）が基本であるため、多ラベル名（`<repo>.<branch>.local` の形）を登録できるかをローカル実機（macOS 26.5.2）で実測した
+mDNS のホスト名広告は単一ラベル（`foo.local`）が基本であるため、多ラベル名（`<branch>.<repo>.local` の形）を登録できるかをローカル実機（macOS 26.5.2）で実測した
 `dns-sd -P` で `jiyutest.local`、`foo.bar.local`、`a.foo.bar.local` を順に広告したところ、3 例とも登録に成功した
 いずれも `dns-sd -Q` が A レコードを返し、`dscacheutil` と `ping`（`getaddrinfo` 経路）でも 127.0.0.1 へ解決した
 ラベル数による差は観測されず、多ラベル名は Bonjour で扱える
