@@ -40,6 +40,7 @@ The documents are written in Japanese
 - [Why jiyu](docs/why-jiyu.md)
 - [User guide](docs/guide/README.md)
 - [Requirements](docs/requirements.md)
+- [Design outline](docs/design/README.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Tech notes](docs/tech-notes/README.md)
 
