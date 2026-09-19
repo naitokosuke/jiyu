@@ -203,6 +203,9 @@ async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     });
 
     findings.push(shell_hook_finding(&home, &state_for));
+    if let Some(finding) = runtimes_finding(trusted) {
+        findings.push(finding);
+    }
     findings.push(config_finding(&crate::config::dir()?));
     findings.push(name_resolution());
     if cfg!(target_os = "macos") {
@@ -232,6 +235,35 @@ fn shell_hook_finding(home: &std::path::Path, state_for: &impl Fn(bool, Item) ->
         },
         fix: (!ok && !shells.is_empty()).then_some(Fix::ShellHook),
     }
+}
+
+/// Runtimes on `PATH` whose SSR may not trust jiyu's CA through the
+/// variables: too old, or not reading them at all. `None` if none is found.
+fn runtimes_finding(trusted: bool) -> Option<Finding> {
+    let runtimes = ssr::runtimes(trusted);
+    if runtimes.is_empty() {
+        return None;
+    }
+    let problems: Vec<&str> = runtimes.iter().filter_map(|r| r.problem.as_deref()).collect();
+    Some(if problems.is_empty() {
+        let names: Vec<String> = runtimes
+            .iter()
+            .map(|r| format!("{} {}", r.name, r.version))
+            .collect();
+        Finding {
+            title: "SSR runtimes",
+            state: State::Ok,
+            detail: format!("{}: the CA variables reach them", names.join(", ")),
+            fix: None,
+        }
+    } else {
+        Finding {
+            title: "SSR runtimes",
+            state: State::Failing,
+            detail: problems.join("; "),
+            fix: None,
+        }
+    })
 }
 
 /// Whether the config file can be read. The daemon keeps its last good
