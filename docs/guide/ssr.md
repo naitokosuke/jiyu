@@ -28,7 +28,7 @@ Python や Ruby などは、jiyu がまだ URL を割り当てていないリポ
 
 home-manager などで `~/.zshenv` や `~/.bashrc` をシンボリックリンクとして管理している場合、jiyu はそのファイルに書き込まない
 `jiyu init` と `jiyu doctor --fix` が追記する一行を表示するので、管理しているツールの設定に加える
-home-manager であれば `programs.zsh.envExtra` や `programs.bash.bashrcExtra` に書く
+書き方は[Nix や dotfiles で設定を管理している場合](dotfiles.md)にある
 
 ## シェルを経由しない起動
 

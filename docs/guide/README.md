@@ -38,6 +38,7 @@ URL にポート番号は付かず、開発サーバーを何度起動し直し�
 - [変えられない CORS 許可リストと認証のリダイレクト先](cors-and-auth.md)
 - [同じネットワークの別の端末から開く](lan.md)
 - [設定ファイル](configuration.md)
+- [Nix や dotfiles で設定を管理している場合](dotfiles.md)
 - [コマンド一覧](commands.md)
 
 ## 動作環境

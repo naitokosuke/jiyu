@@ -165,9 +165,13 @@ impl Live {
 
     fn refresh(&self) {
         let path = locate(&self.dir).path;
+        // The file the link finally points at, not just the link: home-manager
+        // links the config into the Nix store, where every file's mtime is
+        // the epoch, so only the target's path changes with the content.
         let stamp = path.as_ref().and_then(|p| {
-            let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok()?;
-            Some((p.clone(), modified))
+            let target = std::fs::canonicalize(p).ok()?;
+            let modified = std::fs::metadata(&target).and_then(|m| m.modified()).ok()?;
+            Some((target, modified))
         });
         let mut state = self.state.lock().expect("the config lock is not poisoned");
         if state.stamp == stamp {
@@ -250,6 +254,39 @@ mod tests {
         bump_mtime(&path);
         let config = live.get();
         assert!(config.notifications && !config.open_in_browser);
+    }
+
+    /// home-manager switches a config by pointing the link at another file in
+    /// the Nix store, where every file has the same mtime.
+    #[test]
+    fn a_relinked_config_is_read_again_even_with_the_same_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        let epoch = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for (name, text) in [
+            ("a.toml", "notifications = false"),
+            ("b.toml", "notifications = true"),
+        ] {
+            let path = store.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(epoch)
+                .unwrap();
+        }
+        let config_dir = dir.path().join("jiyu");
+        std::fs::create_dir(&config_dir).unwrap();
+        let link = config_dir.join("config.toml");
+        std::os::unix::fs::symlink(store.join("a.toml"), &link).unwrap();
+        let live = Live::new(config_dir.clone());
+        assert!(!live.get().notifications);
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(store.join("b.toml"), &link).unwrap();
+        assert!(live.get().notifications);
     }
 
     /// Filesystems with coarse timestamps may not see two quick writes as

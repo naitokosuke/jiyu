@@ -155,12 +155,16 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
             ssr::Installed::Added(path) => println!("  added a line to {}", path.display()),
             ssr::Installed::Managed { path, target, line } => {
                 all_added = false;
+                let home_manager = match shell {
+                    ssr::Shell::Zsh => "programs.zsh.envExtra",
+                    ssr::Shell::Bash => "programs.bash.bashrcExtra",
+                    ssr::Shell::Fish => "xdg.configFile.\"fish/conf.d/jiyu.fish\".text",
+                };
                 println!(
-                    "! {} is a link to {}, so another tool manages it.\n  \
-                     Add this line to its source (for home-manager, programs.{}.envExtra or similar):\n    {line}",
+                    "! {} lives in {}, so another tool manages it.\n  \
+                     Add this line to its source (with home-manager, to {home_manager}):\n    {line}",
                     path.display(),
                     target.display(),
-                    shell.name()
                 );
             }
         }
@@ -296,7 +300,7 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
 /// Variables the daemon needs to see as this shell does. A LaunchAgent does
 /// not inherit the shell's environment (docs/design/README.md).
 fn environment() -> Vec<(String, String)> {
-    ["XDG_DATA_HOME", "XDG_STATE_HOME"]
+    ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
         .into_iter()
         .filter_map(|key| {
             std::env::var(key)
