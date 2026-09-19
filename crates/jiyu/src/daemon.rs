@@ -52,11 +52,13 @@ pub async fn run() -> anyhow::Result<()> {
     }
     // Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
     // the control API keep running.
-    match tls_config(&data_dir.join("ca"), handles.routes.clone()) {
+    let ca_dir = data_dir.join("ca");
+    match tls_config(&ca_dir, handles.routes.clone()) {
         Ok(config) => {
             for listener in bind_all(&HTTPS_ADDRS).await {
                 tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
+            tokio::spawn(report_trust(jiyu_pki::ca::root_path(&ca_dir)));
         }
         Err(err) => tracing::error!(%err, "HTTPS is unavailable"),
     }
@@ -95,15 +97,27 @@ async fn bind_all(addrs: &[&str]) -> Vec<TcpListener> {
 ///
 /// Creating the CA needs no privileges; trusting it is `jiyu trust`'s job.
 fn tls_config(dir: &Path, routes: jiyu_proxy::SharedRoutes) -> anyhow::Result<Arc<rustls::ServerConfig>> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate(dir, &[state::TLD])?;
-        tracing::info!(dir = %dir.display(), "created the local CA; run `jiyu trust` to trust it");
-    }
+    crate::ca::ensure(dir)?;
     let authority = jiyu_pki::Authority::load(dir)?;
     let resolver = jiyu_pki::Resolver::new(authority, state::TLD, move |host| {
         routes.load().get(host).is_some()
     });
     Ok(jiyu_proxy::tls_config(Arc::new(resolver)))
+}
+
+/// Checks whether the OS trusts the root, and says so. The daemon never
+/// registers it: that needs an authorization dialog, which may only follow
+/// a user's command (ADR 0005). Recording and reporting lost trust comes
+/// with the degradation table in step 5.
+async fn report_trust(root: PathBuf) {
+    match tokio::task::spawn_blocking(move || jiyu_platform::trust::is_trusted(&root)).await {
+        Ok(Ok(true)) => tracing::info!("the local CA is trusted"),
+        Ok(Ok(false)) => {
+            tracing::warn!("the local CA is not trusted; browsers will warn until you run `jiyu trust`")
+        }
+        Ok(Err(err)) => tracing::warn!(%err, "checking whether the local CA is trusted failed"),
+        Err(err) => tracing::warn!(%err, "checking whether the local CA is trusted panicked"),
+    }
 }
 
 /// Writes the table whenever the core publishes new records. The watch

@@ -33,6 +33,10 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Trust jiyu's root CA in the OS trust store
+    Trust,
+    /// Print jiyu's root CA certificate, to trust it on another device
+    CaCert,
     /// Manage the resident daemon
     Daemon {
         #[command(subcommand)]
@@ -54,6 +58,14 @@ async fn main() -> anyhow::Result<ExitCode> {
         .init();
 
     match Cli::parse().command {
+        Command::Trust => trust(),
+        Command::CaCert => {
+            let dir = jiyu::ca::dir()?;
+            jiyu::ca::ensure(&dir)?;
+            // Only the certificate; the keys never leave the data directory.
+            print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Daemon {
             command: DaemonCommand::Run,
         } => {
@@ -99,5 +111,32 @@ async fn main() -> anyhow::Result<ExitCode> {
                 }
             }
         }
+    }
+}
+
+/// `jiyu trust`: registers the root CA, then checks that the OS trusts it.
+fn trust() -> anyhow::Result<ExitCode> {
+    use jiyu_platform::trust;
+
+    let dir = jiyu::ca::dir()?;
+    jiyu::ca::ensure(&dir)?;
+    let root = jiyu_pki::ca::root_path(&dir);
+    if trust::is_trusted(&root)? {
+        println!("jiyu's root CA is already trusted.");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!("Adding jiyu's root CA to the System keychain as a trusted root.");
+    println!("It can only vouch for names under .localhost and .local, and for loopback addresses.");
+    println!("macOS will ask for an administrator's approval.");
+    trust::register(&root)?;
+
+    if trust::is_trusted(&root)? {
+        println!("Trusted. Browsers now accept jiyu's HTTPS URLs without a warning.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("macOS accepted the change but does not report the CA as trusted yet.");
+        eprintln!("Check Keychain Access, or add {} by hand.", root.display());
+        Ok(ExitCode::FAILURE)
     }
 }

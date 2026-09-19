@@ -9,3 +9,6 @@ libc.workspace = true
 listeners.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
