@@ -48,7 +48,7 @@ pub enum Exclusion {
     KnownService { name: String },
     /// The working directory could not be read, so the server cannot be named.
     UnknownDirectory,
-    /// Part of an application bundle (AirPlay in Control Center, a launcher,
+    /// Part of an application bundle (`AirPlay` in Control Center, a launcher,
     /// an editor's helper), not a dev server.
     AppBundle,
     /// Runs from `/`, as apps started by launchd do; dev servers run in a project.
@@ -288,7 +288,7 @@ mod tests {
     }
 
     /// Found on a real Mac: apps started by launchd listen on loopback, answer
-    /// HTTP, and run from `/`. Control Center's AirPlay receiver is one.
+    /// HTTP, and run from `/`. Control Center's `AirPlay` receiver is one.
     #[test]
     fn excludes_applications_and_processes_running_from_root() {
         let mut control_center = socket(737, "ControlCenter", "0.0.0.0:7000");

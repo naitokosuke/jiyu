@@ -1,3 +1,9 @@
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI talks to the user on the terminal"
+)]
+
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};

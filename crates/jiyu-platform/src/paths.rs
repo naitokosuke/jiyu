@@ -21,7 +21,7 @@ const SOCKET_FILE: &str = "jiyu.sock";
 /// Location of the control socket.
 ///
 /// On macOS the path is fixed under the home directory and ignores `XDG_*`
-/// variables, because a LaunchAgent does not inherit the user's shell
+/// variables, because a `LaunchAgent` does not inherit the user's shell
 /// environment and the CLI and the daemon must agree on it.
 pub fn control_socket() -> Result<PathBuf, PathError> {
     let home = std::env::home_dir().ok_or(PathError::NoHome)?;

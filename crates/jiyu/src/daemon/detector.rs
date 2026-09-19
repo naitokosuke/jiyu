@@ -56,7 +56,7 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
         .expect("the next scan is always scheduled");
 
         tokio::select! {
-            _ = sleep_until(wake) => {}
+            () = sleep_until(wake) => {}
             Some(result) = probe_rx.recv() => {
                 let announce = preexisting.as_ref().is_none_or(|ids| !ids.contains(&result.id));
                 handle_probe(result, announce, &settler, &latest, &mut retries, &core).await;

@@ -3,7 +3,13 @@
 //!
 //! The checks run in the CLI itself where they can, so `doctor` still says
 //! something useful when the daemon is not running.
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI talks to the user on the terminal"
+)]
 
+use std::fmt::Write as _;
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
 
@@ -38,7 +44,7 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fix {
     Trust,
-    /// Install or reload the LaunchAgent, which also brings back ports 80 and 443.
+    /// Install or reload the `LaunchAgent`, which also brings back ports 80 and 443.
     Agent,
     /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
     Notifications,
@@ -285,10 +291,11 @@ fn config_finding(dir: &std::path::Path) -> Finding {
         ),
     };
     if let Some(ignored) = located.ignored {
-        detail.push_str(&format!(
+        let _ = write!(
+            detail,
             "; {} is ignored because config.toml is used",
             ignored.display()
-        ));
+        );
     }
     Finding {
         title: "Config",
@@ -352,7 +359,7 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
 fn name_resolution() -> Finding {
     let resolved: Vec<_> = ("jiyu-doctor.localhost", 443)
         .to_socket_addrs()
-        .map(|addrs| addrs.collect())
+        .map(std::iter::Iterator::collect)
         .unwrap_or_default();
     let ok = !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback());
     Finding {
@@ -376,11 +383,11 @@ pub fn report(findings: &[Finding]) -> String {
             State::Declined => "-",
             State::Unknown => "?",
         };
-        out.push_str(&format!("{mark} {:<16} {}\n", f.title, f.detail));
+        let _ = writeln!(out, "{mark} {:<16} {}", f.title, f.detail);
         match (f.state, f.fix) {
             (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
             (State::Declined, Some(_)) => {
-                out.push_str("  you turned this down in `jiyu init`; `jiyu doctor --fix` turns it on\n")
+                out.push_str("  you turned this down in `jiyu init`; `jiyu doctor --fix` turns it on\n");
             }
             _ => {}
         }

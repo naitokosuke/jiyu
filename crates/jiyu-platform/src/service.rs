@@ -1,5 +1,5 @@
 //! Registering the daemon to start at login (ADR 0010), as a user
-//! LaunchAgent on macOS. No sudo is involved: `launchctl bootstrap gui/$UID`
+//! `LaunchAgent` on macOS. No sudo is involved: `launchctl bootstrap gui/$UID`
 //! loads a plist from `~/Library/LaunchAgents`.
 
 use std::fmt::Write as _;
@@ -28,7 +28,7 @@ pub struct Agent {
     /// Where the daemon's stdout and stderr go.
     pub log: PathBuf,
     /// Variables the daemon must see as the CLI does, such as `XDG_DATA_HOME`,
-    /// because a LaunchAgent does not inherit the user's shell environment.
+    /// because a `LaunchAgent` does not inherit the user's shell environment.
     pub environment: Vec<(String, String)>,
 }
 

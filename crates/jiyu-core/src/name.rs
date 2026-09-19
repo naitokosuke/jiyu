@@ -23,6 +23,7 @@ impl Name {
     }
 
     /// The same name with `-{n}` appended to the first label.
+    #[must_use]
     pub fn with_suffix(&self, n: u32) -> Name {
         let mut labels = self.0.clone();
         labels[0] = label::with_suffix(&labels[0], n);

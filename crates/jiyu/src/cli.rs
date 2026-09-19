@@ -82,12 +82,11 @@ pub struct Picks {
 impl Picks {
     /// The number of `url`, giving it the next one if it has none.
     pub fn number(&mut self, url: &str) -> usize {
-        match self.urls.iter().position(|u| u == url) {
-            Some(i) => i + 1,
-            None => {
-                self.urls.push(url.to_owned());
-                self.urls.len()
-            }
+        if let Some(i) = self.urls.iter().position(|u| u == url) {
+            i + 1
+        } else {
+            self.urls.push(url.to_owned());
+            self.urls.len()
         }
     }
 

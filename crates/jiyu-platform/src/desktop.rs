@@ -86,8 +86,8 @@ fn run(mut command: Command) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "{:?} exited with {status}",
-            command.get_program()
+            "{} exited with {status}",
+            command.get_program().display()
         )))
     }
 }

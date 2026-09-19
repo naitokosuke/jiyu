@@ -4,7 +4,7 @@
 //! needs no privileges and runs every time the daemon starts. Registering
 //! writes to the System keychain, which only root may do, so it runs through
 //! `sudo` and only from `jiyu trust`, right after the user asked. Without
-//! root, `security` fails with "SecCertificateAddToKeychain: Write
+//! root, `security` fails with "`SecCertificateAddToKeychain`: Write
 //! permissions error" (seen on macOS 27).
 
 use std::path::Path;
@@ -59,6 +59,11 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
 /// keychains are read instead: the search list (login and System) and the
 /// system roots. On Linux, the distribution's bundle.
 pub fn system_certificates() -> std::io::Result<String> {
+    const BUNDLES: [&str; 3] = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+    ];
     if cfg!(target_os = "macos") {
         let mut pem = String::new();
         for keychains in [
@@ -79,11 +84,6 @@ pub fn system_certificates() -> std::io::Result<String> {
         }
         return Ok(pem);
     }
-    const BUNDLES: [&str; 3] = [
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/ca-bundle.pem",
-    ];
     for bundle in BUNDLES {
         if let Ok(pem) = std::fs::read_to_string(bundle) {
             return Ok(pem);

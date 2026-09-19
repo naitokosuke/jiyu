@@ -1,7 +1,7 @@
 //! Desktop notifications whose click copies text to the clipboard
 //! (requirements: URL の受け取り方; ADR 0019).
 //!
-//! On macOS they go through UNUserNotificationCenter, which only works in a
+//! On macOS they go through `UNUserNotificationCenter`, which only works in a
 //! process started from jiyu's app bundle: anywhere else it aborts the
 //! process. Every entry point checks [`available`] first.
 
@@ -43,7 +43,7 @@ mod macos {
         UNUserNotificationCenterDelegate,
     };
 
-    use super::*;
+    use super::{Duration, Permission, io};
 
     /// How long to wait for the notification center to answer a query.
     const QUERY_TIMEOUT: Duration = Duration::from_secs(10);

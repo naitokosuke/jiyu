@@ -123,7 +123,10 @@ impl Proxy {
     }
 
     fn is_suspect(&self, host: &str, pid: u32) -> bool {
-        let mut suspects = self.suspects.lock().unwrap_or_else(|p| p.into_inner());
+        let mut suspects = self
+            .suspects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match suspects.get(host) {
             Some(&failed) if failed == pid => true,
             Some(_) => {
@@ -138,7 +141,7 @@ impl Proxy {
     fn mark_suspect(&self, host: &str, pid: u32) {
         self.suspects
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(host.to_owned(), pid);
     }
 
@@ -155,7 +158,7 @@ impl Proxy {
             }
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return None },
-                _ = tokio::time::sleep_until(deadline) => return None,
+                () = tokio::time::sleep_until(deadline) => return None,
             }
         }
     }
@@ -239,8 +242,7 @@ impl Template {
         let path = parts
             .uri
             .path_and_query()
-            .map(|p| p.as_str())
-            .unwrap_or("/")
+            .map_or("/", hyper::http::uri::PathAndQuery::as_str)
             .to_owned();
         Self {
             method: parts.method,
@@ -269,7 +271,7 @@ impl Template {
 /// TLS settings for the proxy's HTTPS listeners: leaves from `resolver`,
 /// HTTP/2 and HTTP/1.1 over ALPN.
 ///
-/// Extended CONNECT (RFC 8441) is not offered, so browsers open WebSockets
+/// Extended CONNECT (RFC 8441) is not offered, so browsers open `WebSockets`
 /// on a separate HTTP/1.1 connection and one upgrade path is enough
 /// (docs/design/README.md).
 pub fn tls_config(resolver: Arc<dyn ResolvesServerCert>) -> Arc<ServerConfig> {
@@ -339,7 +341,10 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     let Some(host) = request_host(req) else {
         return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
     };
-    let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let path = req
+        .uri()
+        .path_and_query()
+        .map_or("/", hyper::http::uri::PathAndQuery::as_str);
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
         return text(
             StatusCode::BAD_REQUEST,

@@ -184,7 +184,7 @@ impl State {
                 match (was_ok, failing_cause) {
                     (Some(false), None) => self.events.push(Event::Recovered { item: name }),
                     (None | Some(true), Some(cause)) => {
-                        self.events.push(Event::Problem { item: name, cause })
+                        self.events.push(Event::Problem { item: name, cause });
                     }
                     _ => {}
                 }
@@ -514,7 +514,7 @@ mod tests {
         Msg::Up {
             id: ServerId {
                 pid,
-                port: 3000 + pid as u16,
+                port: 3000 + u16::try_from(pid).unwrap(),
             },
             placement: Placement {
                 worktree: Some(PathBuf::from("/src/shop")),

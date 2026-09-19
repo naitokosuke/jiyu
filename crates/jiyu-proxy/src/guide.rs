@@ -6,6 +6,7 @@
 //! which would add up to one interval to the 3-second target.
 
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
@@ -78,13 +79,11 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
     let list = if running.is_empty() {
         "<p class=\"none\">No dev servers are running.</p>".to_owned()
     } else {
-        let items: String = running
-            .iter()
-            .map(|h| {
-                let h = escape(h);
-                format!("<li><a href=\"https://{h}/\">https://{h}</a></li>")
-            })
-            .collect();
+        let items = running.iter().fold(String::new(), |mut items, h| {
+            let h = escape(h);
+            let _ = write!(items, "<li><a href=\"https://{h}/\">https://{h}</a></li>");
+            items
+        });
         format!("<ul>{items}</ul>")
     };
     let html = TEMPLATE
@@ -155,12 +154,12 @@ pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
             }
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
-                _ = tokio::time::sleep(KEEP_ALIVE) => {
+                () = tokio::time::sleep(KEEP_ALIVE) => {
                     if tx.send(Ok(Frame::data(Bytes::from_static(b": waiting\n\n")))).await.is_err() {
                         return; // The page went away.
                     }
                 }
-                _ = tx.closed() => return,
+                () = tx.closed() => return,
             }
         }
     });

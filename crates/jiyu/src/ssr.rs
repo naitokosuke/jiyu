@@ -182,7 +182,7 @@ pub fn hook(files: &Files, shell: Shell) -> String {
     let replacing = REPLACING.join(" ");
     match shell {
         Shell::Zsh => format!(
-            r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
+            r"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here
   for v in {adding}; do
@@ -210,7 +210,7 @@ _jiyu_ca_env() {{
 autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _jiyu_ca_env
 _jiyu_ca_env
-"#
+"
         ),
         Shell::Bash => format!(
             r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
@@ -330,8 +330,7 @@ pub fn startup_file(home: &Path, shell: Shell) -> PathBuf {
     match shell {
         // Read by every zsh, interactive or not, so agents' `zsh -c` get it.
         Shell::Zsh => std::env::var_os("ZDOTDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.to_owned())
+            .map_or_else(|| home.to_owned(), PathBuf::from)
             .join(".zshenv"),
         Shell::Bash => home.join(".bashrc"),
         // A file of jiyu's own, read by every fish.
@@ -599,6 +598,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_sets_and_restores_the_variables() {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("data");
