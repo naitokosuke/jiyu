@@ -161,7 +161,7 @@ fn started_in_a_worktree(config_dir: &Path, root: &Path) -> (watch::Receiver<Arc
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("shop");
+    let root = tmp.path().join("unregistered");
     std::fs::create_dir(&root).unwrap();
     let (mut view, mut server) = started_in_a_worktree(&tmp.path().join("config"), &root);
     let pid = server.id();
@@ -188,7 +188,7 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_registered_in_the_config_gets_a_url() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("shop");
+    let root = tmp.path().join("registered");
     std::fs::create_dir(&root).unwrap();
     let config_dir = tmp.path().join("config");
     std::fs::create_dir(&config_dir).unwrap();
@@ -204,7 +204,7 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
-        "https://main.shop.localhost"
+        "https://main.registered.localhost"
     );
 
     server.kill().unwrap();

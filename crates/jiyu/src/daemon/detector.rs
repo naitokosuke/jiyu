@@ -213,20 +213,35 @@ fn registration(
             .commands
             .iter()
             .take(MAX_SHOWN_COMMANDS)
-            .map(|words| shorten(&words.join(" ")))
+            .map(|words| shorten(words))
             .collect(),
     })
 }
 
 /// A command line short enough to read in `jiyu ls --all`. An app's can run
-/// to thousands of characters (Visual Studio Code's helpers do), and what
-/// matters is the start, which says what to register.
-fn shorten(command: &str) -> String {
-    if command.chars().count() <= MAX_COMMAND_CHARS {
-        return command.to_owned();
+/// to thousands of characters (Visual Studio Code's helpers do).
+///
+/// The program keeps only its file name, which is also how a registered
+/// command is matched, so what is left reads like what the user would
+/// register.
+fn shorten(words: &[String]) -> String {
+    let mut line = String::new();
+    for (i, word) in words.iter().enumerate() {
+        let word = if i == 0 { file_name(word) } else { word };
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if line.chars().count() + word.chars().count() > MAX_COMMAND_CHARS {
+            line.push('…');
+            break;
+        }
+        line.push_str(word);
     }
-    let kept: String = command.chars().take(MAX_COMMAND_CHARS).collect();
-    format!("{kept}…")
+    line
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn start_probe(candidate: Candidate, attempt: u32, results: mpsc::Sender<ProbeResult>) {
@@ -315,12 +330,25 @@ async fn send(core: &mpsc::Sender<Msg>, msg: Msg) {
 mod tests {
     use super::*;
 
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Found on a real Mac: Visual Studio Code's helpers pass hundreds of
+    /// flags, and their path is long before the first one.
     #[test]
-    fn long_command_lines_are_cut_but_keep_their_start() {
-        let long = format!("/Applications/Code Helper {}", "--flag=value ".repeat(40));
+    fn a_long_command_line_keeps_the_program_name_and_the_first_arguments() {
+        let mut long = vec!["/Applications/Visual Studio Code.app/Contents/MacOS/Code Helper".to_owned()];
+        long.extend(words(&"--flag=value ".repeat(40)));
         let shown = shorten(&long);
-        assert!(shown.starts_with("/Applications/Code Helper --flag"));
-        assert_eq!(shown.chars().count(), MAX_COMMAND_CHARS + 1);
-        assert_eq!(shorten("vite"), "vite");
+        assert!(shown.starts_with("Code Helper --flag=value"), "{shown}");
+        assert!(shown.ends_with('…'), "{shown}");
+        assert!(shown.chars().count() <= MAX_COMMAND_CHARS + 1, "{shown}");
+    }
+
+    #[test]
+    fn a_short_command_line_keeps_its_arguments() {
+        let shown = shorten(&words("/opt/homebrew/bin/ruby server.rb --port 4567"));
+        assert_eq!(shown, "ruby server.rb --port 4567");
     }
 }
