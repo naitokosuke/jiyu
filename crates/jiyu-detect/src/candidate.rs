@@ -180,7 +180,9 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
             name: (*name).to_owned(),
         });
     }
-    if candidate.executable.contains(".app/Contents/") {
+    // An app inside a framework is an interpreter, not an application: the
+    // python3 of macOS runs as Python3.framework/.../Python.app.
+    if candidate.executable.contains(".app/Contents/") && !candidate.executable.contains(".framework/") {
         return Some(Exclusion::AppBundle);
     }
     if cwd.parent().is_none() {
@@ -312,6 +314,20 @@ mod tests {
                 (13472, Exclusion::AppBundle),
             ]
         );
+    }
+
+    /// Found on a real Mac: `python3 -m http.server` with the python3 of
+    /// macOS runs as an app inside Python3.framework.
+    #[test]
+    fn an_interpreter_inside_a_framework_is_a_dev_server() {
+        let mut python = socket(84792, "Python", "127.0.0.1:8931");
+        python.executable = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework\
+                             /Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+            .into();
+        let processes = BTreeMap::from([in_dir(84792, "/Users/a/src/shop")]);
+        let (candidates, excluded) = sort(&[python], &processes, DAEMON, ME);
+        assert_eq!(candidates.len(), 1);
+        assert!(excluded.is_empty());
     }
 
     #[test]

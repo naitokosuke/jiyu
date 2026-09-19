@@ -7,4 +7,5 @@ pub mod client;
 pub mod daemon;
 pub mod doctor;
 pub mod init;
+pub mod notifications;
 pub mod store;

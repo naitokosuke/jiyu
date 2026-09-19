@@ -8,12 +8,13 @@ use std::net::ToSocketAddrs;
 use std::process::ExitCode;
 
 use jiyu_core::health::Item;
+use jiyu_platform::notify::Permission;
 use jiyu_platform::service::{self, Ports};
 use jiyu_platform::trust;
 
 use crate::choices::Choices;
 use crate::init::{Asker, install_agent};
-use crate::{ca, client};
+use crate::{ca, client, notifications};
 
 /// One line of the report.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub enum Fix {
     Trust,
     /// Install or reload the LaunchAgent, which also brings back ports 80 and 443.
     Agent,
+    /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
+    Notifications,
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
@@ -81,6 +84,15 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                     agent_done = true;
                 }
                 Fix::Agent => {}
+                Fix::Notifications => {
+                    Choices::set(&[Item::Notifications], false)?;
+                    // macOS asks only once; after a "Don't Allow", only
+                    // System Settings can turn notifications on.
+                    if notifications::query(true)? == Some(Permission::Denied) {
+                        println!("  Turn on \"Allow notifications\" for jiyu in the settings that opened.");
+                        notifications::open_settings()?;
+                    }
+                }
             }
         }
         println!();
@@ -179,7 +191,43 @@ async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     });
 
     findings.push(name_resolution());
+    if cfg!(target_os = "macos") {
+        findings.push(notifications_finding(state_for));
+    }
     Ok(findings)
+}
+
+/// Asked through jiyu.app, so it is right even when the daemon is not running.
+fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
+    let (ok, detail, fix) = match notifications::query(false) {
+        Ok(Some(Permission::Allowed)) => (
+            true,
+            "jiyu shows a notification for each new URL".to_owned(),
+            None,
+        ),
+        Ok(Some(Permission::Denied)) => (
+            false,
+            "turned off in System Settings > Notifications > jiyu".to_owned(),
+            Some(Fix::Notifications),
+        ),
+        Ok(Some(Permission::NotDetermined)) => (
+            false,
+            "jiyu has not asked macOS to show notifications yet".to_owned(),
+            Some(Fix::Notifications),
+        ),
+        Ok(None) => (
+            false,
+            "jiyu.app is missing, so jiyu cannot show notifications".to_owned(),
+            Some(Fix::Agent),
+        ),
+        Err(err) => (false, format!("checking failed: {err:#}"), None),
+    };
+    Finding {
+        title: "Notifications",
+        state: state_for(ok, Item::Notifications),
+        detail,
+        fix,
+    }
 }
 
 fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {

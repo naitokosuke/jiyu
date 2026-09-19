@@ -1,0 +1,113 @@
+//! jiyu's app bundle and the permission to notify, from the CLI's side
+//! (ADR 0019).
+//!
+//! The CLI is not in the bundle, so it cannot ask the notification center
+//! itself. It runs the bundle's copy of jiyu with a hidden subcommand,
+//! `jiyu notification-permission`, and reads the answer.
+
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use jiyu_platform::bundle;
+use jiyu_platform::notify::{self, Permission};
+
+/// How long `jiyu init` waits for the user to answer macOS's prompt.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Where System Settings shows the notification settings.
+const SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+pub fn bundle_path() -> anyhow::Result<PathBuf> {
+    Ok(bundle::path(&jiyu_platform::paths::data_dir()?))
+}
+
+/// Builds the bundle from this binary and returns the executable that
+/// launchd should run.
+pub fn install_bundle() -> anyhow::Result<PathBuf> {
+    let binary = std::env::current_exe()?.canonicalize()?;
+    let path = bundle_path()?;
+    std::fs::create_dir_all(path.parent().expect("the bundle has a directory"))?;
+    bundle::install(&binary, &path, env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("building {}", path.display()))?;
+    Ok(bundle::executable(&path))
+}
+
+/// The permission to notify, asked through the bundle. With `request`,
+/// macOS asks the user first if it has not yet.
+///
+/// `None` means the bundle is not installed.
+pub fn query(request: bool) -> anyhow::Result<Option<Permission>> {
+    let exe = bundle::executable(&bundle_path()?);
+    if !exe.is_file() {
+        return Ok(None);
+    }
+    let mut command = Command::new(&exe);
+    command.arg("notification-permission");
+    if request {
+        command.arg("--request");
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .with_context(|| format!("running {}", exe.display()))?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    match parse(answer.trim()) {
+        Some(permission) if output.status.success() => Ok(Some(permission)),
+        _ => bail!("{} did not report the notification permission", exe.display()),
+    }
+}
+
+/// Opens the notification settings, for turning jiyu's notifications on
+/// after they were turned off.
+pub fn open_settings() -> anyhow::Result<()> {
+    jiyu_platform::desktop::open(SETTINGS_URL)?;
+    Ok(())
+}
+
+/// `jiyu notification-permission [--request]`, run from the bundle: prints
+/// `allowed`, `denied`, or `not-determined`.
+pub fn permission_command(request: bool) -> anyhow::Result<ExitCode> {
+    if !notify::available() {
+        bail!("this command only works in jiyu.app");
+    }
+    if request && notify::permission()? == Permission::NotDetermined {
+        // An unanswered prompt still records the answer later. On macOS 27
+        // the request can fail with "not allowed" while the prompt is still
+        // shown and answered, so the permission read afterwards decides.
+        if let Err(err) = notify::request_permission(ANSWER_TIMEOUT) {
+            tracing::debug!(%err, "requesting the notification permission failed");
+        }
+    }
+    println!("{}", name(notify::permission()?));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn name(permission: Permission) -> &'static str {
+    match permission {
+        Permission::Allowed => "allowed",
+        Permission::Denied => "denied",
+        Permission::NotDetermined => "not-determined",
+    }
+}
+
+fn parse(answer: &str) -> Option<Permission> {
+    [Permission::Allowed, Permission::Denied, Permission::NotDetermined]
+        .into_iter()
+        .find(|p| name(*p) == answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_round_trips() {
+        for permission in [Permission::Allowed, Permission::Denied, Permission::NotDetermined] {
+            assert_eq!(parse(name(permission)), Some(permission));
+        }
+        assert_eq!(parse("maybe"), None);
+    }
+}
