@@ -401,6 +401,102 @@ pub enum Installed {
     },
 }
 
+/// A runtime found on `PATH`, and why SSR in it may not trust jiyu's CA
+/// through the variables (ADR 0009).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Runtime {
+    pub name: &'static str,
+    pub version: String,
+    pub problem: Option<String>,
+}
+
+/// The runtimes on `PATH` whose support depends on the version or that the
+/// variables cannot reach, for `jiyu doctor`.
+pub fn runtimes(trusted: bool) -> Vec<Runtime> {
+    let mut found = Vec::new();
+    if let Some(version) = version_of("bun", &["--version"]) {
+        let problem = bun_problem(&version);
+        found.push(Runtime {
+            name: "Bun",
+            version,
+            problem,
+        });
+    }
+    if let Some(output) = version_of("go", &["version"]) {
+        let version = output
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("go"))
+            .unwrap_or(&output)
+            .to_owned();
+        let problem = go_problem(&version, cfg!(target_os = "macos"), trusted);
+        found.push(Runtime {
+            name: "Go",
+            version,
+            problem,
+        });
+    }
+    if let Some(output) = version_of("java", &["-version"]) {
+        found.push(Runtime {
+            name: "Java",
+            version: output.lines().next().unwrap_or_default().to_owned(),
+            problem: (!trusted).then(|| {
+                "Java takes no CA variable; trust jiyu's CA with keytool, or with `jiyu trust` \
+                 where Java reads the OS trust store"
+                    .to_owned()
+            }),
+        });
+    }
+    found
+}
+
+fn version_of(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program).args(args).output().ok()?;
+    // macOS ships stubs such as /usr/bin/java that fail when nothing is installed.
+    if !output.status.success() {
+        return None;
+    }
+    // `java -version` writes to stderr.
+    let text = if output.stdout.is_empty() {
+        output.stderr
+    } else {
+        output.stdout
+    };
+    Some(String::from_utf8_lossy(&text).trim().to_owned())
+}
+
+/// `(major, minor, patch)` from a version such as `1.3.2` or `1.27rc1`.
+fn parse_version(version: &str) -> (u32, u32, u32) {
+    let mut parts = version.split('.').map(|p| {
+        p.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// Bun reads `NODE_EXTRA_CA_CERTS` fully from 1.2.3, and the 1.3 line lost
+/// it until 1.3.2.
+fn bun_problem(version: &str) -> Option<String> {
+    let v = parse_version(version);
+    let bad = v < (1, 2, 3) || ((1, 3, 0)..(1, 3, 2)).contains(&v);
+    bad.then(|| format!("Bun {version} misses NODE_EXTRA_CA_CERTS; upgrade to 1.3.2 or later"))
+}
+
+/// Go on macOS ignores `SSL_CERT_FILE` before 1.27 and reads only the OS
+/// trust store, so it trusts jiyu's CA only after `jiyu trust`.
+fn go_problem(version: &str, macos: bool, trusted: bool) -> Option<String> {
+    let old = parse_version(version) < (1, 27, 0);
+    (macos && old && !trusted).then(|| {
+        format!("Go {version} on macOS ignores SSL_CERT_FILE; run `jiyu trust` or use Go 1.27 or later")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -582,5 +678,22 @@ mod tests {
         let installed = install(&files, tmp.path(), Shell::Bash).unwrap();
         assert!(matches!(&installed, Installed::Managed { line, .. } if line.contains(MARKER)));
         assert_eq!(fs::read_to_string(&managed).unwrap(), "export EDITOR=vi\n");
+    }
+
+    #[test]
+    fn bun_needs_1_2_3_and_not_the_early_1_3_releases() {
+        assert!(bun_problem("1.2.2").is_some());
+        assert!(bun_problem("1.2.3").is_none());
+        assert!(bun_problem("1.3.1").is_some());
+        assert!(bun_problem("1.3.2").is_none());
+        assert!(bun_problem("1.4.2").is_none());
+    }
+
+    #[test]
+    fn old_go_on_macos_needs_the_trust_store() {
+        assert!(go_problem("1.26.7", true, false).is_some());
+        assert!(go_problem("1.26.7", true, true).is_none());
+        assert!(go_problem("1.27rc1", true, false).is_none());
+        assert!(go_problem("1.26.7", false, false).is_none());
     }
 }
