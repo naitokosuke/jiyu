@@ -38,6 +38,7 @@ jiyu targets macOS and Linux and ships as a single binary through Homebrew or an
 The documents are written in Japanese
 
 - [Why jiyu](docs/why-jiyu.md)
+- [User guide](docs/guide/README.md)
 - [Requirements](docs/requirements.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Tech notes](docs/tech-notes/README.md)
