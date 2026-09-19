@@ -36,6 +36,7 @@ jiyu targets macOS and Linux and ships as a single binary through Homebrew or an
 ## Development
 
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
+The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
 GitHub Actions runs them on Linux only, so run them on a Mac before pushing changes that touch macOS
 
 ## Documents

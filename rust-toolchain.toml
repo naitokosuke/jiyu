@@ -1,0 +1,6 @@
+# The Rust every check runs with: `nix develop` (flake.nix), rustup, and
+# GitHub Actions all read this file, so the same lints fire everywhere.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
