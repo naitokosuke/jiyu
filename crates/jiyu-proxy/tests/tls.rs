@@ -1,0 +1,155 @@
+//! The proxy over HTTPS, checked the way a browser that trusts jiyu's root would.
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use common::{HOST_NAME, body_text, dev_server};
+use http_body_util::Empty;
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{CONNECTION, HOST, UPGRADE};
+use hyper::{Request, Response, StatusCode, Version};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use jiyu_core::server::{Scheme, Upstream};
+use jiyu_pki::{Authority, Resolver, ca};
+use jiyu_proxy::routes::shared;
+use jiyu_proxy::{Proxy, Routes};
+use rustls::RootCertStore;
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+
+struct Setup {
+    proxy: SocketAddr,
+    root: rustls::pki_types::CertificateDer<'static>,
+    _dir: tempfile::TempDir,
+}
+
+async fn https_proxy_to(dev: SocketAddr) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    ca::generate(dir.path(), &["localhost"]).unwrap();
+    let authority = Authority::load(dir.path()).unwrap();
+    let root = authority.root().clone();
+    let resolver = Resolver::new(authority, "localhost", |host| host == HOST_NAME);
+
+    let routes: Routes = [(
+        HOST_NAME.to_owned(),
+        Upstream {
+            addr: dev,
+            scheme: Scheme::Http,
+        },
+    )]
+    .into_iter()
+    .collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let config = jiyu_proxy::tls_config(Arc::new(resolver));
+    tokio::spawn(jiyu_proxy::serve_tls(
+        listener,
+        Arc::new(Proxy::new(shared(routes))),
+        config,
+    ));
+    Setup {
+        proxy,
+        root,
+        _dir: dir,
+    }
+}
+
+/// Opens TLS to the proxy with `sni`, trusting only jiyu's root.
+async fn connect(setup: &Setup, sni: &str, alpn: &[u8]) -> std::io::Result<TlsStream<TcpStream>> {
+    let mut roots = RootCertStore::empty();
+    roots.add(setup.root.clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![alpn.to_vec()];
+    let stream = TcpStream::connect(setup.proxy).await?;
+    TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(sni.to_owned()).unwrap(), stream)
+        .await
+}
+
+async fn send_h1(tls: TlsStream<TcpStream>, req: Request<Empty<Bytes>>) -> Response<Incoming> {
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+    sender.send_request(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn http2_requests_reach_the_dev_server_with_the_right_host() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get(format!("https://{HOST_NAME}/echo"))
+        .version(Version::HTTP_2)
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        body_text(res).await,
+        format!("host={HOST_NAME} xfh={HOST_NAME} xfp=https xff=127.0.0.1 hops=1 path=/echo")
+    );
+}
+
+#[tokio::test]
+async fn upgrades_work_over_https_with_http1() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"http/1.1").await.unwrap();
+    let req = Request::get("/upgrade")
+        .header(HOST, HOST_NAME)
+        .header(CONNECTION, "upgrade")
+        .header(UPGRADE, "echo")
+        .body(Empty::new())
+        .unwrap();
+    let res = send_h1(tls, req).await;
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+
+    let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    io.write_all(b"hot update").await.unwrap();
+    let mut buf = [0u8; 10];
+    io.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"hot update");
+}
+
+#[tokio::test]
+async fn a_request_for_another_name_on_the_connection_is_misdirected() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"http/1.1").await.unwrap();
+    let req = Request::get("/echo")
+        .header(HOST, "other.shop.localhost")
+        .body(Empty::new())
+        .unwrap();
+    assert_eq!(send_h1(tls, req).await.status(), StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn unassigned_names_still_get_a_valid_certificate() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, "gone.shop.localhost", b"http/1.1").await.unwrap();
+    let req = Request::get("/")
+        .header(HOST, "gone.shop.localhost")
+        .body(Empty::new())
+        .unwrap();
+    assert_eq!(send_h1(tls, req).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn names_outside_jiyu_get_no_certificate() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    assert!(connect(&setup, "example.com", b"http/1.1").await.is_err());
+}

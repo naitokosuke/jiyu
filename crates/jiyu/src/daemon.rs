@@ -29,31 +29,43 @@ pub mod state;
 /// How often kept names are checked for deleted worktrees, branches, and directories.
 const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Where the proxy listens until TLS and the standard ports arrive: the
-/// unprivileged HTTP port (ADR 0006), on both loopbacks, since an assigned
-/// name may resolve to either (ADR 0003).
-const PROXY_ADDRS: [&str; 2] = ["127.0.0.1:8480", "[::1]:8480"];
+/// Where the proxy listens until the standard ports arrive: the unprivileged
+/// ports (ADR 0006), on both loopbacks, since an assigned name may resolve
+/// to either (ADR 0003).
+const HTTP_ADDRS: [&str; 2] = ["127.0.0.1:8480", "[::1]:8480"];
+const HTTPS_ADDRS: [&str; 2] = ["127.0.0.1:8443", "[::1]:8443"];
 
 /// Runs the daemon in the foreground until SIGINT or SIGTERM.
 pub async fn run() -> anyhow::Result<()> {
-    let store = Store::new(jiyu_platform::paths::data_dir()?.join("assignments.json"));
-    let table = store.load()?;
+    let data_dir = jiyu_platform::paths::data_dir()?;
+    let store = Store::new(data_dir.join("assignments.json"));
+    let mut table = store.load()?;
+    // Names for processes running from `/` are no longer assigned (they are
+    // apps, not dev servers); drop any kept from before that rule.
+    for record in table.reclaim(|key| key.dir.parent().is_none()) {
+        tracing::info!(url = %state::url(&record.entry.name), "dropped a URL assigned to an app");
+    }
     let handles = state::spawn(Registry::new(table));
 
     tokio::spawn(detector::run(handles.tx.clone()));
     tokio::spawn(save_on_change(store, handles.records.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
 
-    let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone(), "http"));
-    for addr in PROXY_ADDRS {
-        // A proxy that cannot listen must not stop detection or the control API.
-        match TcpListener::bind(addr).await {
-            Ok(listener) => {
-                tracing::info!(%addr, "proxy listening");
-                tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+    let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone()));
+    for listener in bind_all(&HTTP_ADDRS).await {
+        tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+    }
+    // Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
+    // the control API keep running.
+    let ca_dir = data_dir.join("ca");
+    match tls_config(&ca_dir, handles.routes.clone()) {
+        Ok(config) => {
+            for listener in bind_all(&HTTPS_ADDRS).await {
+                tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
-            Err(err) => tracing::error!(%addr, %err, "the proxy could not listen"),
+            tokio::spawn(report_trust(jiyu_pki::ca::root_path(&ca_dir)));
         }
+        Err(err) => tracing::error!(%err, "HTTPS is unavailable"),
     }
 
     let path = jiyu_platform::paths::control_socket()?;
@@ -67,6 +79,50 @@ pub async fn run() -> anyhow::Result<()> {
             shutdown_signal(),
         )
         .await
+}
+
+/// Binds each address, logging the ones that fail. A proxy that cannot
+/// listen on one address must not stop the rest of the daemon.
+async fn bind_all(addrs: &[&str]) -> Vec<TcpListener> {
+    let mut listeners = Vec::new();
+    for addr in addrs {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => {
+                tracing::info!(%addr, "proxy listening");
+                listeners.push(listener);
+            }
+            Err(err) => tracing::error!(%addr, %err, "the proxy could not listen"),
+        }
+    }
+    listeners
+}
+
+/// Loads the CA from `dir`, creating it first if there is none, and builds
+/// the TLS settings that issue leaves for jiyu's names.
+///
+/// Creating the CA needs no privileges; trusting it is `jiyu trust`'s job.
+fn tls_config(dir: &Path, routes: jiyu_proxy::SharedRoutes) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+    crate::ca::ensure(dir)?;
+    let authority = jiyu_pki::Authority::load(dir)?;
+    let resolver = jiyu_pki::Resolver::new(authority, state::TLD, move |host| {
+        routes.load().get(host).is_some()
+    });
+    Ok(jiyu_proxy::tls_config(Arc::new(resolver)))
+}
+
+/// Checks whether the OS trusts the root, and says so. The daemon never
+/// registers it: that needs an authorization dialog, which may only follow
+/// a user's command (ADR 0005). Recording and reporting lost trust comes
+/// with the degradation table in step 5.
+async fn report_trust(root: PathBuf) {
+    match tokio::task::spawn_blocking(move || jiyu_platform::trust::is_trusted(&root)).await {
+        Ok(Ok(true)) => tracing::info!("the local CA is trusted"),
+        Ok(Ok(false)) => {
+            tracing::warn!("the local CA is not trusted; browsers will warn until you run `jiyu trust`")
+        }
+        Ok(Err(err)) => tracing::warn!(%err, "checking whether the local CA is trusted failed"),
+        Err(err) => tracing::warn!(%err, "checking whether the local CA is trusted panicked"),
+    }
 }
 
 /// Writes the table whenever the core publishes new records. The watch

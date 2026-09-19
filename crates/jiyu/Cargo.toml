@@ -8,8 +8,10 @@ publish.workspace = true
 jiyu-api.workspace = true
 jiyu-core.workspace = true
 jiyu-detect.workspace = true
+jiyu-pki.workspace = true
 jiyu-platform.workspace = true
 jiyu-proxy.workspace = true
+rustls.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true

@@ -163,7 +163,7 @@ impl State {
                 RunningServer {
                     url: url(&running.name),
                     renamed_from: (base != &running.name).then(|| url(base)),
-                    place: place(&running.key, Some(&running.origin)),
+                    place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
                     port: id.port,
                     process_name: running.process_name.clone(),
@@ -177,7 +177,7 @@ impl State {
             .filter(|(_, entry)| !entry.running)
             .map(|(key, entry)| StoppedName {
                 url: url(&entry.name),
-                place: place(key, None),
+                place: place(key, None, &entry.base),
                 last_used: entry.last_used,
             })
             .collect();
@@ -207,10 +207,14 @@ fn url_of(record: &Record) -> String {
     url(&record.entry.name)
 }
 
-fn place(key: &Key, origin: Option<&Origin>) -> Place {
+/// Where a name belongs. Stopped names keep no origin, so for a name inside
+/// Git the repository is read back from its last label, which is the
+/// normalized repository name.
+fn place(key: &Key, origin: Option<&Origin>, base: &Name) -> Place {
     let repo = match origin {
         Some(Origin::Git { repo, .. }) => Some(repo.clone()),
-        _ => None,
+        Some(Origin::Plain { .. }) => None,
+        None => key.worktree.as_ref().and(base.labels().last().cloned()),
     };
     Place {
         worktree: key.worktree.as_deref().map(display),
@@ -307,6 +311,7 @@ mod tests {
         assert_eq!(view.running[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.stopped.len(), 1);
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
+        assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
     }
 

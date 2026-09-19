@@ -2,6 +2,7 @@
 
 pub mod listen;
 pub mod paths;
+pub mod trust;
 
 /// Real user ID of the current process.
 pub fn current_uid() -> u32 {

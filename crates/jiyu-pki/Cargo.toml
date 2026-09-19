@@ -3,3 +3,13 @@ name = "jiyu-pki"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+time = "0.3"
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
