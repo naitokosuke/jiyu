@@ -1,7 +1,9 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+pub mod launchd;
 pub mod listen;
 pub mod paths;
+pub mod service;
 pub mod trust;
 
 /// Real user ID of the current process.

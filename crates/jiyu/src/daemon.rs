@@ -52,15 +52,23 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone()));
-    for listener in bind_all(&HTTP_ADDRS).await {
-        tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+    let (http, standard) = listeners("http", &HTTP_ADDRS).await;
+    for listener in http {
+        if standard {
+            // Port 80 sends browsers to the HTTPS URL.
+            tokio::spawn(jiyu_proxy::serve_redirect(listener));
+        } else {
+            // The fallback port forwards plain HTTP until the standard ports
+            // are available.
+            tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+        }
     }
     // Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
     // the control API keep running.
     let ca_dir = data_dir.join("ca");
     match tls_config(&ca_dir, handles.routes.clone()) {
         Ok(config) => {
-            for listener in bind_all(&HTTPS_ADDRS).await {
+            for listener in listeners("https", &HTTPS_ADDRS).await.0 {
                 tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
             tokio::spawn(report_trust(jiyu_pki::ca::root_path(&ca_dir)));
@@ -83,6 +91,39 @@ pub async fn run() -> anyhow::Result<()> {
 
 /// Binds each address, logging the ones that fail. A proxy that cannot
 /// listen on one address must not stop the rest of the daemon.
+/// The standard-port sockets launchd bound for the `name` entry of the
+/// LaunchAgent, or, when the daemon was not started that way, its own
+/// listeners on the unprivileged `fallback` addresses (ADR 0006). The flag
+/// tells whether they are the standard ports.
+async fn listeners(name: &str, fallback: &[&str]) -> (Vec<TcpListener>, bool) {
+    let from_launchd = match jiyu_platform::launchd::activate_sockets(name) {
+        Ok(sockets) => sockets,
+        Err(err) => {
+            tracing::error!(%name, %err, "taking the sockets from launchd failed");
+            Vec::new()
+        }
+    };
+    if from_launchd.is_empty() {
+        return (bind_all(fallback).await, false);
+    }
+    let listeners = from_launchd
+        .into_iter()
+        .filter_map(|socket| match TcpListener::from_std(socket) {
+            Ok(listener) => {
+                if let Ok(addr) = listener.local_addr() {
+                    tracing::info!(%addr, "proxy listening on a socket from launchd");
+                }
+                Some(listener)
+            }
+            Err(err) => {
+                tracing::error!(%err, "using a socket from launchd failed");
+                None
+            }
+        })
+        .collect();
+    (listeners, true)
+}
+
 async fn bind_all(addrs: &[&str]) -> Vec<TcpListener> {
     let mut listeners = Vec::new();
     for addr in addrs {

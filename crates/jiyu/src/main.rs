@@ -33,6 +33,12 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Set up this machine once: trust the CA and start jiyu at login
+    Init {
+        /// Accept every recommended choice without asking
+        #[arg(long)]
+        yes: bool,
+    },
     /// Trust jiyu's root CA in the OS trust store
     Trust,
     /// Print jiyu's root CA certificate, to trust it on another device
@@ -48,6 +54,10 @@ enum Command {
 enum DaemonCommand {
     /// Run the daemon in the foreground
     Run,
+    /// Start the daemon set up by `jiyu init`
+    Start,
+    /// Stop the daemon; it still starts at the next login
+    Stop,
 }
 
 #[tokio::main]
@@ -66,12 +76,15 @@ async fn main() -> anyhow::Result<ExitCode> {
             print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Daemon {
-            command: DaemonCommand::Run,
-        } => {
-            jiyu::daemon::run().await?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Init { yes } => jiyu::init::init(yes).await,
+        Command::Daemon { command } => match command {
+            DaemonCommand::Run => {
+                jiyu::daemon::run().await?;
+                Ok(ExitCode::SUCCESS)
+            }
+            DaemonCommand::Start => jiyu::init::start().await,
+            DaemonCommand::Stop => jiyu::init::stop(),
+        },
         Command::Ls { all, json } => {
             let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
             if json {
