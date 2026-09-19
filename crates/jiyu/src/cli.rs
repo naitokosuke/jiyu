@@ -1,0 +1,245 @@
+//! Output of `jiyu ls` and the choice made by `jiyu url`.
+
+use std::fmt::Write;
+use std::path::Path;
+
+use jiyu_api::{Place, RunningServer, Servers};
+use jiyu_core::server::Placement;
+
+/// Text of `jiyu ls`. URLs come first on each line so terminals can make
+/// them clickable and they can be selected and copied as they are.
+pub fn ls(servers: &Servers, all: bool) -> String {
+    let mut out = String::new();
+    if servers.running.is_empty() {
+        out.push_str("No dev servers are running.\n");
+    }
+    for server in &servers.running {
+        let _ = write!(
+            out,
+            "{}  {}  port {}  pid {}",
+            server.url,
+            describe(&server.place),
+            server.port,
+            server.pid
+        );
+        if let Some(from) = &server.renamed_from {
+            let _ = write!(out, "  (renamed from {from})");
+        }
+        out.push('\n');
+    }
+    if !all {
+        return out;
+    }
+
+    if !servers.stopped.is_empty() {
+        out.push_str("\nStopped:\n");
+        for name in &servers.stopped {
+            let _ = writeln!(out, "{}  {}", name.url, describe(&name.place));
+        }
+    }
+    if !servers.excluded.is_empty() {
+        out.push_str("\nNot assigned:\n");
+        for server in &servers.excluded {
+            let _ = writeln!(
+                out,
+                "port {}  pid {}  {}  {}",
+                server.port, server.pid, server.process_name, server.reason
+            );
+        }
+    }
+    out
+}
+
+/// `repo  branch`, or the directory outside Git.
+fn describe(place: &Place) -> String {
+    match (&place.worktree, &place.branch) {
+        (Some(_), branch) => {
+            let repo = place.repo.as_deref().unwrap_or("-");
+            let branch = branch.as_deref().unwrap_or("(detached)");
+            format!("{repo}  {branch}")
+        }
+        (None, _) => place.dir.clone(),
+    }
+}
+
+/// What `jiyu url` prints for a shell in `here`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UrlChoice {
+    Urls(Vec<String>),
+    /// Nothing runs here; these are the names kept for this place.
+    StoppedOnly(Vec<String>),
+    /// Several servers run here and none matches the working directory.
+    Ambiguous(Vec<String>),
+    Nothing,
+}
+
+/// Picks the URLs for the worktree (or plain directory) of `here`.
+///
+/// Without `all`, the server whose working directory is `here.dir` wins.
+/// Failing that, the server at the worktree root; failing that, the only
+/// server.
+pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
+    let belongs = |place: &Place| match &here.worktree {
+        Some(worktree) => place.worktree.as_deref() == Some(path_str(worktree).as_str()),
+        None => place.dir == path_str(&here.dir),
+    };
+    let running: Vec<&RunningServer> = servers.running.iter().filter(|s| belongs(&s.place)).collect();
+
+    if running.is_empty() {
+        let stopped: Vec<String> = servers
+            .stopped
+            .iter()
+            .filter(|n| belongs(&n.place))
+            .map(|n| n.url.clone())
+            .collect();
+        return if stopped.is_empty() {
+            UrlChoice::Nothing
+        } else {
+            UrlChoice::StoppedOnly(stopped)
+        };
+    }
+    if all {
+        return UrlChoice::Urls(running.iter().map(|s| s.url.clone()).collect());
+    }
+
+    let here_dir = path_str(&here.dir);
+    let root = here.worktree.as_deref().map(path_str);
+    let pick = running
+        .iter()
+        .find(|s| s.place.dir == here_dir)
+        .or_else(|| running.iter().find(|s| Some(&s.place.dir) == root.as_ref()))
+        .or_else(|| (running.len() == 1).then(|| &running[0]));
+    match pick {
+        Some(server) => UrlChoice::Urls(vec![server.url.clone()]),
+        None => UrlChoice::Ambiguous(running.iter().map(|s| s.url.clone()).collect()),
+    }
+}
+
+fn path_str(path: &Path) -> String {
+    path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jiyu_api::{ExcludedServer, StoppedName};
+    use jiyu_core::name::Origin;
+
+    use super::*;
+
+    fn place(dir: &str) -> Place {
+        Place {
+            worktree: Some("/src/shop".into()),
+            repo: Some("shop".into()),
+            branch: Some("main".into()),
+            dir: dir.into(),
+        }
+    }
+
+    fn running(url: &str, dir: &str) -> RunningServer {
+        RunningServer {
+            url: url.into(),
+            renamed_from: None,
+            place: place(dir),
+            pid: 1,
+            port: 5173,
+            process_name: "node".into(),
+        }
+    }
+
+    fn here(dir: &str) -> Placement {
+        Placement {
+            worktree: Some(PathBuf::from("/src/shop")),
+            branch: Some("main".into()),
+            dir: PathBuf::from(dir),
+            origin: Origin::Plain { dir: String::new() },
+        }
+    }
+
+    fn monorepo() -> Servers {
+        Servers {
+            running: vec![
+                running("https://main.shop.localhost", "/src/shop"),
+                running("https://api.main.shop.localhost", "/src/shop/apps/api"),
+            ],
+            ..Servers::default()
+        }
+    }
+
+    #[test]
+    fn url_prefers_the_server_in_the_working_directory() {
+        let urls = url(&monorepo(), &here("/src/shop/apps/api"), false);
+        assert_eq!(
+            urls,
+            UrlChoice::Urls(vec!["https://api.main.shop.localhost".into()])
+        );
+    }
+
+    #[test]
+    fn url_falls_back_to_the_worktree_root() {
+        let urls = url(&monorepo(), &here("/src/shop/docs"), false);
+        assert_eq!(urls, UrlChoice::Urls(vec!["https://main.shop.localhost".into()]));
+    }
+
+    #[test]
+    fn url_all_lists_every_server_in_the_worktree() {
+        let UrlChoice::Urls(urls) = url(&monorepo(), &here("/src/shop"), true) else {
+            panic!()
+        };
+        assert_eq!(urls.len(), 2);
+    }
+
+    #[test]
+    fn url_without_a_root_server_is_ambiguous() {
+        let servers = Servers {
+            running: vec![
+                running("https://web.main.shop.localhost", "/src/shop/apps/web"),
+                running("https://api.main.shop.localhost", "/src/shop/apps/api"),
+            ],
+            ..Servers::default()
+        };
+        assert!(matches!(
+            url(&servers, &here("/src/shop"), false),
+            UrlChoice::Ambiguous(_)
+        ));
+    }
+
+    #[test]
+    fn url_reports_stopped_names_when_nothing_runs() {
+        let servers = Servers {
+            stopped: vec![StoppedName {
+                url: "https://main.shop.localhost".into(),
+                place: place("/src/shop"),
+                last_used: 1,
+            }],
+            ..Servers::default()
+        };
+        assert_eq!(
+            url(&servers, &here("/src/shop"), false),
+            UrlChoice::StoppedOnly(vec!["https://main.shop.localhost".into()])
+        );
+        assert_eq!(
+            url(&Servers::default(), &here("/src/shop"), false),
+            UrlChoice::Nothing
+        );
+    }
+
+    #[test]
+    fn ls_puts_urls_first_and_shows_more_with_all() {
+        let mut servers = monorepo();
+        servers.running[1].renamed_from = Some("https://api.main.shop.localhost".into());
+        servers.excluded.push(ExcludedServer {
+            pid: 9,
+            port: 5432,
+            process_name: "postgres".into(),
+            reason: "known non-HTTP service (postgres)".into(),
+        });
+
+        let short = ls(&servers, false);
+        assert!(short.starts_with("https://main.shop.localhost  shop  main  port 5173"));
+        assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
+        assert!(!short.contains("postgres"));
+        assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+}

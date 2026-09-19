@@ -1,0 +1,299 @@
+//! Reading where a dev server runs from its working directory: the worktree,
+//! the branch, and the repository name (ADR 0017).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use jiyu_core::name::{Origin, repo_name_from_remote};
+pub use jiyu_core::server::Placement;
+
+/// Reads the placement of a process running in `cwd`.
+///
+/// A directory outside any Git worktree (including a bare repository) gets
+/// a plain placement.
+pub fn place(cwd: &Path) -> Placement {
+    let dir = canonical(cwd);
+    match worktree_of(&dir) {
+        Some(found) => {
+            let subdir = (dir != found.root).then(|| file_name(&dir));
+            Placement {
+                origin: Origin::Git {
+                    repo: found.repo,
+                    branch: found.branch.clone(),
+                    worktree_dir: file_name(&found.root),
+                    subdir,
+                },
+                worktree: Some(found.root),
+                branch: found.branch,
+                dir,
+            }
+        }
+        None => Placement {
+            origin: Origin::Plain { dir: file_name(&dir) },
+            worktree: None,
+            branch: None,
+            dir,
+        },
+    }
+}
+
+struct Found {
+    root: PathBuf,
+    repo: String,
+    branch: Option<String>,
+}
+
+fn worktree_of(dir: &Path) -> Option<Found> {
+    let repo = gix::discover(dir).ok()?;
+    let root = canonical(repo.workdir()?);
+    let branch = repo
+        .head_name()
+        .ok()
+        .flatten()
+        .map(|name| name.shorten().to_string());
+    let repo_name = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|remote| {
+            remote
+                .url(gix::remote::Direction::Fetch)
+                .map(|url| url.to_bstring().to_string())
+        })
+        .and_then(|url| repo_name_from_remote(&url))
+        .unwrap_or_else(|| main_worktree_name(&canonical(repo.common_dir())));
+    Some(Found {
+        root,
+        repo: repo_name,
+        branch,
+    })
+}
+
+/// Name of the main worktree's directory, from the common Git directory
+/// (`/src/shop/.git` gives `shop`). Linked worktrees share it, so they all
+/// get the same repository name even when placed elsewhere.
+fn main_worktree_name(common_dir: &Path) -> String {
+    if common_dir.file_name().is_some_and(|name| name == ".git")
+        && let Some(parent) = common_dir.parent()
+    {
+        return file_name(parent);
+    }
+    let name = file_name(common_dir);
+    name.strip_suffix(".git").map(str::to_owned).unwrap_or(name)
+}
+
+/// Whether the worktree, branch, or directory a name was assigned to has
+/// been deleted, so the name can be reclaimed.
+///
+/// This only looks at directories and ref files and does not open the
+/// repository, because it runs for every kept name. It answers `true` only
+/// when the deletion is certain; anything it cannot read counts as present.
+pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> bool {
+    if !dir.exists() {
+        return true;
+    }
+    let Some(worktree) = worktree else { return false };
+    if !worktree.exists() {
+        return true;
+    }
+    match (branch, common_git_dir(worktree)) {
+        (Some(branch), Some(common)) => branch_is_gone(&common, branch),
+        _ => false,
+    }
+}
+
+/// The Git directory holding refs shared by all worktrees.
+fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    // A linked worktree has a `.git` file pointing at `.git/worktrees/<name>`,
+    // whose `commondir` file points back at the shared directory.
+    let pointer = fs::read_to_string(&dot_git).ok()?;
+    let git_dir = worktree.join(pointer.trim().strip_prefix("gitdir:")?.trim());
+    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    Some(git_dir.join(common.trim()))
+}
+
+fn branch_is_gone(common: &Path, branch: &str) -> bool {
+    let reference = format!("refs/heads/{branch}");
+    if common.join(&reference).is_file() {
+        return false;
+    }
+    // Repositories using the reftable format keep no loose refs; without
+    // reading the table we cannot tell.
+    if common.join("reftable").exists() {
+        return false;
+    }
+    match fs::read_to_string(common.join("packed-refs")) {
+        Ok(packed) => !packed
+            .lines()
+            .any(|line| line.split_once(' ').is_some_and(|(_, name)| name == reference)),
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "root".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository at `<tmp>/shop` with one commit.
+    fn repo(tmp: &Path) -> PathBuf {
+        let root = tmp.join("shop");
+        fs::create_dir_all(root.join("apps/api")).unwrap();
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("README"), "x").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        canonical(&root)
+    }
+
+    fn host(placement: &Placement) -> String {
+        placement.origin.base_name().host("localhost")
+    }
+
+    #[test]
+    fn repository_root_without_a_remote_uses_the_directory_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let placement = place(&root);
+        assert_eq!(host(&placement), "main.shop.localhost");
+        assert_eq!(placement.worktree.as_deref(), Some(root.as_path()));
+        assert_eq!(placement.branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn origin_remote_names_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:acme/storefront.git"],
+        );
+        assert_eq!(host(&place(&root)), "main.storefront.localhost");
+    }
+
+    #[test]
+    fn subdirectory_gets_its_own_label() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let placement = place(&root.join("apps/api"));
+        assert_eq!(host(&placement), "api.main.shop.localhost");
+        assert_eq!(placement.worktree.as_deref(), Some(root.as_path()));
+    }
+
+    #[test]
+    fn linked_worktree_anywhere_keeps_the_repository_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let elsewhere = tmp.path().join("agents/task-17");
+        fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "fix/cart",
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+
+        let placement = place(&elsewhere);
+        assert_eq!(host(&placement), "fix-cart.shop.localhost");
+        assert_eq!(placement.branch.as_deref(), Some("fix/cart"));
+    }
+
+    #[test]
+    fn detached_head_uses_the_worktree_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        git(&root, &["checkout", "-q", "--detach"]);
+        let placement = place(&root);
+        assert_eq!(placement.branch, None);
+        assert_eq!(host(&placement), "shop.shop.localhost");
+    }
+
+    #[test]
+    fn directory_outside_git_is_plain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("scratch-site");
+        fs::create_dir(&dir).unwrap();
+        let placement = place(&dir);
+        assert_eq!(placement.worktree, None);
+        assert_eq!(host(&placement), "scratch-site.localhost");
+    }
+
+    #[test]
+    fn deletions_are_detected_for_directories_worktrees_and_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let linked = tmp.path().join("shop-fix");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "fix/cart",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let linked = canonical(&linked);
+
+        assert!(!is_gone(Some(&root), Some("main"), &root.join("apps/api")));
+        assert!(!is_gone(Some(&linked), Some("fix/cart"), &linked));
+        assert!(is_gone(Some(&root), Some("main"), &root.join("apps/gone")));
+
+        // A branch that only exists in packed-refs is still present.
+        git(&root, &["branch", "-q", "old"]);
+        git(&root, &["pack-refs", "--all"]);
+        assert!(!is_gone(Some(&root), Some("old"), &root));
+
+        git(&root, &["branch", "-q", "-D", "old"]);
+        assert!(is_gone(Some(&root), Some("old"), &root));
+
+        git(&root, &["worktree", "remove", linked.to_str().unwrap()]);
+        assert!(is_gone(Some(&linked), Some("fix/cart"), &linked));
+    }
+
+    #[test]
+    fn plain_directories_are_gone_only_when_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!is_gone(None, None, tmp.path()));
+        assert!(is_gone(None, None, &tmp.path().join("missing")));
+    }
+}

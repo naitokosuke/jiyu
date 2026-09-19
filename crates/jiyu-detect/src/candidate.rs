@@ -1,0 +1,263 @@
+//! Turning listening sockets into dev server candidates, and excluding the
+//! ones that are clearly not dev servers before anything connects to them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+
+pub use jiyu_core::server::ServerId;
+use jiyu_platform::listen::{ListeningSocket, ProcessInfo};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: ServerId,
+    pub process_name: String,
+    /// Addresses the server listens on, sorted.
+    pub addrs: BTreeSet<IpAddr>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl Candidate {
+    /// The address to connect to. Wildcard listeners are reached through the
+    /// loopback address of the same family, and IPv4 is preferred.
+    pub fn connect_addr(&self) -> SocketAddr {
+        let has = |ip: IpAddr| self.addrs.contains(&ip);
+        let ip = if has(Ipv4Addr::LOCALHOST.into()) || has(Ipv4Addr::UNSPECIFIED.into()) {
+            Ipv4Addr::LOCALHOST.into()
+        } else if has(Ipv6Addr::LOCALHOST.into()) || has(Ipv6Addr::UNSPECIFIED.into()) {
+            Ipv6Addr::LOCALHOST.into()
+        } else {
+            *self.addrs.first().expect("a candidate has at least one address")
+        };
+        SocketAddr::new(ip, self.id.port)
+    }
+}
+
+/// Why a listening process gets no URL. Shown by `jiyu ls --all`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exclusion {
+    /// The jiyu daemon itself.
+    OwnProcess,
+    /// Owned by another user; jiyu serves only the current user's servers.
+    OtherUser,
+    /// A port published by Docker.
+    Docker,
+    /// A known non-HTTP service (a database, a cache, a language server).
+    KnownService { name: String },
+    /// The working directory could not be read, so the server cannot be named.
+    UnknownDirectory,
+}
+
+impl std::fmt::Display for Exclusion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exclusion::OwnProcess => write!(f, "the jiyu daemon itself"),
+            Exclusion::OtherUser => write!(f, "owned by another user"),
+            Exclusion::Docker => write!(f, "published by Docker"),
+            Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
+            Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
+        }
+    }
+}
+
+/// Process names of Docker's port forwarders.
+const DOCKER_PROCESSES: &[&str] = &[
+    "com.docker.backend",
+    "com.docker.vpnkit",
+    "vpnkit",
+    "docker-proxy",
+];
+
+/// Process names of services that are not HTTP. Probing some of them logs
+/// warnings (Redis reports a possible attack), so they are never contacted.
+const KNOWN_SERVICES: &[&str] = &[
+    "postgres",
+    "postmaster",
+    "mysqld",
+    "mariadbd",
+    "redis-server",
+    "valkey-server",
+    "mongod",
+    "memcached",
+    "rabbitmq-server",
+    "beam.smp",
+    "epmd",
+    "rust-analyzer",
+    "gopls",
+    "sshd",
+];
+
+/// Default ports of the services above, for processes with other names
+/// (a database started through a wrapper, for example).
+const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
+    (5432, "postgres"),
+    (3306, "mysql"),
+    (6379, "redis"),
+    (27017, "mongodb"),
+    (11211, "memcached"),
+    (5672, "rabbitmq"),
+    (4369, "epmd"),
+];
+
+/// Groups `sockets` by process and port, and splits them into candidates
+/// and exclusions.
+///
+/// `processes` holds the owner and working directory of each PID; PIDs
+/// missing from it have exited and are dropped.
+pub fn sort(
+    sockets: &[ListeningSocket],
+    processes: &BTreeMap<u32, ProcessInfo>,
+    own_pid: u32,
+    own_uid: u32,
+) -> (Vec<Candidate>, Vec<(Candidate, Exclusion)>) {
+    let mut grouped: BTreeMap<ServerId, Candidate> = BTreeMap::new();
+    for socket in sockets {
+        let id = ServerId {
+            pid: socket.pid,
+            port: socket.addr.port(),
+        };
+        let Some(info) = processes.get(&socket.pid) else {
+            continue;
+        };
+        grouped
+            .entry(id)
+            .or_insert_with(|| Candidate {
+                id,
+                process_name: socket.process_name.clone(),
+                addrs: BTreeSet::new(),
+                cwd: info.cwd.clone(),
+            })
+            .addrs
+            .insert(socket.addr.ip());
+    }
+
+    let mut candidates = Vec::new();
+    let mut excluded = Vec::new();
+    for (id, candidate) in grouped {
+        let uid = processes.get(&id.pid).and_then(|info| info.uid);
+        match exclusion(&candidate, uid, own_pid, own_uid) {
+            Some(reason) => excluded.push((candidate, reason)),
+            None => candidates.push(candidate),
+        }
+    }
+    (candidates, excluded)
+}
+
+fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32) -> Option<Exclusion> {
+    if candidate.id.pid == own_pid {
+        return Some(Exclusion::OwnProcess);
+    }
+    if uid != Some(own_uid) {
+        return Some(Exclusion::OtherUser);
+    }
+    if candidate.cwd.is_none() {
+        return Some(Exclusion::UnknownDirectory);
+    }
+    let name = candidate.process_name.as_str();
+    if DOCKER_PROCESSES.contains(&name) {
+        return Some(Exclusion::Docker);
+    }
+    if KNOWN_SERVICES.contains(&name) {
+        return Some(Exclusion::KnownService {
+            name: name.to_owned(),
+        });
+    }
+    KNOWN_SERVICE_PORTS
+        .iter()
+        .find(|(port, _)| *port == candidate.id.port)
+        .map(|(_, name)| Exclusion::KnownService {
+            name: (*name).to_owned(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: u32 = 501;
+    const DAEMON: u32 = 10;
+
+    fn socket(pid: u32, name: &str, addr: &str) -> ListeningSocket {
+        ListeningSocket {
+            pid,
+            process_name: name.into(),
+            addr: addr.parse().unwrap(),
+        }
+    }
+
+    fn owned_by(uid: u32, pids: &[u32]) -> BTreeMap<u32, ProcessInfo> {
+        pids.iter()
+            .map(|&pid| {
+                (
+                    pid,
+                    ProcessInfo {
+                        uid: Some(uid),
+                        cwd: Some(PathBuf::from("/src/shop")),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dual_stack_listeners_are_one_server() {
+        let sockets = [socket(1, "node", "0.0.0.0:5173"), socket(1, "node", "[::]:5173")];
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        assert!(excluded.is_empty());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].addrs.len(), 2);
+        assert_eq!(candidates[0].connect_addr(), "127.0.0.1:5173".parse().unwrap());
+    }
+
+    #[test]
+    fn ipv6_only_listeners_are_reached_over_ipv6_loopback() {
+        let sockets = [socket(1, "node", "[::1]:3000")];
+        let (candidates, _) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        assert_eq!(candidates[0].connect_addr(), "[::1]:3000".parse().unwrap());
+    }
+
+    #[test]
+    fn excludes_the_daemon_other_users_docker_and_known_services() {
+        let sockets = [
+            socket(DAEMON, "jiyu", "127.0.0.1:443"),
+            socket(2, "node", "127.0.0.1:3001"),
+            socket(3, "com.docker.backend", "0.0.0.0:8080"),
+            socket(4, "redis-server", "127.0.0.1:6380"),
+            socket(5, "node", "127.0.0.1:5432"),
+            socket(6, "node", "127.0.0.1:5173"),
+        ];
+        let mut processes = owned_by(ME, &[DAEMON, 3, 4, 5, 6]);
+        processes.extend(owned_by(0, &[2]));
+
+        let (candidates, excluded) = sort(&sockets, &processes, DAEMON, ME);
+        assert_eq!(candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(), [6]);
+        let reasons: Vec<_> = excluded.into_iter().map(|(c, r)| (c.id.pid, r)).collect();
+        assert_eq!(
+            reasons,
+            [
+                (2, Exclusion::OtherUser),
+                (3, Exclusion::Docker),
+                (
+                    4,
+                    Exclusion::KnownService {
+                        name: "redis-server".into()
+                    }
+                ),
+                (
+                    5,
+                    Exclusion::KnownService {
+                        name: "postgres".into()
+                    }
+                ),
+                (DAEMON, Exclusion::OwnProcess),
+            ]
+        );
+    }
+
+    #[test]
+    fn exited_processes_are_dropped() {
+        let sockets = [socket(7, "node", "127.0.0.1:3000")];
+        let (candidates, excluded) = sort(&sockets, &BTreeMap::new(), DAEMON, ME);
+        assert!(candidates.is_empty() && excluded.is_empty());
+    }
+}

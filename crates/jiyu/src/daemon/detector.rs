@@ -1,0 +1,216 @@
+//! The detection loop: scan listeners, settle changes, probe new servers,
+//! and report to the core (ADR 0007).
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use jiyu_core::server::{ServerId, Upstream};
+use jiyu_detect::candidate::{self, Candidate, Exclusion};
+use jiyu_detect::git::{self, Placement};
+use jiyu_detect::probe::{self, Classification, Timeouts};
+use jiyu_detect::settle::{Change, SETTLE, Settler};
+use jiyu_platform::listen::{self, Processes};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until};
+
+use super::state::Msg;
+
+/// Time between scans (ADR 0007).
+const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Time between probes of a server that accepts connections but does not
+/// answer yet, and how many times to try before giving up.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_PROBES: u32 = 60;
+
+struct ProbeResult {
+    id: ServerId,
+    attempt: u32,
+    classification: Classification,
+    upstream_addr: std::net::SocketAddr,
+    placement: Option<Placement>,
+}
+
+pub async fn run(core: mpsc::Sender<Msg>) {
+    let own_pid = std::process::id();
+    let own_uid = jiyu_platform::current_uid();
+    let mut processes = Some(Processes::new());
+    let mut settler = Settler::new(SETTLE);
+    let mut latest: HashMap<ServerId, (Candidate, Option<Exclusion>)> = HashMap::new();
+    let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
+    let (probe_tx, mut probe_rx) = mpsc::channel::<ProbeResult>(64);
+    let mut next_scan = Instant::now();
+
+    loop {
+        let wake = [
+            Some(next_scan),
+            settler.next_deadline().map(Instant::from_std),
+            first_retry(&retries),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .expect("the next scan is always scheduled");
+
+        tokio::select! {
+            _ = sleep_until(wake) => {}
+            Some(result) = probe_rx.recv() => {
+                handle_probe(result, &settler, &latest, &mut retries, &core).await;
+                continue;
+            }
+        }
+
+        let now = Instant::now();
+        if now >= next_scan
+            || settler
+                .next_deadline()
+                .is_some_and(|d| Instant::from_std(d) <= now)
+        {
+            let mut owned = processes.take().expect("processes are returned after each scan");
+            let (owned, scanned) = tokio::task::spawn_blocking(move || {
+                let result = scan(&mut owned, own_pid, own_uid);
+                (owned, result)
+            })
+            .await
+            .expect("the scan does not panic");
+            processes = Some(owned);
+            next_scan = now + SCAN_INTERVAL;
+
+            match scanned {
+                Ok(found) => latest = found,
+                Err(err) => {
+                    tracing::warn!(%err, "scanning listeners failed");
+                    continue;
+                }
+            }
+
+            for change in settler.observe(now.into_std(), latest.keys().copied()) {
+                match change {
+                    Change::Appeared(id) => {
+                        let (candidate, exclusion) = latest[&id].clone();
+                        match exclusion {
+                            Some(reason) => {
+                                send(&core, excluded(&candidate, reason.to_string())).await;
+                            }
+                            None => start_probe(candidate, 1, probe_tx.clone()),
+                        }
+                    }
+                    Change::Vanished(id) => {
+                        retries.remove(&id);
+                        send(&core, Msg::Down { id }).await;
+                    }
+                }
+            }
+        }
+
+        let due: Vec<(ServerId, u32)> = retries
+            .iter()
+            .filter(|(_, (at, _))| *at <= now)
+            .map(|(id, (_, attempt))| (*id, *attempt))
+            .collect();
+        for (id, attempt) in due {
+            retries.remove(&id);
+            if let Some((candidate, None)) = latest.get(&id)
+                && settler.is_reported(id)
+            {
+                start_probe(candidate.clone(), attempt, probe_tx.clone());
+            }
+        }
+    }
+}
+
+type Scanned = HashMap<ServerId, (Candidate, Option<Exclusion>)>;
+
+fn scan(processes: &mut Processes, own_pid: u32, own_uid: u32) -> Result<Scanned, listen::ListError> {
+    let sockets = listen::listening_tcp()?;
+    let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let infos = processes.inspect(&pids).into_iter().collect();
+    let (candidates, excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid);
+    Ok(candidates
+        .into_iter()
+        .map(|c| (c.id, (c, None)))
+        .chain(excluded.into_iter().map(|(c, reason)| (c.id, (c, Some(reason)))))
+        .collect())
+}
+
+fn start_probe(candidate: Candidate, attempt: u32, results: mpsc::Sender<ProbeResult>) {
+    tokio::spawn(async move {
+        let upstream_addr = candidate.connect_addr();
+        let classification = probe::classify(upstream_addr, Timeouts::default()).await;
+        let placement = match (classification, candidate.cwd) {
+            (Classification::Web(_), Some(cwd)) => {
+                tokio::task::spawn_blocking(move || git::place(&cwd)).await.ok()
+            }
+            _ => None,
+        };
+        let result = ProbeResult {
+            id: candidate.id,
+            attempt,
+            classification,
+            upstream_addr,
+            placement,
+        };
+        let _ = results.send(result).await;
+    });
+}
+
+async fn handle_probe(
+    result: ProbeResult,
+    settler: &Settler,
+    latest: &Scanned,
+    retries: &mut BTreeMap<ServerId, (Instant, u32)>,
+    core: &mpsc::Sender<Msg>,
+) {
+    // The server may have vanished while it was being probed; its Down has
+    // already been sent, so an Up now would bring back a dead server.
+    let Some((candidate, _)) = latest.get(&result.id).filter(|_| settler.is_reported(result.id)) else {
+        return;
+    };
+    let reason = match result.classification {
+        Classification::Web(scheme) => match result.placement {
+            Some(placement) => {
+                let upstream = Upstream {
+                    addr: result.upstream_addr,
+                    scheme,
+                };
+                let msg = Msg::Up {
+                    id: result.id,
+                    placement,
+                    upstream,
+                    process_name: candidate.process_name.clone(),
+                };
+                send(core, msg).await;
+                return;
+            }
+            None => "working directory could not be read".to_owned(),
+        },
+        Classification::Unresponsive | Classification::Refused if result.attempt < MAX_PROBES => {
+            retries.insert(result.id, (Instant::now() + RETRY_INTERVAL, result.attempt + 1));
+            return;
+        }
+        Classification::Unresponsive | Classification::Refused => "did not answer HTTP".to_owned(),
+        Classification::SpeaksFirst => "speaks first, so it is not HTTP".to_owned(),
+        Classification::NotHttp => "answered, but not with HTTP".to_owned(),
+    };
+    send(core, excluded(candidate, reason)).await;
+}
+
+fn excluded(candidate: &Candidate, reason: String) -> Msg {
+    Msg::Excluded {
+        id: candidate.id,
+        process_name: candidate.process_name.clone(),
+        reason,
+    }
+}
+
+fn first_retry(retries: &BTreeMap<ServerId, (Instant, u32)>) -> Option<Instant> {
+    retries.values().map(|(at, _)| *at).min()
+}
+
+async fn send(core: &mpsc::Sender<Msg>, msg: Msg) {
+    if core.send(msg).await.is_err() {
+        tracing::error!("the core has stopped; detection results are dropped");
+    }
+}
