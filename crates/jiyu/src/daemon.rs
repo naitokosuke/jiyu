@@ -39,7 +39,12 @@ const HTTPS_ADDRS: [&str; 2] = ["127.0.0.1:8443", "[::1]:8443"];
 pub async fn run() -> anyhow::Result<()> {
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
-    let table = store.load()?;
+    let mut table = store.load()?;
+    // Names for processes running from `/` are no longer assigned (they are
+    // apps, not dev servers); drop any kept from before that rule.
+    for record in table.reclaim(|key| key.dir.parent().is_none()) {
+        tracing::info!(url = %state::url(&record.entry.name), "dropped a URL assigned to an app");
+    }
     let handles = state::spawn(Registry::new(table));
 
     tokio::spawn(detector::run(handles.tx.clone()));

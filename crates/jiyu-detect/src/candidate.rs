@@ -12,6 +12,8 @@ use jiyu_platform::listen::{ListeningSocket, ProcessInfo};
 pub struct Candidate {
     pub id: ServerId,
     pub process_name: String,
+    /// Path of the executable; empty when it could not be read.
+    pub executable: String,
     /// Addresses the server listens on, sorted.
     pub addrs: BTreeSet<IpAddr>,
     pub cwd: Option<PathBuf>,
@@ -46,6 +48,11 @@ pub enum Exclusion {
     KnownService { name: String },
     /// The working directory could not be read, so the server cannot be named.
     UnknownDirectory,
+    /// Part of an application bundle (AirPlay in Control Center, a launcher,
+    /// an editor's helper), not a dev server.
+    AppBundle,
+    /// Runs from `/`, as apps started by launchd do; dev servers run in a project.
+    RootDirectory,
 }
 
 impl std::fmt::Display for Exclusion {
@@ -56,6 +63,8 @@ impl std::fmt::Display for Exclusion {
             Exclusion::Docker => write!(f, "published by Docker"),
             Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
+            Exclusion::AppBundle => write!(f, "part of an application, not a dev server"),
+            Exclusion::RootDirectory => write!(f, "runs from /, not from a project"),
         }
     }
 }
@@ -124,6 +133,7 @@ pub fn sort(
             .or_insert_with(|| Candidate {
                 id,
                 process_name: socket.process_name.clone(),
+                executable: socket.executable.clone(),
                 addrs: BTreeSet::new(),
                 cwd: info.cwd.clone(),
             })
@@ -150,9 +160,9 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
     if uid != Some(own_uid) {
         return Some(Exclusion::OtherUser);
     }
-    if candidate.cwd.is_none() {
+    let Some(cwd) = &candidate.cwd else {
         return Some(Exclusion::UnknownDirectory);
-    }
+    };
     let name = candidate.process_name.as_str();
     if DOCKER_PROCESSES.contains(&name) {
         return Some(Exclusion::Docker);
@@ -162,12 +172,21 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
             name: name.to_owned(),
         });
     }
-    KNOWN_SERVICE_PORTS
+    if let Some((_, name)) = KNOWN_SERVICE_PORTS
         .iter()
         .find(|(port, _)| *port == candidate.id.port)
-        .map(|(_, name)| Exclusion::KnownService {
+    {
+        return Some(Exclusion::KnownService {
             name: (*name).to_owned(),
-        })
+        });
+    }
+    if candidate.executable.contains(".app/Contents/") {
+        return Some(Exclusion::AppBundle);
+    }
+    if cwd.parent().is_none() {
+        return Some(Exclusion::RootDirectory);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -181,8 +200,17 @@ mod tests {
         ListeningSocket {
             pid,
             process_name: name.into(),
+            executable: format!("/opt/homebrew/bin/{name}"),
             addr: addr.parse().unwrap(),
         }
+    }
+
+    fn in_dir(pid: u32, dir: &str) -> (u32, ProcessInfo) {
+        let info = ProcessInfo {
+            uid: Some(ME),
+            cwd: Some(PathBuf::from(dir)),
+        };
+        (pid, info)
     }
 
     fn owned_by(uid: u32, pids: &[u32]) -> BTreeMap<u32, ProcessInfo> {
@@ -250,6 +278,38 @@ mod tests {
                     }
                 ),
                 (DAEMON, Exclusion::OwnProcess),
+            ]
+        );
+    }
+
+    /// Found on a real Mac: apps started by launchd listen on loopback, answer
+    /// HTTP, and run from `/`. Control Center's AirPlay receiver is one.
+    #[test]
+    fn excludes_applications_and_processes_running_from_root() {
+        let mut control_center = socket(737, "ControlCenter", "0.0.0.0:7000");
+        control_center.executable =
+            "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter".into();
+        let mut orca = socket(13472, "Orca", "127.0.0.1:6768");
+        orca.executable = "/Applications/Orca.app/Contents/MacOS/Orca".into();
+        let helper = socket(988, "Raycast Backend", "127.0.0.1:7265");
+        let dev = socket(2000, "node", "127.0.0.1:5173");
+
+        let processes = BTreeMap::from([
+            in_dir(737, "/"),
+            in_dir(13472, "/"),
+            in_dir(988, "/"),
+            in_dir(2000, "/Users/a/src/shop"),
+        ]);
+        let (candidates, excluded) = sort(&[control_center, orca, helper, dev], &processes, DAEMON, ME);
+
+        assert_eq!(candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(), [2000]);
+        let reasons: Vec<_> = excluded.into_iter().map(|(c, r)| (c.id.pid, r)).collect();
+        assert_eq!(
+            reasons,
+            [
+                (737, Exclusion::AppBundle),
+                (988, Exclusion::RootDirectory),
+                (13472, Exclusion::AppBundle),
             ]
         );
     }

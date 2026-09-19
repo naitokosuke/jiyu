@@ -11,6 +11,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub struct ListeningSocket {
     pub pid: u32,
     pub process_name: String,
+    /// Path of the executable; empty when it could not be read.
+    pub executable: String,
     pub addr: SocketAddr,
 }
 
@@ -31,6 +33,7 @@ pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
         .map(|l| ListeningSocket {
             pid: l.process.pid,
             process_name: l.process.name,
+            executable: l.process.path,
             addr: l.socket,
         })
         .collect())
