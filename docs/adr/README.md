@@ -33,3 +33,4 @@
 - [統一 Origin へ戻る認証の応答を、state の対応表でログインを始めた Worktree へ転送する](0020-auth-redirect-routing.md)
 - [開発サーバーの候補を、jiyu init で決めたコードの置き場の中に限る](0021-code-roots.md)
 - [開発サーバーを、明示、登録、推測の順に見分ける](0022-dev-server-identification.md)
+- [登録したコマンドで起動したものだけを開発サーバーとし、定番のコマンドは preset として最初から登録しておく](0023-registered-dev-commands.md)
