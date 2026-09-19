@@ -19,7 +19,7 @@ jiyu notices the server, names it after the repository and branch, and serves it
 - No wrapper command and no port injection; jiyu observes servers that are already running
 - The same Worktree, branch, and directory always get the same URL, across restarts
 - Real HTTPS from a local CA restricted by name constraints to jiyu's own names
-- A new URL opens once in the background and shows one notification; restarts stay quiet
+- A new URL opens once in the background and shows a notification that copies it; restarts stay quiet
 - Stopped URLs show a waiting page that reloads when the server comes back
 - `jiyu url` gives AI coding agents the URL of the Worktree they are working in
 - Optional Origin unification for dev APIs and auth callbacks pinned to a `localhost` URL you cannot change

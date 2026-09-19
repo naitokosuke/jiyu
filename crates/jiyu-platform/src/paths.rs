@@ -59,6 +59,14 @@ pub fn state_dir() -> Result<PathBuf, PathError> {
     Ok(xdg_dir(&home, state_home.as_deref(), ".local/state"))
 }
 
+/// Directory for the user's settings: `$XDG_CONFIG_HOME/jiyu`, or
+/// `~/.config/jiyu`, on macOS too (ADR 0011).
+pub fn config_dir() -> Result<PathBuf, PathError> {
+    let home = std::env::home_dir().ok_or(PathError::NoHome)?;
+    let config_home = std::env::var_os("XDG_CONFIG_HOME");
+    Ok(xdg_dir(&home, config_home.as_deref(), ".config"))
+}
+
 fn xdg_dir(home: &Path, variable: Option<&OsStr>, default: &str) -> PathBuf {
     match variable.map(Path::new) {
         Some(dir) if dir.is_absolute() => dir.join("jiyu"),

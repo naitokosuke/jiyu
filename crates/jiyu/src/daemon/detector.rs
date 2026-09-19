@@ -31,7 +31,7 @@ struct ProbeResult {
     placement: Option<Placement>,
 }
 
-pub async fn run(core: mpsc::Sender<Msg>) {
+pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::Live>) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Some(Processes::new());
@@ -71,8 +71,9 @@ pub async fn run(core: mpsc::Sender<Msg>) {
                 .is_some_and(|d| Instant::from_std(d) <= now)
         {
             let mut owned = processes.take().expect("processes are returned after each scan");
+            let ignore = config.get().ignore;
             let (owned, scanned) = tokio::task::spawn_blocking(move || {
-                let result = scan(&mut owned, own_pid, own_uid);
+                let result = scan(&mut owned, own_pid, own_uid, &ignore);
                 (owned, result)
             })
             .await
@@ -128,7 +129,12 @@ pub async fn run(core: mpsc::Sender<Msg>) {
 
 type Scanned = HashMap<ServerId, (Candidate, Option<Exclusion>)>;
 
-fn scan(processes: &mut Processes, own_pid: u32, own_uid: u32) -> Result<Scanned, listen::ListError> {
+fn scan(
+    processes: &mut Processes,
+    own_pid: u32,
+    own_uid: u32,
+    ignore: &crate::config::Ignore,
+) -> Result<Scanned, listen::ListError> {
     let sockets = listen::listening_tcp()?;
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.sort_unstable();
@@ -137,7 +143,12 @@ fn scan(processes: &mut Processes, own_pid: u32, own_uid: u32) -> Result<Scanned
     let (candidates, excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid);
     Ok(candidates
         .into_iter()
-        .map(|c| (c.id, (c, None)))
+        .map(|c| {
+            let ignored = ignore
+                .rule_for(c.id.port, &c.process_name)
+                .map(|rule| Exclusion::Ignored { rule });
+            (c.id, (c, ignored))
+        })
         .chain(excluded.into_iter().map(|(c, reason)| (c.id, (c, Some(reason)))))
         .collect())
 }

@@ -1,0 +1,268 @@
+//! The global config file (requirements: 設定ファイル; ADR 0011).
+//!
+//! `config.toml` or `config.json` in the config directory. Every key is
+//! optional; a missing file means the defaults. The daemon reads the file
+//! again when it changes, so a setting takes effect without a restart,
+//! except the fallback ports, which are bound once at start.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use anyhow::Context;
+use serde::Deserialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Open a newly assigned URL in the browser (ADR 0018).
+    pub open_in_browser: bool,
+    /// Show a desktop notification for a newly assigned URL.
+    pub notifications: bool,
+    pub ports: Ports,
+    pub ignore: Ignore,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            open_in_browser: true,
+            notifications: true,
+            ports: Ports::default(),
+            ignore: Ignore::default(),
+        }
+    }
+}
+
+/// Where the proxy listens when it does not have ports 80 and 443.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ports {
+    pub http: u16,
+    pub https: u16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self {
+            http: 8480,
+            https: 8443,
+        }
+    }
+}
+
+/// Listening processes that never get a URL.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ignore {
+    pub ports: Vec<u16>,
+    /// Process names, matched exactly.
+    pub processes: Vec<String>,
+}
+
+impl Ignore {
+    /// The rule that ignores a process, for showing why it got no URL.
+    pub fn rule_for(&self, port: u16, process_name: &str) -> Option<String> {
+        if self.ports.contains(&port) {
+            return Some(format!("port {port}"));
+        }
+        self.processes
+            .iter()
+            .find(|p| *p == process_name)
+            .map(|p| format!("process {p}"))
+    }
+}
+
+/// The config file in use, and any other one beside it that is ignored.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Located {
+    pub path: Option<PathBuf>,
+    pub ignored: Option<PathBuf>,
+}
+
+/// Finds the config file in `dir`: `config.toml` first, then `config.json`.
+/// With both present, the JSON file is ignored (ADR 0011).
+pub fn locate(dir: &Path) -> Located {
+    let toml = dir.join("config.toml");
+    let json = dir.join("config.json");
+    match (toml.is_file(), json.is_file()) {
+        (true, true) => Located {
+            path: Some(toml),
+            ignored: Some(json),
+        },
+        (true, false) => Located {
+            path: Some(toml),
+            ignored: None,
+        },
+        (false, true) => Located {
+            path: Some(json),
+            ignored: None,
+        },
+        (false, false) => Located {
+            path: None,
+            ignored: None,
+        },
+    }
+}
+
+pub fn dir() -> anyhow::Result<PathBuf> {
+    Ok(jiyu_platform::paths::config_dir()?)
+}
+
+/// Reads the config. No file gives the defaults; a file that cannot be
+/// read is an error naming it.
+pub fn load(dir: &Path) -> anyhow::Result<Config> {
+    let Some(path) = locate(dir).path else {
+        return Ok(Config::default());
+    };
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    parse(&path, &text).with_context(|| format!("reading {}", path.display()))
+}
+
+fn parse(path: &Path, text: &str) -> anyhow::Result<Config> {
+    if path.extension().is_some_and(|e| e == "json") {
+        Ok(serde_json::from_str(text)?)
+    } else {
+        Ok(toml::from_str(text)?)
+    }
+}
+
+/// The config as the daemon sees it, read again when the file changes.
+///
+/// A file that cannot be read keeps the last good config, so a half-saved
+/// edit does not turn everything back to the defaults.
+pub struct Live {
+    dir: PathBuf,
+    state: Mutex<LiveState>,
+}
+
+struct LiveState {
+    stamp: Option<(PathBuf, SystemTime)>,
+    config: Config,
+}
+
+impl Live {
+    pub fn new(dir: PathBuf) -> Self {
+        let live = Self {
+            dir,
+            state: Mutex::new(LiveState {
+                stamp: None,
+                config: Config::default(),
+            }),
+        };
+        live.refresh();
+        live
+    }
+
+    pub fn get(&self) -> Config {
+        self.refresh();
+        self.state
+            .lock()
+            .expect("the config lock is not poisoned")
+            .config
+            .clone()
+    }
+
+    fn refresh(&self) {
+        let path = locate(&self.dir).path;
+        let stamp = path.as_ref().and_then(|p| {
+            let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok()?;
+            Some((p.clone(), modified))
+        });
+        let mut state = self.state.lock().expect("the config lock is not poisoned");
+        if state.stamp == stamp {
+            return;
+        }
+        state.stamp = stamp;
+        match load(&self.dir) {
+            Ok(config) => {
+                if config != state.config {
+                    tracing::info!(?config, "config loaded");
+                }
+                state.config = config;
+            }
+            Err(err) => tracing::error!(
+                err = format!("{err:#}"),
+                "the config file has an error; keeping the last good config"
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_is_optional() {
+        let config: Config = toml::from_str("open_in_browser = false\n[ignore]\nports = [9229]\n").unwrap();
+        assert!(!config.open_in_browser);
+        assert!(config.notifications);
+        assert_eq!(config.ports, Ports::default());
+        assert_eq!(config.ignore.rule_for(9229, "node").as_deref(), Some("port 9229"));
+        assert_eq!(config.ignore.rule_for(3000, "node"), None);
+    }
+
+    #[test]
+    fn a_misspelled_key_is_an_error() {
+        assert!(toml::from_str::<Config>("open_in_brwser = false").is_err());
+    }
+
+    #[test]
+    fn json_works_too() {
+        let path = Path::new("config.json");
+        let config = parse(
+            path,
+            r#"{"notifications": false, "ignore": {"processes": ["storybook"]}}"#,
+        )
+        .unwrap();
+        assert!(!config.notifications);
+        assert_eq!(
+            config.ignore.rule_for(6006, "storybook").as_deref(),
+            Some("process storybook")
+        );
+    }
+
+    #[test]
+    fn toml_wins_over_json_and_json_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+        assert_eq!(locate(dir.path()).path, Some(dir.path().join("config.json")));
+        std::fs::write(dir.path().join("config.toml"), "").unwrap();
+        let located = locate(dir.path());
+        assert_eq!(located.path, Some(dir.path().join("config.toml")));
+        assert_eq!(located.ignored, Some(dir.path().join("config.json")));
+    }
+
+    #[test]
+    fn the_daemon_keeps_the_last_good_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "notifications = false").unwrap();
+        let live = Live::new(dir.path().to_owned());
+        assert!(!live.get().notifications);
+
+        std::fs::write(&path, "notifications = ").unwrap();
+        bump_mtime(&path);
+        assert!(!live.get().notifications);
+
+        std::fs::write(&path, "open_in_browser = false").unwrap();
+        bump_mtime(&path);
+        let config = live.get();
+        assert!(config.notifications && !config.open_in_browser);
+    }
+
+    /// Filesystems with coarse timestamps may not see two quick writes as
+    /// different.
+    fn bump_mtime(path: &Path) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(rand_secs());
+        file.set_modified(later).unwrap();
+    }
+
+    fn rand_secs() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(10);
+        N.fetch_add(10, Ordering::Relaxed)
+    }
+}
