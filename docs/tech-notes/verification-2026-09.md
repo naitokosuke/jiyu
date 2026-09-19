@@ -110,10 +110,19 @@ UNUserNotificationCenter を呼ぶだけの Swift のプログラムを作り、
 `/etc/resolver` は存在せず、`/etc/hosts` にも該当の記述はない状態で、`dscacheutil` と Node.js の `dns.lookup` が `shop.localhost`、`fix-cart.shop.localhost`、`api.main.shop.localhost`、`a.b.c.d.localhost` をいずれも `::1` と `127.0.0.1` に解決した
 `dscacheutil` は `::1` を先に返し、Node.js の `dns.lookup` は `127.0.0.1` を先に返したことがあり、順序は呼び出し方によって異なった
 
+## launchd のソケット渡しでの標準ポート（macOS 27）
+
+`tools/probes/launchd-socket.sh` を利用者が自分の端末で実行した
+スクリプトは、`Sockets` で `127.0.0.1` の指定のポートを受け取る一時的な LaunchAgent を `launchctl bootstrap gui/$UID` で登録し、curl で応答を確かめてから登録を外す
+
+80 番と 443 番のどちらも、sudo なしに launchd が bind したソケットをエージェントが受け取り、curl に応答した
+非 root の `lsof` にはどちらのポートの待ち受けも表示されなかった
+ソケットを持つのが root の launchd であるためと考えられる
+
 ## 検証できなかったもの
 
 次の事項はここでは確かめられなかった
 いずれも結果ごとの決定を[実装時に確認する事項](implementation-checks.md)に定めてある
 
-- launchd のソケット渡しで 127.0.0.1 の 80 番を sudo なしに取得できるか（ユーザーのエージェントの一時登録が、この作業環境の権限の方針で拒否された）
+- launchd のソケット渡しでの `::1` の受け取り（上の検証は `127.0.0.1` だけで行った）
 - macOS 15 の `/etc/resolver/localhost`、Linux の Avahi、Python の CA 環境変数（該当する環境がない、または実行が許可されなかった）

@@ -49,9 +49,20 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
 }
 
 fn data_dir_in(home: &Path, data_home: Option<&OsStr>) -> PathBuf {
-    match data_home.map(Path::new) {
+    xdg_dir(home, data_home, ".local/share")
+}
+
+/// Directory for logs: `$XDG_STATE_HOME/jiyu`, or `~/.local/state/jiyu`.
+pub fn state_dir() -> Result<PathBuf, PathError> {
+    let home = std::env::home_dir().ok_or(PathError::NoHome)?;
+    let state_home = std::env::var_os("XDG_STATE_HOME");
+    Ok(xdg_dir(&home, state_home.as_deref(), ".local/state"))
+}
+
+fn xdg_dir(home: &Path, variable: Option<&OsStr>, default: &str) -> PathBuf {
+    match variable.map(Path::new) {
         Some(dir) if dir.is_absolute() => dir.join("jiyu"),
-        _ => home.join(".local/share/jiyu"),
+        _ => home.join(default).join("jiyu"),
     }
 }
 

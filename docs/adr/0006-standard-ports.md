@@ -70,7 +70,8 @@ setcap は capability がファイルの拡張属性に保存されるため、�
 ## 帰結
 
 macOS では、多くの環境で認可のダイアログなしに標準ポートを使える見込みがある
-利用者の LaunchAgent のソケット渡しでループバックの 80 と 443 を受け取れるかは、実装時に `tools/probes/launchd-socket.sh` で確かめる
+利用者の LaunchAgent のソケット渡しで `127.0.0.1` の 80 と 443 を sudo なしに受け取れることを、macOS 27.0 で `tools/probes/launchd-socket.sh` により確かめた（[実機検証の記録](../tech-notes/verification-2026-09.md)）
+したがって macOS 27 では、`jiyu init` は標準ポートのために管理者の認可を求めない
 
 ワイルドカード bind の経路では、別の端末から TCP の接続そのものは成立してから切られる
 ポートが開いていること自体は同じネットワークから見えるが、TLS の応答もデータも返さない

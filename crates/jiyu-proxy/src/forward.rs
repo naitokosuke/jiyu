@@ -309,6 +309,46 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
     }
 }
 
+/// Answers every request on `listener` (port 80) with a redirect to the same
+/// name and path over HTTPS, without a port (requirements: 使用ポート).
+///
+/// 307 keeps the method and is not cached, so nothing lingers in the
+/// browser if jiyu is removed and something else takes port 80.
+pub async fn serve_redirect(listener: TcpListener) {
+    loop {
+        let Some((stream, peer)) = accept(&listener).await else {
+            continue;
+        };
+        tokio::spawn(async move {
+            let service =
+                service_fn(
+                    |req: Request<Incoming>| async move { Ok::<_, Infallible>(redirect_to_https(&req)) },
+                );
+            let builder = auto::Builder::new(TokioExecutor::new());
+            if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
+                tracing::debug!(%err, %peer, "connection ended with an error");
+            }
+        });
+    }
+}
+
+fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
+    let Some(host) = request_host(req) else {
+        return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
+    };
+    let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
+        return text(
+            StatusCode::BAD_REQUEST,
+            "The request has an invalid Host header.\n",
+        );
+    };
+    let mut res = Response::new(empty());
+    *res.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+    res.headers_mut().insert(header::LOCATION, location);
+    res
+}
+
 /// Serves HTTPS on `listener` until the task is dropped.
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
@@ -593,6 +633,21 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn plain_http_is_sent_to_https_without_a_port() {
+        let req = Request::builder()
+            .uri("/cart?item=1")
+            .header(header::HOST, "Main.Shop.localhost:80")
+            .body(())
+            .unwrap();
+        let res = redirect_to_https(&req);
+        assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            res.headers()[header::LOCATION],
+            "https://main.shop.localhost/cart?item=1"
+        );
     }
 
     #[test]
