@@ -53,11 +53,10 @@ fn run(mut command: Command) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn opens_without_taking_the_focus_on_macos() {
         let command = background_command("https://main.shop.localhost");
