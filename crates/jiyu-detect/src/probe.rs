@@ -286,8 +286,9 @@ mod tests {
 
     #[tokio::test]
     async fn closed_port() {
-        // Bound but not listening: connections are refused, and the port stays
-        // reserved so a test running in parallel cannot start listening on it.
+        // Bound but not listening: connections fail (Linux refuses them; macOS
+        // lets them time out), and the port stays reserved so a test running
+        // in parallel cannot start listening on it.
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = socket.local_addr().unwrap();

@@ -18,7 +18,7 @@ use axum::serve::IncomingStream;
 use jiyu_api::{API_VERSION, SERVERS_PATH, STATUS_PATH, Servers, Status};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Record;
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 
 use crate::store::Store;
@@ -29,6 +29,11 @@ pub mod state;
 /// How often kept names are checked for deleted worktrees, branches, and directories.
 const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Where the proxy listens until TLS and the standard ports arrive: the
+/// unprivileged HTTP port (ADR 0006), on both loopbacks, since an assigned
+/// name may resolve to either (ADR 0003).
+const PROXY_ADDRS: [&str; 2] = ["127.0.0.1:8480", "[::1]:8480"];
+
 /// Runs the daemon in the foreground until SIGINT or SIGTERM.
 pub async fn run() -> anyhow::Result<()> {
     let store = Store::new(jiyu_platform::paths::data_dir()?.join("assignments.json"));
@@ -38,6 +43,18 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(detector::run(handles.tx.clone()));
     tokio::spawn(save_on_change(store, handles.records.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
+
+    let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone(), "http"));
+    for addr in PROXY_ADDRS {
+        // A proxy that cannot listen must not stop detection or the control API.
+        match TcpListener::bind(addr).await {
+            Ok(listener) => {
+                tracing::info!(%addr, "proxy listening");
+                tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+            }
+            Err(err) => tracing::error!(%addr, %err, "the proxy could not listen"),
+        }
+    }
 
     let path = jiyu_platform::paths::control_socket()?;
     let server = ControlServer::bind(&path).await?;

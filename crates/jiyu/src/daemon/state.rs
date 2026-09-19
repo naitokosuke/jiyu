@@ -14,6 +14,7 @@ use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Key, Record};
+use jiyu_proxy::{Routes, SharedRoutes};
 use tokio::sync::{mpsc, watch};
 
 /// TLD of every assigned name (ADR 0002). Configurable later.
@@ -42,6 +43,8 @@ pub enum Msg {
 
 pub struct Handles {
     pub tx: mpsc::Sender<Msg>,
+    /// Route snapshot the proxy reads on every request.
+    pub routes: SharedRoutes,
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
 }
@@ -52,10 +55,16 @@ pub fn spawn(registry: Registry) -> Handles {
         registry,
         excluded: BTreeMap::new(),
     };
+    let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry.table().records());
-    tokio::spawn(state.run(rx, view_tx, records_tx));
-    Handles { tx, view, records }
+    tokio::spawn(state.run(rx, routes.clone(), view_tx, records_tx));
+    Handles {
+        tx,
+        routes,
+        view,
+        records,
+    }
 }
 
 struct State {
@@ -67,11 +76,14 @@ impl State {
     async fn run(
         mut self,
         mut rx: mpsc::Receiver<Msg>,
+        routes: SharedRoutes,
         view_tx: watch::Sender<Arc<Servers>>,
         records_tx: watch::Sender<Vec<Record>>,
     ) {
         while let Some(msg) = rx.recv().await {
             let persist = self.handle(msg, now());
+            // Routing first; saving to disk must not delay it.
+            routes.store(Arc::new(self.routes()));
             view_tx.send_replace(Arc::new(self.view()));
             if persist {
                 records_tx.send_replace(self.registry.table().records());
@@ -128,6 +140,13 @@ impl State {
                 !reclaimed.is_empty()
             }
         }
+    }
+
+    fn routes(&self) -> Routes {
+        self.registry
+            .running()
+            .map(|(_, running)| (running.name.host(TLD), running.upstream))
+            .collect()
     }
 
     fn view(&self) -> Servers {

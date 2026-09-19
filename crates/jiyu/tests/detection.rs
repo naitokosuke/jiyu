@@ -63,6 +63,17 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success());
 }
 
+/// Sends a plain HTTP/1.1 request with `host` to the proxy and returns the raw answer.
+async fn get_through_proxy(proxy: std::net::SocketAddr, host: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
 async fn wait_for(view: &mut watch::Receiver<Arc<Servers>>, what: impl Fn(&Servers) -> bool) -> Servers {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -88,6 +99,11 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let mut view = handles.view.clone();
     tokio::spawn(detector::run(handles.tx.clone()));
 
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let proxy = jiyu_proxy::Proxy::new(handles.routes.clone(), "http");
+    tokio::spawn(jiyu_proxy::serve(proxy_listener, Arc::new(proxy)));
+
     let mut server = spawn_server(&root);
     let pid = server.id();
     let started = Instant::now();
@@ -101,6 +117,10 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
         "took {:?}",
         started.elapsed()
     );
+
+    let answer = get_through_proxy(proxy_addr, "main.shop.localhost").await;
+    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert!(answer.ends_with("ok"), "{answer}");
 
     server.kill().unwrap();
     server.wait().unwrap();

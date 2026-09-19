@@ -12,8 +12,10 @@ jiyu-api = { path = "crates/jiyu-api" }
 jiyu-core = { path = "crates/jiyu-core" }
 jiyu-detect = { path = "crates/jiyu-detect" }
 jiyu-platform = { path = "crates/jiyu-platform" }
+jiyu-proxy = { path = "crates/jiyu-proxy" }
 
 anyhow = "1"
+arc-swap = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 http-body-util = "0.1"

@@ -1312,12 +1312,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
 dependencies = [
  "bytes",
+ "futures-channel",
+ "futures-util",
  "http",
  "http-body",
  "hyper",
+ "libc",
  "pin-project-lite",
+ "socket2",
  "tokio",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -1400,6 +1405,7 @@ dependencies = [
  "jiyu-core",
  "jiyu-detect",
  "jiyu-platform",
+ "jiyu-proxy",
  "serde",
  "serde_json",
  "tempfile",
@@ -1453,6 +1459,15 @@ dependencies = [
 [[package]]
 name = "jiyu-proxy"
 version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiyu-core",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "lazy_static"
