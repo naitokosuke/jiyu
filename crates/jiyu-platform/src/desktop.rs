@@ -17,6 +17,45 @@ pub fn open(url: &str) -> io::Result<()> {
     run(foreground_command(url))
 }
 
+/// Puts `text` on the clipboard: `pbcopy` on macOS, `wl-copy` or `xclip` on
+/// Linux.
+pub fn copy(text: &str) -> io::Result<()> {
+    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("/usr/bin/pbcopy", &[])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"])]
+    };
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no clipboard command found");
+    for (program, args) in candidates {
+        match pipe_into(program, args, text) {
+            Ok(()) => return Ok(()),
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
+}
+
+fn pipe_into(program: &str, args: &[&str], text: &str) -> io::Result<()> {
+    use std::io::Write;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(text.as_bytes())?;
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{program} exited with {status}")))
+    }
+}
+
 fn background_command(url: &str) -> Command {
     if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/open");

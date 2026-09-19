@@ -9,6 +9,10 @@ use jiyu_core::server::Placement;
 /// Text of `jiyu ls`. URLs come first on each line so terminals can make
 /// them clickable and they can be selected and copied as they are.
 pub fn ls(servers: &Servers, all: bool) -> String {
+    ls_numbered(servers, all, None)
+}
+
+fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> String {
     let mut out = String::new();
     // Problems first, with the command that fixes each (requirements: 状態の確かめ方).
     // What the user turned down is their choice and is not repeated here.
@@ -28,6 +32,9 @@ pub fn ls(servers: &Servers, all: bool) -> String {
         out.push_str("No dev servers are running.\n");
     }
     for server in &servers.running {
+        if let Some(picks) = picks.as_deref_mut() {
+            let _ = write!(out, "[{}] ", picks.number(&server.url));
+        }
         let _ = write!(
             out,
             "{}  {}  port {}  pid {}",
@@ -62,6 +69,79 @@ pub fn ls(servers: &Servers, all: bool) -> String {
         }
     }
     out
+}
+
+/// URLs numbered for choosing in `jiyu watch`. A URL keeps its number for
+/// the whole session, so a number the user read stays valid as servers come
+/// and go.
+#[derive(Debug, Default)]
+pub struct Picks {
+    urls: Vec<String>,
+}
+
+impl Picks {
+    /// The number of `url`, giving it the next one if it has none.
+    pub fn number(&mut self, url: &str) -> usize {
+        match self.urls.iter().position(|u| u == url) {
+            Some(i) => i + 1,
+            None => {
+                self.urls.push(url.to_owned());
+                self.urls.len()
+            }
+        }
+    }
+
+    pub fn get(&self, number: usize) -> Option<&str> {
+        number
+            .checked_sub(1)
+            .and_then(|i| self.urls.get(i))
+            .map(String::as_str)
+    }
+}
+
+/// `jiyu ls` with each running URL numbered for choosing.
+pub fn watch_list(servers: &Servers, picks: &mut Picks) -> String {
+    ls_numbered(servers, false, Some(picks))
+}
+
+pub const WATCH_HELP: &str = "Type a number to copy that URL, o<number> to open it, l to list again.";
+
+/// What the user typed in `jiyu watch`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WatchCommand {
+    Copy(usize),
+    Open(usize),
+    List,
+    Help,
+}
+
+pub fn watch_command(line: &str) -> Option<WatchCommand> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if line == "l" {
+        return Some(WatchCommand::List);
+    }
+    if let Some(number) = line.strip_prefix('o') {
+        return Some(match number.trim().parse() {
+            Ok(n) => WatchCommand::Open(n),
+            Err(_) => WatchCommand::Help,
+        });
+    }
+    Some(match line.parse() {
+        Ok(n) => WatchCommand::Copy(n),
+        Err(_) => WatchCommand::Help,
+    })
+}
+
+/// One line of `jiyu watch` for an event, with the URL's number when it
+/// can be chosen.
+pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
+    match event {
+        jiyu_api::Event::Assigned { url, .. } => format!("[{}] {}", picks.number(url), event_line(event)),
+        _ => event_line(event),
+    }
 }
 
 /// One line of `jiyu watch` for an event.
@@ -311,5 +391,26 @@ mod tests {
         assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    #[test]
+    fn a_url_keeps_its_number_for_the_session() {
+        let mut picks = Picks::default();
+        assert_eq!(picks.number("https://a.localhost"), 1);
+        assert_eq!(picks.number("https://b.localhost"), 2);
+        assert_eq!(picks.number("https://a.localhost"), 1);
+        assert_eq!(picks.get(2), Some("https://b.localhost"));
+        assert_eq!(picks.get(0), None);
+        assert_eq!(picks.get(3), None);
+    }
+
+    #[test]
+    fn reads_watch_commands() {
+        assert_eq!(watch_command("2"), Some(WatchCommand::Copy(2)));
+        assert_eq!(watch_command("o2"), Some(WatchCommand::Open(2)));
+        assert_eq!(watch_command(" o 2 "), Some(WatchCommand::Open(2)));
+        assert_eq!(watch_command("l"), Some(WatchCommand::List));
+        assert_eq!(watch_command("x"), Some(WatchCommand::Help));
+        assert_eq!(watch_command(""), None);
     }
 }

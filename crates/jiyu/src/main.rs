@@ -258,17 +258,98 @@ fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
         .and_then(|i| urls.get(i).cloned()))
 }
 
-/// `jiyu watch`: the current list, then each change as it happens.
+/// `jiyu watch`: the current list, then each change as it happens. In a
+/// terminal, a URL can be chosen by its number to copy or open it.
 async fn watch() -> anyhow::Result<ExitCode> {
+    use std::io::{BufRead, IsTerminal};
+
     let socket = jiyu_platform::paths::control_socket()?;
+    let mut picks = cli::Picks::default();
     let servers = client::servers(&socket).await?;
-    print!("{}", cli::ls(&servers, false));
-    println!("\nWatching for changes (Ctrl+C to stop)…");
-    client::events(&socket, |event| {
-        println!("{}", cli::event_line(&event));
-        true
-    })
-    .await?;
+    print!("{}", cli::watch_list(&servers, &mut picks));
+
+    let (line_tx, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    if std::io::stdin().is_terminal() {
+        println!("\n{}", cli::WATCH_HELP);
+        // A plain thread, so a pending read never holds up the exit.
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line_tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+    } else {
+        drop(line_tx);
+    }
+    println!("Watching for changes (Ctrl+C to stop)…");
+
+    let (event_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let stream_socket = socket.clone();
+    let stream =
+        tokio::spawn(
+            async move { client::events(&stream_socket, |event| event_tx.send(event).is_ok()).await },
+        );
+    let mut reading = true;
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(event) => println!("{}", cli::watch_event_line(&event, &mut picks)),
+                None => break,
+            },
+            line = lines.recv(), if reading => match line {
+                Some(line) => {
+                    if let Some(command) = cli::watch_command(&line) {
+                        pick(command, &mut picks, &socket).await?;
+                    }
+                }
+                None => reading = false,
+            },
+        }
+    }
+    stream.await??;
     eprintln!("The jiyu daemon closed the connection.");
     Ok(ExitCode::FAILURE)
+}
+
+/// Carries out what the user typed in `jiyu watch`.
+async fn pick(
+    command: cli::WatchCommand,
+    picks: &mut cli::Picks,
+    socket: &std::path::Path,
+) -> anyhow::Result<()> {
+    use cli::WatchCommand;
+    let chosen = |number: usize| {
+        let url = picks.get(number).map(str::to_owned);
+        if url.is_none() {
+            println!("No URL has the number {number}.");
+        }
+        url
+    };
+    match command {
+        WatchCommand::Copy(number) => {
+            if let Some(url) = chosen(number) {
+                let url = url.as_str();
+                match jiyu_platform::desktop::copy(url) {
+                    Ok(()) => println!("Copied {url}"),
+                    Err(err) => println!("Copying failed: {err}"),
+                }
+            }
+        }
+        WatchCommand::Open(number) => {
+            if let Some(url) = chosen(number) {
+                let url = url.as_str();
+                match jiyu_platform::desktop::open(url) {
+                    Ok(()) => println!("Opened {url}"),
+                    Err(err) => println!("Opening failed: {err}"),
+                }
+            }
+        }
+        WatchCommand::List => {
+            let servers = client::servers(socket).await?;
+            print!("{}", cli::watch_list(&servers, picks));
+        }
+        WatchCommand::Help => println!("{}", cli::WATCH_HELP),
+    }
+    Ok(())
 }
