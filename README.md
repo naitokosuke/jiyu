@@ -33,6 +33,11 @@ After that, you only use your normal dev command; projects need no per-project s
 
 jiyu targets macOS and Linux and ships as a single binary through Homebrew or an install script
 
+## Development
+
+`cargo xtask ci` runs the same format, lint, and test checks as GitHub Actions
+GitHub Actions runs them on Linux only, so run them on a Mac before pushing changes that touch macOS
+
 ## Documents
 
 The documents are written in Japanese
