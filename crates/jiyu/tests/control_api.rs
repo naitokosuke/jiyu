@@ -1,0 +1,101 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use jiyu::client;
+use jiyu::daemon::ControlServer;
+use jiyu_api::API_VERSION;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+struct Running {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Running {
+    async fn start(path: &Path) -> Self {
+        let server = ControlServer::bind(path).await.unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(server.serve(async {
+            let _ = stopped.await;
+        }));
+        Self { stop, task }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("run").join("jiyu.sock")
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn answers_status_with_its_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let status = client::status(&path).await.unwrap();
+    assert_eq!(status.api_version, API_VERSION);
+    assert_eq!(status.daemon_version, env!("CARGO_PKG_VERSION"));
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn keeps_the_socket_private_to_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    assert_eq!(mode(&path), 0o600);
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn removes_the_socket_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    Running::start(&path).await.stop().await;
+
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn replaces_a_socket_left_by_a_dead_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(path.exists());
+
+    let daemon = Running::start(&path).await;
+    assert!(client::status(&path).await.is_ok());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn refuses_to_start_while_another_daemon_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let err = ControlServer::bind(&path)
+        .await
+        .err()
+        .expect("second bind must fail");
+    assert!(err.to_string().contains("already running"), "{err}");
+    assert!(client::status(&path).await.is_ok());
+
+    daemon.stop().await;
+}
