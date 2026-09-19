@@ -52,6 +52,49 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
     }
 }
 
+/// The certificates the OS trusts, as PEM, for runtimes whose CA variable
+/// replaces their default store (ADR 0009).
+///
+/// On macOS, `/etc/ssl/cert.pem` misses CAs the user added, so the
+/// keychains are read instead: the search list (login and System) and the
+/// system roots. On Linux, the distribution's bundle.
+pub fn system_certificates() -> std::io::Result<String> {
+    if cfg!(target_os = "macos") {
+        let mut pem = String::new();
+        for keychains in [
+            &[][..],
+            &["/System/Library/Keychains/SystemRootCertificates.keychain"][..],
+        ] {
+            let output = Command::new("/usr/bin/security")
+                .args(["find-certificate", "-a", "-p"])
+                .args(keychains)
+                .output()?;
+            if !output.status.success() {
+                return Err(std::io::Error::other(format!(
+                    "`security find-certificate` exited with {}",
+                    output.status
+                )));
+            }
+            pem.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        return Ok(pem);
+    }
+    const BUNDLES: [&str; 3] = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+    ];
+    for bundle in BUNDLES {
+        if let Ok(pem) = std::fs::read_to_string(bundle) {
+            return Ok(pem);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "no system CA bundle found",
+    ))
+}
+
 fn verify_command(root: &Path) -> Command {
     let mut command = Command::new("/usr/bin/security");
     command

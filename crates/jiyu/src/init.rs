@@ -17,7 +17,7 @@ use jiyu_platform::trust;
 use jiyu_core::health::Item;
 
 use crate::choices::Choices;
-use crate::{ca, cli, client, notifications};
+use crate::{ca, cli, client, notifications, ssr};
 
 /// How long to wait for the daemon to answer after launchd starts it.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,9 +50,13 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         println!("- Skipped. Browsers will warn about jiyu's certificates until you run `jiyu trust`.");
     }
 
-    // 2. Starting at login, on the standard ports.
-    let socket = jiyu_platform::paths::control_socket()?;
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+
+    // 2. CA variables for SSR, through the shell hook.
+    shell_hook_step(&ask, &home)?;
+
+    // 3. Starting at login, on the standard ports.
+    let socket = jiyu_platform::paths::control_socket()?;
     if client::status(&socket).await.is_ok() && !service::is_loaded() {
         println!("! A jiyu daemon started by hand is running. Stop it (Ctrl+C) and run `jiyu init` again.");
         return Ok(ExitCode::FAILURE);
@@ -81,10 +85,10 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // 3. Notifications.
+    // 4. Notifications.
     notifications_step(&ask)?;
 
-    // 4. What is already running.
+    // 5. What is already running.
     println!();
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
@@ -95,6 +99,73 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     }
     println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Adds the hook line to the startup files of the shells in use, so SSR
+/// runtimes started from them trust jiyu's CA (ADR 0009).
+fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
+    let shells = ssr::shells_in_use(home);
+    if shells.is_empty() {
+        println!(
+            "- No zsh, bash, or fish setup found. For SSR, use `jiyu run -- <command>` or `jiyu ca-env`."
+        );
+        return Ok(());
+    }
+    let missing: Vec<_> = shells
+        .iter()
+        .copied()
+        .filter(|s| !ssr::is_installed(home, *s))
+        .collect();
+    if missing.is_empty() {
+        Choices::set(&[Item::ShellHook], false)?;
+        println!("✓ Dev servers started from your shells trust jiyu's CA for SSR.");
+        return Ok(());
+    }
+    let targets: Vec<String> = missing
+        .iter()
+        .map(|s| ssr::startup_file(home, *s).display().to_string())
+        .collect();
+    if ask.yes(&format!(
+        "Add one line to {} so SSR in dev servers you start (Node.js, Bun, Deno, Python, Ruby, curl) \
+         trusts jiyu's CA? Nothing changes for other certificates.",
+        targets.join(", ")
+    ))? {
+        Choices::set(&[Item::ShellHook], false)?;
+        if install_shell_hooks(home, &missing)? {
+            println!("✓ New shells set the CA variables; terminals already open need a restart.");
+        }
+    } else {
+        Choices::set(&[Item::ShellHook], true)?;
+        println!(
+            "- Skipped. `jiyu run -- <command>` and `eval \"$(jiyu ca-env)\"` do the same when you need it."
+        );
+    }
+    Ok(())
+}
+
+/// Adds the hook line where jiyu may write it. Returns false if some
+/// startup file is managed by another tool and the user must add the line.
+pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<bool> {
+    let files = ssr::Files::locate()?;
+    ssr::ensure(&files)?;
+    files.write_hooks()?;
+    let mut all_added = true;
+    for shell in shells {
+        match ssr::install(&files, home, *shell)? {
+            ssr::Installed::Added(path) => println!("  added a line to {}", path.display()),
+            ssr::Installed::Managed { path, target, line } => {
+                all_added = false;
+                println!(
+                    "! {} is a link to {}, so another tool manages it.\n  \
+                     Add this line to its source (for home-manager, programs.{}.envExtra or similar):\n    {line}",
+                    path.display(),
+                    target.display(),
+                    shell.name()
+                );
+            }
+        }
+    }
+    Ok(all_added)
 }
 
 /// Asks macOS, through jiyu.app, to let jiyu notify.

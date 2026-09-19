@@ -24,6 +24,12 @@ Python や Ruby などは、jiyu がまだ URL を割り当てていないリポ
 
 対応するランタイムとバージョンの下限は `jiyu doctor` に示される
 
+## 設定ファイルを別のツールで管理している場合
+
+home-manager などで `~/.zshenv` や `~/.bashrc` をシンボリックリンクとして管理している場合、jiyu はそのファイルに書き込まない
+`jiyu init` と `jiyu doctor --fix` が追記する一行を表示するので、管理しているツールの設定に加える
+home-manager であれば `programs.zsh.envExtra` や `programs.bash.bashrcExtra` に書く
+
 ## シェルを経由しない起動
 
 IDE の実行機能などシェルを経由しない起動経路や、bash の非対話シェルには、シェルの設定が届かない

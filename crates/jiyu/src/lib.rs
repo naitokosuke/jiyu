@@ -9,4 +9,5 @@ pub mod daemon;
 pub mod doctor;
 pub mod init;
 pub mod notifications;
+pub mod ssr;
 pub mod store;

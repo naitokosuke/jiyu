@@ -56,6 +56,18 @@ enum Command {
     Trust,
     /// Print jiyu's root CA certificate, to trust it on another device
     CaCert,
+    /// Print shell code that sets the CA variables for SSR runtimes
+    CaEnv {
+        /// zsh, bash, or fish; the login shell by default
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    /// Run a command with the CA variables for SSR runtimes set
+    Run {
+        /// The command, after `--`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Manage the resident daemon
     Daemon {
         #[command(subcommand)]
@@ -129,6 +141,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::CaEnv { shell } => {
+            use jiyu::ssr::{self, Shell};
+            let name = shell.or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
+            let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
+            let files = ssr::Files::locate()?;
+            ssr::ensure(&files)?;
+            print!("{}", ssr::ca_env(&files, shell));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Run { command } => jiyu::ssr::run(&command),
         Command::Init { yes } => jiyu::init::init(yes).await,
         Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Daemon { command } => match command {
