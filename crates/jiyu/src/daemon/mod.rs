@@ -1,0 +1,200 @@
+//! The resident daemon: it owns the state, and every other part reports to
+//! it or reads from it (docs/design/README.md).
+//!
+//! [`run`] starts the parts and then serves the control API until the
+//! daemon is asked to stop. Each part lives in its own module:
+//!
+//! - [`detector`] finds dev servers and says what they are
+//! - [`state`] is the core, the only owner of the state
+//! - [`announce`] and [`notifier`] tell the user about new URLs
+//! - [`health`] repeats the checks behind the degradation table
+//! - [`records`] keeps what the core publishes on disk
+//! - [`listeners`] takes the ports, [`api`] serves the control API
+
+use std::sync::Arc;
+
+use jiyu_core::health::{Check, Health, Item};
+use jiyu_core::registry::Registry;
+use tokio::sync::mpsc;
+
+use crate::store::Store;
+
+pub mod announce;
+pub mod api;
+pub mod detector;
+pub mod health;
+pub mod listeners;
+pub mod notifier;
+pub mod records;
+pub mod state;
+
+pub use api::{Api, ControlServer};
+
+/// Runs the daemon in the foreground until SIGINT or SIGTERM.
+pub async fn run() -> anyhow::Result<()> {
+    let data_dir = jiyu_platform::paths::data_dir()?;
+    let store = Store::new(data_dir.join("assignments.json"));
+    let table = store.load()?;
+    let choices = crate::choices::Choices::load()?;
+    let state::Handles {
+        tx,
+        routes,
+        view,
+        records,
+        health_history,
+        events,
+        announcements,
+        notices,
+    } = state::spawn(
+        Registry::new(table),
+        Health::new(crate::choices::load_history()?, choices.declined),
+    );
+
+    let config = load_config()?;
+    let ports = config.get().ports;
+    let ssr = crate::ssr::Files::new(&data_dir);
+
+    tokio::spawn(detector::run(tx.clone(), config.clone()));
+    tokio::spawn(records::save_on_change(store, records.clone()));
+    tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
+    tokio::spawn(records::save_history_on_change(health_history));
+    tokio::spawn(records::reclaim_deleted(tx.clone(), records));
+
+    let (notify_urls, urls) = mpsc::unbounded_channel();
+    tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
+    tokio::spawn(notifier::run(urls, notices, config));
+    start_notifications(&tx).await?;
+
+    let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
+    health::report(
+        &tx,
+        Item::Autostart,
+        if started_at_login {
+            Check::Ok
+        } else {
+            health::failing("jiyu was started by hand, so it will not start at login")
+        },
+    )
+    .await;
+
+    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
+    serve_http(&tx, &proxy, ports, started_at_login).await;
+    serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
+
+    let path = jiyu_platform::paths::control_socket()?;
+    let server = ControlServer::bind(&path).await?;
+    tracing::info!(socket = %path.display(), "control API listening");
+    server
+        .serve(
+            Api {
+                servers: view,
+                events,
+            },
+            api::shutdown_signal(),
+        )
+        .await
+}
+
+fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
+    let dir = crate::config::dir()?;
+    if let Some(ignored) = crate::config::locate(&dir).ignored {
+        tracing::warn!(file = %ignored.display(), "ignored: config.toml is used instead");
+    }
+    Ok(Arc::new(crate::config::Live::new(dir)))
+}
+
+/// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
+/// the degradation table says so.
+async fn start_notifications(core: &mpsc::Sender<state::Msg>) -> anyhow::Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    if jiyu_platform::notify::available() {
+        jiyu_platform::notify::handle_clicks(
+            |text| tracing::info!(%text, "copied to the clipboard from a notification"),
+        )?;
+        tokio::spawn(health::check_notifications(core.clone()));
+    } else {
+        health::report(
+            core,
+            Item::Notifications,
+            health::failing("jiyu runs outside jiyu.app, so it cannot show notifications"),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+async fn serve_http(
+    core: &mpsc::Sender<state::Msg>,
+    proxy: &Arc<jiyu_proxy::Proxy>,
+    ports: crate::config::Ports,
+    started_at_login: bool,
+) {
+    let (http, standard) = listeners::take("http", &listeners::fallback_addrs(ports.http)).await;
+    let fallback = format!("{} and {}", ports.http, ports.https);
+    health::report(
+        core,
+        Item::StandardPorts,
+        if standard {
+            Check::Ok
+        } else if started_at_login {
+            health::failing(&format!(
+                "launchd did not hand over ports 80 and 443; serving on {fallback}"
+            ))
+        } else {
+            health::failing(&format!("without launchd, jiyu serves on {fallback}"))
+        },
+    )
+    .await;
+    for listener in http {
+        if standard {
+            // Port 80 sends browsers to the HTTPS URL.
+            tokio::spawn(jiyu_proxy::serve_redirect(listener));
+        } else {
+            // The fallback port forwards plain HTTP until the standard ports
+            // are available.
+            tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+        }
+    }
+}
+
+/// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
+/// the control API keep running.
+async fn serve_https(
+    core: &mpsc::Sender<state::Msg>,
+    routes: &jiyu_proxy::SharedRoutes,
+    proxy: &Arc<jiyu_proxy::Proxy>,
+    ports: crate::config::Ports,
+    data_dir: &std::path::Path,
+    ssr: crate::ssr::Files,
+) {
+    let ca_dir = data_dir.join("ca");
+    let config = match listeners::tls_config(&ca_dir, routes.clone()) {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::error!(%err, "HTTPS is unavailable");
+            return;
+        }
+    };
+    // Made again at every start, so the bundle follows the OS's CAs and the
+    // hooks follow this version of jiyu (ADR 0009).
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = ssr.write_hooks() {
+            tracing::error!(err = format!("{err:#}"), "writing the shell hooks failed");
+        }
+        if let Err(err) = ssr.write_bundle() {
+            tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
+        }
+    });
+    for listener in listeners::take("https", &listeners::fallback_addrs(ports.https))
+        .await
+        .0
+    {
+        tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
+    }
+    tokio::spawn(health::check_trust(
+        jiyu_pki::ca::root_path(&ca_dir),
+        core.clone(),
+    ));
+}

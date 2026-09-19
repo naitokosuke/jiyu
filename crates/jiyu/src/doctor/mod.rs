@@ -1,0 +1,196 @@
+//! `jiyu doctor [--fix]`: what works, what does not, and how to fix it
+//! (requirements: jiyu doctor, 縮退と修復).
+//!
+//! The checks run in the CLI itself where they can, so `doctor` still says
+//! something useful when the daemon is not running.
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI talks to the user on the terminal"
+)]
+
+use std::process::ExitCode;
+
+use std::fmt::Write as _;
+
+use jiyu_core::health::Item;
+use jiyu_platform::notify::Permission;
+use jiyu_platform::trust;
+
+pub mod checks;
+
+use checks::diagnose;
+
+use jiyu_platform::service::Ports;
+
+use crate::choices::Choices;
+use crate::init::{Asker, install_agent};
+use crate::{ca, notifications, ssr};
+
+/// One line of the report.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub title: &'static str,
+    pub state: State,
+    pub detail: String,
+    /// What `--fix` would do, if anything.
+    pub fix: Option<Fix>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Ok,
+    Failing,
+    /// Not working because the user turned it down in `jiyu init`.
+    Declined,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    Trust,
+    /// Install or reload the `LaunchAgent`, which also brings back ports 80 and 443.
+    Agent,
+    /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
+    Notifications,
+    /// Add the hook line to the shells that lack it.
+    ShellHook,
+}
+
+pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
+    let findings = diagnose().await?;
+    print!("{}", report(&findings));
+
+    if fix {
+        let ask = Asker::new(assume_yes);
+        let mut agent_done = false;
+        for finding in &findings {
+            let (Some(what), State::Failing | State::Declined) = (finding.fix, finding.state) else {
+                continue;
+            };
+            let question = format!("Fix \"{}\"?", finding.title);
+            // Something the user turned down is only turned on when they say so.
+            let go = if finding.state == State::Declined {
+                ask.explicit_yes(&format!("{question} You turned this down in `jiyu init`."))?
+            } else {
+                ask.yes(&question)?
+            };
+            if !go {
+                continue;
+            }
+            match what {
+                Fix::Trust => {
+                    Choices::set(&[Item::Trust], false)?;
+                    let root = jiyu_pki::ca::root_path(&ca::dir()?);
+                    trust::register(&root)?;
+                }
+                Fix::Agent if !agent_done => {
+                    Choices::set(&[Item::Autostart, Item::StandardPorts], false)?;
+                    let home = std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+                    let ports = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
+                    if ports == Ports::None {
+                        println!(
+                            "  launchd could not open ports 80 and 443; another program may be using them."
+                        );
+                    }
+                    agent_done = true;
+                }
+                Fix::Agent => {}
+                Fix::ShellHook => {
+                    Choices::set(&[Item::ShellHook], false)?;
+                    let home = std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+                    let missing: Vec<_> = ssr::shells_in_use(&home)
+                        .into_iter()
+                        .filter(|s| !ssr::is_installed(&home, *s))
+                        .collect();
+                    crate::init::install_shell_hooks(&home, &missing)?;
+                }
+                Fix::Notifications => {
+                    Choices::set(&[Item::Notifications], false)?;
+                    // macOS asks only once; after a "Don't Allow", only
+                    // System Settings can turn notifications on.
+                    if notifications::query(true)? == Some(Permission::Denied) {
+                        println!("  Turn on \"Allow notifications\" for jiyu in the settings that opened.");
+                        notifications::open_settings()?;
+                    }
+                }
+            }
+        }
+        println!();
+        let after = diagnose().await?;
+        print!("{}", report(&after));
+        return Ok(exit_code(&after));
+    }
+    Ok(exit_code(&findings))
+}
+
+pub fn report(findings: &[Finding]) -> String {
+    let mut out = String::new();
+    for f in findings {
+        let mark = match f.state {
+            State::Ok => "✓",
+            State::Failing => "✗",
+            State::Declined => "-",
+            State::Unknown => "?",
+        };
+        let _ = writeln!(out, "{mark} {:<16} {}", f.title, f.detail);
+        match (f.state, f.fix) {
+            (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
+            (State::Declined, Some(_)) => {
+                out.push_str("  you turned this down in `jiyu init`; `jiyu doctor --fix` turns it on\n");
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn exit_code(findings: &[Finding]) -> ExitCode {
+    if findings.iter().any(|f| f.state == State::Failing) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(state: State, fix: Option<Fix>) -> Finding {
+        Finding {
+            title: "Trust",
+            state,
+            detail: "detail".into(),
+            fix,
+        }
+    }
+
+    #[test]
+    fn failing_items_point_at_the_fix() {
+        let out = report(&[finding(State::Failing, Some(Fix::Trust))]);
+        assert!(out.starts_with("✗ Trust"));
+        assert!(out.contains("fix: jiyu doctor --fix"));
+        assert_eq!(exit_code(&[finding(State::Failing, None)]), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn declined_items_are_shown_as_a_choice_and_do_not_fail() {
+        let findings = [finding(State::Declined, Some(Fix::Trust))];
+        let out = report(&findings);
+        assert!(out.starts_with("- Trust"));
+        assert!(out.contains("you turned this down"));
+        assert!(!out.contains("fix:"));
+        assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn this_machine_resolves_localhost_names_to_loopback() {
+        // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
+        if cfg!(target_os = "macos") {
+            assert_eq!(checks::name_resolution().state, State::Ok);
+        }
+    }
+}
