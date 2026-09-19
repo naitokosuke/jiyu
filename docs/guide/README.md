@@ -32,6 +32,7 @@ URL にポート番号は付かず、開発サーバーを何度起動し直し�
 
 - [AI コーディングエージェントと使う](agents.md)
 - [SSR と HTTPS クライアント](ssr.md)
+- [フレームワークとの互換](frameworks.md)
 - [状態の確かめ方と直し方](troubleshooting.md)
 - [プロジェクト設定とチームでの利用](project-config.md)
 - [変えられない CORS 許可リストと認証のリダイレクト先](cors-and-auth.md)

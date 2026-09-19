@@ -129,6 +129,17 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             res.headers_mut().insert(UPGRADE, "echo".parse().unwrap());
             Ok(res)
         }
+        // What Vite answers when its host check turns a name away.
+        "/vite-blocked" => {
+            let body = format!(
+                "Blocked request. This host ({host:?}) is not allowed.\n\
+                 To allow this host, add {host:?} to `server.allowedHosts` in vite.config.js.",
+                host = header("host")
+            );
+            let mut res = Response::new(Full::new(Bytes::from(body)).boxed());
+            *res.status_mut() = StatusCode::FORBIDDEN;
+            Ok(res)
+        }
         _ => Ok(Response::new(Empty::new().boxed())),
     }
 }

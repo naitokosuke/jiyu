@@ -1,0 +1,41 @@
+# フレームワークとの互換
+
+jiyu を通すと、開発サーバーが受け取る Host ヘッダーは `main.shop.localhost` のような jiyu の名前になる
+多くのフレームワークは DNS リバインディング対策として Host ヘッダーを許可リストと照らし合わせ、載っていない名前を拒否する
+
+`.localhost` の名前は、Vite、Rails、Django の既定の許可リストを通る
+プロジェクトが許可リストを自分で設定している場合は、jiyu の名前が拒否されることがある
+
+## 拒否されたときの案内
+
+開発サーバーがホストの検査で拒否したことを jiyu が見分けると、ブラウザには拒否の応答の代わりに案内ページを返す
+案内ページは、どのフレームワークのどの設定が拒否したかと、設定ファイルに加える変更を差分として示す
+jiyu はプロジェクトのファイルを書き換えない
+
+見分けられるのは次の拒否である
+
+- Vite の `server.allowedHosts`（`vite.config.ts` など）
+- webpack-dev-server の `allowedHosts`（`webpack.config.js`）
+- Rails の `config.hosts`（`config/environments/development.rb`）
+- Django の `ALLOWED_HOSTS`（`settings.py`）
+
+案内ページを返すのはページの読み込みに対してだけで、スクリプトや `fetch` には開発サーバーの応答をそのまま返す
+
+## 検証済みのもの
+
+リポジトリの `playground` で、jiyu を通して次を確かめた
+
+- Vite（Vite+ の `vp run dev`）：画面の表示、HMR の WebSocket、ファイルの変更の反映
+- Bun の `Bun.serve`：応答の転送
+- Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
+- 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し
+
+## 未検証のもの
+
+次のフレームワークは、まだ jiyu を通して確かめていない
+
+- Next.js、Nuxt、SvelteKit、Astro、Remix
+- Rails、Phoenix、Django、Laravel
+
+未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
+動かない場合は、`jiyu ls --all` と `jiyu doctor` の出力を添えて報告してほしい

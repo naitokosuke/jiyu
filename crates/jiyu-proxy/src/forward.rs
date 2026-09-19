@@ -1,7 +1,9 @@
 //! Forwarding requests to dev servers.
 //!
-//! Bodies are streamed, never buffered, so Server-Sent Events and chunked
-//! responses reach the browser as the dev server writes them. Upgrades
+//! Bodies are streamed, so Server-Sent Events and chunked responses reach
+//! the browser as the dev server writes them. The one exception is a small
+//! 403 or 400 answering a page navigation, read whole to recognize a host
+//! check rejection (see `compat`). Upgrades
 //! (WebSocket for HMR) are relayed byte for byte after both sides switch
 //! protocols.
 
@@ -29,6 +31,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
 
@@ -510,7 +513,37 @@ async fn handle(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
+    if navigation && might_be_rejection(&res) {
+        let (parts, body) = res.into_parts();
+        let bytes = match body.collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(err) => {
+                tracing::debug!(%host, %err, "reading the response failed");
+                return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
+            }
+        };
+        if let Some(rejection) = compat::detect(parts.status, &bytes) {
+            tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
+            return Ok(guide::rejected(&host, rejection));
+        }
+        return Ok(Response::from_parts(
+            parts,
+            Full::new(bytes).map_err(|never| match never {}).boxed(),
+        ));
+    }
     Ok(res.map(BodyExt::boxed))
+}
+
+/// Whether a response could be a host check rejection worth reading: a 403
+/// or 400 small enough to hold. A streamed body is passed through untouched.
+fn might_be_rejection<B>(res: &Response<B>) -> bool {
+    matches!(res.status(), StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)
+        && res
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|len| len <= compat::MAX_BODY)
 }
 
 /// The host name the request was sent to, lowercased, without a port or a

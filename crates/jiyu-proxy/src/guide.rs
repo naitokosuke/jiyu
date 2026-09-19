@@ -88,6 +88,7 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
         format!("<ul>{items}</ul>")
     };
     let html = TEMPLATE
+        .replace("{style}", STYLE)
         .replace("{title}", title)
         .replace("{host}", &escape(host))
         .replace("{detail}", detail)
@@ -109,6 +110,32 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
         HeaderValue::from_static(
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
         ),
+    );
+    res
+}
+
+/// The page shown instead of a dev server's host check rejection: which
+/// setting turned the name away, and the change that lets it through.
+pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
+    let html = REJECTED_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{framework}", rejection.framework)
+        .replace("{host}", &escape(host))
+        .replace("{file}", &escape(rejection.file))
+        .replace("{diff}", &escape(rejection.diff));
+    let mut res = Response::new(full(html));
+    // The dev server's own status, so tools that look at it still see a refusal.
+    *res.status_mut() = StatusCode::FORBIDDEN;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
     );
     res
 }
@@ -191,7 +218,45 @@ const TEMPLATE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · jiyu</title>
-<style>
+<style>{style}</style>
+</head>
+<body>
+<main>
+<h1>{title}</h1>
+<p class="host">{host}</p>
+<p class="status"><span class="dot"></span>{detail}</p>
+<h2>Running now</h2>
+{list}
+</main>
+<script>
+new EventSource("{events}").addEventListener("ready", () => location.reload());
+</script>
+</body>
+</html>
+"#;
+
+const REJECTED_TEMPLATE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{framework} turned this name away · jiyu</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+<h1>{framework} turned this name away</h1>
+<p class="host">{host}</p>
+<p>{framework} checks the Host header against a list of allowed names, and this project's list does not include jiyu's names.
+Add <code>.localhost</code> to it in <code>{file}</code>, then reload:</p>
+<pre>{diff}</pre>
+<p class="none">jiyu does not edit your project; this is the change to make.</p>
+</main>
+</body>
+</html>
+"#;
+
+const STYLE: &str = r#"
 :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fbfbfd; --line: #d2d2d7; --accent: #0066cc; }
 @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #1d1d1f; --line: #424245; --accent: #2997ff; } }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
@@ -208,21 +273,8 @@ li { margin: .25rem 0; }
 a { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; word-break: break-all; }
 a:hover { text-decoration: underline; }
 .none { color: var(--muted); }
-</style>
-</head>
-<body>
-<main>
-<h1>{title}</h1>
-<p class="host">{host}</p>
-<p class="status"><span class="dot"></span>{detail}</p>
-<h2>Running now</h2>
-{list}
-</main>
-<script>
-new EventSource("{events}").addEventListener("ready", () => location.reload());
-</script>
-</body>
-</html>
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { background: color-mix(in srgb, var(--line) 35%, transparent); padding: .75rem 1rem; border-radius: .5rem; overflow-x: auto; }
 "#;
 
 #[cfg(test)]
