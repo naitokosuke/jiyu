@@ -1,0 +1,266 @@
+//! The guide page: what the browser gets for a name whose dev server is
+//! stopped, still starting, or not assigned at all.
+//!
+//! The page listens on `/__jiyu/events` on its own origin and reloads as
+//! soon as the dev server answers, instead of polling on a fixed interval,
+//! which would add up to one interval to the 3-second target.
+
+use std::convert::Infallible;
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Frame};
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::{Response, StatusCode};
+
+use crate::forward::Body;
+use crate::routes::SharedRoutes;
+
+/// Path prefix jiyu answers on every name. Apps rarely use paths starting
+/// with `__jiyu`, so the collision is accepted (docs/design/README.md).
+pub const RESERVED_PREFIX: &str = "/__jiyu/";
+pub const EVENTS_PATH: &str = "/__jiyu/events";
+
+/// How often an idle event stream sends a comment, so proxies and the
+/// browser keep the connection open.
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Situation {
+    /// The name is kept but its dev server is not running.
+    Stopped,
+    /// The dev server is known but did not accept the connection in time.
+    NotAnswering,
+    /// jiyu has no dev server under this name.
+    Unassigned,
+}
+
+/// Whether the request is a page navigation, the only kind that gets the
+/// guide page. Scripts, `fetch`, and HMR pings get a short status instead;
+/// HTML where they expect JSON or JavaScript would fail in confusing ways.
+pub fn is_navigation(headers: &HeaderMap) -> bool {
+    match headers.get("sec-fetch-mode") {
+        Some(mode) => mode == "navigate",
+        // Older clients do not send Fetch Metadata; fall back to Accept.
+        None => headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html")),
+    }
+}
+
+/// Whether a request to the reserved path came from another site. The page
+/// itself is same-origin; nothing else has a reason to read these.
+pub fn is_cross_site(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "cross-site")
+}
+
+pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Body> {
+    let (status, title, detail) = match situation {
+        Situation::Stopped => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The dev server is not running",
+            "This page reloads by itself when it starts again.",
+        ),
+        Situation::NotAnswering => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The dev server is not answering",
+            "It may be restarting. This page reloads by itself when it answers.",
+        ),
+        Situation::Unassigned => (
+            StatusCode::NOT_FOUND,
+            "No dev server has this name",
+            "Start a dev server in the worktree this name belongs to, and this page reloads by itself.",
+        ),
+    };
+    let list = if running.is_empty() {
+        "<p class=\"none\">No dev servers are running.</p>".to_owned()
+    } else {
+        let items: String = running
+            .iter()
+            .map(|h| {
+                let h = escape(h);
+                format!("<li><a href=\"https://{h}/\">https://{h}</a></li>")
+            })
+            .collect();
+        format!("<ul>{items}</ul>")
+    };
+    let html = TEMPLATE
+        .replace("{title}", title)
+        .replace("{host}", &escape(host))
+        .replace("{detail}", detail)
+        .replace("{list}", &list)
+        .replace("{events}", EVENTS_PATH);
+
+    let mut res = Response::new(full(html));
+    *res.status_mut() = status;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Never inside another page's frame.
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+        ),
+    );
+    res
+}
+
+/// A Server-Sent Events stream that sends `ready` once `host` has a running
+/// dev server, then ends.
+pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(4);
+    tokio::spawn(async move {
+        let mut changes = routes.subscribe();
+        loop {
+            if routes.load().running(&host).is_some() {
+                let _ = tx
+                    .send(Ok(Frame::data(Bytes::from_static(b"event: ready\ndata: \n\n"))))
+                    .await;
+                return;
+            }
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                _ = tokio::time::sleep(KEEP_ALIVE) => {
+                    if tx.send(Ok(Frame::data(Bytes::from_static(b": waiting\n\n")))).await.is_err() {
+                        return; // The page went away.
+                    }
+                }
+                _ = tx.closed() => return,
+            }
+        }
+    });
+    let mut res = Response::new(ChannelBody(rx).map_err(|never| match never {}).boxed());
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+pub fn text(status: StatusCode, body: &str) -> Response<Body> {
+    let mut res = Response::new(full(body.to_owned()));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    res
+}
+
+fn full(body: String) -> Body {
+    Full::new(Bytes::from(body))
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A body that yields frames as they arrive on a channel.
+struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, Infallible>>);
+
+impl hyper::body::Body for ChannelBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+const TEMPLATE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · jiyu</title>
+<style>
+:root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fbfbfd; --line: #d2d2d7; --accent: #0066cc; }
+@media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #1d1d1f; --line: #424245; --accent: #2997ff; } }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+main { max-width: 36rem; padding: 2rem 1.5rem; }
+h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+.host { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin: 0 0 1rem; word-break: break-all; }
+.status { display: flex; align-items: center; gap: .5rem; }
+.dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--muted); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 2rem 0 .5rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { margin: .25rem 0; }
+a { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; word-break: break-all; }
+a:hover { text-decoration: underline; }
+.none { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>{title}</h1>
+<p class="host">{host}</p>
+<p class="status"><span class="dot"></span>{detail}</p>
+<h2>Running now</h2>
+{list}
+</main>
+<script>
+new EventSource("{events}").addEventListener("ready", () => location.reload());
+</script>
+</body>
+</html>
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        pairs
+            .iter()
+            .map(|(k, v)| (header::HeaderName::from_static(k), HeaderValue::from_static(v)))
+            .collect()
+    }
+
+    #[test]
+    fn only_page_navigations_get_the_page() {
+        assert!(is_navigation(&headers(&[("sec-fetch-mode", "navigate")])));
+        assert!(!is_navigation(&headers(&[("sec-fetch-mode", "cors")])));
+        assert!(!is_navigation(&headers(&[
+            ("sec-fetch-mode", "no-cors"),
+            ("accept", "text/html")
+        ])));
+        assert!(is_navigation(&headers(&[(
+            "accept",
+            "text/html,application/xhtml+xml"
+        )])));
+        assert!(!is_navigation(&headers(&[("accept", "application/json")])));
+    }
+
+    #[test]
+    fn host_names_are_escaped() {
+        let res = page("<x>.localhost", Situation::Unassigned, &["a\"b.localhost".into()]);
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.headers()["x-frame-options"], "DENY");
+        assert!(
+            res.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+    }
+}

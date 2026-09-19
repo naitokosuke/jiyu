@@ -14,7 +14,7 @@ use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Key, Record};
-use jiyu_proxy::{Routes, SharedRoutes};
+use jiyu_proxy::{Route, Routes, SharedRoutes};
 use tokio::sync::{mpsc, watch};
 
 /// TLD of every assigned name (ADR 0002). Configurable later.
@@ -83,7 +83,7 @@ impl State {
         while let Some(msg) = rx.recv().await {
             let persist = self.handle(msg, now());
             // Routing first; saving to disk must not delay it.
-            routes.store(Arc::new(self.routes()));
+            routes.publish(self.routes());
             view_tx.send_replace(Arc::new(self.view()));
             if persist {
                 records_tx.send_replace(self.registry.table().records());
@@ -142,11 +142,23 @@ impl State {
         }
     }
 
+    /// Every kept name: running ones lead to their dev server, stopped ones
+    /// to the guide page.
     fn routes(&self) -> Routes {
-        self.registry
-            .running()
-            .map(|(_, running)| (running.name.host(TLD), running.upstream))
-            .collect()
+        let running = self.registry.running().map(|(id, running)| {
+            let route = Route::Running {
+                upstream: running.upstream,
+                pid: id.pid,
+            };
+            (running.name.host(TLD), route)
+        });
+        let stopped = self
+            .registry
+            .table()
+            .iter()
+            .filter(|(_, entry)| !entry.running)
+            .map(|(_, entry)| (entry.name.host(TLD), Route::Stopped));
+        stopped.chain(running).collect()
     }
 
     fn view(&self) -> Servers {

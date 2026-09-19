@@ -14,15 +14,22 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_proxy::routes::shared;
-use jiyu_proxy::{Proxy, Routes};
+use jiyu_proxy::{Proxy, Route, Routes, Timeouts};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
-    let routes: Routes = upstream.map(|u| (HOST_NAME.to_owned(), u)).into_iter().collect();
+    let routes: Routes = upstream
+        .map(|upstream| (HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 }))
+        .into_iter()
+        .collect();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let proxy = Proxy::with_connect_timeout(shared(routes), Duration::from_millis(300));
+    let timeouts = Timeouts {
+        connect: Duration::from_millis(300),
+        restart_grace: Duration::from_millis(300),
+    };
+    let proxy = Proxy::with_timeouts(shared(routes), timeouts);
     tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
     addr
 }
