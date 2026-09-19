@@ -33,6 +33,15 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Check what works and what does not, and how to fix it
+    Doctor {
+        /// Fix what can be fixed, asking before each step
+        #[arg(long)]
+        fix: bool,
+        /// With --fix, accept every recommended fix without asking
+        #[arg(long)]
+        yes: bool,
+    },
     /// Set up this machine once: trust the CA and start jiyu at login
     Init {
         /// Accept every recommended choice without asking
@@ -77,6 +86,7 @@ async fn main() -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Init { yes } => jiyu::init::init(yes).await,
+        Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Daemon { command } => match command {
             DaemonCommand::Run => {
                 jiyu::daemon::run().await?;

@@ -10,6 +10,20 @@ use jiyu_core::server::Placement;
 /// them clickable and they can be selected and copied as they are.
 pub fn ls(servers: &Servers, all: bool) -> String {
     let mut out = String::new();
+    // Problems first, with the command that fixes each (requirements: 状態の確かめ方).
+    // What the user turned down is their choice and is not repeated here.
+    let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
+    for problem in &problems {
+        let cause = problem.cause.as_deref().unwrap_or("not working");
+        let _ = write!(out, "! {}: {cause}", problem.item);
+        if let Some(fix) = &problem.fix {
+            let _ = write!(out, "  → run `{fix}`");
+        }
+        out.push('\n');
+    }
+    if !problems.is_empty() {
+        out.push('\n');
+    }
     if servers.running.is_empty() {
         out.push_str("No dev servers are running.\n");
     }
@@ -223,6 +237,25 @@ mod tests {
             url(&Servers::default(), &here("/src/shop"), false),
             UrlChoice::Nothing
         );
+    }
+
+    #[test]
+    fn ls_starts_with_problems_but_not_declined_items() {
+        let health = |item: &str, declined: bool| jiyu_api::HealthStatus {
+            item: item.into(),
+            ok: false,
+            cause: Some(format!("{item} is broken")),
+            fix: (!declined).then(|| "jiyu trust".to_owned()),
+            declined,
+            lost: false,
+        };
+        let servers = Servers {
+            health: vec![health("trust", false), health("start at login", true)],
+            ..monorepo()
+        };
+        let out = ls(&servers, false);
+        assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
+        assert!(!out.contains("start at login"));
     }
 
     #[test]

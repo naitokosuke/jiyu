@@ -1,0 +1,288 @@
+//! `jiyu doctor [--fix]`: what works, what does not, and how to fix it
+//! (requirements: jiyu doctor, 縮退と修復).
+//!
+//! The checks run in the CLI itself where they can, so `doctor` still says
+//! something useful when the daemon is not running.
+
+use std::net::ToSocketAddrs;
+use std::process::ExitCode;
+
+use jiyu_core::health::Item;
+use jiyu_platform::service::{self, Ports};
+use jiyu_platform::trust;
+
+use crate::choices::Choices;
+use crate::init::{Asker, install_agent};
+use crate::{ca, client};
+
+/// One line of the report.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub title: &'static str,
+    pub state: State,
+    pub detail: String,
+    /// What `--fix` would do, if anything.
+    pub fix: Option<Fix>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Ok,
+    Failing,
+    /// Not working because the user turned it down in `jiyu init`.
+    Declined,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    Trust,
+    /// Install or reload the LaunchAgent, which also brings back ports 80 and 443.
+    Agent,
+}
+
+pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
+    let findings = diagnose().await?;
+    print!("{}", report(&findings));
+
+    if fix {
+        let ask = Asker::new(assume_yes);
+        let mut agent_done = false;
+        for finding in &findings {
+            let (Some(what), State::Failing | State::Declined) = (finding.fix, finding.state) else {
+                continue;
+            };
+            let question = format!("Fix \"{}\"?", finding.title);
+            // Something the user turned down is only turned on when they say so.
+            let go = if finding.state == State::Declined {
+                ask.explicit_yes(&format!("{question} You turned this down in `jiyu init`."))?
+            } else {
+                ask.yes(&question)?
+            };
+            if !go {
+                continue;
+            }
+            match what {
+                Fix::Trust => {
+                    Choices::set(&[Item::Trust], false)?;
+                    let root = jiyu_pki::ca::root_path(&ca::dir()?);
+                    trust::register(&root)?;
+                }
+                Fix::Agent if !agent_done => {
+                    Choices::set(&[Item::Autostart, Item::StandardPorts], false)?;
+                    let home = std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+                    let ports = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
+                    if ports == Ports::None {
+                        println!(
+                            "  launchd could not open ports 80 and 443; another program may be using them."
+                        );
+                    }
+                    agent_done = true;
+                }
+                Fix::Agent => {}
+            }
+        }
+        println!();
+        let after = diagnose().await?;
+        print!("{}", report(&after));
+        return Ok(exit_code(&after));
+    }
+    Ok(exit_code(&findings))
+}
+
+async fn diagnose() -> anyhow::Result<Vec<Finding>> {
+    let declined = Choices::load()?.declined;
+    let state_for = |ok: bool, item: Item| match (ok, declined.contains(&item)) {
+        (true, _) => State::Ok,
+        (false, true) => State::Declined,
+        (false, false) => State::Failing,
+    };
+    let mut findings = Vec::new();
+
+    let socket = jiyu_platform::paths::control_socket()?;
+    let daemon = client::status(&socket).await.ok();
+    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let agent_installed = service::plist_path(&home).exists();
+    let agent_loaded = service::is_loaded();
+
+    findings.push(match (&daemon, agent_loaded) {
+        (Some(status), true) => Finding {
+            title: "Daemon",
+            state: State::Ok,
+            detail: format!("running, started at login (jiyu {})", status.daemon_version),
+            fix: None,
+        },
+        (Some(status), false) => Finding {
+            title: "Daemon",
+            state: state_for(false, Item::Autostart),
+            detail: format!(
+                "running by hand (jiyu {}); it will not start at login",
+                status.daemon_version
+            ),
+            fix: Some(Fix::Agent),
+        },
+        (None, _) => Finding {
+            title: "Daemon",
+            state: state_for(false, Item::Autostart),
+            detail: if agent_installed {
+                "not running; `jiyu daemon start` starts it".to_owned()
+            } else {
+                "not running and not set up to start at login".to_owned()
+            },
+            fix: Some(Fix::Agent),
+        },
+    });
+
+    // The daemon knows whether launchd handed it the ports.
+    let ports = match &daemon {
+        Some(_) => client::servers(&socket)
+            .await
+            .ok()
+            .map(|servers| servers.health.into_iter().find(|h| h.item == "standard ports")),
+        None => None,
+    };
+    findings.push(match ports {
+        // A daemon from before this check answers without it.
+        Some(None) => Finding {
+            title: "Standard ports",
+            state: State::Unknown,
+            detail: "the running daemon is older than this jiyu; restart it with \
+                     `jiyu daemon stop && jiyu daemon start`"
+                .to_owned(),
+            fix: None,
+        },
+        Some(Some(status)) => {
+            let state = state_for(status.ok, Item::StandardPorts);
+            ports_finding(status, state)
+        }
+        None => Finding {
+            title: "Standard ports",
+            state: State::Unknown,
+            detail: "unknown while the daemon is not running".to_owned(),
+            fix: None,
+        },
+    });
+
+    let ca_dir = ca::dir()?;
+    let root = jiyu_pki::ca::root_path(&ca_dir);
+    let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
+    findings.push(Finding {
+        title: "Trust",
+        state: state_for(trusted, Item::Trust),
+        detail: if trusted {
+            "the System keychain trusts jiyu's root CA".to_owned()
+        } else {
+            "browsers and curl warn about jiyu's certificates".to_owned()
+        },
+        fix: (!trusted).then_some(Fix::Trust),
+    });
+
+    findings.push(name_resolution());
+    Ok(findings)
+}
+
+fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
+    if status.ok {
+        return Finding {
+            title: "Standard ports",
+            state,
+            detail: "serving https://<name>.localhost on ports 80 and 443".to_owned(),
+            fix: None,
+        };
+    }
+    Finding {
+        title: "Standard ports",
+        state,
+        detail: status.cause.unwrap_or_default(),
+        fix: Some(Fix::Agent),
+    }
+}
+
+/// Whether `*.localhost` resolves to loopback without any setup (ADR 0003).
+fn name_resolution() -> Finding {
+    let resolved: Vec<_> = ("jiyu-doctor.localhost", 443)
+        .to_socket_addrs()
+        .map(|addrs| addrs.collect())
+        .unwrap_or_default();
+    let ok = !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback());
+    Finding {
+        title: "Name resolution",
+        state: if ok { State::Ok } else { State::Failing },
+        detail: if ok {
+            "*.localhost resolves to loopback".to_owned()
+        } else {
+            "*.localhost does not resolve to loopback; Safari and curl cannot reach jiyu's names".to_owned()
+        },
+        fix: None,
+    }
+}
+
+pub fn report(findings: &[Finding]) -> String {
+    let mut out = String::new();
+    for f in findings {
+        let mark = match f.state {
+            State::Ok => "✓",
+            State::Failing => "✗",
+            State::Declined => "-",
+            State::Unknown => "?",
+        };
+        out.push_str(&format!("{mark} {:<16} {}\n", f.title, f.detail));
+        match (f.state, f.fix) {
+            (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
+            (State::Declined, Some(_)) => {
+                out.push_str("  you turned this down in `jiyu init`; `jiyu doctor --fix` turns it on\n")
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn exit_code(findings: &[Finding]) -> ExitCode {
+    if findings.iter().any(|f| f.state == State::Failing) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(state: State, fix: Option<Fix>) -> Finding {
+        Finding {
+            title: "Trust",
+            state,
+            detail: "detail".into(),
+            fix,
+        }
+    }
+
+    #[test]
+    fn failing_items_point_at_the_fix() {
+        let out = report(&[finding(State::Failing, Some(Fix::Trust))]);
+        assert!(out.starts_with("✗ Trust"));
+        assert!(out.contains("fix: jiyu doctor --fix"));
+        assert_eq!(exit_code(&[finding(State::Failing, None)]), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn declined_items_are_shown_as_a_choice_and_do_not_fail() {
+        let findings = [finding(State::Declined, Some(Fix::Trust))];
+        let out = report(&findings);
+        assert!(out.starts_with("- Trust"));
+        assert!(out.contains("you turned this down"));
+        assert!(!out.contains("fix:"));
+        assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn this_machine_resolves_localhost_names_to_loopback() {
+        // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
+        if cfg!(target_os = "macos") {
+            assert_eq!(name_resolution().state, State::Ok);
+        }
+    }
+}

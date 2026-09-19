@@ -13,15 +13,16 @@ use std::time::{Duration, Instant};
 use jiyu_platform::service::{self, Agent, Ports};
 use jiyu_platform::trust;
 
+use jiyu_core::health::Item;
+
+use crate::choices::Choices;
 use crate::{ca, cli, client};
 
 /// How long to wait for the daemon to answer after launchd starts it.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
-    let ask = Asker {
-        assume_yes: assume_yes || !std::io::stdin().is_terminal(),
-    };
+    let ask = Asker::new(assume_yes);
     println!("jiyu init sets up this machine once. Each step asks first; press Enter to accept.\n");
 
     // 1. The CA and trusting it.
@@ -30,10 +31,12 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let root = jiyu_pki::ca::root_path(&dir);
     if trust::is_trusted(&root)? {
         println!("✓ jiyu's root CA is trusted.");
+        Choices::set(&[Item::Trust], false)?;
     } else if ask.yes(
         "Trust jiyu's root CA in the System keychain? It can only vouch for names under \
          .localhost and .local and for loopback addresses. sudo will ask for your password.",
     )? {
+        Choices::set(&[Item::Trust], false)?;
         trust::register(&root)?;
         if trust::is_trusted(&root)? {
             println!("✓ jiyu's root CA is trusted.");
@@ -41,6 +44,8 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
             println!("! macOS does not report the CA as trusted yet; run `jiyu trust` again later.");
         }
     } else {
+        // Remembered, so jiyu shows it as your choice and does not push you to fix it.
+        Choices::set(&[Item::Trust], true)?;
         println!("- Skipped. Browsers will warn about jiyu's certificates until you run `jiyu trust`.");
     }
 
@@ -55,6 +60,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         "Start jiyu at login, serving https://<name>.localhost on ports 80 and 443? \
          launchd opens the ports for jiyu, so no password is needed.",
     )? {
+        Choices::set(&[Item::Autostart, Item::StandardPorts], false)?;
         let ports = install_agent(&home, &socket).await?;
         match ports {
             Ports::Loopback | Ports::Ipv4Only => {
@@ -69,6 +75,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
             println!("  launchd could not open ::1, so names that resolve to IPv6 first may not connect.");
         }
     } else {
+        Choices::set(&[Item::Autostart, Item::StandardPorts], true)?;
         println!("- Skipped. Run `jiyu daemon run` yourself when you want jiyu.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -89,7 +96,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
 /// Writes the LaunchAgent and loads it, asking launchd for the standard
 /// ports on both loopbacks first, then IPv4 only, then none. Returns what
 /// worked.
-async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
+pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
     let plist = service::plist_path(home);
     std::fs::create_dir_all(plist.parent().expect("the plist has a directory"))?;
     let state = jiyu_platform::paths::state_dir()?;
@@ -190,21 +197,45 @@ fn environment() -> Vec<(String, String)> {
         .collect()
 }
 
-struct Asker {
-    assume_yes: bool,
+pub(crate) struct Asker {
+    pub assume_yes: bool,
 }
 
 impl Asker {
-    /// Asks a yes/no question; Enter means yes.
-    fn yes(&self, question: &str) -> anyhow::Result<bool> {
-        if self.assume_yes {
-            println!("{question} [Y/n] y");
-            return Ok(true);
+    /// For a terminal, asks; otherwise, or with `--yes`, takes the default.
+    pub fn new(assume_yes: bool) -> Self {
+        Self {
+            assume_yes: assume_yes || !std::io::stdin().is_terminal(),
         }
-        print!("{question} [Y/n] ");
+    }
+
+    /// Asks a yes/no question; Enter means yes.
+    pub fn yes(&self, question: &str) -> anyhow::Result<bool> {
+        self.ask(question, true)
+    }
+
+    /// Asks a yes/no question; Enter means no. For turning on something the
+    /// user turned down before, which must not happen without an explicit
+    /// answer (requirements: jiyu doctor).
+    pub fn explicit_yes(&self, question: &str) -> anyhow::Result<bool> {
+        self.ask(question, false)
+    }
+
+    fn ask(&self, question: &str, default: bool) -> anyhow::Result<bool> {
+        let hint = if default { "[Y/n]" } else { "[y/N]" };
+        if self.assume_yes {
+            let answer = if default { "y" } else { "n" };
+            println!("{question} {hint} {answer}");
+            return Ok(default);
+        }
+        print!("{question} {hint} ");
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
-        Ok(!matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no"))
+        Ok(match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => true,
+            "n" | "no" => false,
+            _ => default,
+        })
     }
 }

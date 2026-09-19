@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -16,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::IncomingStream;
 use jiyu_api::{API_VERSION, SERVERS_PATH, STATUS_PATH, Servers, Status};
+use jiyu_core::health::{Check, Health, History, Item};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Record;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
@@ -28,6 +30,9 @@ pub mod state;
 
 /// How often kept names are checked for deleted worktrees, branches, and directories.
 const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often the OS trust store is asked about jiyu's root (docs/design/README.md).
+const TRUST_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Where the proxy listens until the standard ports arrive: the unprivileged
 /// ports (ADR 0006), on both loopbacks, since an assigned name may resolve
@@ -45,14 +50,41 @@ pub async fn run() -> anyhow::Result<()> {
     for record in table.reclaim(|key| key.dir.parent().is_none()) {
         tracing::info!(url = %state::url(&record.entry.name), "dropped a URL assigned to an app");
     }
-    let handles = state::spawn(Registry::new(table));
+    let choices = crate::choices::Choices::load()?;
+    let health = Health::new(crate::choices::load_history()?, choices.declined);
+    let handles = state::spawn(Registry::new(table), health);
 
     tokio::spawn(detector::run(handles.tx.clone()));
     tokio::spawn(save_on_change(store, handles.records.clone()));
+    tokio::spawn(save_history_on_change(handles.health_history.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
+
+    let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
+    report(
+        &handles.tx,
+        Item::Autostart,
+        if started_at_login {
+            Check::Ok
+        } else {
+            failing("jiyu was started by hand, so it will not start at login")
+        },
+    )
+    .await;
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone()));
     let (http, standard) = listeners("http", &HTTP_ADDRS).await;
+    report(
+        &handles.tx,
+        Item::StandardPorts,
+        if standard {
+            Check::Ok
+        } else if started_at_login {
+            failing("launchd did not hand over ports 80 and 443; serving on 8480 and 8443")
+        } else {
+            failing("without launchd, jiyu serves on 8480 and 8443")
+        },
+    )
+    .await;
     for listener in http {
         if standard {
             // Port 80 sends browsers to the HTTPS URL.
@@ -71,7 +103,7 @@ pub async fn run() -> anyhow::Result<()> {
             for listener in listeners("https", &HTTPS_ADDRS).await.0 {
                 tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
-            tokio::spawn(report_trust(jiyu_pki::ca::root_path(&ca_dir)));
+            tokio::spawn(check_trust(jiyu_pki::ca::root_path(&ca_dir), handles.tx.clone()));
         }
         Err(err) => tracing::error!(%err, "HTTPS is unavailable"),
     }
@@ -151,18 +183,54 @@ fn tls_config(dir: &Path, routes: jiyu_proxy::SharedRoutes) -> anyhow::Result<Ar
     Ok(jiyu_proxy::tls_config(Arc::new(resolver)))
 }
 
-/// Checks whether the OS trusts the root, and says so. The daemon never
-/// registers it: that needs an authorization dialog, which may only follow
-/// a user's command (ADR 0005). Recording and reporting lost trust comes
-/// with the degradation table in step 5.
-async fn report_trust(root: PathBuf) {
-    match tokio::task::spawn_blocking(move || jiyu_platform::trust::is_trusted(&root)).await {
-        Ok(Ok(true)) => tracing::info!("the local CA is trusted"),
-        Ok(Ok(false)) => {
-            tracing::warn!("the local CA is not trusted; browsers will warn until you run `jiyu trust`")
+/// Checks whether the OS trusts the root and reports it to the degradation
+/// table. The daemon never registers it: that needs an authorization, which
+/// may only follow a user's command (ADR 0005).
+///
+/// The check repeats, so trust lost to an OS update is noticed while the
+/// daemon runs (docs/design/README.md).
+async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
+    let mut tick = tokio::time::interval(TRUST_CHECK_INTERVAL);
+    loop {
+        tick.tick().await;
+        let root = root.clone();
+        let check = match tokio::task::spawn_blocking(move || jiyu_platform::trust::is_trusted(&root)).await {
+            Ok(Ok(true)) => Check::Ok,
+            Ok(Ok(false)) => failing("browsers do not trust jiyu's root CA and will warn"),
+            Ok(Err(err)) => failing(&format!("checking trust failed: {err}")),
+            Err(err) => failing(&format!("checking trust failed: {err}")),
+        };
+        if core
+            .send(state::Msg::Health {
+                item: Item::Trust,
+                check,
+            })
+            .await
+            .is_err()
+        {
+            return;
         }
-        Ok(Err(err)) => tracing::warn!(%err, "checking whether the local CA is trusted failed"),
-        Err(err) => tracing::warn!(%err, "checking whether the local CA is trusted panicked"),
+    }
+}
+
+async fn report(core: &mpsc::Sender<state::Msg>, item: Item, check: Check) {
+    let _ = core.send(state::Msg::Health { item, check }).await;
+}
+
+fn failing(cause: &str) -> Check {
+    Check::Failing {
+        cause: cause.to_owned(),
+    }
+}
+
+async fn save_history_on_change(mut history: watch::Receiver<BTreeMap<Item, History>>) {
+    while history.changed().await.is_ok() {
+        let latest = history.borrow_and_update().clone();
+        match tokio::task::spawn_blocking(move || crate::choices::save_history(&latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(%err, "saving the health history failed"),
+            Err(err) => tracing::error!(%err, "saving the health history panicked"),
+        }
     }
 }
 

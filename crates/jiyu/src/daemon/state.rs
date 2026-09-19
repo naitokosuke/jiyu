@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jiyu_api::{ExcludedServer, Place, RunningServer, Servers, StoppedName};
+use jiyu_api::{ExcludedServer, HealthStatus, Place, RunningServer, Servers, StoppedName};
+use jiyu_core::health::{Check, Health, History, Item};
 use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
@@ -39,6 +40,8 @@ pub enum Msg {
     },
     /// These keys' worktrees, branches, or directories were deleted.
     Reclaim { keys: Vec<Key> },
+    /// The result of checking a part of jiyu that can degrade.
+    Health { item: Item, check: Check },
 }
 
 pub struct Handles {
@@ -47,46 +50,67 @@ pub struct Handles {
     pub routes: SharedRoutes,
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
+    pub health_history: watch::Receiver<BTreeMap<Item, History>>,
 }
 
-pub fn spawn(registry: Registry) -> Handles {
+pub fn spawn(registry: Registry, health: Health) -> Handles {
     let (tx, rx) = mpsc::channel(256);
     let state = State {
         registry,
         excluded: BTreeMap::new(),
+        health,
     };
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry.table().records());
-    tokio::spawn(state.run(rx, routes.clone(), view_tx, records_tx));
+    let (history_tx, health_history) = watch::channel(state.health.history().clone());
+    let publish = Publish {
+        routes: routes.clone(),
+        view: view_tx,
+        records: records_tx,
+        history: history_tx,
+    };
+    tokio::spawn(state.run(rx, publish));
     Handles {
         tx,
         routes,
         view,
         records,
+        health_history,
     }
+}
+
+/// Where the core publishes what it holds.
+struct Publish {
+    routes: SharedRoutes,
+    view: watch::Sender<Arc<Servers>>,
+    records: watch::Sender<Vec<Record>>,
+    history: watch::Sender<BTreeMap<Item, History>>,
 }
 
 struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
+    health: Health,
 }
 
 impl State {
-    async fn run(
-        mut self,
-        mut rx: mpsc::Receiver<Msg>,
-        routes: SharedRoutes,
-        view_tx: watch::Sender<Arc<Servers>>,
-        records_tx: watch::Sender<Vec<Record>>,
-    ) {
+    async fn run(mut self, mut rx: mpsc::Receiver<Msg>, publish: Publish) {
         while let Some(msg) = rx.recv().await {
+            let health_changed = matches!(msg, Msg::Health { .. });
             let persist = self.handle(msg, now());
             // Routing first; saving to disk must not delay it.
-            routes.publish(self.routes());
-            view_tx.send_replace(Arc::new(self.view()));
+            publish.routes.publish(self.routes());
+            publish.view.send_replace(Arc::new(self.view()));
             if persist {
-                records_tx.send_replace(self.registry.table().records());
+                publish.records.send_replace(self.registry.table().records());
+            }
+            if health_changed {
+                publish.history.send_if_modified(|history| {
+                    let changed = history != self.health.history();
+                    *history = self.health.history().clone();
+                    changed
+                });
             }
         }
     }
@@ -94,6 +118,18 @@ impl State {
     /// Applies `msg`. Returns whether the table changed and must be saved.
     fn handle(&mut self, msg: Msg, now: u64) -> bool {
         match msg {
+            Msg::Health { item, check } => {
+                if let Some(notice) = self.health.report(item, check) {
+                    // Desktop notifications arrive in step 6; until then, log it.
+                    tracing::warn!(
+                        ?item,
+                        cause = %notice.cause,
+                        fix = item.fix(),
+                        "a part of jiyu that worked has stopped working"
+                    );
+                }
+                false
+            }
             Msg::Up {
                 id,
                 placement,
@@ -203,11 +239,34 @@ impl State {
                 reason: reason.clone(),
             })
             .collect();
+        let health = self
+            .health
+            .statuses()
+            .into_iter()
+            .map(|s| HealthStatus {
+                item: item_name(s.item).to_owned(),
+                ok: s.ok,
+                cause: s.cause,
+                fix: s.fix,
+                declined: s.declined,
+                lost: s.lost,
+            })
+            .collect();
         Servers {
             running,
             stopped,
             excluded,
+            health,
         }
+    }
+}
+
+/// How an item is named to the user.
+pub fn item_name(item: Item) -> &'static str {
+    match item {
+        Item::Trust => "trust",
+        Item::StandardPorts => "standard ports",
+        Item::Autostart => "start at login",
     }
 }
 
@@ -260,7 +319,26 @@ mod tests {
         State {
             registry: Registry::new(Table::new(DEFAULT_LIMIT)),
             excluded: BTreeMap::new(),
+            health: Health::default(),
         }
+    }
+
+    #[test]
+    fn the_view_carries_the_degradation_table() {
+        let mut state = state();
+        state.handle(
+            Msg::Health {
+                item: Item::Trust,
+                check: Check::Failing {
+                    cause: "not trusted".into(),
+                },
+            },
+            1,
+        );
+        let health = state.view().health;
+        assert_eq!(health.len(), 1);
+        assert_eq!(health[0].item, "trust");
+        assert_eq!(health[0].fix.as_deref(), Some("jiyu trust"));
     }
 
     fn up(pid: u32, branch: &str) -> Msg {
