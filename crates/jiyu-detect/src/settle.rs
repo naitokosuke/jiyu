@@ -69,6 +69,11 @@ impl Settler {
         changes
     }
 
+    /// Whether `id` has been reported as appeared and not yet as vanished.
+    pub fn is_reported(&self, id: ServerId) -> bool {
+        self.reported.contains(&id)
+    }
+
     /// When the next pending change will have settled, so the caller can
     /// scan again then instead of waiting for the regular interval.
     pub fn next_deadline(&self) -> Option<Instant> {

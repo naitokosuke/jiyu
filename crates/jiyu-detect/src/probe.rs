@@ -17,11 +17,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scheme {
-    Http,
-    Https,
-}
+pub use jiyu_core::server::Scheme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Classification {

@@ -1,10 +1,12 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use jiyu::client;
-use jiyu::daemon::ControlServer;
-use jiyu_api::API_VERSION;
-use tokio::sync::oneshot;
+use jiyu::daemon::{Api, ControlServer};
+use jiyu_api::{API_VERSION, ExcludedServer, Servers};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 struct Running {
@@ -14,9 +16,13 @@ struct Running {
 
 impl Running {
     async fn start(path: &Path) -> Self {
+        Self::start_with(path, Api::empty()).await
+    }
+
+    async fn start_with(path: &Path, api: Api) -> Self {
         let server = ControlServer::bind(path).await.unwrap();
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(server.serve(async {
+        let task = tokio::spawn(server.serve(api, async {
             let _ = stopped.await;
         }));
         Self { stop, task }
@@ -96,6 +102,30 @@ async fn refuses_to_start_while_another_daemon_answers() {
         .expect("second bind must fail");
     assert!(err.to_string().contains("already running"), "{err}");
     assert!(client::status(&path).await.is_ok());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn serves_the_latest_view_of_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let (tx, servers) = watch::channel(Arc::new(Servers::default()));
+    let daemon = Running::start_with(&path, Api { servers }).await;
+
+    assert_eq!(client::servers(&path).await.unwrap(), Servers::default());
+
+    let view = Servers {
+        excluded: vec![ExcludedServer {
+            pid: 9,
+            port: 5432,
+            process_name: "postgres".into(),
+            reason: "known non-HTTP service (postgres)".into(),
+        }],
+        ..Servers::default()
+    };
+    tx.send_replace(Arc::new(view.clone()));
+    assert_eq!(client::servers(&path).await.unwrap(), view);
 
     daemon.stop().await;
 }

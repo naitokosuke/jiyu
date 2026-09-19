@@ -4,4 +4,6 @@
 
 pub mod label;
 pub mod name;
+pub mod registry;
+pub mod server;
 pub mod table;

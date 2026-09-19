@@ -6,10 +6,59 @@ use serde::{Deserialize, Serialize};
 pub const API_VERSION: u32 = 1;
 
 pub const STATUS_PATH: &str = "/v1/status";
+pub const SERVERS_PATH: &str = "/v1/servers";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// Version of the jiyu binary the daemon runs.
     pub daemon_version: String,
     pub api_version: u32,
+}
+
+/// Everything `jiyu ls` shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Servers {
+    pub running: Vec<RunningServer>,
+    /// Names kept for servers that are not running.
+    pub stopped: Vec<StoppedName>,
+    /// Listening processes that got no URL, with the reason.
+    pub excluded: Vec<ExcludedServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// Worktree root; absent outside Git.
+    pub worktree: Option<String>,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    /// Working directory of the process.
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningServer {
+    pub url: String,
+    /// The URL the naming rules produced, when it collided and `url` got a
+    /// numbered suffix instead.
+    pub renamed_from: Option<String>,
+    pub place: Place,
+    pub pid: u32,
+    pub port: u16,
+    pub process_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedName {
+    pub url: String,
+    pub place: Place,
+    /// Seconds since the Unix epoch.
+    pub last_used: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedServer {
+    pub pid: u32,
+    pub port: u16,
+    pub process_name: String,
+    pub reason: String,
 }

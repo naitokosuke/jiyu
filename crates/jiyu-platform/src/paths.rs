@@ -39,6 +39,22 @@ fn control_socket_in(home: &Path, runtime_dir: Option<&OsStr>) -> PathBuf {
     base.join("run").join(SOCKET_FILE)
 }
 
+/// Directory for data the daemon keeps across restarts: `$XDG_DATA_HOME/jiyu`,
+/// or `~/.local/share/jiyu`. A relative `XDG_DATA_HOME` is ignored, as the
+/// XDG Base Directory specification requires.
+pub fn data_dir() -> Result<PathBuf, PathError> {
+    let home = std::env::home_dir().ok_or(PathError::NoHome)?;
+    let data_home = std::env::var_os("XDG_DATA_HOME");
+    Ok(data_dir_in(&home, data_home.as_deref()))
+}
+
+fn data_dir_in(home: &Path, data_home: Option<&OsStr>) -> PathBuf {
+    match data_home.map(Path::new) {
+        Some(dir) if dir.is_absolute() => dir.join("jiyu"),
+        _ => home.join(".local/share/jiyu"),
+    }
+}
+
 pub fn check_socket_path(path: &Path) -> Result<(), PathError> {
     let len = path.as_os_str().as_bytes().len();
     if len > SOCKET_PATH_LIMIT {
@@ -73,6 +89,20 @@ mod tests {
     fn macos_ignores_the_runtime_directory() {
         let path = control_socket_in(Path::new("/Users/a"), Some(OsStr::new("/tmp/x")));
         assert_eq!(path, Path::new("/Users/a/.local/state/jiyu/run/jiyu.sock"));
+    }
+
+    #[test]
+    fn data_dir_follows_xdg_data_home_when_absolute() {
+        let home = Path::new("/Users/a");
+        assert_eq!(data_dir_in(home, None), Path::new("/Users/a/.local/share/jiyu"));
+        assert_eq!(
+            data_dir_in(home, Some(OsStr::new("/data"))),
+            Path::new("/data/jiyu")
+        );
+        assert_eq!(
+            data_dir_in(home, Some(OsStr::new("relative"))),
+            Path::new("/Users/a/.local/share/jiyu")
+        );
     }
 
     #[test]

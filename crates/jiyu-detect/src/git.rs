@@ -5,19 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiyu_core::name::{Origin, repo_name_from_remote};
-
-/// Where a process runs, as the parts of its assignment key and the inputs
-/// of its name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Placement {
-    /// Worktree root; `None` outside Git.
-    pub worktree: Option<PathBuf>,
-    /// Checked-out branch; `None` outside Git or on a detached HEAD.
-    pub branch: Option<String>,
-    /// Working directory of the process.
-    pub dir: PathBuf,
-    pub origin: Origin,
-}
+pub use jiyu_core::server::Placement;
 
 /// Reads the placement of a process running in `cwd`.
 ///

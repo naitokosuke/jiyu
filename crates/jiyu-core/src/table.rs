@@ -139,6 +139,13 @@ impl Table {
         }
     }
 
+    /// Marks every name as stopped, keeping when each was last used.
+    pub fn stop_all(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.running = false;
+        }
+    }
+
     /// Removes every name whose key matches `gone`, in one step.
     pub fn reclaim(&mut self, mut gone: impl FnMut(&Key) -> bool) -> Vec<Record> {
         let keys: Vec<Key> = self.entries.keys().filter(|key| gone(key)).cloned().collect();

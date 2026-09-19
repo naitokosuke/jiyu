@@ -1,0 +1,144 @@
+//! Keeping the assignment table on disk.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use jiyu_core::table::{DEFAULT_LIMIT, Record, Table};
+use serde::{Deserialize, Serialize};
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct AssignmentsFile {
+    version: u32,
+    records: Vec<Record>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// Loads the table. A missing file gives an empty table. A file that
+    /// cannot be read as this schema is moved aside so it is not lost, and
+    /// an empty table is used; losing kept names is better than not starting.
+    pub fn load(&self) -> anyhow::Result<Table> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new(DEFAULT_LIMIT)),
+            Err(err) => return Err(err).with_context(|| format!("reading {}", self.path.display())),
+        };
+        match serde_json::from_slice::<AssignmentsFile>(&bytes) {
+            Ok(file) if file.version == SCHEMA_VERSION => {
+                Ok(Table::from_records(file.records, DEFAULT_LIMIT))
+            }
+            outcome => {
+                let aside = self.path.with_extension("json.unreadable");
+                fs::rename(&self.path, &aside)?;
+                let reason = match outcome {
+                    Ok(file) => format!("unknown schema version {}", file.version),
+                    Err(err) => err.to_string(),
+                };
+                tracing::warn!(moved_to = %aside.display(), %reason, "could not read the assignments; starting empty");
+                Ok(Table::new(DEFAULT_LIMIT))
+            }
+        }
+    }
+
+    /// Replaces the file with `records`, so that a crash or a power loss
+    /// leaves either the old or the new contents, never a partial file.
+    pub fn save(&self, records: Vec<Record>) -> io::Result<()> {
+        let dir = self.path.parent().expect("the store path has a parent directory");
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+
+        let file = AssignmentsFile {
+            version: SCHEMA_VERSION,
+            records,
+        };
+        let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+        let tmp = self.path.with_extension("json.tmp");
+        let mut out = File::create(&tmp)?;
+        out.write_all(&bytes)?;
+        out.sync_all()?;
+        fs::rename(&tmp, &self.path)?;
+        sync_dir(dir)
+    }
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jiyu_core::name::Origin;
+    use jiyu_core::table::Key;
+
+    use super::*;
+
+    fn store(dir: &tempfile::TempDir) -> Store {
+        Store::new(dir.path().join("jiyu/assignments.json"))
+    }
+
+    fn table_with_one_name() -> Table {
+        let mut table = Table::new(DEFAULT_LIMIT);
+        let key = Key {
+            worktree: None,
+            branch: None,
+            dir: PathBuf::from("/tmp/site"),
+            ordinal: 0,
+        };
+        table.assign(key, &Origin::Plain { dir: "site".into() }, 7);
+        table
+    }
+
+    #[test]
+    fn missing_file_gives_an_empty_table() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(store(&dir).load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn saved_records_load_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = table_with_one_name();
+        store(&dir).save(table.records()).unwrap();
+        assert_eq!(store(&dir).load().unwrap().records(), table.records());
+        assert!(!dir.path().join("jiyu/assignments.json.tmp").exists());
+    }
+
+    #[test]
+    fn the_data_directory_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        store(&dir).save(Vec::new()).unwrap();
+        let mode = fs::metadata(dir.path().join("jiyu"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn unreadable_file_is_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(dir.path().join("jiyu")).unwrap();
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ not json").unwrap();
+
+        assert!(store.load().unwrap().is_empty());
+        let aside = dir.path().join("jiyu/assignments.json.unreadable");
+        assert_eq!(fs::read(aside).unwrap(), b"{ not json");
+    }
+}

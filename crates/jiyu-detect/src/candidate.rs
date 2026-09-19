@@ -5,15 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
+pub use jiyu_core::server::ServerId;
 use jiyu_platform::listen::{ListeningSocket, ProcessInfo};
-
-/// A listening process and port. A server listening on both `0.0.0.0` and
-/// `::` with the same port is one server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ServerId {
-    pub pid: u32,
-    pub port: u16,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -51,6 +44,20 @@ pub enum Exclusion {
     Docker,
     /// A known non-HTTP service (a database, a cache, a language server).
     KnownService { name: String },
+    /// The working directory could not be read, so the server cannot be named.
+    UnknownDirectory,
+}
+
+impl std::fmt::Display for Exclusion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exclusion::OwnProcess => write!(f, "the jiyu daemon itself"),
+            Exclusion::OtherUser => write!(f, "owned by another user"),
+            Exclusion::Docker => write!(f, "published by Docker"),
+            Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
+            Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
+        }
+    }
 }
 
 /// Process names of Docker's port forwarders.
@@ -142,6 +149,9 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
     }
     if uid != Some(own_uid) {
         return Some(Exclusion::OtherUser);
+    }
+    if candidate.cwd.is_none() {
+        return Some(Exclusion::UnknownDirectory);
     }
     let name = candidate.process_name.as_str();
     if DOCKER_PROCESSES.contains(&name) {
