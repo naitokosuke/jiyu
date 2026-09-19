@@ -21,10 +21,14 @@ macOS 15 以前では、`jiyu init` で `/etc/resolver/localhost` を設置し�
 
 `tools/probes/launchd-socket.sh` で確かめる
 
-- 取得できる場合は、標準ポートをループバックに限ったまま有効にできる
-- 取得できない場合は、標準ポートの有効化が同一ネットワークへの公開を伴う旨を示して明示的な許可を求める（[ADR 0006](../adr/0006-standard-ports.md)）
+- 取得できる場合は、利用者の LaunchAgent だけで、sudo なしにループバックの 80 と 443 を使う
+- 取得できない場合は、`jiyu init` で管理者の認可を一度求め、システム側の LaunchDaemon に launchd が bind したソケットを jiyu へ渡させる（[ADR 0006](../adr/0006-standard-ports.md)）
 
-標準ポートは既定で使わないため、どちらの結果でも既定の利用体験は変わらない
+どちらの結果でも、`jiyu init` を終えたあとの URL にはポート番号が付かない
+結果によって変わるのは、`jiyu init` で管理者の認可を求めるかどうかだけである
+
+LaunchDaemon の経路で、launchd が root として bind したソケットを利用者の権限で動くジョブに渡せることも、あわせて実装時に確かめる
+渡せない場合は、ループバックに限った標準ポートを macOS では取得できないことになり、`:8443` の URL へ縮退して `jiyu doctor` にその旨を示す
 
 ## app bundle からの通知のクリック
 
