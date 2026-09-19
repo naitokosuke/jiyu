@@ -11,9 +11,10 @@ jiyu は設計段階にあり、この文書は[要件](requirements.md)が実�
 Worktree を三つ並べて開発サーバーを起動すると、`localhost:5173`、`localhost:5174`、`localhost:5175` が並ぶ
 どのポートがどのブランチなのかは起動した順番でしか決まらず、再起動のたびに入れ替わりうる
 
-jiyu は同じ三つに `https://shop.main.localhost:8443`、`https://shop.fix-cart.localhost:8443`、`https://shop.new-checkout.localhost:8443` を割り当てる
-URL を読めばリポジトリとブランチが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
-モノレポで API も一緒に起動すれば、`https://api.shop.main.localhost:8443` のように、パッケージの名前が付いた URL が設定なしで増える
+jiyu は同じ三つに `https://shop.main.localhost`、`https://shop.fix-cart.localhost`、`https://shop.new-checkout.localhost` を割り当てる
+URL にポート番号は付かず、読めばリポジトリとブランチが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
+標準ポートを使えない環境でも、jiyu は裏側で別のポートに切り替え、アクセスする URL にポート番号が付くことはない
+モノレポで API も一緒に起動すれば、`https://api.shop.main.localhost` のように、パッケージの名前が付いた URL が設定なしで増える
 
 ## 起動コマンドを一文字も変えない
 
@@ -33,7 +34,7 @@ HTTPS であることで、`Secure` 属性のクッキー、Service Worker、ク
 SSR のサーバー側から自分自身の HTTPS を呼ぶ場合も、Node.js、Deno、Bun、Python などのランタイムが jiyu の認証局を信頼する
 プロジェクトごとの準備は要らず、エージェントが起動した開発サーバーでも同じように動く
 
-この認証局は、jiyu が割り当てる名前（`localhost`、`local`、プライベートアドレス）の証明書しか作れないように制約する
+この認証局は、jiyu が割り当てる名前（`localhost` と `local` の下の名前）とループバックのアドレスの証明書しか作れないように制約する
 手元の認証局を信頼させることが、任意のサイトの通信を偽装できる鍵を置くことにならないようにするためである
 
 ## 変えられない CORS 許可リストを越えられる

@@ -16,7 +16,7 @@
 - [名前解決を OS とブラウザの組み込み解決に委ねる](0003-name-resolution.md)
 - [SNI ごとに完全一致のリーフ証明書を発行する](0004-certificate-issuance.md)
 - [信頼ストアへの登録を OS の標準経路へ委譲し、失敗を縮退として扱う](0005-trust-store-registration.md)
-- [既定を非特権ポートとし、標準ポートを任意で有効化する](0006-standard-ports.md)
+- [標準ポートで待ち受け、使えないときもアクセスする URL にポート番号を載せない](0006-standard-ports.md)
 - [開発サーバーの検知を適応間隔のポーリングで行う](0007-polling-detection.md)
 - [統一 Origin を予約ポートの占有とヘッダーの双方向変換で実現する](0008-unified-origin.md)
 - [SSR ランタイムの CA 信頼をシェルのフックで設定する](0009-ssr-ca-env.md)
