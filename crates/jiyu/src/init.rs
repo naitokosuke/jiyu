@@ -6,17 +6,18 @@
 //! command, never from the daemon (ADR 0005).
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use jiyu_platform::notify::Permission;
 use jiyu_platform::service::{self, Agent, Ports};
 use jiyu_platform::trust;
 
 use jiyu_core::health::Item;
 
 use crate::choices::Choices;
-use crate::{ca, cli, client};
+use crate::{ca, cli, client, notifications};
 
 /// How long to wait for the daemon to answer after launchd starts it.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -80,7 +81,10 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // 3. What is already running.
+    // 3. Notifications.
+    notifications_step(&ask)?;
+
+    // 4. What is already running.
     println!();
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
@@ -91,6 +95,44 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     }
     println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Asks macOS, through jiyu.app, to let jiyu notify.
+fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
+    match notifications::query(false)? {
+        None => {
+            println!("! jiyu.app is missing, so jiyu cannot show notifications; run `jiyu doctor --fix`.")
+        }
+        Some(Permission::Allowed) => {
+            Choices::set(&[Item::Notifications], false)?;
+            println!("✓ jiyu shows a notification when a dev server gets a new URL.");
+        }
+        Some(Permission::Denied) => println!(
+            "! Notifications from jiyu are turned off. Turn them on in System Settings > Notifications > jiyu."
+        ),
+        Some(Permission::NotDetermined) => {
+            if ask.yes(
+                "Show a notification when a dev server gets a new URL? Clicking it copies the URL. \
+                 macOS will ask you to allow notifications from jiyu.",
+            )? {
+                Choices::set(&[Item::Notifications], false)?;
+                println!("  Answer macOS's prompt in the top right corner of the screen.");
+                match notifications::query(true)? {
+                    Some(Permission::Allowed) => {
+                        println!("✓ jiyu shows a notification when a dev server gets a new URL.")
+                    }
+                    Some(Permission::Denied) => println!(
+                        "- Notifications stay off. Turn them on later in System Settings > Notifications > jiyu."
+                    ),
+                    _ => println!("  No answer yet; macOS keeps the prompt until you answer it."),
+                }
+            } else {
+                Choices::set(&[Item::Notifications], true)?;
+                println!("- Skipped. `jiyu ls` and `jiyu watch` still show new URLs.");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Writes the LaunchAgent and loads it, asking launchd for the standard
@@ -106,10 +148,12 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
     if service::is_loaded() {
         stop_agent()?;
     }
+    // The daemon runs as jiyu.app, so its notifications come from jiyu (ADR 0019).
+    let program = notifications::install_bundle()?;
     let mut last_error = String::new();
     for ports in [Ports::Loopback, Ports::Ipv4Only, Ports::None] {
         let agent = Agent {
-            program: program()?,
+            program: program.clone(),
             ports,
             log: log.clone(),
             environment: environment(),
@@ -176,11 +220,6 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
     }
     let log = jiyu_platform::paths::state_dir()?.join("daemon.log");
     anyhow::bail!("the jiyu daemon did not start; see {}", log.display())
-}
-
-/// The binary launchd runs: this one, by its real path.
-fn program() -> anyhow::Result<PathBuf> {
-    Ok(std::env::current_exe()?.canonicalize()?)
 }
 
 /// Variables the daemon needs to see as this shell does. A LaunchAgent does

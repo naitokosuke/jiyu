@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jiyu_api::{Event, ExcludedServer, HealthStatus, Place, RunningServer, Servers, StoppedName};
-use jiyu_core::health::{Check, Health, History, Item};
+use jiyu_core::health::{Check, Health, History, Item, Notice};
 use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
@@ -67,6 +67,8 @@ pub struct Handles {
     pub events: broadcast::Sender<Event>,
     /// First assignments, which must not be missed.
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
+    /// Parts of jiyu that worked and stopped, to be notified once.
+    pub notices: mpsc::UnboundedReceiver<Notice>,
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
@@ -77,6 +79,7 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         health,
         events: Vec::new(),
         announcements: Vec::new(),
+        notices: Vec::new(),
     };
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
@@ -84,6 +87,7 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
     let (history_tx, health_history) = watch::channel(state.health.history().clone());
     let (events, _) = broadcast::channel(256);
     let (announce_tx, announcements) = mpsc::unbounded_channel();
+    let (notice_tx, notices) = mpsc::unbounded_channel();
     let publish = Publish {
         routes: routes.clone(),
         view: view_tx,
@@ -91,6 +95,7 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         history: history_tx,
         events: events.clone(),
         announcements: announce_tx,
+        notices: notice_tx,
     };
     tokio::spawn(state.run(rx, publish));
     Handles {
@@ -101,6 +106,7 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         health_history,
         events,
         announcements,
+        notices,
     }
 }
 
@@ -112,6 +118,7 @@ struct Publish {
     history: watch::Sender<BTreeMap<Item, History>>,
     events: broadcast::Sender<Event>,
     announcements: mpsc::UnboundedSender<Announcement>,
+    notices: mpsc::UnboundedSender<Notice>,
 }
 
 struct State {
@@ -121,6 +128,7 @@ struct State {
     /// Produced while handling a message, sent after it.
     events: Vec<Event>,
     announcements: Vec<Announcement>,
+    notices: Vec<Notice>,
 }
 
 impl State {
@@ -133,6 +141,9 @@ impl State {
             publish.view.send_replace(Arc::new(self.view()));
             for announcement in self.announcements.drain(..) {
                 let _ = publish.announcements.send(announcement);
+            }
+            for notice in self.notices.drain(..) {
+                let _ = publish.notices.send(notice);
             }
             for event in self.events.drain(..) {
                 // No subscriber is fine.
@@ -161,13 +172,13 @@ impl State {
                     Check::Ok => None,
                 };
                 if let Some(notice) = self.health.report(item, check) {
-                    // Desktop notifications arrive with the app bundle; until then, log it.
                     tracing::warn!(
                         ?item,
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
                     );
+                    self.notices.push(notice);
                 }
                 let name = item_name(item).to_owned();
                 match (was_ok, failing_cause) {
@@ -332,6 +343,7 @@ pub fn item_name(item: Item) -> &'static str {
         Item::Trust => "trust",
         Item::StandardPorts => "standard ports",
         Item::Autostart => "start at login",
+        Item::Notifications => "notifications",
     }
 }
 
@@ -387,6 +399,7 @@ mod tests {
             health: Health::default(),
             events: Vec::new(),
             announcements: Vec::new(),
+            notices: Vec::new(),
         }
     }
 

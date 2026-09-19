@@ -25,16 +25,23 @@ pub enum Item {
     StandardPorts,
     /// Starting at login (ADR 0010).
     Autostart,
+    /// Desktop notifications (ADR 0019).
+    Notifications,
 }
 
 impl Item {
-    pub const ALL: [Item; 3] = [Item::Trust, Item::StandardPorts, Item::Autostart];
+    pub const ALL: [Item; 4] = [
+        Item::Trust,
+        Item::StandardPorts,
+        Item::Autostart,
+        Item::Notifications,
+    ];
 
     /// The command that fixes the item.
     pub fn fix(self) -> &'static str {
         match self {
             Item::Trust => "jiyu trust",
-            Item::StandardPorts | Item::Autostart => "jiyu doctor --fix",
+            Item::StandardPorts | Item::Autostart | Item::Notifications => "jiyu doctor --fix",
         }
     }
 }

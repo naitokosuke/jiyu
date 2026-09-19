@@ -30,6 +30,7 @@ use tokio_stream::{Stream, StreamExt};
 use crate::store::Store;
 
 pub mod detector;
+pub mod notifier;
 pub mod state;
 
 /// How often kept names are checked for deleted worktrees, branches, and directories.
@@ -62,7 +63,24 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(save_on_change(store, handles.records.clone()));
     tokio::spawn(save_history_on_change(handles.health_history.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
-    tokio::spawn(announce(handles.announcements));
+    let (notify_urls, urls) = mpsc::unbounded_channel();
+    tokio::spawn(announce(handles.announcements, notify_urls));
+    tokio::spawn(notifier::run(urls, handles.notices));
+    if cfg!(target_os = "macos") {
+        if jiyu_platform::notify::available() {
+            jiyu_platform::notify::handle_clicks(
+                |text| tracing::info!(%text, "copied to the clipboard from a notification"),
+            )?;
+            tokio::spawn(check_notifications(handles.tx.clone()));
+        } else {
+            report(
+                &handles.tx,
+                Item::Notifications,
+                failing("jiyu runs outside jiyu.app, so it cannot show notifications"),
+            )
+            .await;
+        }
+    }
 
     let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
     report(
@@ -209,6 +227,29 @@ async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
         if core
             .send(state::Msg::Health {
                 item: Item::Trust,
+                check,
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// Checks whether the user lets jiyu notify, repeating so that a change in
+/// System Settings is noticed.
+async fn check_notifications(core: mpsc::Sender<state::Msg>) {
+    let mut tick = tokio::time::interval(notifier::PERMISSION_CHECK_INTERVAL);
+    loop {
+        tick.tick().await;
+        let check = match tokio::task::spawn_blocking(jiyu_platform::notify::permission).await {
+            Ok(permission) => notifier::check(permission),
+            Err(err) => failing(&format!("checking the notification permission failed: {err}")),
+        };
+        if core
+            .send(state::Msg::Health {
+                item: Item::Notifications,
                 check,
             })
             .await
@@ -368,11 +409,16 @@ async fn events(State(api): State<Api>) -> Sse<impl Stream<Item = Result<SseEven
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-/// Opens each newly assigned URL in the browser, without taking the focus,
-/// if the dev server shows a page (ADR 0018). Checked after the URL is
-/// assigned, so a slow first page never delays the URL.
-async fn announce(mut announcements: mpsc::UnboundedReceiver<state::Announcement>) {
+/// Notifies each newly assigned URL, and opens it in the browser, without
+/// taking the focus, if the dev server shows a page (ADR 0018). The page is
+/// checked after the URL is assigned, so a slow first page never delays the
+/// URL, and the notification does not wait for it.
+async fn announce(
+    mut announcements: mpsc::UnboundedReceiver<state::Announcement>,
+    notify: mpsc::UnboundedSender<String>,
+) {
     while let Some(announcement) = announcements.recv().await {
+        let _ = notify.send(announcement.url.clone());
         tokio::spawn(async move {
             let upstream = announcement.upstream;
             let page = jiyu_detect::page::serves_html(

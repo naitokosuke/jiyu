@@ -1,8 +1,10 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+pub mod bundle;
 pub mod desktop;
 pub mod launchd;
 pub mod listen;
+pub mod notify;
 pub mod paths;
 pub mod service;
 pub mod trust;

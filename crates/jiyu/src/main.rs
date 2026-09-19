@@ -61,6 +61,13 @@ enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    /// Print the permission to notify; run from jiyu.app by `jiyu init`
+    #[command(hide = true)]
+    NotificationPermission {
+        /// Ask the user first if macOS has not yet
+        #[arg(long)]
+        request: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -73,14 +80,47 @@ enum DaemonCommand {
     Stop,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<ExitCode> {
+fn main() -> anyhow::Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with_writer(std::io::stderr)
         .init();
 
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    // The daemon leaves the main thread to the main dispatch queue, where
+    // macOS may deliver clicks on notifications.
+    #[cfg(target_os = "macos")]
+    if matches!(
+        cli.command,
+        Command::Daemon {
+            command: DaemonCommand::Run
+        }
+    ) {
+        std::thread::spawn(|| {
+            let code = match runtime().block_on(jiyu::daemon::run()) {
+                Ok(()) => 0,
+                Err(err) => {
+                    eprintln!("Error: {err:?}");
+                    1
+                }
+            };
+            std::process::exit(code);
+        });
+        jiyu_platform::notify::run_main_queue();
+    }
+    runtime().block_on(run(cli))
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("building the tokio runtime")
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    match cli.command {
+        Command::NotificationPermission { request } => jiyu::notifications::permission_command(request),
         Command::Trust => trust(),
         Command::CaCert => {
             let dir = jiyu::ca::dir()?;
