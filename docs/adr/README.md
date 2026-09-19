@@ -27,7 +27,7 @@
 - [フレームワーク互換をフレームワークごとの個別検証で担保する](0014-framework-compat.md)
 - [Root CA の効力を名前制約つきの中間 CA で jiyu の名前に限定する](0015-ca-name-constraints.md)
 - [プロジェクトの承認を設定ファイルの内容と結び付けて記録する](0016-project-approval.md)
-- [割り当てる名前をリポジトリ、ブランチ、作業ディレクトリから組み立て、停止後も保持する](0017-url-naming.md)
+- [割り当てる名前を作業ディレクトリ、ブランチ、リポジトリの順に組み立て、停止後も保持する](0017-url-naming.md)
 - [URL を知らせるのは初回の割り当てに限り、ブラウザを前面に出さずに開く](0018-first-assignment-notice.md)
 - [macOS では jiyu init で最小の app bundle を生成し、通知の送信元とする](0019-macos-app-bundle.md)
 - [統一 Origin へ戻る認証の応答を、state の対応表でログインを始めた Worktree へ転送する](0020-auth-redirect-routing.md)

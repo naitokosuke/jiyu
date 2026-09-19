@@ -15,7 +15,7 @@
 
 ## 決定
 
-割り当てた名前のラベルをハイフンでつないだ単一ラベルの名前（`<repo>.<branch>` なら `<repo>-<branch>.local`、`<dir>.<repo>.<branch>` なら `<dir>-<repo>-<branch>.local`）を、自端末の LAN IP として広告する
+割り当てた名前のラベルをハイフンでつないだ単一ラベルの名前（`<branch>.<repo>` なら `<branch>-<repo>.local`、`<dir>.<branch>.<repo>` なら `<dir>-<branch>-<repo>.local`）を、自端末の LAN IP として広告する
 広告そのものは macOS の Bonjour と Linux の Avahi へ委譲し、対象のホスト名を個別に登録する
 つないだ結果が 63 文字を超える場合や、ほかの名前と衝突する場合は、URL の割り当てと同じ規則で切り詰めと一意化を行う
 

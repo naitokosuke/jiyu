@@ -11,9 +11,9 @@ Run your usual dev command (`vp run dev`, `pnpm dev`, `rails s`) in any Worktree
 jiyu notices the server, names it after the repository and branch, and serves it over trusted HTTPS
 
 ```text
-~/src/shop            (main)          -> https://shop.main.localhost
-~/src/shop-fix-cart   (fix/cart)      -> https://shop.fix-cart.localhost
-.../apps/api          (new-checkout)  -> https://api.shop.new-checkout.localhost
+~/src/shop            (main)          -> https://main.shop.localhost
+~/src/shop-fix-cart   (fix/cart)      -> https://fix-cart.shop.localhost
+.../apps/api          (new-checkout)  -> https://api.new-checkout.shop.localhost
 ```
 
 - No wrapper command and no port injection; jiyu observes servers that are already running

@@ -1,6 +1,6 @@
 # jiyu が変える開発の日常
 
-jiyu は、手元で動いている開発サーバーを見つけて、リポジトリとブランチの名前が付いた HTTPS の URL を自動で割り当てる常駐ツールである
+jiyu は、手元で動いている開発サーバーを見つけて、ブランチとリポジトリの名前が付いた HTTPS の URL を自動で割り当てる常駐ツールである
 jiyu は設計段階にあり、この文書は[要件](requirements.md)が実現したときの姿を述べる
 
 想定する利用者は、ブランチごとに Worktree を作り、ときに AI コーディングエージェントと並んで複数の作業を同時に進める Web 開発者である
@@ -11,10 +11,10 @@ jiyu は設計段階にあり、この文書は[要件](requirements.md)が実�
 Worktree を三つ並べて開発サーバーを起動すると、`localhost:5173`、`localhost:5174`、`localhost:5175` が並ぶ
 どのポートがどのブランチなのかは起動した順番でしか決まらず、再起動のたびに入れ替わりうる
 
-jiyu は同じ三つに `https://shop.main.localhost`、`https://shop.fix-cart.localhost`、`https://shop.new-checkout.localhost` を割り当てる
-URL にポート番号は付かず、読めばリポジトリとブランチが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
+jiyu は同じ三つに `https://main.shop.localhost`、`https://fix-cart.shop.localhost`、`https://new-checkout.shop.localhost` を割り当てる
+URL にポート番号は付かず、読めばブランチとリポジトリが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
 標準ポートを使えない環境でも、jiyu は裏側で別のポートに切り替え、アクセスする URL にポート番号が付くことはない
-モノレポで API も一緒に起動すれば、`https://api.shop.main.localhost` のように、パッケージの名前が付いた URL が設定なしで増える
+モノレポで API も一緒に起動すれば、`https://api.main.shop.localhost` のように、パッケージの名前が付いた URL が設定なしで増える
 
 ## 起動コマンドを一文字も変えない
 
