@@ -128,7 +128,7 @@ fn trust() -> anyhow::Result<ExitCode> {
 
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
     println!("It can only vouch for names under .localhost and .local, and for loopback addresses.");
-    println!("macOS will ask for an administrator's approval.");
+    println!("Writing to the System keychain needs sudo, which will ask for your password.");
     trust::register(&root)?;
 
     if trust::is_trusted(&root)? {

@@ -2,8 +2,10 @@
 //!
 //! On macOS both checking and registering go through `security`. Checking
 //! needs no privileges and runs every time the daemon starts. Registering
-//! changes the admin trust settings, so macOS asks for an administrator's
-//! approval; it runs only from `jiyu trust`, right after the user asked.
+//! writes to the System keychain, which only root may do, so it runs through
+//! `sudo` and only from `jiyu trust`, right after the user asked. Without
+//! root, `security` fails with "SecCertificateAddToKeychain: Write
+//! permissions error" (seen on macOS 27).
 
 use std::path::Path;
 use std::process::Command;
@@ -14,8 +16,8 @@ pub enum TrustError {
     Unsupported(String),
     #[error("running `security` failed: {0}")]
     Spawn(#[from] std::io::Error),
-    #[error("`security add-trusted-cert` failed: {0}")]
-    Refused(String),
+    #[error("`sudo security add-trusted-cert` did not succeed ({0})")]
+    Refused(std::process::ExitStatus),
 }
 
 /// The System keychain, where admin trust settings apply to every user and
@@ -36,18 +38,17 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
 }
 
 /// Adds the root certificate at `root` to the System keychain as a trusted
-/// root. macOS shows its authorization dialog for this.
+/// root. `sudo` asks for the password on the terminal, so the command
+/// inherits it; macOS may also show its own confirmation dialog.
 pub fn register(root: &Path) -> Result<(), TrustError> {
     if !cfg!(target_os = "macos") {
         return Err(TrustError::Unsupported(root.display().to_string()));
     }
-    let output = register_command(root).output()?;
-    if output.status.success() {
+    let status = register_command(root).status()?;
+    if status.success() {
         Ok(())
     } else {
-        Err(TrustError::Refused(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
+        Err(TrustError::Refused(status))
     }
 }
 
@@ -62,8 +63,9 @@ fn verify_command(root: &Path) -> Command {
 }
 
 fn register_command(root: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/security");
+    let mut command = Command::new("/usr/bin/sudo");
     command
+        .arg("/usr/bin/security")
         .arg("add-trusted-cert")
         .args(["-d", "-r", "trustRoot", "-k", SYSTEM_KEYCHAIN])
         .arg(root);
@@ -92,11 +94,13 @@ mod tests {
     }
 
     #[test]
-    fn registers_as_a_trusted_root_in_the_admin_settings() {
+    fn registers_as_a_trusted_root_in_the_system_keychain_as_root() {
         let command = register_command(Path::new("/data/ca/root.pem"));
+        assert_eq!(command.get_program(), "/usr/bin/sudo");
         assert_eq!(
             args(&command),
             [
+                "/usr/bin/security",
                 "add-trusted-cert",
                 "-d",
                 "-r",
