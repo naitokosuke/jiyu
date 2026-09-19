@@ -119,10 +119,17 @@ UNUserNotificationCenter を呼ぶだけの Swift のプログラムを作り、
 非 root の `lsof` にはどちらのポートの待ち受けも表示されなかった
 ソケットを持つのが root の launchd であるためと考えられる
 
+続けて `jiyu init` で、`127.0.0.1` と `::1` の 80 番と 443 番を `Sockets` に持つ LaunchAgent を登録した
+launchd は IPv4 だけへのフォールバックなしに登録を受け付け、デーモンがソケットを受け取った
+macOS 同梱の curl で次を確かめた
+
+- `http://nothing.localhost/x` は `307` で `https://nothing.localhost/x` へ転送された
+- `https://nothing.localhost/` は `-6` と `-4` のどちらでも `404`（割り当てのない名前）を返し、証明書の検証も通った
+  System キーチェーンに登録した jiyu の Root を、macOS の curl も信頼している
+
 ## 検証できなかったもの
 
 次の事項はここでは確かめられなかった
 いずれも結果ごとの決定を[実装時に確認する事項](implementation-checks.md)に定めてある
 
-- launchd のソケット渡しでの `::1` の受け取り（上の検証は `127.0.0.1` だけで行った）
 - macOS 15 の `/etc/resolver/localhost`、Linux の Avahi、Python の CA 環境変数（該当する環境がない、または実行が許可されなかった）
