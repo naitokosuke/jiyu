@@ -1,170 +1,13 @@
-//! CA variables that make SSR runtimes trust jiyu's CA (ADR 0009).
-//!
-//! Variables that add to a runtime's default CAs point at jiyu's root and
-//! are set everywhere: they change nothing for names outside jiyu's, which
-//! the name constraints keep the root from vouching for (ADR 0015).
-//! Variables that replace the default CAs point at a bundle of the system's
-//! CAs plus jiyu's root, and are set only inside repositories where jiyu
-//! assigned a URL, so other tools keep following the OS's CAs.
-//!
-//! Shells get them from a hook that `jiyu init` sources from their startup
-//! files. The hook is plain shell: it reads the list of repositories the
-//! daemon writes, so starting a shell never runs jiyu.
+//! The shell hook that sets the CA variables, and adding it to a shell's
+//! startup file (ADR 0009).
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use jiyu_core::table::Record;
 
-/// Variables that add jiyu's root to the runtime's default CAs.
-pub const ADDING: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "DENO_CERT"];
+use super::{ADDING, Files, MARKER, REPLACING, SAVED_PREFIX, Shell, quote};
 
-/// Variables that replace the runtime's default CAs.
-pub const REPLACING: [&str; 3] = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
-
-/// Prefix of the variables where the hook keeps each replaced value, so it
-/// can put it back when the shell leaves the repository, even in a shell
-/// that inherited jiyu's value from its parent (as direnv's `DIRENV_DIFF`).
-const SAVED_PREFIX: &str = "_JIYU_SAVED_";
-
-/// Marks the line jiyu adds to a shell startup file.
-pub const MARKER: &str = "# added by jiyu init (SSR CA variables)";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shell {
-    Zsh,
-    Bash,
-    Fish,
-}
-
-impl Shell {
-    pub const ALL: [Shell; 3] = [Shell::Zsh, Shell::Bash, Shell::Fish];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Shell::Zsh => "zsh",
-            Shell::Bash => "bash",
-            Shell::Fish => "fish",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Shell> {
-        Shell::ALL.into_iter().find(|s| name.ends_with(s.name()))
-    }
-}
-
-/// Where the CA variables' files live.
-#[derive(Clone, Debug)]
-pub struct Files {
-    pub root: PathBuf,
-    pub bundle: PathBuf,
-    pub repos: PathBuf,
-    dir: PathBuf,
-}
-
-impl Files {
-    pub fn new(data_dir: &Path) -> Self {
-        let dir = data_dir.join("ssr");
-        Self {
-            root: jiyu_pki::ca::root_path(&data_dir.join("ca")),
-            bundle: dir.join("bundle.pem"),
-            repos: dir.join("repos"),
-            dir,
-        }
-    }
-
-    pub fn locate() -> anyhow::Result<Self> {
-        Ok(Self::new(&jiyu_platform::paths::data_dir()?))
-    }
-
-    pub fn hook(&self, shell: Shell) -> PathBuf {
-        self.dir.join(format!("hook.{}", shell.name()))
-    }
-
-    /// Every variable and its value, as `jiyu run` and `jiyu ca-env` set them.
-    pub fn variables(&self) -> Vec<(&'static str, &Path)> {
-        ADDING
-            .iter()
-            .map(|v| (*v, self.root.as_path()))
-            .chain(REPLACING.iter().map(|v| (*v, self.bundle.as_path())))
-            .collect()
-    }
-
-    /// Writes the bundle of the system's CAs and jiyu's root. Made again at
-    /// every daemon start so it follows the OS's CAs.
-    pub fn write_bundle(&self) -> anyhow::Result<()> {
-        let mut pem = jiyu_platform::trust::system_certificates().context("reading the system's CAs")?;
-        if !pem.ends_with('\n') {
-            pem.push('\n');
-        }
-        pem.push_str(
-            &fs::read_to_string(&self.root).with_context(|| format!("reading {}", self.root.display()))?,
-        );
-        write_atomically(&self.bundle, &pem)
-    }
-
-    /// Writes the repositories where replacing variables apply.
-    pub fn write_repos(&self, records: &[Record]) -> anyhow::Result<()> {
-        let mut text = String::new();
-        for root in repo_roots(records) {
-            let _ = writeln!(text, "{}", root.display());
-        }
-        write_atomically(&self.repos, &text)
-    }
-
-    /// Writes the hook scripts for every shell. The daemon does this at
-    /// start, so a new jiyu brings its new hook without editing startup files.
-    pub fn write_hooks(&self) -> anyhow::Result<()> {
-        for shell in Shell::ALL {
-            write_atomically(&self.hook(shell), &hook(self, shell))?;
-        }
-        Ok(())
-    }
-}
-
-/// Worktree roots, or directories outside Git, with a URL, most specific
-/// last is not needed: the hook only asks whether the working directory is
-/// inside any of them.
-pub fn repo_roots(records: &[Record]) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = records
-        .iter()
-        .map(|r| r.key.worktree.clone().unwrap_or_else(|| r.key.dir.clone()))
-        .filter(|root| root.parent().is_some())
-        .collect();
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
-fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
-    let dir = path.parent().expect("the file has a directory");
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
-/// Single-quotes `path` for sh, zsh, bash, and fish.
-fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
-}
-
-/// `jiyu ca-env`: code that sets every variable, for `eval`.
-pub fn ca_env(files: &Files, shell: Shell) -> String {
-    let mut out = String::new();
-    for (name, value) in files.variables() {
-        let _ = match shell {
-            Shell::Fish => writeln!(out, "set -gx {name} {}", quote(value)),
-            Shell::Zsh | Shell::Bash => writeln!(out, "export {name}={}", quote(value)),
-        };
-    }
-    out
-}
-
-/// The line added to a shell's startup file.
 pub fn startup_line(files: &Files, shell: Shell) -> String {
     let hook = quote(&files.hook(shell));
     match shell {
@@ -173,8 +16,8 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
     }
 }
 
-/// The hook script for `shell`.
-pub fn hook(files: &Files, shell: Shell) -> String {
+/// The hook script for `shell`, which its startup file sources.
+pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root);
     let bundle = quote(&files.bundle);
     let repos = quote(&files.repos);
@@ -297,41 +140,6 @@ _jiyu_ca_env
 
 /// Makes sure the files the variables point at exist, for `jiyu run` and
 /// `jiyu ca-env` when the daemon has not written them yet.
-pub fn ensure(files: &Files) -> anyhow::Result<()> {
-    crate::ca::ensure(&crate::ca::dir()?)?;
-    if !files.bundle.is_file() {
-        files.write_bundle()?;
-    }
-    Ok(())
-}
-
-/// `jiyu run -- <command>`: runs the command with every variable set, and
-/// marks what it starts as a dev server (ADR 0023).
-///
-/// For a command jiyu has no registration for, and for launchers that do
-/// not go through a shell (an IDE's run button).
-pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
-    use std::os::unix::process::CommandExt;
-
-    let (program, args) = command
-        .split_first()
-        .context("give the command to run after `--`, as in `jiyu run -- pnpm dev`")?;
-    let files = Files::locate()?;
-    ensure(&files)?;
-    let mut child = std::process::Command::new(program);
-    child.args(args);
-    for (name, value) in files.variables() {
-        child.env(name, value);
-    }
-    // Inherited by everything the command starts, so the daemon knows the
-    // server it ends up listening on was meant as one (ADR 0023).
-    child.env(jiyu_platform::listen::RUN_MARKER, "1");
-    // Replaces this process, so signals and the exit status are the command's own.
-    let err = child.exec();
-    Err(err).with_context(|| format!("running {program}"))
-}
-
-/// The startup file for `shell` in `home`, where the hook line goes.
 pub fn startup_file(home: &Path, shell: Shell) -> PathBuf {
     match shell {
         // Read by every zsh, interactive or not, so agents' `zsh -c` get it.
@@ -426,108 +234,9 @@ pub enum Installed {
     },
 }
 
-/// A runtime found on `PATH`, and why SSR in it may not trust jiyu's CA
-/// through the variables (ADR 0009).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Runtime {
-    pub name: &'static str,
-    pub version: String,
-    pub problem: Option<String>,
-}
-
-/// The runtimes on `PATH` whose support depends on the version or that the
-/// variables cannot reach, for `jiyu doctor`.
-pub fn runtimes(trusted: bool) -> Vec<Runtime> {
-    let mut found = Vec::new();
-    if let Some(version) = version_of("bun", &["--version"]) {
-        let problem = bun_problem(&version);
-        found.push(Runtime {
-            name: "Bun",
-            version,
-            problem,
-        });
-    }
-    if let Some(output) = version_of("go", &["version"]) {
-        let version = output
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("go"))
-            .unwrap_or(&output)
-            .to_owned();
-        let problem = go_problem(&version, cfg!(target_os = "macos"), trusted);
-        found.push(Runtime {
-            name: "Go",
-            version,
-            problem,
-        });
-    }
-    if let Some(output) = version_of("java", &["-version"]) {
-        found.push(Runtime {
-            name: "Java",
-            version: output.lines().next().unwrap_or_default().to_owned(),
-            problem: (!trusted).then(|| {
-                "Java takes no CA variable; trust jiyu's CA with keytool, or with `jiyu trust` \
-                 where Java reads the OS trust store"
-                    .to_owned()
-            }),
-        });
-    }
-    found
-}
-
-fn version_of(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
-    // macOS ships stubs such as /usr/bin/java that fail when nothing is installed.
-    if !output.status.success() {
-        return None;
-    }
-    // `java -version` writes to stderr.
-    let text = if output.stdout.is_empty() {
-        output.stderr
-    } else {
-        output.stdout
-    };
-    Some(String::from_utf8_lossy(&text).trim().to_owned())
-}
-
-/// `(major, minor, patch)` from a version such as `1.3.2` or `1.27rc1`.
-fn parse_version(version: &str) -> (u32, u32, u32) {
-    let mut parts = version.split('.').map(|p| {
-        p.chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap_or(0)
-    });
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
-
-/// Bun reads `NODE_EXTRA_CA_CERTS` fully from 1.2.3, and the 1.3 line lost
-/// it until 1.3.2.
-fn bun_problem(version: &str) -> Option<String> {
-    let v = parse_version(version);
-    let bad = v < (1, 2, 3) || ((1, 3, 0)..(1, 3, 2)).contains(&v);
-    bad.then(|| format!("Bun {version} misses NODE_EXTRA_CA_CERTS; upgrade to 1.3.2 or later"))
-}
-
-/// Go on macOS ignores `SSL_CERT_FILE` before 1.27 and reads only the OS
-/// trust store, so it trusts jiyu's CA only after `jiyu trust`.
-fn go_problem(version: &str, macos: bool, trusted: bool) -> Option<String> {
-    let old = parse_version(version) < (1, 27, 0);
-    (macos && old && !trusted).then(|| {
-        format!("Go {version} on macOS ignores SSL_CERT_FILE; run `jiyu trust` or use Go 1.27 or later")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::process::Command;
-
-    use jiyu_core::name::Origin;
-    use jiyu_core::table::{Entry, Key};
 
     use super::*;
 
@@ -540,46 +249,6 @@ mod tests {
         files.write_hooks().unwrap();
         files
     }
-
-    fn record(worktree: Option<&str>, dir: &str) -> Record {
-        let name = Origin::Plain { dir: "x".into() }.base_name();
-        Record {
-            key: Key {
-                worktree: worktree.map(PathBuf::from),
-                branch: None,
-                dir: dir.into(),
-                ordinal: 0,
-            },
-            entry: Entry {
-                base: name.clone(),
-                name,
-                running: false,
-                last_used: 0,
-            },
-        }
-    }
-
-    #[test]
-    fn a_worktree_counts_once_and_directories_outside_git_count_too() {
-        let roots = repo_roots(&[
-            record(Some("/src/shop"), "/src/shop/apps/web"),
-            record(Some("/src/shop"), "/src/shop/apps/api"),
-            record(None, "/tmp/site"),
-        ]);
-        assert_eq!(roots, [PathBuf::from("/src/shop"), PathBuf::from("/tmp/site")]);
-    }
-
-    #[test]
-    fn ca_env_sets_every_variable() {
-        let files = Files::new(Path::new("/d"));
-        let sh = ca_env(&files, Shell::Zsh);
-        assert!(sh.contains("export NODE_EXTRA_CA_CERTS='/d/ca/root.pem'\n"));
-        assert!(sh.contains("export SSL_CERT_FILE='/d/ssr/bundle.pem'\n"));
-        assert!(ca_env(&files, Shell::Fish).contains("set -gx DENO_CERT '/d/ca/root.pem'\n"));
-    }
-
-    /// Runs `script` in `shell` with the hook sourced, starting in `dir`,
-    /// and returns what it prints.
     fn run(shell: Shell, files: &Files, dir: &Path, env: &[(&str, &str)], script: &str) -> Option<String> {
         let hook = files.hook(shell);
         let (program, full) = match shell {
@@ -718,22 +387,5 @@ mod tests {
         let installed = install(&files, tmp.path(), Shell::Fish).unwrap();
         assert!(matches!(installed, Installed::Managed { .. }));
         assert!(!repo_fish.join("conf.d/jiyu.fish").exists());
-    }
-
-    #[test]
-    fn bun_needs_1_2_3_and_not_the_early_1_3_releases() {
-        assert!(bun_problem("1.2.2").is_some());
-        assert!(bun_problem("1.2.3").is_none());
-        assert!(bun_problem("1.3.1").is_some());
-        assert!(bun_problem("1.3.2").is_none());
-        assert!(bun_problem("1.4.2").is_none());
-    }
-
-    #[test]
-    fn old_go_on_macos_needs_the_trust_store() {
-        assert!(go_problem("1.26.7", true, false).is_some());
-        assert!(go_problem("1.26.7", true, true).is_none());
-        assert!(go_problem("1.27rc1", true, false).is_none());
-        assert!(go_problem("1.26.7", false, false).is_none());
     }
 }

@@ -1,0 +1,84 @@
+//! Keeping what the core publishes on disk, and reclaiming names whose
+//! worktree is gone.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use jiyu_core::health::{History, Item};
+use jiyu_core::table::Record;
+use tokio::sync::{mpsc, watch};
+
+use super::state;
+use crate::store::Store;
+
+/// How often kept names are checked for deleted worktrees, branches, and directories.
+const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Writes the table whenever the core publishes new records. The watch
+/// channel keeps only the latest records, so a burst of changes is written once.
+pub async fn save_on_change(store: Store, mut records: watch::Receiver<Vec<Record>>) {
+    while records.changed().await.is_ok() {
+        let latest = records.borrow_and_update().clone();
+        let store = store.clone();
+        match tokio::task::spawn_blocking(move || store.save(latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(%err, "saving the assignments failed"),
+            Err(err) => tracing::error!(%err, "saving the assignments panicked"),
+        }
+    }
+}
+
+pub async fn save_history_on_change(mut history: watch::Receiver<BTreeMap<Item, History>>) {
+    while history.changed().await.is_ok() {
+        let latest = history.borrow_and_update().clone();
+        match tokio::task::spawn_blocking(move || crate::choices::save_history(&latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(%err, "saving the health history failed"),
+            Err(err) => tracing::error!(%err, "saving the health history panicked"),
+        }
+    }
+}
+
+/// Keeps the list of repositories with a URL, which the shell hook reads to
+/// decide where the replacing CA variables apply (ADR 0009).
+pub async fn write_repos_on_change(files: crate::ssr::Files, mut records: watch::Receiver<Vec<Record>>) {
+    loop {
+        let latest = records.borrow_and_update().clone();
+        let files = files.clone();
+        match tokio::task::spawn_blocking(move || files.write_repos(&latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "writing the repository list failed"),
+            Err(err) => tracing::error!(%err, "writing the repository list panicked"),
+        }
+        if records.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Periodically finds kept names whose worktree, branch, or directory was
+/// deleted, and asks the core to reclaim them.
+pub async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Receiver<Vec<Record>>) {
+    let mut tick = tokio::time::interval(RECLAIM_INTERVAL);
+    loop {
+        tick.tick().await;
+        let keys: Vec<_> = records
+            .borrow()
+            .iter()
+            .filter(|r| !r.entry.running)
+            .map(|r| r.key.clone())
+            .collect();
+        let gone = tokio::task::spawn_blocking(move || {
+            keys.into_iter()
+                .filter(|key| {
+                    jiyu_detect::git::is_gone(key.worktree.as_deref(), key.branch.as_deref(), &key.dir)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if !gone.is_empty() && core.send(state::Msg::Reclaim { keys: gone }).await.is_err() {
+            return;
+        }
+    }
+}

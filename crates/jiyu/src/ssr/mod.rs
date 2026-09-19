@@ -1,0 +1,249 @@
+//! CA variables that make SSR runtimes trust jiyu's CA (ADR 0009).
+//!
+//! Variables that add to a runtime's default CAs point at jiyu's root and
+//! are set everywhere: they change nothing for names outside jiyu's, which
+//! the name constraints keep the root from vouching for (ADR 0015).
+//! Variables that replace the default CAs point at a bundle of the system's
+//! CAs plus jiyu's root, and are set only inside repositories where jiyu
+//! assigned a URL, so other tools keep following the OS's CAs.
+//!
+//! Shells get them from a hook that `jiyu init` sources from their startup
+//! files. The hook is plain shell: it reads the list of repositories the
+//! daemon writes, so starting a shell never runs jiyu.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use jiyu_core::table::Record;
+
+pub mod hook;
+pub mod runtimes;
+
+pub use hook::{Installed, install, is_installed, shells_in_use, startup_file, startup_line};
+pub use runtimes::{Runtime, runtimes};
+
+/// Variables that add jiyu's root to the runtime's default CAs.
+pub const ADDING: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "DENO_CERT"];
+
+/// Variables that replace the runtime's default CAs.
+pub const REPLACING: [&str; 3] = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
+
+/// Prefix of the variables where the hook keeps each replaced value, so it
+/// can put it back when the shell leaves the repository, even in a shell
+/// that inherited jiyu's value from its parent (as direnv's `DIRENV_DIFF`).
+const SAVED_PREFIX: &str = "_JIYU_SAVED_";
+
+/// Marks the line jiyu adds to a shell startup file.
+pub const MARKER: &str = "# added by jiyu init (SSR CA variables)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+impl Shell {
+    pub const ALL: [Shell; 3] = [Shell::Zsh, Shell::Bash, Shell::Fish];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shell::Zsh => "zsh",
+            Shell::Bash => "bash",
+            Shell::Fish => "fish",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Shell> {
+        Shell::ALL.into_iter().find(|s| name.ends_with(s.name()))
+    }
+}
+
+/// Where the CA variables' files live.
+#[derive(Clone, Debug)]
+pub struct Files {
+    pub root: PathBuf,
+    pub bundle: PathBuf,
+    pub repos: PathBuf,
+    dir: PathBuf,
+}
+
+impl Files {
+    pub fn new(data_dir: &Path) -> Self {
+        let dir = data_dir.join("ssr");
+        Self {
+            root: jiyu_pki::ca::root_path(&data_dir.join("ca")),
+            bundle: dir.join("bundle.pem"),
+            repos: dir.join("repos"),
+            dir,
+        }
+    }
+
+    pub fn locate() -> anyhow::Result<Self> {
+        Ok(Self::new(&jiyu_platform::paths::data_dir()?))
+    }
+
+    pub fn hook(&self, shell: Shell) -> PathBuf {
+        self.dir.join(format!("hook.{}", shell.name()))
+    }
+
+    /// Every variable and its value, as `jiyu run` and `jiyu ca-env` set them.
+    pub fn variables(&self) -> Vec<(&'static str, &Path)> {
+        ADDING
+            .iter()
+            .map(|v| (*v, self.root.as_path()))
+            .chain(REPLACING.iter().map(|v| (*v, self.bundle.as_path())))
+            .collect()
+    }
+
+    /// Writes the bundle of the system's CAs and jiyu's root. Made again at
+    /// every daemon start so it follows the OS's CAs.
+    pub fn write_bundle(&self) -> anyhow::Result<()> {
+        let mut pem = jiyu_platform::trust::system_certificates().context("reading the system's CAs")?;
+        if !pem.ends_with('\n') {
+            pem.push('\n');
+        }
+        pem.push_str(
+            &fs::read_to_string(&self.root).with_context(|| format!("reading {}", self.root.display()))?,
+        );
+        write_atomically(&self.bundle, &pem)
+    }
+
+    /// Writes the repositories where replacing variables apply.
+    pub fn write_repos(&self, records: &[Record]) -> anyhow::Result<()> {
+        let mut text = String::new();
+        for root in repo_roots(records) {
+            let _ = writeln!(text, "{}", root.display());
+        }
+        write_atomically(&self.repos, &text)
+    }
+
+    /// Writes the hook scripts for every shell. The daemon does this at
+    /// start, so a new jiyu brings its new hook without editing startup files.
+    pub fn write_hooks(&self) -> anyhow::Result<()> {
+        for shell in Shell::ALL {
+            write_atomically(&self.hook(shell), &hook::script(self, shell))?;
+        }
+        Ok(())
+    }
+}
+
+/// Worktree roots, or directories outside Git, with a URL, most specific
+/// last is not needed: the hook only asks whether the working directory is
+/// inside any of them.
+pub fn repo_roots(records: &[Record]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = records
+        .iter()
+        .map(|r| r.key.worktree.clone().unwrap_or_else(|| r.key.dir.clone()))
+        .filter(|root| root.parent().is_some())
+        .collect();
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
+    let dir = path.parent().expect("the file has a directory");
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// Single-quotes `path` for sh, zsh, bash, and fish.
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+}
+
+/// `jiyu ca-env`: code that sets every variable, for `eval`.
+pub fn ca_env(files: &Files, shell: Shell) -> String {
+    let mut out = String::new();
+    for (name, value) in files.variables() {
+        let _ = match shell {
+            Shell::Fish => writeln!(out, "set -gx {name} {}", quote(value)),
+            Shell::Zsh | Shell::Bash => writeln!(out, "export {name}={}", quote(value)),
+        };
+    }
+    out
+}
+
+pub fn ensure(files: &Files) -> anyhow::Result<()> {
+    crate::ca::ensure(&crate::ca::dir()?)?;
+    if !files.bundle.is_file() {
+        files.write_bundle()?;
+    }
+    Ok(())
+}
+
+/// `jiyu run -- <command>`: runs the command with every variable set, and
+/// marks what it starts as a dev server (ADR 0023).
+///
+/// For a command jiyu has no registration for, and for launchers that do
+/// not go through a shell (an IDE's run button).
+pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
+    use std::os::unix::process::CommandExt;
+
+    let (program, args) = command
+        .split_first()
+        .context("give the command to run after `--`, as in `jiyu run -- pnpm dev`")?;
+    let files = Files::locate()?;
+    ensure(&files)?;
+    let mut child = std::process::Command::new(program);
+    child.args(args);
+    for (name, value) in files.variables() {
+        child.env(name, value);
+    }
+    // Inherited by everything the command starts, so the daemon knows the
+    // server it ends up listening on was meant as one (ADR 0023).
+    child.env(jiyu_platform::listen::RUN_MARKER, "1");
+    // Replaces this process, so signals and the exit status are the command's own.
+    let err = child.exec();
+    Err(err).with_context(|| format!("running {program}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiyu_core::name::Origin;
+    use jiyu_core::table::{Entry, Key};
+
+    use super::*;
+    fn record(worktree: Option<&str>, dir: &str) -> Record {
+        let name = Origin::Plain { dir: "x".into() }.base_name();
+        Record {
+            key: Key {
+                worktree: worktree.map(PathBuf::from),
+                branch: None,
+                dir: dir.into(),
+                ordinal: 0,
+            },
+            entry: Entry {
+                base: name.clone(),
+                name,
+                running: false,
+                last_used: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_worktree_counts_once_and_directories_outside_git_count_too() {
+        let roots = repo_roots(&[
+            record(Some("/src/shop"), "/src/shop/apps/web"),
+            record(Some("/src/shop"), "/src/shop/apps/api"),
+            record(None, "/tmp/site"),
+        ]);
+        assert_eq!(roots, [PathBuf::from("/src/shop"), PathBuf::from("/tmp/site")]);
+    }
+
+    #[test]
+    fn ca_env_sets_every_variable() {
+        let files = Files::new(Path::new("/d"));
+        let sh = ca_env(&files, Shell::Zsh);
+        assert!(sh.contains("export NODE_EXTRA_CA_CERTS='/d/ca/root.pem'\n"));
+        assert!(sh.contains("export SSL_CERT_FILE='/d/ssr/bundle.pem'\n"));
+        assert!(ca_env(&files, Shell::Fish).contains("set -gx DENO_CERT '/d/ca/root.pem'\n"));
+    }
+}
