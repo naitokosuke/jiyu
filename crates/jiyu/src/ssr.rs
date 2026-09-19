@@ -305,8 +305,11 @@ pub fn ensure(files: &Files) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `jiyu run -- <command>`: runs the command with every variable set, for
-/// launchers that do not go through a shell (an IDE's run button).
+/// `jiyu run -- <command>`: runs the command with every variable set, and
+/// marks what it starts as a dev server (ADR 0023).
+///
+/// For a command jiyu has no registration for, and for launchers that do
+/// not go through a shell (an IDE's run button).
 pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     use std::os::unix::process::CommandExt;
 
@@ -320,6 +323,9 @@ pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     for (name, value) in files.variables() {
         child.env(name, value);
     }
+    // Inherited by everything the command starts, so the daemon knows the
+    // server it ends up listening on was meant as one (ADR 0023).
+    child.env(jiyu_platform::listen::RUN_MARKER, "1");
     // Replaces this process, so signals and the exit status are the command's own.
     let err = child.exec();
     Err(err).with_context(|| format!("running {program}"))
