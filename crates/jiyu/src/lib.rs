@@ -4,6 +4,7 @@ pub mod ca;
 pub mod choices;
 pub mod cli;
 pub mod client;
+pub mod config;
 pub mod daemon;
 pub mod doctor;
 pub mod init;

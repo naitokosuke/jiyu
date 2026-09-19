@@ -40,10 +40,11 @@ const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
 const TRUST_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Where the proxy listens until the standard ports arrive: the unprivileged
-/// ports (ADR 0006), on both loopbacks, since an assigned name may resolve
+/// `port` (ADR 0006), on both loopbacks, since an assigned name may resolve
 /// to either (ADR 0003).
-const HTTP_ADDRS: [&str; 2] = ["127.0.0.1:8480", "[::1]:8480"];
-const HTTPS_ADDRS: [&str; 2] = ["127.0.0.1:8443", "[::1]:8443"];
+fn fallback_addrs(port: u16) -> [String; 2] {
+    [format!("127.0.0.1:{port}"), format!("[::1]:{port}")]
+}
 
 /// Runs the daemon in the foreground until SIGINT or SIGTERM.
 pub async fn run() -> anyhow::Result<()> {
@@ -59,13 +60,20 @@ pub async fn run() -> anyhow::Result<()> {
     let health = Health::new(crate::choices::load_history()?, choices.declined);
     let handles = state::spawn(Registry::new(table), health);
 
-    tokio::spawn(detector::run(handles.tx.clone()));
+    let config_dir = crate::config::dir()?;
+    if let Some(ignored) = crate::config::locate(&config_dir).ignored {
+        tracing::warn!(file = %ignored.display(), "ignored: config.toml is used instead");
+    }
+    let config = Arc::new(crate::config::Live::new(config_dir));
+    let ports = config.get().ports;
+
+    tokio::spawn(detector::run(handles.tx.clone(), config.clone()));
     tokio::spawn(save_on_change(store, handles.records.clone()));
     tokio::spawn(save_history_on_change(handles.health_history.clone()));
     tokio::spawn(reclaim_deleted(handles.tx.clone(), handles.records));
     let (notify_urls, urls) = mpsc::unbounded_channel();
-    tokio::spawn(announce(handles.announcements, notify_urls));
-    tokio::spawn(notifier::run(urls, handles.notices));
+    tokio::spawn(announce(handles.announcements, notify_urls, config.clone()));
+    tokio::spawn(notifier::run(urls, handles.notices, config.clone()));
     if cfg!(target_os = "macos") {
         if jiyu_platform::notify::available() {
             jiyu_platform::notify::handle_clicks(
@@ -95,16 +103,19 @@ pub async fn run() -> anyhow::Result<()> {
     .await;
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(handles.routes.clone()));
-    let (http, standard) = listeners("http", &HTTP_ADDRS).await;
+    let (http, standard) = listeners("http", &fallback_addrs(ports.http)).await;
+    let fallback = format!("{} and {}", ports.http, ports.https);
     report(
         &handles.tx,
         Item::StandardPorts,
         if standard {
             Check::Ok
         } else if started_at_login {
-            failing("launchd did not hand over ports 80 and 443; serving on 8480 and 8443")
+            failing(&format!(
+                "launchd did not hand over ports 80 and 443; serving on {fallback}"
+            ))
         } else {
-            failing("without launchd, jiyu serves on 8480 and 8443")
+            failing(&format!("without launchd, jiyu serves on {fallback}"))
         },
     )
     .await;
@@ -123,7 +134,7 @@ pub async fn run() -> anyhow::Result<()> {
     let ca_dir = data_dir.join("ca");
     match tls_config(&ca_dir, handles.routes.clone()) {
         Ok(config) => {
-            for listener in listeners("https", &HTTPS_ADDRS).await.0 {
+            for listener in listeners("https", &fallback_addrs(ports.https)).await.0 {
                 tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
             }
             tokio::spawn(check_trust(jiyu_pki::ca::root_path(&ca_dir), handles.tx.clone()));
@@ -151,7 +162,7 @@ pub async fn run() -> anyhow::Result<()> {
 /// LaunchAgent, or, when the daemon was not started that way, its own
 /// listeners on the unprivileged `fallback` addresses (ADR 0006). The flag
 /// tells whether they are the standard ports.
-async fn listeners(name: &str, fallback: &[&str]) -> (Vec<TcpListener>, bool) {
+async fn listeners(name: &str, fallback: &[String]) -> (Vec<TcpListener>, bool) {
     let from_launchd = match jiyu_platform::launchd::activate_sockets(name) {
         Ok(sockets) => sockets,
         Err(err) => {
@@ -180,7 +191,7 @@ async fn listeners(name: &str, fallback: &[&str]) -> (Vec<TcpListener>, bool) {
     (listeners, true)
 }
 
-async fn bind_all(addrs: &[&str]) -> Vec<TcpListener> {
+async fn bind_all(addrs: &[String]) -> Vec<TcpListener> {
     let mut listeners = Vec::new();
     for addr in addrs {
         match TcpListener::bind(addr).await {
@@ -416,9 +427,13 @@ async fn events(State(api): State<Api>) -> Sse<impl Stream<Item = Result<SseEven
 async fn announce(
     mut announcements: mpsc::UnboundedReceiver<state::Announcement>,
     notify: mpsc::UnboundedSender<String>,
+    config: Arc<crate::config::Live>,
 ) {
     while let Some(announcement) = announcements.recv().await {
         let _ = notify.send(announcement.url.clone());
+        if !config.get().open_in_browser {
+            continue;
+        }
         tokio::spawn(async move {
             let upstream = announcement.upstream;
             let page = jiyu_detect::page::serves_html(

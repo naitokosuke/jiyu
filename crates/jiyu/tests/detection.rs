@@ -97,7 +97,9 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Default::default());
     let mut view = handles.view.clone();
-    tokio::spawn(detector::run(handles.tx.clone()));
+    // A config directory with no file: the defaults.
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx.clone(), config));
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();

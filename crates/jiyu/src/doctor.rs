@@ -190,11 +190,44 @@ async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         fix: (!trusted).then_some(Fix::Trust),
     });
 
+    findings.push(config_finding(&crate::config::dir()?));
     findings.push(name_resolution());
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
     }
     Ok(findings)
+}
+
+/// Whether the config file can be read. The daemon keeps its last good
+/// config when it cannot, so an error here means edits are not in effect.
+fn config_finding(dir: &std::path::Path) -> Finding {
+    let located = crate::config::locate(dir);
+    let (state, mut detail) = match (&located.path, crate::config::load(dir)) {
+        (None, _) => (
+            State::Ok,
+            format!("no config file in {}; using the defaults", dir.display()),
+        ),
+        (Some(path), Ok(_)) => (State::Ok, format!("{} is in effect", path.display())),
+        (Some(_), Err(err)) => (
+            State::Failing,
+            format!(
+                "{}; the daemon keeps the last good config",
+                format!("{err:#}").trim_end()
+            ),
+        ),
+    };
+    if let Some(ignored) = located.ignored {
+        detail.push_str(&format!(
+            "; {} is ignored because config.toml is used",
+            ignored.display()
+        ));
+    }
+    Finding {
+        title: "Config",
+        state,
+        detail,
+        fix: None,
+    }
 }
 
 /// Asked through jiyu.app, so it is right even when the daemon is not running.

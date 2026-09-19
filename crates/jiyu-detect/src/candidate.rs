@@ -53,6 +53,8 @@ pub enum Exclusion {
     AppBundle,
     /// Runs from `/`, as apps started by launchd do; dev servers run in a project.
     RootDirectory,
+    /// Matched the user's ignore list in the config file.
+    Ignored { rule: String },
 }
 
 impl std::fmt::Display for Exclusion {
@@ -65,6 +67,7 @@ impl std::fmt::Display for Exclusion {
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
             Exclusion::AppBundle => write!(f, "part of an application, not a dev server"),
             Exclusion::RootDirectory => write!(f, "runs from /, not from a project"),
+            Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
         }
     }
 }

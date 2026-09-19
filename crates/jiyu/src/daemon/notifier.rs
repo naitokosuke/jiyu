@@ -1,6 +1,7 @@
 //! Desktop notifications for new URLs and for parts of jiyu that stopped
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_core::health::{Item, Notice};
@@ -48,8 +49,23 @@ pub fn for_notice(notice: &Notice) -> Message {
     }
 }
 
-/// Sends a notification for each group of new URLs and for each notice.
-pub async fn run(mut urls: mpsc::UnboundedReceiver<String>, mut notices: mpsc::UnboundedReceiver<Notice>) {
+/// Sends a notification for each group of new URLs and for each notice,
+/// unless the config turns notifications off.
+pub async fn run(
+    mut urls: mpsc::UnboundedReceiver<String>,
+    mut notices: mpsc::UnboundedReceiver<Notice>,
+    config: Arc<crate::config::Live>,
+) {
+    let send = |message: Message| {
+        let on = config.get().notifications;
+        async move {
+            if on {
+                send(message).await;
+            } else {
+                tracing::info!(title = %message.title, "not notified: turned off in the config");
+            }
+        }
+    };
     loop {
         tokio::select! {
             Some(first) = urls.recv() => {
