@@ -259,7 +259,7 @@ mod macos {
 
 #[cfg(not(target_os = "macos"))]
 mod other {
-    use super::*;
+    use super::{Duration, Permission, io};
 
     fn unsupported() -> io::Error {
         io::Error::new(
