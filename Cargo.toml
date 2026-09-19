@@ -11,6 +11,7 @@ publish = false
 jiyu-api = { path = "crates/jiyu-api" }
 jiyu-core = { path = "crates/jiyu-core" }
 jiyu-detect = { path = "crates/jiyu-detect" }
+jiyu-pki = { path = "crates/jiyu-pki" }
 jiyu-platform = { path = "crates/jiyu-platform" }
 jiyu-proxy = { path = "crates/jiyu-proxy" }
 
@@ -23,6 +24,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 listeners = "0.6"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # ring is the only crypto provider (see docs/design/README.md); default features would pull in aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

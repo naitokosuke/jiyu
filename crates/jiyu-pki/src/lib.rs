@@ -1,1 +1,7 @@
 //! CA generation and leaf certificate issuance.
+
+pub mod ca;
+pub mod resolver;
+
+pub use ca::{Authority, CaError};
+pub use resolver::Resolver;
