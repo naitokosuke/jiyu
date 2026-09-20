@@ -35,6 +35,47 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
     interval
 }
 
+/// How many scans in a row may trust the cheap summary before the listeners
+/// are listed in full anyway. The summary misses a process that was already
+/// running and opens a listener without touching anything else, so a full
+/// listing every ten seconds bounds how long such a server stays unseen.
+const MAX_TRUSTED_SUMMARIES: u32 = 10;
+
+/// The listeners of the last scan, and what says whether they can have
+/// changed since.
+#[derive(Default)]
+struct Listing {
+    /// The listeners themselves, sorted, to skip the work when a listing
+    /// finds what the last one found.
+    sockets: Vec<listen::ListeningSocket>,
+    /// The summary that held when those listeners were listed.
+    summary: Option<u64>,
+    /// How many scans in a row have trusted that summary.
+    trusted: u32,
+}
+
+impl Listing {
+    /// Whether listing the listeners in full is worth its cost now.
+    ///
+    /// The daemon's own process is left out: it opens and closes a socket
+    /// for every request it proxies and every server it probes, which says
+    /// nothing about what others listen on.
+    fn worth_listing(&mut self, own_pid: u32) -> bool {
+        // The listeners are sorted by process, so this holds each once.
+        let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
+        watched.dedup();
+        watched.retain(|pid| *pid != own_pid);
+        let summary = listen::activity_summary(&watched);
+        if summary.is_some() && summary == self.summary && self.trusted < MAX_TRUSTED_SUMMARIES {
+            self.trusted += 1;
+            return false;
+        }
+        self.summary = summary;
+        self.trusted = 0;
+        true
+    }
+}
+
 /// Time between probes of a server that accepts connections but does not
 /// answer yet, and how many times to try before giving up.
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -63,7 +104,7 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
     // The owner and working directory of each listening process.
     let mut known_processes = Some(BTreeMap::new());
     // The listeners of the last scan, to skip the work when nothing changed.
-    let mut last_sockets = Some(Vec::new());
+    let mut listing = Some(Listing::default());
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();
     let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
@@ -104,29 +145,23 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
             let mut infos = known_processes
                 .take()
                 .expect("process info is returned after each scan");
-            let mut sockets = last_sockets
+            let mut seen = listing
                 .take()
                 .expect("the listeners are returned after each scan");
             let settings = config.get();
             let started = Instant::now();
-            let (owned, known, infos, sockets, scanned) = tokio::task::spawn_blocking(move || {
+            let (owned, known, infos, seen, scanned) = tokio::task::spawn_blocking(move || {
                 let result = scan(
-                    &mut owned,
-                    own_pid,
-                    own_uid,
-                    &settings,
-                    &mut known,
-                    &mut infos,
-                    &mut sockets,
+                    &mut owned, own_pid, own_uid, &settings, &mut known, &mut infos, &mut seen,
                 );
-                (owned, known, infos, sockets, result)
+                (owned, known, infos, seen, result)
             })
             .await
             .expect("the scan does not panic");
             processes = Some(owned);
             decided = Some(known);
             known_processes = Some(infos);
-            last_sockets = Some(sockets);
+            listing = Some(seen);
             let took = started.elapsed();
             tracing::debug!(?took, "scanned the listeners");
             interval = next_interval(interval, took);
@@ -204,16 +239,22 @@ fn scan(
     settings: &crate::config::Config,
     decided: &mut HashMap<ServerId, Decision>,
     known: &mut BTreeMap<u32, listen::ProcessInfo>,
-    last: &mut Vec<listen::ListeningSocket>,
+    listing: &mut Listing,
 ) -> Result<Option<Scanned>, listen::ListError> {
+    // Listing the listeners costs several milliseconds, so a cheap summary
+    // decides first whether anything can have changed. This is the usual
+    // case at rest, and what keeps the daemon's share of the processor low.
+    if !listing.worth_listing(own_pid) {
+        return Ok(None);
+    }
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
     // Nothing listens differently than a moment ago: the last answer still
-    // holds, and the work below can be skipped. This is the usual case.
-    if sockets == *last {
+    // holds, and the work below can be skipped.
+    if sockets == listing.sockets {
         return Ok(None);
     }
-    last.clone_from(&sockets);
+    listing.sockets.clone_from(&sockets);
 
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.dedup();
