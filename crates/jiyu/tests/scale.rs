@@ -223,7 +223,11 @@ async fn idle_detection_stays_under_the_processor_target() {
         jiyu_core::health::Health::default(),
     );
     let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(jiyu::daemon::detector::run(handles.tx.clone(), config));
+    tokio::spawn(jiyu::daemon::detector::run(
+        handles.tx.clone(),
+        config,
+        tmp.path().join("ties.json"),
+    ));
 
     // Let the first round, which reads every process, finish first.
     tokio::time::sleep(Duration::from_secs(2)).await;

@@ -10,6 +10,8 @@ use jiyu_detect::git::{self, Placement};
 use jiyu_detect::probe::{self, Classification, Timeouts};
 use jiyu_detect::settle::{Change, SETTLE, Settler};
 use jiyu_platform::listen::{self, Processes};
+
+use crate::registered;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
@@ -52,6 +54,15 @@ struct Listing {
     summary: Option<u64>,
     /// How many scans in a row have trusted that summary.
     trusted: u32,
+    /// The ports tied to a directory by hand (ADR 0024), as they were read
+    /// last time, and the file they are read from.
+    registered: registered::Ports,
+    ties: std::path::PathBuf,
+    /// Ports whose tie was made, moved, or undone since the last scan.
+    ties_changed: Vec<u16>,
+    /// Servers to report again, because the tie decided them differently
+    /// than the last scan did. Drained by the caller after each scan.
+    reconsider: Vec<ServerId>,
 }
 
 impl Listing {
@@ -60,7 +71,17 @@ impl Listing {
     /// The daemon's own process is left out: it opens and closes a socket
     /// for every request it proxies and every server it probes, which says
     /// nothing about what others listen on.
+    ///
+    /// A tie made or undone since the last scan is worth a listing whatever
+    /// the summary says: the sockets have not changed, what jiyu makes of
+    /// them has.
     fn worth_listing(&mut self, own_pid: u32) -> bool {
+        let registered = registered::load_from(&self.ties);
+        if registered != self.registered {
+            self.ties_changed = changed_ports(&self.registered, &registered);
+            self.registered = registered;
+            return true;
+        }
         // The listeners are sorted by process, so this holds each once.
         let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
         watched.dedup();
@@ -95,7 +116,13 @@ struct ProbeResult {
     placement: Option<Placement>,
 }
 
-pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::Live>) {
+/// `ties` is the file holding the ports tied to a directory by hand
+/// (ADR 0024); it is read at every scan, so a tie takes effect at once.
+pub async fn run(
+    core: mpsc::Sender<Msg>,
+    config: std::sync::Arc<crate::config::Live>,
+    ties: std::path::PathBuf,
+) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Some(Processes::new());
@@ -104,7 +131,10 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
     // The owner and working directory of each listening process.
     let mut known_processes = Some(BTreeMap::new());
     // The listeners of the last scan, to skip the work when nothing changed.
-    let mut listing = Some(Listing::default());
+    let mut listing = Some(Listing {
+        ties,
+        ..Listing::default()
+    });
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();
     let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
@@ -150,7 +180,7 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
                 .expect("the listeners are returned after each scan");
             let settings = config.get();
             let started = Instant::now();
-            let (owned, known, infos, seen, scanned) = tokio::task::spawn_blocking(move || {
+            let (owned, known, infos, mut seen, scanned) = tokio::task::spawn_blocking(move || {
                 let result = scan(
                     &mut owned, own_pid, own_uid, &settings, &mut known, &mut infos, &mut seen,
                 );
@@ -161,6 +191,13 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
             processes = Some(owned);
             decided = Some(known);
             known_processes = Some(infos);
+            // A tie changed what these servers are, so they are dropped and
+            // reported again from scratch (ADR 0024).
+            for id in std::mem::take(&mut seen.reconsider) {
+                settler.forget(id);
+                retries.remove(&id);
+                send(&core, Msg::Down { id }).await;
+            }
             listing = Some(seen);
             let took = started.elapsed();
             tracing::debug!(?took, "scanned the listeners");
@@ -249,9 +286,10 @@ fn scan(
     }
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
-    // Nothing listens differently than a moment ago: the last answer still
-    // holds, and the work below can be skipped.
-    if sockets == listing.sockets {
+    // Nothing listens differently than a moment ago, and the ties are the
+    // same: the last answer still holds, and the work below can be skipped.
+    let ties_changed = std::mem::take(&mut listing.ties_changed);
+    if sockets == listing.sockets && ties_changed.is_empty() {
         return Ok(None);
     }
     listing.sockets.clone_from(&sockets);
@@ -271,7 +309,7 @@ fn scan(
     known.retain(|pid, _| pids.binary_search(pid).is_ok());
     let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid);
     let commands = settings.commands();
-    let scanned: Scanned = candidates
+    let mut scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
             // Reading the command lines and Git costs system calls, so each
@@ -293,8 +331,68 @@ fn scan(
             (c.id, (c, decision))
         }))
         .collect();
+    take_registered(&mut scanned, &sockets, &listing.registered);
+    // A server whose tie changed is decided differently now, although it is
+    // the same server listening on the same port; the caller reports it
+    // again rather than waiting for it to restart.
+    listing.reconsider = scanned
+        .keys()
+        .filter(|id| ties_changed.contains(&id.port))
+        .copied()
+        .collect();
     decided.retain(|id, _| scanned.contains_key(id));
     Ok(Some(scanned))
+}
+
+/// The ports that are tied differently in `now` than they were in `before`.
+fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16> {
+    let mut ports: Vec<u16> = before
+        .ports
+        .iter()
+        .chain(&now.ports)
+        .filter(|entry| before.get(entry.port) != now.get(entry.port))
+        .map(|entry| entry.port)
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// Gives the ports tied by hand (ADR 0024) to the directory they were tied
+/// to, whatever detection made of them.
+///
+/// A tie holds only while something listens on the port: it says which
+/// server to look at, not that one is always there. Which process listens
+/// does not matter, so a port published by Docker, or held by a process of
+/// another user, gets its URL like any other.
+fn take_registered(scanned: &mut Scanned, sockets: &[listen::ListeningSocket], ports: &registered::Ports) {
+    for entry in &ports.ports {
+        let mut listening = sockets.iter().filter(|s| s.addr.port() == entry.port).peekable();
+        let Some(first) = listening.peek().copied() else {
+            continue;
+        };
+        if !entry.dir.exists() {
+            continue;
+        }
+        let candidate = Candidate {
+            id: ServerId {
+                pid: first.pid,
+                port: entry.port,
+            },
+            process_name: first.process_name.clone(),
+            executable: first.executable.clone(),
+            addrs: listening.map(|s| s.addr.ip()).collect(),
+            cwd: Some(entry.dir.clone()),
+        };
+        // Detection may have made this port into another server, or into a
+        // reason for having none; the tie replaces both.
+        scanned.retain(|id, _| id.port != entry.port);
+        let decision = Decision {
+            exclusion: None,
+            placement: Some(git::place(&entry.dir)),
+        };
+        scanned.insert(candidate.id, (candidate, decision));
+    }
 }
 
 /// Whether a registered command started this server (ADR 0023). `None` means

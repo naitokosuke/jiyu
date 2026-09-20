@@ -57,6 +57,19 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Tie a port to this directory, for a dev server jiyu cannot see by itself
+    Register {
+        /// The port; without it, the ties made so far are listed
+        port: Option<u16>,
+    },
+    /// Untie a port from this directory
+    Unregister {
+        /// The port; without it, the one tied here
+        port: Option<u16>,
+        /// Untie every port tied to this directory
+        #[arg(long)]
+        all: bool,
+    },
     /// Take back what `jiyu init` set up on this machine
     Uninstall {
         /// Accept every recommended choice without asking
@@ -153,6 +166,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Url { all } => commands::url(all).await,
         Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Init { yes } => jiyu::init::init(yes).await,
+        Command::Register { port } => commands::register(port).await,
+        Command::Unregister { port, all } => commands::unregister(port, all),
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
         Command::Trust => commands::trust(),
         Command::CaCert => commands::ca_cert(),

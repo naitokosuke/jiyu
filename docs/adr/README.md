@@ -34,3 +34,4 @@
 - [開発サーバーの候補を、jiyu init で決めたコードの置き場の中に限る](0021-code-roots.md)
 - [開発サーバーを、明示、登録、推測の順に見分ける](0022-dev-server-identification.md)
 - [登録したコマンドで起動したものだけを開発サーバーとし、定番のコマンドは preset として最初から登録しておく](0023-registered-dev-commands.md)
+- [見分けられない開発サーバーのために、ポートと作業場所を手で結び付けられるようにする](0024-registered-ports.md)

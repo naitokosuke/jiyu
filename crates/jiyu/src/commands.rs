@@ -23,6 +23,121 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `jiyu register`: ties a port to this directory, or lists the ties
+/// (ADR 0024).
+pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
+    let mut ports = crate::registered::load();
+    let Some(port) = port else {
+        return Ok(list_registered(&ports));
+    };
+    let dir = here()?;
+    match ports.add(port, dir.clone()) {
+        Some(was) => println!(
+            "Port {port} was tied to {}; it is now tied to {}.",
+            was.display(),
+            dir.display()
+        ),
+        None => println!("Port {port} is tied to {}.", dir.display()),
+    }
+    crate::registered::save(&ports)?;
+    match wait_for_url(port).await {
+        Some(url) => println!("{url}"),
+        None => println!(
+            "Nothing listens on {port} yet. Its URL appears when something does; \
+             `jiyu url` prints it."
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `jiyu unregister`: unties a port, or every port tied to this directory.
+pub fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
+    let mut ports = crate::registered::load();
+    let dir = here()?;
+    let untied = match (port, all) {
+        (Some(port), _) => {
+            let Some(entry) = ports.remove(port) else {
+                eprintln!("Port {port} is not tied to any directory.");
+                return Ok(ExitCode::FAILURE);
+            };
+            vec![entry]
+        }
+        (None, true) => ports.remove_all_in(&dir),
+        (None, false) => {
+            let here: Vec<u16> = ports
+                .ports
+                .iter()
+                .filter(|entry| entry.dir == dir)
+                .map(|entry| entry.port)
+                .collect();
+            match here.as_slice() {
+                [] => {
+                    eprintln!("No port is tied to {}.", dir.display());
+                    return Ok(ExitCode::FAILURE);
+                }
+                [only] => ports.remove(*only).into_iter().collect(),
+                several => {
+                    eprintln!(
+                        "Ports {} are tied to {}; name one, or pass --all.",
+                        several.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+                        dir.display()
+                    );
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+    };
+    crate::registered::save(&ports)?;
+    for entry in untied {
+        println!(
+            "Port {} is no longer tied to {}.",
+            entry.port,
+            entry.dir.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
+    if ports.ports.is_empty() {
+        println!(
+            "No port is tied to a directory. `jiyu register <port>` ties one, for a dev \
+             server jiyu cannot see by itself."
+        );
+        return ExitCode::SUCCESS;
+    }
+    println!("Ports tied by hand, which get a URL whatever started them:");
+    for entry in &ports.ports {
+        println!("  {}\t{}", entry.port, entry.dir.display());
+    }
+    println!("`jiyu unregister <port>` unties one.");
+    ExitCode::SUCCESS
+}
+
+/// The directory the user is in, as jiyu will read it back.
+fn here() -> anyhow::Result<std::path::PathBuf> {
+    let dir = std::env::current_dir()?;
+    Ok(std::fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+/// The URL of the server on `port`, once the daemon has found it. Gives up
+/// quietly: the tie holds whether or not something is listening now.
+async fn wait_for_url(port: u16) -> Option<String> {
+    let socket = jiyu_platform::paths::control_socket().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        if let Ok(servers) = client::servers(&socket).await
+            && let Some(server) = servers.running.iter().find(|s| s.port == port)
+        {
+            return Some(server.url.clone());
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
 /// `jiyu url`: the URL of the dev server in the current worktree.
 pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
     let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
