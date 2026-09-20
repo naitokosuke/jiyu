@@ -34,15 +34,20 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         (Some(status), true) => Finding {
             title: "Daemon",
             state: State::Ok,
-            detail: format!("running, started at login (jiyu {})", status.daemon_version),
+            detail: format!(
+                "running, started at login (jiyu {}){}",
+                status.daemon_version,
+                resources(status.usage)
+            ),
             fix: None,
         },
         (Some(status), false) => Finding {
             title: "Daemon",
             state: state_for(false, Item::Autostart),
             detail: format!(
-                "running by hand (jiyu {}); it will not start at login",
-                status.daemon_version
+                "running by hand (jiyu {}){}; it will not start at login",
+                status.daemon_version,
+                resources(status.usage)
             ),
             fix: Some(Fix::Agent),
         },
@@ -250,6 +255,19 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
 }
 
 /// Whether `*.localhost` resolves to loopback without any setup (ADR 0003).
+/// What the daemon has used since it started, when it reports it
+/// (requirements: 常駐時の資源).
+fn resources(usage: Option<jiyu_api::Usage>) -> String {
+    let Some(usage) = usage else {
+        return String::new();
+    };
+    format!(
+        ", using {:.2}% of a core and {} MB since it started",
+        usage.cpu_share(),
+        usage.peak_memory_bytes / 1024 / 1024
+    )
+}
+
 pub fn name_resolution() -> Finding {
     let resolved: Vec<_> = ("jiyu-doctor.localhost", 443)
         .to_socket_addrs()

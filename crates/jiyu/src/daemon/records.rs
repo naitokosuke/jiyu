@@ -11,8 +11,11 @@ use tokio::sync::{mpsc, watch};
 use super::state;
 use crate::store::Store;
 
-/// How often kept names are checked for deleted worktrees, branches, and directories.
-const RECLAIM_INTERVAL: Duration = Duration::from_secs(30);
+/// How often kept names are checked for deleted worktrees, branches, and
+/// directories. Each round asks Git about every stopped name, and a worktree
+/// is deleted rarely; a URL kept a few minutes too long costs nothing, while
+/// asking every 30 seconds showed up in the daemon's idle processor time.
+const RECLAIM_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Writes the table whenever the core publishes new records. The watch
 /// channel keeps only the latest records, so a burst of changes is written once.

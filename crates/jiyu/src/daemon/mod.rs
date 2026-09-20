@@ -32,6 +32,7 @@ pub use api::{Api, ControlServer};
 
 /// Runs the daemon in the foreground until SIGINT or SIGTERM.
 pub async fn run() -> anyhow::Result<()> {
+    api::mark_start();
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let table = store.load()?;

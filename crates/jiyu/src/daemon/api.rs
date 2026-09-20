@@ -119,7 +119,31 @@ async fn status() -> Json<Status> {
     Json(Status {
         daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
         api_version: API_VERSION,
+        usage: Some(usage()),
     })
+}
+
+/// What this daemon has used since it started. The daemon reports its own,
+/// because macOS does not let one process read another's.
+fn usage() -> jiyu_api::Usage {
+    let usage = jiyu_platform::usage::of_this_process();
+    jiyu_api::Usage {
+        uptime_seconds: started().elapsed().as_secs_f64(),
+        cpu_seconds: usage.cpu.as_secs_f64(),
+        peak_memory_bytes: usage.peak_memory,
+    }
+}
+
+/// When this process started, as far as it can tell.
+fn started() -> std::time::Instant {
+    static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(std::time::Instant::now)
+}
+
+/// Called at startup so that the uptime counts from then, not from the
+/// first request.
+pub fn mark_start() {
+    started();
 }
 
 /// Credentials of the process on the other end of a control connection.
