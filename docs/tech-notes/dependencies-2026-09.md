@@ -113,8 +113,43 @@ Linux は引き続き `listeners` crate を使う（`cfg(not(target_os = "macos"
 - 検知 1 周のアイドル時 CPU（`scale.rs`、release）：1 コアの 0.39% → 0.15%
 - 検知の速さ：1.14 秒（変化なし）
 
-## 残りの候補
+## objc2 系は測ってから減らした
 
-[#63](https://github.com/naitokosuke/jiyu/issues/63) objc2 系（通知のために必要。app-kit だけが `NSPasteboard` 専用）
+Apple のフレームワークの束縛は 6 つを直接引いていた
+どれが本当に要るのかを、ほかの依存からも引かれているかどうかで調べた
 
-sysinfo は、上に書いた理由で当面そのままにする
+- objc2、block2、objc2-encode：互いに引き合うため外せない
+- objc2-foundation：app-kit と user-notifications が引くため外せない
+- objc2-user-notifications：通知そのもの。[ADR 0019](../adr/0019-macos-app-bundle.md) の app bundle と対になる
+- objc2-core-foundation：sysinfo も引くため、こちらの判断では消えない
+- objc2-app-kit：jiyu だけが引く。`NSPasteboard` のためだけ
+- dispatch2：jiyu だけが引く。`dispatch_main` のためだけ
+
+外せるのは下の二つだけで、最大でも 2 crate である
+
+**dispatch2 は外した**
+使っていたのは `dispatch_main` の 1 関数で、これは libdispatch の C 関数であり、macOS のどのプロセスも libSystem 経由でリンクしている
+`unsafe extern "C"` で 1 行宣言すれば足りる
+
+**objc2-app-kit は残した**
+`NSPasteboard` は通知をクリックしたときに URL をコピーするために使う
+`pbcopy` を起動すれば crate は減るが、それは外部コマンドへの退避であり、AppKit はまさにこの仕事のための API である
+1 crate と引き換えにする理由が弱い
+
+検証は、デーモンを入れ替えて起動し、制御 API が応答することで行った
+`dispatch_main` はデーモンのメインスレッドの入口であり（tokio は別スレッドで動く）、シンボルが解決しなければ起動しない
+通知のクリックの経路そのものは変えていない
+
+結果は `Cargo.lock` が 184 → 183（−1）である
+
+## 最終的な数字
+
+- `Cargo.lock`：290 → 183
+- `jiyu` バイナリが引く crate：206 → 120
+- release ビルドのバイナリ：12.5 MB → 10.6 MB
+- 検知 1 周のアイドル時 CPU（`scale.rs`、release）：0.39% → 0.15%
+
+残した依存はそれぞれ理由がある
+sysinfo は、argv と環境変数を自前で読むと環境変数の全体を jiyu のメモリに載せることになるため
+objc2 系は、通知が Apple のフレームワークでしか実現できないため
+listeners は、Linux の列挙と、macOS での自前実装の突き合わせのため
