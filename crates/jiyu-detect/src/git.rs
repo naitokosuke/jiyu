@@ -44,27 +44,91 @@ struct Found {
 }
 
 fn worktree_of(dir: &Path) -> Option<Found> {
-    let repo = gix::discover(dir).ok()?;
-    let root = canonical(repo.workdir()?);
-    let branch = repo
-        .head_name()
-        .ok()
-        .flatten()
-        .map(|name| name.shorten().to_string());
-    let repo_name = repo
-        .find_remote("origin")
-        .ok()
-        .and_then(|remote| {
-            remote
-                .url(gix::remote::Direction::Fetch)
-                .map(|url| url.to_bstring().to_string())
-        })
-        .and_then(|url| repo_name_from_remote(&url))
-        .unwrap_or_else(|| main_worktree_name(&canonical(repo.common_dir())));
+    let root = worktree_root(dir)?;
+    let common = common_git_dir(&root)?;
+    let repo_name = origin_url(&common)
+        .as_deref()
+        .and_then(repo_name_from_remote)
+        .unwrap_or_else(|| main_worktree_name(&canonical(&common)));
     Some(Found {
-        root,
         repo: repo_name,
-        branch,
+        branch: checked_out_branch(&root),
+        root,
+    })
+}
+
+/// The worktree `dir` belongs to: the nearest directory at or above it that
+/// holds a `.git` directory or file.
+///
+/// A bare repository has no worktree, and the directories inside it hold no
+/// `.git` of their own, so a process running there gets a plain placement.
+fn worktree_root(dir: &Path) -> Option<PathBuf> {
+    let mut at = Some(dir);
+    while let Some(dir) = at {
+        if fs::symlink_metadata(dir.join(".git")).is_ok() {
+            return Some(canonical(dir));
+        }
+        at = dir.parent();
+    }
+    None
+}
+
+/// The branch checked out in `worktree`, or `None` for a detached HEAD.
+///
+/// `HEAD` holds `ref: refs/heads/<branch>` while a branch is checked out,
+/// and the commit's hash while it is not.
+fn checked_out_branch(worktree: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dir(worktree)?.join("HEAD")).ok()?;
+    let reference = head.trim().strip_prefix("ref:")?.trim();
+    Some(reference.strip_prefix("refs/heads/")?.to_owned())
+}
+
+/// The fetch URL of the `origin` remote, read from the repository's config.
+///
+/// The config is read as the plain INI it almost always is. A repository
+/// that keeps the remote somewhere else — behind an `include` directive, or
+/// in a conditional include — reads as having no remote, and the repository
+/// is named after its directory instead.
+fn origin_url(common: &Path) -> Option<String> {
+    let config = fs::read_to_string(common.join("config")).ok()?;
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_origin = matches!(
+                section.trim(),
+                "remote \"origin\"" | "remote 'origin'" | "remote.origin"
+            );
+            continue;
+        }
+        if in_origin
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// The Git directory of `worktree` itself: `.git` in the main worktree, and
+/// the directory the `.git` file points at in a linked one.
+fn git_dir(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let pointer = fs::read_to_string(&dot_git).ok()?;
+    let path = Path::new(pointer.trim().strip_prefix("gitdir:")?.trim()).to_owned();
+    // The pointer may be relative to the worktree, as `git worktree` writes
+    // it when the worktree sits beside the repository.
+    Some(if path.is_absolute() {
+        path
+    } else {
+        worktree.join(path)
     })
 }
 
@@ -103,15 +167,12 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
 
 /// The Git directory holding refs shared by all worktrees.
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
-    let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
-        return Some(dot_git);
-    }
-    // A linked worktree has a `.git` file pointing at `.git/worktrees/<name>`,
-    // whose `commondir` file points back at the shared directory.
-    let pointer = fs::read_to_string(&dot_git).ok()?;
-    let git_dir = worktree.join(pointer.trim().strip_prefix("gitdir:")?.trim());
-    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let git_dir = git_dir(worktree)?;
+    // A linked worktree's own directory holds a `commondir` file pointing
+    // back at the shared one, which is where the refs live.
+    let Ok(common) = fs::read_to_string(git_dir.join("commondir")) else {
+        return Some(git_dir);
+    };
     Some(git_dir.join(common.trim()))
 }
 
@@ -243,6 +304,53 @@ mod tests {
         let placement = place(&root);
         assert_eq!(placement.branch, None);
         assert_eq!(host(&placement), "shop.shop.localhost");
+    }
+
+    /// Git writes the remote in a section header with the name quoted, and
+    /// people write the file by hand too.
+    #[test]
+    fn the_origin_url_is_found_among_other_sections_and_remotes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        git(
+            &root,
+            &["remote", "add", "upstream", "https://example.com/them/up.git"],
+        );
+        git(
+            &root,
+            &["remote", "add", "origin", "https://example.com/acme/shop-web.git"],
+        );
+        git(&root, &["config", "branch.main.remote", "origin"]);
+        assert_eq!(host(&place(&root)), "main.shop-web.localhost");
+    }
+
+    /// A worktree inside the repository, which `git worktree` points at with
+    /// a relative path.
+    #[test]
+    fn a_worktree_beside_the_repository_is_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let inside = root.join("wt/fix");
+        git(
+            &root,
+            &["worktree", "add", "-q", "-b", "fix", inside.to_str().unwrap()],
+        );
+        let placement = place(&canonical(&inside));
+        assert_eq!(host(&placement), "fix.shop.localhost");
+        assert_eq!(placement.branch.as_deref(), Some("fix"));
+    }
+
+    /// A bare repository has no worktree; a server started inside one is
+    /// named after its directory, as it was with gix.
+    #[test]
+    fn inside_a_bare_repository_there_is_no_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("shop.git");
+        fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare"]);
+        let placement = place(&canonical(&bare));
+        assert_eq!(placement.worktree, None);
+        assert_eq!(host(&placement), "shop-git.localhost");
     }
 
     #[test]
