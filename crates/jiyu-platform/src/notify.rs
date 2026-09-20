@@ -180,10 +180,17 @@ mod macos {
         Ok(())
     }
 
+    unsafe extern "C" {
+        /// `dispatch_main` from libdispatch, which every macOS process
+        /// links through libSystem. One function is not worth a crate.
+        fn dispatch_main() -> !;
+    }
+
     /// Runs the main dispatch queue on this thread, forever. The
     /// notification center may deliver clicks there.
     pub fn run_main_queue() -> ! {
-        dispatch2::dispatch_main()
+        // SAFETY: the call never returns and has no arguments to get wrong.
+        unsafe { dispatch_main() }
     }
 
     fn copy_to_clipboard(text: &str) -> bool {

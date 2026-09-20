@@ -19,10 +19,12 @@ tempfile.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+# AppKit, for NSPasteboard alone: a notification click copies the URL.
+# Kept rather than shelling out to pbcopy — it is the API for the job, and
+# nothing else in the tree needs the crate (docs/tech-notes/dependencies-2026-09.md).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSDictionary", "NSError", "NSObject", "NSArray", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationTrigger"] }
-dispatch2 = "0.3"
 
 # Linux reads its listeners through the crate; macOS reads them itself
 # (see listen.rs), and keeps the crate to check that reading against.
