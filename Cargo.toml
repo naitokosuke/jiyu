@@ -48,7 +48,6 @@ jiyu-proxy = { path = "crates/jiyu-proxy" }
 
 anyhow = "1"
 arc-swap = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
