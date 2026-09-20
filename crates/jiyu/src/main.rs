@@ -57,6 +57,12 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Take back what `jiyu init` set up on this machine
+    Uninstall {
+        /// Accept every recommended choice without asking
+        #[arg(long)]
+        yes: bool,
+    },
     /// Trust jiyu's root CA in the OS trust store
     Trust,
     /// Print jiyu's root CA certificate, to trust it on another device
@@ -147,6 +153,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Url { all } => commands::url(all).await,
         Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Init { yes } => jiyu::init::init(yes).await,
+        Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
         Command::Trust => commands::trust(),
         Command::CaCert => commands::ca_cert(),
         Command::CaEnv { shell } => commands::ca_env(shell),

@@ -201,6 +201,50 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     Ok(Installed::Added(path))
 }
 
+/// What removing the hook line did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// The line was there and is gone; the file went with it when jiyu owned
+    /// it and it held nothing else.
+    Removed(PathBuf),
+    /// The line was not there.
+    NotThere,
+    /// The startup file is a symlink managed by another tool; the user takes
+    /// the line out of its source themselves.
+    Managed { path: PathBuf, target: PathBuf },
+}
+
+/// Takes the hook line back out of `shell`'s startup file.
+///
+/// Only the marked line goes; everything else in the file is left as it is,
+/// including a line the user wrote themselves that happens to look like it.
+/// `~/.config/fish/conf.d/jiyu.fish` is jiyu's own file, so it is removed
+/// rather than left empty.
+pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
+    let path = startup_file(home, shell);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(Removed::NotThere);
+    };
+    if !text.contains(MARKER) {
+        return Ok(Removed::NotThere);
+    }
+    if let Some(target) = managed_link(&path, home) {
+        return Ok(Removed::Managed { path, target });
+    }
+    let kept: Vec<&str> = text.lines().filter(|line| !line.contains(MARKER)).collect();
+    let ours = shell == Shell::Fish;
+    if ours && kept.iter().all(|line| line.trim().is_empty()) {
+        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        return Ok(Removed::Removed(path));
+    }
+    let mut left = kept.join("\n");
+    if !left.is_empty() {
+        left.push('\n');
+    }
+    fs::write(&path, left).with_context(|| format!("writing {}", path.display()))?;
+    Ok(Removed::Removed(path))
+}
+
 /// Where `path` really lives when it, or a directory between it and `home`,
 /// is a symlink: GNU Stow links whole directories such as `~/.config/fish`
 /// into a dotfiles repository, and home-manager links single files.
@@ -359,6 +403,50 @@ mod tests {
         assert_eq!(text.matches(MARKER).count(), 1);
         assert!(is_installed(tmp.path(), Shell::Bash));
         assert!(!is_installed(tmp.path(), Shell::Fish));
+    }
+
+    #[test]
+    fn uninstalling_takes_back_the_line_and_leaves_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        fs::write(tmp.path().join(".bashrc"), "alias ll='ls -l'\n").unwrap();
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+
+        let removed = uninstall(tmp.path(), Shell::Bash).unwrap();
+        assert!(matches!(removed, Removed::Removed(_)));
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".bashrc")).unwrap(),
+            "alias ll='ls -l'\n"
+        );
+        assert!(!is_installed(tmp.path(), Shell::Bash));
+        // Running it again says there was nothing to remove, rather than failing.
+        assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
+    }
+
+    /// `conf.d/jiyu.fish` holds nothing but jiyu's line, so it goes too.
+    #[test]
+    fn uninstalling_removes_the_file_jiyu_owns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        fs::create_dir_all(tmp.path().join(".config/fish")).unwrap();
+        install(&files, tmp.path(), Shell::Fish).unwrap();
+        let path = startup_file(tmp.path(), Shell::Fish);
+        assert!(path.exists());
+
+        uninstall(tmp.path(), Shell::Fish).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn uninstalling_leaves_a_startup_file_managed_by_another_tool_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = tmp.path().join("store-bashrc");
+        fs::write(&managed, format!("export EDITOR=vi\n. hook {MARKER}\n")).unwrap();
+        std::os::unix::fs::symlink(&managed, tmp.path().join(".bashrc")).unwrap();
+
+        let removed = uninstall(tmp.path(), Shell::Bash).unwrap();
+        assert!(matches!(removed, Removed::Managed { .. }));
+        assert!(fs::read_to_string(&managed).unwrap().contains(MARKER));
     }
 
     /// Found on a real Mac: home-manager links ~/.zshenv into the read-only

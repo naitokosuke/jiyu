@@ -52,6 +52,28 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
     }
 }
 
+/// Takes the root certificate at `root` back out of the System keychain,
+/// with the trust setting that was added beside it.
+///
+/// The trust setting is keyed on the certificate, so it is removed first;
+/// deleting the certificate alone would leave a setting pointing at nothing.
+/// Both steps succeed when there is nothing to remove, so an uninstall after
+/// a partial install still finishes.
+pub fn unregister(root: &Path, common_name: &str) -> Result<(), TrustError> {
+    if !cfg!(target_os = "macos") {
+        return Err(TrustError::Unsupported(root.display().to_string()));
+    }
+    let mut untrusted = untrust_command(root).status()?;
+    if untrusted.success() {
+        untrusted = delete_command(common_name).status()?;
+    }
+    if untrusted.success() {
+        Ok(())
+    } else {
+        Err(TrustError::Refused(untrusted))
+    }
+}
+
 /// The certificates the OS trusts, as PEM, for runtimes whose CA variable
 /// replaces their default store (ADR 0009).
 ///
@@ -115,6 +137,26 @@ fn register_command(root: &Path) -> Command {
     command
 }
 
+fn untrust_command(root: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/sudo");
+    command
+        .arg("/usr/bin/security")
+        .arg("remove-trusted-cert")
+        .arg("-d")
+        .arg(root);
+    command
+}
+
+fn delete_command(common_name: &str) -> Command {
+    let mut command = Command::new("/usr/bin/sudo");
+    command
+        .arg("/usr/bin/security")
+        .arg("delete-certificate")
+        .args(["-c", common_name])
+        .arg(SYSTEM_KEYCHAIN);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +166,34 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn takes_the_trust_setting_out_before_the_certificate() {
+        let untrust = untrust_command(Path::new("/data/ca/root.pem"));
+        assert_eq!(untrust.get_program(), "/usr/bin/sudo");
+        assert_eq!(
+            args(&untrust),
+            [
+                "/usr/bin/security",
+                "remove-trusted-cert",
+                "-d",
+                "/data/ca/root.pem"
+            ]
+        );
+
+        let delete = delete_command("jiyu Local Root CA");
+        assert_eq!(delete.get_program(), "/usr/bin/sudo");
+        assert_eq!(
+            args(&delete),
+            [
+                "/usr/bin/security",
+                "delete-certificate",
+                "-c",
+                "jiyu Local Root CA",
+                "/Library/Keychains/System.keychain"
+            ]
+        );
     }
 
     #[test]
