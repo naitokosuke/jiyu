@@ -46,6 +46,8 @@ pub enum Exclusion {
     Docker,
     /// A known non-HTTP service (a database, a cache, a language server).
     KnownService { name: String },
+    /// A port a runtime opens for a debugger rather than for the application.
+    Debugger { name: String },
     /// The working directory could not be read, so the server cannot be named.
     UnknownDirectory,
     /// Matched the user's ignore list in the config file.
@@ -63,6 +65,7 @@ impl std::fmt::Display for Exclusion {
             Exclusion::OtherUser => write!(f, "owned by another user"),
             Exclusion::Docker => write!(f, "published by Docker"),
             Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
+            Exclusion::Debugger { name } => write!(f, "a debugger port ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::NotRegistered { commands } => {
@@ -117,6 +120,16 @@ const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
     (11211, "memcached"),
     (5672, "rabbitmq"),
     (4369, "epmd"),
+];
+
+/// Ports a runtime opens for a debugger to attach to, not for the
+/// application. They speak HTTP and WebSocket, so answering a probe does not
+/// tell them apart from a dev server, and a dev server started with the flag
+/// listens on both at once.
+const DEBUGGER_PORTS: &[(u16, &str)] = &[
+    (9229, "node --inspect"),
+    (9230, "node --inspect-brk"),
+    (6499, "node worker thread"),
 ];
 
 /// Groups `sockets` by process and port, and splits them into candidates
@@ -191,6 +204,11 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
             name: (*name).to_owned(),
         });
     }
+    if let Some((_, name)) = DEBUGGER_PORTS.iter().find(|(port, _)| *port == candidate.id.port) {
+        return Some(Exclusion::Debugger {
+            name: (*name).to_owned(),
+        });
+    }
     // What the process was started by decides the rest (ADR 0023); the
     // command lines are read only for the candidates that get this far.
     let _ = cwd;
@@ -243,6 +261,23 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].addrs.len(), 2);
         assert_eq!(candidates[0].connect_addr(), "127.0.0.1:5173".parse().unwrap());
+    }
+
+    /// `node --inspect` answers HTTP on 9229 beside the dev server's own
+    /// port, so without this the same process would get two URLs.
+    #[test]
+    fn a_dev_server_started_with_a_debugger_gets_one_url_for_the_application() {
+        let sockets = [
+            socket(1, "node", "127.0.0.1:5173"),
+            socket(1, "node", "127.0.0.1:9229"),
+        ];
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id.port, 5173);
+        assert!(matches!(
+            excluded.as_slice(),
+            [(c, Exclusion::Debugger { .. })] if c.id.port == 9229
+        ));
     }
 
     #[test]

@@ -58,9 +58,12 @@ https = 8443
 
 # URL を割り当てない開発サーバー
 [ignore]
-ports = [9229]
+ports = [6006]
 processes = ["storybook"]
 ```
+
+データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
+デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
 最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server` である
 プロジェクト設定（リポジトリの直下の `jiyu.toml`）にも `dev_commands` を書ける
