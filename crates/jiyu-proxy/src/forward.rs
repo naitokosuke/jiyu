@@ -24,6 +24,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
+use jiyu_core::rewrite::{Rewrite, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
@@ -91,6 +92,9 @@ pub struct Proxy {
     restart_grace: Duration,
     /// Names whose dev server refused a connection, with that server's PID.
     suspects: Mutex<HashMap<String, u32>>,
+    /// What each project's requests present to their upstream. Replaced
+    /// whole when the settings change, and read without locking.
+    rewrites: arc_swap::ArcSwap<Rewrites>,
 }
 
 impl Proxy {
@@ -115,7 +119,14 @@ impl Proxy {
             https: Client::builder(executor).build(tls),
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
+            rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
         }
+    }
+
+    /// Takes the origins projects present to their upstream from the
+    /// settings. Called again whenever the settings change.
+    pub fn set_rewrites(&self, rewrites: Rewrites) {
+        self.rewrites.store(Arc::new(rewrites));
     }
 
     fn current_server(&self, host: &str) -> Option<(Upstream, u32)> {
@@ -472,11 +483,26 @@ async fn handle(
     }
 
     let upgrade = wants_upgrade(req.headers());
+    // What the browser really sent, to put back in the answer. A rewrite
+    // only applies to a request that carries an origin at all: curl and
+    // server-to-server calls pass through as they are, and so does the
+    // WebSocket upgrade that carries a dev server's own reload channel.
+    let browser_origin = (!upgrade)
+        .then(|| {
+            let rewrites = proxy.rewrites.load();
+            let rewrite = rewrites.for_host(&host)?;
+            let origin = req.headers().get(header::ORIGIN)?.clone();
+            Some((origin, rewrite.clone()))
+        })
+        .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
     // Only a request without a body can be sent again after a failed
     // connection; a body is consumed by the first attempt.
     let retryable = req.body().is_end_stream();
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    if let Some((_, rewrite)) = &browser_origin {
+        present_origin(&mut parts.headers, rewrite);
+    }
     let template = Template::new(parts, upgrade, &conn, hops);
 
     let mut result = proxy.send(template.request(upstream, body.boxed())).await;
@@ -518,6 +544,9 @@ async fn handle(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
+    if let Some((origin, _)) = &browser_origin {
+        reflect_origin(res.headers_mut(), origin);
+    }
     if navigation && might_be_rejection(&res) {
         let (parts, body) = res.into_parts();
         let bytes = match body.collect().await {
@@ -565,6 +594,49 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
     };
     let host = without_port.trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
+}
+
+/// Presents the origin the upstream expects instead of the browser's own.
+/// The `Referer` goes with it, for an API that checks that as well.
+fn present_origin(headers: &mut HeaderMap, rewrite: &Rewrite) {
+    for (name, value) in [
+        (header::ORIGIN, rewrite.origin.as_deref()),
+        (header::REFERER, rewrite.referer.as_deref()),
+    ] {
+        let Some(value) = value else { continue };
+        let Ok(value) = HeaderValue::from_str(value) else {
+            continue;
+        };
+        // Only where the browser sent one: adding a Referer the browser
+        // withheld would tell the upstream something that is not so.
+        if headers.contains_key(&name) {
+            headers.insert(name, value);
+        }
+    }
+}
+
+/// Puts the browser's own origin back into the answer, so that the browser
+/// accepts it although the upstream replied to another origin.
+///
+/// Only an answer that already allows an origin is touched: an upstream
+/// that allows none still allows none.
+fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
+    const ALLOW_ORIGIN: HeaderName = header::ACCESS_CONTROL_ALLOW_ORIGIN;
+    if !headers.contains_key(ALLOW_ORIGIN) {
+        return;
+    }
+    headers.insert(ALLOW_ORIGIN, origin.clone());
+    // The answer now depends on the origin that asked, so it must not be
+    // cached for another one.
+    let varies = headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|field| field.trim().eq_ignore_ascii_case("origin"));
+    if !varies {
+        headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
 }
 
 fn hops(headers: &HeaderMap) -> u32 {

@@ -26,12 +26,34 @@ pub struct Config {
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
     pub ignore: Ignore,
+    /// Settings that apply to one project, by its name (ADR 0017): the
+    /// last label of its names before the TLD.
+    pub projects: std::collections::BTreeMap<String, Project>,
+}
+
+/// What the user set for one project of theirs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Project {
+    /// What this project's requests present to their upstream, for a dev
+    /// API that only accepts one origin.
+    pub rewrite: jiyu_core::rewrite::Rewrite,
 }
 
 impl Config {
     /// The commands that make a listening process a dev server.
     pub fn commands(&self) -> DevCommands {
         DevCommands::new(&self.disabled_presets, &self.dev_commands)
+    }
+
+    /// What each project's requests present to their upstream.
+    pub fn rewrites(&self) -> jiyu_core::rewrite::Rewrites {
+        jiyu_core::rewrite::Rewrites::new(
+            self.projects
+                .iter()
+                .map(|(name, project)| (name.clone(), project.rewrite.clone()))
+                .collect(),
+        )
     }
 }
 
@@ -73,6 +95,7 @@ impl Default for Config {
             notifications: true,
             ports: Ports::default(),
             ignore: Ignore::default(),
+            projects: std::collections::BTreeMap::new(),
         }
     }
 }

@@ -58,6 +58,77 @@ fn get(path: &str) -> hyper::http::request::Builder {
     Request::get(path).header(HOST, format!("{HOST_NAME}:8480"))
 }
 
+/// A proxy that presents `http://localhost:1111` for the shop project.
+async fn proxy_pinning_the_origin(upstream: Upstream) -> SocketAddr {
+    let routes: Routes = [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
+        .into_iter()
+        .collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxy = Proxy::new(shared(routes));
+    proxy.set_rewrites(jiyu_core::rewrite::Rewrites::new(
+        [(
+            "shop".to_owned(),
+            jiyu_core::rewrite::Rewrite {
+                origin: Some("http://localhost:1111".to_owned()),
+                referer: Some("http://localhost:1111/".to_owned()),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ));
+    tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
+    addr
+}
+
+#[tokio::test]
+async fn presents_the_origin_the_upstream_expects_and_answers_the_browser_its_own() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let request = get("/api")
+        .header("origin", "https://main.shop.localhost")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, request).await;
+
+    assert_eq!(
+        res.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap()),
+        Some("https://main.shop.localhost"),
+        "the browser sees its own origin allowed"
+    );
+    assert_eq!(
+        res.headers()
+            .get("access-control-allow-credentials")
+            .map(|v| v.to_str().unwrap()),
+        Some("true"),
+        "credentials keep working"
+    );
+    assert!(
+        res.headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().eq_ignore_ascii_case("origin")),
+        "the answer depends on the origin that asked"
+    );
+    assert_eq!(
+        body_text(res).await,
+        "origin=http://localhost:1111 referer=http://localhost:1111/",
+        "the upstream saw the origin it expects"
+    );
+}
+
+/// curl and server-to-server calls send no origin; adding one would tell
+/// the upstream something that is not so.
+#[tokio::test]
+async fn a_request_without_an_origin_passes_through_untouched() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let res = send(proxy, get("/api").body(Empty::new()).unwrap()).await;
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(body_text(res).await, "origin= referer=");
+}
+
 #[tokio::test]
 async fn forwards_with_the_original_host_and_forwarding_headers() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;

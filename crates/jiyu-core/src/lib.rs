@@ -7,5 +7,6 @@ pub mod health;
 pub mod label;
 pub mod name;
 pub mod registry;
+pub mod rewrite;
 pub mod server;
 pub mod table;

@@ -62,6 +62,22 @@ ports = [6006]
 processes = ["storybook"]
 ```
 
+プロジェクトごとの設定も書ける
+開発用の API が特定のオリジンしか受け付けない場合、上流へ渡す `Origin` と `Referer` を固定の値に差し替える
+
+```toml
+[projects.shop.rewrite]
+origin = "http://localhost:1111"
+referer = "http://localhost:1111/"   # API が Referer も見る場合だけ
+```
+
+鍵はプロジェクトの名前（URL の TLD の一つ手前のラベル、通常はリポジトリ名）である
+一つ書けばそのプロジェクトのすべての worktree に効く。`shop.localhost` も `fix-cart.shop.localhost` も対象になる
+
+jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが実際に使っているオリジンへ書き戻し、`Vary: Origin` を足す
+`Access-Control-Allow-Credentials` はそのまま通すため、ブラウザ側の CORS は壊れない
+`Origin` を持たない要求（curl やサーバー間の通信）と WebSocket の昇格は素通しである
+
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
