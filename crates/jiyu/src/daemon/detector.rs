@@ -358,6 +358,20 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
+/// Gives a server the label its project declared for its port, in place of
+/// the one its working directory would give it (ADR 0017).
+///
+/// A monorepo that runs several servers can then say which is which,
+/// instead of leaving it to where each was started from.
+fn name_as_declared(place: &mut Placement, project: &crate::config::ProjectConfig, port: u16) {
+    let Some(label) = crate::config::service_label(project, port) else {
+        return;
+    };
+    if let jiyu_core::name::Origin::Git { subdir, .. } = &mut place.origin {
+        *subdir = label.map(str::to_owned);
+    }
+}
+
 /// Gives the ports tied by hand (ADR 0024) to the directory they were tied
 /// to, whatever detection made of them.
 ///
@@ -404,7 +418,17 @@ fn registration(
 ) -> Decision {
     // Where the process runs decides its name (ADR 0017) and which project
     // settings apply; both are read once, here.
-    let placement = candidate.cwd.as_deref().map(git::place);
+    let mut placement = candidate.cwd.as_deref().map(git::place);
+    // A project says what its servers are called and which commands start
+    // them; its file is read once per server, with the rest.
+    let project = placement
+        .as_ref()
+        .and_then(|place| place.worktree.as_deref())
+        .map(crate::config::project_config)
+        .unwrap_or_default();
+    if let Some(place) = &mut placement {
+        name_as_declared(place, &project, candidate.id.port);
+    }
     let lineage = processes.lineage(candidate.id.pid);
     if lineage.marked {
         tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
@@ -414,15 +438,10 @@ fn registration(
         };
     }
     // A project registers its own commands for everyone working on it.
-    let project = placement
-        .as_ref()
-        .and_then(|place| place.worktree.as_deref())
-        .map(crate::config::project_dev_commands)
-        .unwrap_or_default();
-    let commands = if project.is_empty() {
+    let commands = if project.dev_commands.is_empty() {
         commands.clone()
     } else {
-        commands.with(&project)
+        commands.with(&project.dev_commands)
     };
     if let Some(matched) = commands.find(&lineage.commands) {
         tracing::debug!(
