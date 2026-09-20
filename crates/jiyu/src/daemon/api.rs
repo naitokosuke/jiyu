@@ -8,21 +8,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use axum::Json;
-use axum::Router;
-use axum::extract::connect_info::{self, ConnectInfo};
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::serve::IncomingStream;
+use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
+use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
 use jiyu_api::{API_VERSION, EVENTS_PATH, Event, SERVERS_PATH, STATUS_PATH, Servers, Status};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, watch};
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
+
+type Body = BoxBody<Bytes, Infallible>;
+
+/// How often a comment is sent on an idle event stream, so that a client
+/// that went away is noticed rather than held forever.
+const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What the control API reads from the core.
 #[derive(Clone)]
@@ -75,15 +78,47 @@ impl ControlServer {
     }
 
     /// Serves requests until `shutdown` resolves, then removes the socket.
+    ///
+    /// Connections still open when the daemon stops are dropped with it:
+    /// the client is this user's own CLI, which sees the stream end and
+    /// says so. Waiting for them would mean waiting for `jiyu watch`, which
+    /// holds its event stream open for as long as the user leaves it up.
     pub async fn serve(
         self,
         api: Api,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> anyhow::Result<()> {
-        let app = router(api).into_make_service_with_connect_info::<PeerCred>();
-        axum::serve(self.listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await?;
+        let mut shutdown = std::pin::pin!(shutdown);
+        loop {
+            let accepted = tokio::select! {
+                () = &mut shutdown => break,
+                accepted = self.listener.accept() => accepted,
+            };
+            let stream = match accepted {
+                Ok((stream, _)) => stream,
+                Err(err) => {
+                    tracing::debug!(%err, "accepting a control connection failed");
+                    continue;
+                }
+            };
+            // Read once, from the connection itself: the socket's own
+            // permissions already keep others out, and this holds even if
+            // they are loosened.
+            let peer = stream.peer_cred().ok().map(|cred| cred.uid());
+            let api = api.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req| {
+                    let api = api.clone();
+                    async move { Ok::<_, Infallible>(answer(&api, peer, &req)) }
+                });
+                if let Err(err) = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await
+                {
+                    tracing::debug!(%err, "a control connection ended");
+                }
+            });
+        }
         match fs::remove_file(&self.path) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.into()),
             _ => Ok(()),
@@ -91,36 +126,63 @@ impl ControlServer {
     }
 }
 
-fn router(api: Api) -> Router {
-    Router::new()
-        .route(STATUS_PATH, get(status))
-        .route(SERVERS_PATH, get(servers))
-        .route(EVENTS_PATH, get(events))
-        .with_state(api)
-        .layer(middleware::from_fn(require_same_user))
+/// Answers one request. Connections from another user are refused whatever
+/// they ask for.
+fn answer(api: &Api, peer: Option<u32>, req: &Request<Incoming>) -> Response<Body> {
+    if peer != Some(jiyu_platform::current_uid()) {
+        return empty(StatusCode::FORBIDDEN);
+    }
+    if req.method() != Method::GET {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    match req.uri().path() {
+        STATUS_PATH => json(&Status {
+            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+            api_version: API_VERSION,
+            usage: Some(usage()),
+        }),
+        SERVERS_PATH => json(&Servers::clone(&api.servers.borrow())),
+        EVENTS_PATH => events(api),
+        _ => empty(StatusCode::NOT_FOUND),
+    }
 }
 
 /// Streams events as they happen. A subscriber that falls behind skips
 /// what it missed; `jiyu watch` shows the list again when it reconnects.
-async fn events(State(api): State<Api>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let stream = BroadcastStream::new(api.events.subscribe()).filter_map(|event| {
-        let event = event.ok()?;
-        let json = serde_json::to_string(&event).ok()?;
-        Some(Ok(SseEvent::default().data(json)))
+fn events(api: &Api) -> Response<Body> {
+    let events = BroadcastStream::new(api.events.subscribe()).filter_map(|event| {
+        let json = serde_json::to_string(&event.ok()?).ok()?;
+        Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // A comment keeps the stream alive and shows up as nothing to the client.
+    let keep_alive =
+        IntervalStream::new(tokio::time::interval(KEEP_ALIVE)).map(|_| Ok(Frame::data(Bytes::from(":\n\n"))));
+    Response::builder()
+        .header(CONTENT_TYPE, "text/event-stream")
+        .header(CACHE_CONTROL, "no-store")
+        .body(StreamBody::new(events.merge(keep_alive)).boxed())
+        .expect("the event stream response is well formed")
 }
 
-async fn servers(State(api): State<Api>) -> Json<Servers> {
-    Json(Servers::clone(&api.servers.borrow()))
+fn json(value: &impl serde::Serialize) -> Response<Body> {
+    let body = match serde_json::to_vec(value) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::error!(%err, "answering the control API failed");
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    Response::builder()
+        .header(CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)).boxed())
+        .expect("a JSON response is well formed")
 }
 
-async fn status() -> Json<Status> {
-    Json(Status {
-        daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-        api_version: API_VERSION,
-        usage: Some(usage()),
-    })
+fn empty(status: StatusCode) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .body(Full::new(Bytes::new()).boxed())
+        .expect("an empty response is well formed")
 }
 
 /// What this daemon has used since it started. The daemon reports its own,
@@ -144,29 +206,6 @@ fn started() -> std::time::Instant {
 /// first request.
 pub fn mark_start() {
     started();
-}
-
-/// Credentials of the process on the other end of a control connection.
-#[derive(Clone, Debug)]
-struct PeerCred {
-    uid: Option<u32>,
-}
-
-impl connect_info::Connected<IncomingStream<'_, UnixListener>> for PeerCred {
-    fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
-        let uid = stream.io().peer_cred().ok().map(|cred| cred.uid());
-        Self { uid }
-    }
-}
-
-/// Rejects connections from other users. The socket permissions already keep
-/// them out; this check holds even if the permissions are loosened.
-async fn require_same_user(ConnectInfo(peer): ConnectInfo<PeerCred>, req: Request, next: Next) -> Response {
-    if peer.uid == Some(jiyu_platform::current_uid()) {
-        next.run(req).await
-    } else {
-        StatusCode::FORBIDDEN.into_response()
-    }
 }
 
 fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {

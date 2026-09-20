@@ -55,6 +55,44 @@ async fn answers_status_with_its_versions() {
     daemon.stop().await;
 }
 
+/// The CLI and the daemon are versioned together, but a CLI from another
+/// version may ask for a path this daemon does not serve, or ask the wrong
+/// way. Both get an answer rather than a hung connection.
+#[tokio::test]
+async fn answers_an_unknown_path_and_a_wrong_method() {
+    use http_body_util::Empty;
+    use hyper::body::Bytes;
+    use hyper::{Method, Request, StatusCode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let send = async |method: Method, target: &str| {
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("http://localhost{target}"))
+            .header("host", "localhost")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        sender.send_request(request).await.unwrap().status()
+    };
+
+    assert_eq!(send(Method::GET, "/v1/status").await, StatusCode::OK);
+    assert_eq!(send(Method::GET, "/v1/nope").await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(Method::POST, "/v1/status").await,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn keeps_the_socket_private_to_its_owner() {
     let dir = tempfile::tempdir().unwrap();

@@ -54,8 +54,36 @@ gix は include を解決するため、ここだけは挙動が変わる。代�
 検証は、実際の `git` コマンドで作ったリポジトリに対する 11 個のテストで行った
 リモートなし、`origin` と別のリモートの併存、linked worktree（リポジトリの外と中の両方）、detached HEAD、bare リポジトリ、packed-refs のブランチ削除を含む
 
-## 残りの候補
+## axum を外した
 
-[#61](https://github.com/naitokosuke/jiyu/issues/61) axum（55 crate、制御 API の 3 つの GET のため）
+制御 API（[ADR 0010](../adr/0010-control-api-uds.md)）は、Unix ドメインソケット上の 3 つの GET である
+`/v1/status` と `/v1/servers` が JSON を返し、`/v1/events` が Server-Sent Events を流す
+これを axum で書いていた
+
+axum だけが連れてくるのは axum、axum-core、matchit、tower、tower-layer、sync_wrapper、mime、serde_path_to_error、percent-encoding である
+tower-service だけは hyper-util と hyper-rustls も使うため残る
+
+hyper は、プロキシのためにすでに直接の依存である
+制御 API も hyper で書くと、接続の受け口が jiyu の中で一つになる
+
+書き換えで自分の側に来たのは三つである
+
+- 接続ごとの相手の uid の読み取り（`UnixStream::peer_cred`）と、自分以外の拒否
+- 経路の振り分け（メソッドとパスの照合）
+- Server-Sent Events の本体（`StreamBody` に broadcast の受信と 15 秒ごとのコメントを混ぜる）
+
+停止の扱いを一つ変えた
+axum の graceful shutdown は開いている接続の終了を待つが、`jiyu watch` はイベントの流れを開いたままにするため、待てば止まらない
+接続を閉じて終わることにした。相手は同じ利用者の CLI であり、流れの終わりを見て知らせる
+
+結果は次のとおりである
+
+- `Cargo.lock`：193 → 184（−9）
+- `jiyu` が引く crate：132 → 123（−9）
+
+制御 API の結合テストは 8 件で、状態、一覧、イベントの受信、ソケットの権限、停止時の後始末に加えて、未知のパスが 404、GET 以外が 405 を返すことを確かめる
+実機では、デーモンを入れ替えたうえで `jiyu doctor`、`jiyu ls`、`jiyu watch` を通し、新しい URL のイベントが `watch` に届くことを確認した
+
+## 残りの候補
 [#62](https://github.com/naitokosuke/jiyu/issues/62) listeners と sysinfo と libc の三重化（量ではなく OS 境界の一本化）
 [#63](https://github.com/naitokosuke/jiyu/issues/63) objc2 系（通知のために必要。app-kit だけが `NSPasteboard` 専用）
