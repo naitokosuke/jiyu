@@ -94,6 +94,21 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             );
             Ok(Response::new(Full::new(Bytes::from(body)).boxed()))
         }
+        // An API that only answers one origin, as a dev API with a fixed
+        // allow-list does.
+        "/api" => {
+            let body = format!("origin={} referer={}", header("origin"), header("referer"));
+            let mut res = Response::new(Full::new(Bytes::from(body)).boxed());
+            if header("origin") == "http://localhost:1111" {
+                res.headers_mut().insert(
+                    "access-control-allow-origin",
+                    "http://localhost:1111".parse().unwrap(),
+                );
+                res.headers_mut()
+                    .insert("access-control-allow-credentials", "true".parse().unwrap());
+            }
+            Ok(res)
+        }
         "/stream" => {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(2);
             tokio::spawn(async move {

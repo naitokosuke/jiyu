@@ -67,7 +67,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let (notify_urls, urls) = mpsc::unbounded_channel();
     tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
-    tokio::spawn(notifier::run(urls, notices, config));
+    tokio::spawn(notifier::run(urls, notices, config.clone()));
     start_notifications(&tx).await?;
 
     let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
@@ -83,6 +83,8 @@ pub async fn run() -> anyhow::Result<()> {
     .await;
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
+    proxy.set_rewrites(config.get().rewrites());
+    tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
     serve_http(&tx, &proxy, ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
 
@@ -202,4 +204,23 @@ async fn serve_https(
         jiyu_pki::ca::root_path(&ca_dir),
         core.clone(),
     ));
+}
+
+/// Keeps the proxy's rewrites in step with the settings file.
+///
+/// The settings are read from disk, so the change is noticed by looking
+/// rather than by being told. Looking every few seconds costs one `stat`
+/// and keeps the daemon from having to be restarted after an edit.
+async fn follow_rewrites(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::config::Live>) {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+    let mut current = config.get().rewrites();
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let rewrites = config.get().rewrites();
+        if rewrites != current {
+            tracing::debug!("the origins presented to upstreams changed");
+            proxy.set_rewrites(rewrites.clone());
+            current = rewrites;
+        }
+    }
 }
