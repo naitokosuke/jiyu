@@ -16,6 +16,8 @@ use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use tokio::sync::watch;
 
 const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
+/// The port the helper binds; any free one when it is not set.
+const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
 
 /// Not a test on its own: when the variable is set, this runs as a child
 /// process that answers HTTP until it is killed. The detector ignores its
@@ -25,7 +27,11 @@ fn helper_http_server() {
     if std::env::var_os(SERVE_ENV).is_none() {
         return;
     }
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port: u16 = std::env::var(SERVE_PORT)
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(0);
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
         let mut buf = [0u8; 1024];
@@ -110,7 +116,11 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let mut view = handles.view.clone();
     // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        tmp.path().join("ties.json"),
+    ));
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
@@ -147,15 +157,63 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 }
 
 /// A repository where nothing registers the command that starts the server.
-fn started_in_a_worktree(config_dir: &Path, root: &Path) -> (watch::Receiver<Arc<Servers>>, Child) {
+fn started_in_a_worktree(
+    config_dir: &Path,
+    root: &Path,
+    ties: &Path,
+) -> (watch::Receiver<Arc<Servers>>, Child) {
     git(root, &["init", "-q"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
-    tokio::spawn(detector::run(handles.tx, config));
+    tokio::spawn(detector::run(handles.tx, config, ties.to_owned()));
     let server = spawn_server_marked(root, false);
     (view, server)
+}
+
+/// A port tied to a directory by hand gets a URL although no registered
+/// command started the server (ADR 0024) — the way out for a dev server in
+/// a container, or one jiyu cannot see for any other reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("tied");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    // A free port, which the helper below takes right after.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let ties = tmp.path().join("ties.json");
+    let mut tied = jiyu::registered::Ports::default();
+    tied.add(port, std::fs::canonicalize(&root).unwrap());
+    std::fs::write(&ties, serde_json::to_vec(&tied).unwrap()).unwrap();
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx, config, ties));
+
+    let mut server = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "helper_http_server", "--nocapture"])
+        .env(SERVE_ENV, "1")
+        .env(SERVE_PORT, port.to_string())
+        .current_dir(&root)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
+    let running = servers.running.iter().find(|r| r.port == port).unwrap();
+    assert_eq!(running.url, "https://main.tied.localhost");
+
+    server.kill().unwrap();
+    server.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -163,7 +221,8 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("unregistered");
     std::fs::create_dir(&root).unwrap();
-    let (mut view, mut server) = started_in_a_worktree(&tmp.path().join("config"), &root);
+    let (mut view, mut server) =
+        started_in_a_worktree(&tmp.path().join("config"), &root, &tmp.path().join("ties.json"));
     let pid = server.id();
 
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
@@ -199,7 +258,7 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     )
     .unwrap();
 
-    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root);
+    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root, &tmp.path().join("ties.json"));
     let pid = server.id();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(

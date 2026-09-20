@@ -55,7 +55,11 @@ pub async fn run() -> anyhow::Result<()> {
     let ports = config.get().ports;
     let ssr = crate::ssr::Files::new(&data_dir);
 
-    tokio::spawn(detector::run(tx.clone(), config.clone()));
+    tokio::spawn(detector::run(
+        tx.clone(),
+        config.clone(),
+        crate::registered::path()?,
+    ));
     tokio::spawn(records::save_on_change(store, records.clone()));
     tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
     tokio::spawn(records::save_history_on_change(health_history));

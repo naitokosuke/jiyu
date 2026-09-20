@@ -74,6 +74,19 @@ impl Settler {
         self.reported.contains(&id)
     }
 
+    /// Forgets `id`, so that a server still listening is reported as having
+    /// appeared again.
+    ///
+    /// For when what jiyu makes of a server changes while the server itself
+    /// does not: tying its port to a directory by hand, or untying it
+    /// (ADR 0024). Without this the settler sees no change and nothing is
+    /// reported until the server restarts.
+    pub fn forget(&mut self, id: ServerId) {
+        self.reported.remove(&id);
+        self.appearing.remove(&id);
+        self.vanishing.remove(&id);
+    }
+
     /// When the next pending change will have settled, so the caller can
     /// scan again then instead of waiting for the regular interval.
     pub fn next_deadline(&self) -> Option<Instant> {
