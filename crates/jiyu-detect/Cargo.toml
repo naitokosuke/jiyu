@@ -8,7 +8,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-gix = { version = "0.87", default-features = false, features = ["sha1"] }
 jiyu-core.workspace = true
 jiyu-pki.workspace = true
 jiyu-platform.workspace = true
