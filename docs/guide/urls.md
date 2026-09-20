@@ -27,7 +27,18 @@ linked worktree ではない通常のクローンも同じ形になる
 ./apps/api        (new-checkout)  -> https://api.new-checkout.shop.localhost
 ```
 
-先頭のラベルは[プロジェクト設定](project-config.md)で変えられる
+どちらもリポジトリのルートで動く場合など、作業ディレクトリでは区別が付かない構成もある
+その場合は、リポジトリのルートに置く[プロジェクト設定](project-config.md)でポートごとに名前を宣言する
+
+```toml
+[services]
+web = 5173   # worktree の名前そのもの     https://<branch>.<repo>.localhost
+api = 3000   # 先頭にラベルが付く          https://api.<branch>.<repo>.localhost
+```
+
+`web` だけは特別で、先頭のラベルを付けずに worktree の名前そのものになる
+宣言したポートは、作業ディレクトリがどこであってもこの名前になる
+宣言は名前を決めるだけであり、宣言しなかったポートの扱いは変わらない
 
 ## Git 管理外のディレクトリ
 

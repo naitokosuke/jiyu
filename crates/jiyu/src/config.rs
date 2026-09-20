@@ -57,27 +57,47 @@ impl Config {
     }
 }
 
-/// A project's own registered commands, from `jiyu.toml` or `jiyu.json` at
-/// the root of its worktree. Only this key is read here; the rest of the
-/// project settings belong to features that came later.
+/// A project's own settings, from `jiyu.toml` or `jiyu.json` at the root of
+/// its worktree. Only the keys below are read; the rest of the project
+/// settings belong to features that came later.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct ProjectConfig {
-    dev_commands: Vec<String>,
+pub struct ProjectConfig {
+    pub dev_commands: Vec<String>,
+    /// The servers this project runs, by the label their URL should take:
+    /// `web = 5173` for the worktree's own name, `api = 3000` for
+    /// `api.<worktree name>` (ADR 0017).
+    pub services: std::collections::BTreeMap<String, u16>,
 }
 
+/// The label a server on `port` should take, as the project declared it.
+/// `Some(None)` means the worktree's own name, with no label of its own.
+pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {
+    let (name, _) = project.services.iter().find(|(_, p)| **p == port)?;
+    Some((name != WEB_SERVICE).then_some(name.as_str()))
+}
+
+/// The declared service that takes the worktree's own name.
+const WEB_SERVICE: &str = "web";
+
 pub fn project_dev_commands(root: &Path) -> Vec<String> {
+    project_config(root).dev_commands
+}
+
+/// The project's own settings, or the defaults when there is no file or it
+/// cannot be read. A project's file must never stop the daemon.
+pub fn project_config(root: &Path) -> ProjectConfig {
     let Located { path: Some(path), .. } = project_file(root) else {
-        return Vec::new();
+        return ProjectConfig::default();
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+        return ProjectConfig::default();
     };
     match parse::<ProjectConfig>(&path, &text) {
-        Ok(project) => project.dev_commands,
+        Ok(project) => project,
         Err(err) => {
             tracing::warn!(file = %path.display(), err = format!("{err:#}"), "the project config could not be read");
-            Vec::new()
+            ProjectConfig::default()
         }
     }
 }
@@ -291,6 +311,29 @@ mod tests {
         assert!(project_dev_commands(dir.path()).is_empty());
         std::fs::write(dir.path().join("jiyu.toml"), "dev_commands = [\"make serve\"]\n").unwrap();
         assert_eq!(project_dev_commands(dir.path()), ["make serve"]);
+    }
+
+    #[test]
+    fn a_project_declares_which_of_its_servers_takes_which_label() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("jiyu.toml"),
+            "[services]\nweb = 5173\napi = 3000\n",
+        )
+        .unwrap();
+        let project = project_config(dir.path());
+
+        // `web` takes the worktree's own name, with no label of its own.
+        assert_eq!(service_label(&project, 5173), Some(None));
+        assert_eq!(service_label(&project, 3000), Some(Some("api")));
+        // A port the project says nothing about is named as ever.
+        assert_eq!(service_label(&project, 4000), None);
+    }
+
+    #[test]
+    fn a_project_that_declares_nothing_names_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(service_label(&project_config(dir.path()), 5173), None);
     }
 
     /// A project config also carries settings for features that came later;

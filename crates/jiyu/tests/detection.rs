@@ -172,6 +172,51 @@ fn started_in_a_worktree(
     (view, server)
 }
 
+/// A monorepo says which of its servers is which, instead of leaving the
+/// label to the directory each was started from (ADR 0017).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_declares_the_label_of_each_of_its_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("declared");
+    std::fs::create_dir(&root).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        root.join("jiyu.toml"),
+        format!("[services]\napi = {port}\nweb = 5173\n"),
+    )
+    .unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx, config, tmp.path().join("ties.json")));
+
+    // Started in the worktree root, so without the declaration it would
+    // take the worktree's own name.
+    let mut server = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "helper_http_server", "--nocapture"])
+        .env(jiyu_platform::listen::RUN_MARKER, "1")
+        .env(SERVE_ENV, "1")
+        .env(SERVE_PORT, port.to_string())
+        .current_dir(&root)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
+    let running = servers.running.iter().find(|r| r.port == port).unwrap();
+    assert_eq!(running.url, "https://api.main.declared.localhost");
+
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
 /// A port tied to a directory by hand gets a URL although no registered
 /// command started the server (ADR 0024) — the way out for a dev server in
 /// a container, or one jiyu cannot see for any other reason.
