@@ -15,8 +15,25 @@ use tokio::time::{Instant, sleep_until};
 
 use super::state::Msg;
 
-/// Time between scans (ADR 0007).
+/// Time between scans (ADR 0007), and how far it stretches where a scan is
+/// slow, so that scanning stays a small share of the processor.
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The share of the interval a scan may take before the interval stretches
+/// (ADR 0007).
+const SCAN_SHARE: u32 = 20;
+
+/// The interval after a scan that took `elapsed`: long enough that scanning
+/// stays under a twentieth of the time, within the bounds above.
+fn next_interval(current: Duration, elapsed: Duration) -> Duration {
+    let wanted = elapsed * SCAN_SHARE;
+    let interval = wanted.clamp(SCAN_INTERVAL, MAX_SCAN_INTERVAL);
+    if interval != current {
+        tracing::debug!(?interval, ?elapsed, "the time between scans changed");
+    }
+    interval
+}
 
 /// Time between probes of a server that accepts connections but does not
 /// answer yet, and how many times to try before giving up.
@@ -43,10 +60,15 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
     let mut processes = Some(Processes::new());
     // What the command lines said about each server, so they are read once.
     let mut decided = Some(HashMap::new());
+    // The owner and working directory of each listening process.
+    let mut known_processes = Some(BTreeMap::new());
+    // The listeners of the last scan, to skip the work when nothing changed.
+    let mut last_sockets = Some(Vec::new());
     let mut settler = Settler::new(SETTLE);
-    let mut latest: HashMap<ServerId, (Candidate, Option<Exclusion>)> = HashMap::new();
+    let mut latest: Scanned = HashMap::new();
     let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
     let (probe_tx, mut probe_rx) = mpsc::channel::<ProbeResult>(64);
+    let mut interval = SCAN_INTERVAL;
     let mut next_scan = Instant::now();
     // Servers seen in the first scan were running before the daemon started
     // (after `jiyu init`, or across a restart); their URLs are not announced.
@@ -73,26 +95,47 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
         }
 
         let now = Instant::now();
-        if now >= next_scan
-            || settler
-                .next_deadline()
-                .is_some_and(|d| Instant::from_std(d) <= now)
-        {
+        // Listing the listeners is the costly part of a round, so it only
+        // happens when a scan is due. Waking for a settling deadline reports
+        // what the last scan already found.
+        if now >= next_scan {
             let mut owned = processes.take().expect("processes are returned after each scan");
             let mut known = decided.take().expect("decisions are returned after each scan");
+            let mut infos = known_processes
+                .take()
+                .expect("process info is returned after each scan");
+            let mut sockets = last_sockets
+                .take()
+                .expect("the listeners are returned after each scan");
             let settings = config.get();
-            let (owned, known, scanned) = tokio::task::spawn_blocking(move || {
-                let result = scan(&mut owned, own_pid, own_uid, &settings, &mut known);
-                (owned, known, result)
+            let started = Instant::now();
+            let (owned, known, infos, sockets, scanned) = tokio::task::spawn_blocking(move || {
+                let result = scan(
+                    &mut owned,
+                    own_pid,
+                    own_uid,
+                    &settings,
+                    &mut known,
+                    &mut infos,
+                    &mut sockets,
+                );
+                (owned, known, infos, sockets, result)
             })
             .await
             .expect("the scan does not panic");
             processes = Some(owned);
             decided = Some(known);
-            next_scan = now + SCAN_INTERVAL;
+            known_processes = Some(infos);
+            last_sockets = Some(sockets);
+            let took = started.elapsed();
+            tracing::debug!(?took, "scanned the listeners");
+            interval = next_interval(interval, took);
+            next_scan = now + interval;
 
             match scanned {
-                Ok(found) => {
+                // Nothing changed since the last scan; `latest` still holds.
+                Ok(None) => {}
+                Ok(Some(found)) => {
                     latest = found;
                     preexisting.get_or_insert_with(|| latest.keys().copied().collect());
                 }
@@ -101,22 +144,22 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
                     continue;
                 }
             }
+        }
 
-            for change in settler.observe(now.into_std(), latest.keys().copied()) {
-                match change {
-                    Change::Appeared(id) => {
-                        let (candidate, exclusion) = latest[&id].clone();
-                        match exclusion {
-                            Some(reason) => {
-                                send(&core, excluded(&candidate, reason.to_string())).await;
-                            }
-                            None => start_probe(candidate, 1, probe_tx.clone()),
+        for change in settler.observe(now.into_std(), latest.keys().copied()) {
+            match change {
+                Change::Appeared(id) => {
+                    let (candidate, decision) = latest[&id].clone();
+                    match decision.exclusion {
+                        Some(reason) => {
+                            send(&core, excluded(&candidate, reason.to_string())).await;
                         }
+                        None => start_probe(candidate, decision.placement, 1, probe_tx.clone()),
                     }
-                    Change::Vanished(id) => {
-                        retries.remove(&id);
-                        send(&core, Msg::Down { id }).await;
-                    }
+                }
+                Change::Vanished(id) => {
+                    retries.remove(&id);
+                    send(&core, Msg::Down { id }).await;
                 }
             }
         }
@@ -128,52 +171,89 @@ pub async fn run(core: mpsc::Sender<Msg>, config: std::sync::Arc<crate::config::
             .collect();
         for (id, attempt) in due {
             retries.remove(&id);
-            if let Some((candidate, None)) = latest.get(&id)
+            if let Some((candidate, decision)) = latest.get(&id)
+                && decision.exclusion.is_none()
                 && settler.is_reported(id)
             {
-                start_probe(candidate.clone(), attempt, probe_tx.clone());
+                start_probe(
+                    candidate.clone(),
+                    decision.placement.clone(),
+                    attempt,
+                    probe_tx.clone(),
+                );
             }
         }
     }
 }
 
-type Scanned = HashMap<ServerId, (Candidate, Option<Exclusion>)>;
+/// What a scan decided about one listening process.
+#[derive(Clone, Debug)]
+struct Decision {
+    /// Why it gets no URL; `None` when it is a dev server.
+    exclusion: Option<Exclusion>,
+    /// Where it runs, for naming it (ADR 0017).
+    placement: Option<Placement>,
+}
+
+type Scanned = HashMap<ServerId, (Candidate, Decision)>;
 
 fn scan(
     processes: &mut Processes,
     own_pid: u32,
     own_uid: u32,
     settings: &crate::config::Config,
-    decided: &mut HashMap<ServerId, Option<Exclusion>>,
-) -> Result<Scanned, listen::ListError> {
-    let sockets = listen::listening_tcp()?;
+    decided: &mut HashMap<ServerId, Decision>,
+    known: &mut BTreeMap<u32, listen::ProcessInfo>,
+    last: &mut Vec<listen::ListeningSocket>,
+) -> Result<Option<Scanned>, listen::ListError> {
+    let mut sockets = listen::listening_tcp()?;
+    sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
+    // Nothing listens differently than a moment ago: the last answer still
+    // holds, and the work below can be skipped. This is the usual case.
+    if sockets == *last {
+        return Ok(None);
+    }
+    last.clone_from(&sockets);
+
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
-    pids.sort_unstable();
     pids.dedup();
-    let infos = processes.inspect(&pids).into_iter().collect();
-    let (candidates, excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid);
+    // The owner and the working directory are read once per process: a dev
+    // server keeps both, and a process that ends takes its sockets with it.
+    let unknown: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|pid| !known.contains_key(pid))
+        .collect();
+    if !unknown.is_empty() {
+        known.extend(processes.inspect(&unknown));
+    }
+    known.retain(|pid, _| pids.binary_search(pid).is_ok());
+    let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid);
     let commands = settings.commands();
     let scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
-            let exclusion = settings
-                .ignore
-                .rule_for(c.id.port, &c.process_name)
-                .map(|rule| Exclusion::Ignored { rule })
-                .or_else(|| {
-                    // Reading the command lines costs a system call per
-                    // ancestor, so each server is decided once.
-                    decided
-                        .entry(c.id)
-                        .or_insert_with(|| registration(processes, &c, &commands))
-                        .clone()
-                });
-            (c.id, (c, exclusion))
+            // Reading the command lines and Git costs system calls, so each
+            // server is decided once and the answer is kept.
+            let mut decision = decided
+                .entry(c.id)
+                .or_insert_with(|| registration(processes, &c, &commands))
+                .clone();
+            if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name) {
+                decision.exclusion = Some(Exclusion::Ignored { rule });
+            }
+            (c.id, (c, decision))
         })
-        .chain(excluded.into_iter().map(|(c, reason)| (c.id, (c, Some(reason)))))
+        .chain(excluded.into_iter().map(|(c, reason)| {
+            let decision = Decision {
+                exclusion: Some(reason),
+                placement: None,
+            };
+            (c.id, (c, decision))
+        }))
         .collect();
     decided.retain(|id, _| scanned.contains_key(id));
-    Ok(scanned)
+    Ok(Some(scanned))
 }
 
 /// Whether a registered command started this server (ADR 0023). `None` means
@@ -182,18 +262,23 @@ fn registration(
     processes: &mut Processes,
     candidate: &Candidate,
     commands: &jiyu_core::devcmd::DevCommands,
-) -> Option<Exclusion> {
+) -> Decision {
+    // Where the process runs decides its name (ADR 0017) and which project
+    // settings apply; both are read once, here.
+    let placement = candidate.cwd.as_deref().map(git::place);
     let lineage = processes.lineage(candidate.id.pid);
     if lineage.marked {
         tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
-        return None;
+        return Decision {
+            exclusion: None,
+            placement,
+        };
     }
     // A project registers its own commands for everyone working on it.
-    let project = candidate
-        .cwd
-        .as_deref()
-        .and_then(|cwd| git::place(cwd).worktree)
-        .map(|root| crate::config::project_dev_commands(&root))
+    let project = placement
+        .as_ref()
+        .and_then(|place| place.worktree.as_deref())
+        .map(crate::config::project_dev_commands)
         .unwrap_or_default();
     let commands = if project.is_empty() {
         commands.clone()
@@ -206,16 +291,22 @@ fn registration(
             command = matched,
             "started by a registered command"
         );
-        return None;
+        return Decision {
+            exclusion: None,
+            placement,
+        };
     }
-    Some(Exclusion::NotRegistered {
-        commands: lineage
-            .commands
-            .iter()
-            .take(MAX_SHOWN_COMMANDS)
-            .map(|words| shorten(words))
-            .collect(),
-    })
+    Decision {
+        exclusion: Some(Exclusion::NotRegistered {
+            commands: lineage
+                .commands
+                .iter()
+                .take(MAX_SHOWN_COMMANDS)
+                .map(|words| shorten(words))
+                .collect(),
+        }),
+        placement,
+    }
 }
 
 /// A command line short enough to read in `jiyu ls --all`. An app's can run
@@ -244,14 +335,20 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn start_probe(candidate: Candidate, attempt: u32, results: mpsc::Sender<ProbeResult>) {
+/// Probes a candidate, with the placement Git already gave for it: reading
+/// Git again for every retry would repeat work that cannot have changed
+/// while the same process keeps listening.
+fn start_probe(
+    candidate: Candidate,
+    placement: Option<Placement>,
+    attempt: u32,
+    results: mpsc::Sender<ProbeResult>,
+) {
     tokio::spawn(async move {
         let upstream_addr = candidate.connect_addr();
         let classification = probe::classify(upstream_addr, Timeouts::default()).await;
-        let placement = match (classification, candidate.cwd) {
-            (Classification::Web(_), Some(cwd)) => {
-                tokio::task::spawn_blocking(move || git::place(&cwd)).await.ok()
-            }
+        let placement = match classification {
+            Classification::Web(_) => placement,
             _ => None,
         };
         let result = ProbeResult {

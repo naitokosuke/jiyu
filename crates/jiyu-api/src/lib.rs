@@ -37,11 +37,39 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     /// Version of the jiyu binary the daemon runs.
     pub daemon_version: String,
     pub api_version: u32,
+    /// What the daemon has used since it started (requirements: 常駐時の資源).
+    /// A daemon from before this field reports nothing.
+    #[serde(default)]
+    pub usage: Option<Usage>,
+}
+
+/// What the daemon has used since it started. macOS does not let one
+/// process read another's, so the daemon reports its own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    /// How long the daemon has run.
+    pub uptime_seconds: f64,
+    /// Processor time it used in that span, in user space and in the kernel.
+    pub cpu_seconds: f64,
+    /// The largest resident set it has held, in bytes.
+    pub peak_memory_bytes: u64,
+}
+
+impl Usage {
+    /// The share of one core the daemon has used since it started, as a
+    /// percentage.
+    #[must_use]
+    pub fn cpu_share(&self) -> f64 {
+        if self.uptime_seconds <= 0.0 {
+            return 0.0;
+        }
+        self.cpu_seconds / self.uptime_seconds * 100.0
+    }
 }
 
 /// Everything `jiyu ls` shows.
