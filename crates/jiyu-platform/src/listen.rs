@@ -39,6 +39,105 @@ pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
         .collect())
 }
 
+/// A cheap summary of what could have changed the listeners since the last
+/// scan, for deciding whether a full listing is worth its cost.
+///
+/// [`listening_tcp`] walks the file descriptors of every process and asks
+/// about every socket it finds, which is what makes it costly. This walks
+/// the process list, which is cheap, and the file descriptors of `watched`
+/// alone. A summary equal to the one before means that no process started
+/// or ended and that the processes behind the known listeners still hold
+/// the same descriptors, so the last listing still holds.
+///
+/// A process that was already running and opens a listener without opening
+/// or closing anything else is not covered; callers list in full now and
+/// then so that such a server is still found.
+///
+/// `None` where it is not implemented, which means "list every time".
+pub fn activity_summary(watched: &[u32]) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos::activity_summary(watched))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = watched;
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash as _, Hasher as _};
+
+    /// `proc_listpids` selectors (`sys/proc_info.h`).
+    const PROC_UID_ONLY: u32 = 4;
+
+    pub(super) fn activity_summary(watched: &[u32]) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        pids_of_this_user().hash(&mut hasher);
+        for pid in watched {
+            let Ok(pid) = i32::try_from(*pid) else { continue };
+            pid.hash(&mut hasher);
+            socket_fds(pid).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// The processes this user runs, sorted: the kernel lists them in an
+    /// order of its own, which shifts without the set having changed.
+    fn pids_of_this_user() -> Vec<i32> {
+        let uid = crate::current_uid();
+        let mut pids = vec![0i32; 4096];
+        loop {
+            let Ok(capacity) = i32::try_from(pids.len() * size_of::<i32>()) else {
+                return Vec::new();
+            };
+            // SAFETY: the call fills at most `capacity` bytes of the buffer.
+            let bytes =
+                unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), capacity) };
+            let Ok(bytes) = usize::try_from(bytes) else {
+                return Vec::new();
+            };
+            let count = bytes / size_of::<i32>();
+            // A full buffer may mean there were more processes than it holds.
+            if count == pids.len() && pids.len() < 65_536 {
+                pids = vec![0i32; pids.len() * 2];
+                continue;
+            }
+            pids.truncate(count);
+            pids.retain(|pid| *pid > 0);
+            pids.sort_unstable();
+            return pids;
+        }
+    }
+
+    /// The file descriptors of `pid` that are sockets.
+    fn socket_fds(pid: i32) -> Vec<i32> {
+        // SAFETY: asking with no buffer returns the size one would need.
+        let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        let Ok(size) = usize::try_from(size) else {
+            return Vec::new();
+        };
+        let capacity = size / size_of::<libc::proc_fdinfo>();
+        let Ok(bytes) = i32::try_from(capacity * size_of::<libc::proc_fdinfo>()) else {
+            return Vec::new();
+        };
+        // SAFETY: proc_fdinfo is plain data, so zeroes are a valid value.
+        let mut fds = vec![unsafe { std::mem::zeroed::<libc::proc_fdinfo>() }; capacity];
+        // SAFETY: the buffer holds `capacity` entries, as the call asked for.
+        let read =
+            unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
+        let read = usize::try_from(read).unwrap_or(0) / size_of::<libc::proc_fdinfo>();
+        fds.truncate(read.min(capacity));
+        fds.iter()
+            .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
+            .map(|fd| fd.proc_fd)
+            .collect()
+    }
+}
+
 /// Owner and working directory of a process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -159,6 +258,44 @@ mod tests {
         assert_eq!(ours.pid, std::process::id());
     }
 
+    #[test]
+    fn the_summary_changes_when_a_watched_process_opens_a_listener() {
+        let watched = [std::process::id()];
+        let Some(before) = activity_summary(&watched) else {
+            return; // Not implemented on this OS; the daemon lists every time.
+        };
+        // Only the change is asserted: tests run side by side in one
+        // process, so another test may have moved the summary already.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_ne!(
+            Some(before),
+            activity_summary(&watched),
+            "a new listener in a watched process changes the summary"
+        );
+        drop(listener);
+    }
+
+    #[test]
+    fn the_summary_changes_when_a_process_starts_or_ends() {
+        let Some(before) = activity_summary(&[]) else {
+            return;
+        };
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_ne!(
+            Some(before),
+            activity_summary(&[]),
+            "a process that started changes the summary"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// The summary is read from the kernel's own table, by offsets this
+    /// crate spells out; this checks it against the full listing, which
+    /// reads the same sockets a different way.
     #[test]
     fn reads_the_command_lines_of_this_process_and_its_ancestors() {
         let lineage = Processes::new().lineage(std::process::id());

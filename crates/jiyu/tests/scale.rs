@@ -157,6 +157,55 @@ fn where_a_round_spends_its_time() {
     );
 }
 
+/// What the cheap summary saves: how much it costs, how often it changes on
+/// a machine at rest, and what a full listing costs beside it.
+///
+/// Ignored by default: it takes 20 seconds. Run it with
+/// `cargo test -p jiyu --test scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes 20 seconds"]
+fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
+    let mut watched: Vec<u32> = listen::listening_tcp()
+        .expect("listing listeners")
+        .iter()
+        .map(|s| s.pid)
+        .collect();
+    watched.sort_unstable();
+    watched.dedup();
+    let Some(mut last) = listen::activity_summary(&watched) else {
+        println!("no summary on this platform; every round lists in full");
+        return;
+    };
+
+    let rounds = 20;
+    let mut changes = 0;
+    let mut cost = Duration::ZERO;
+    for _ in 0..rounds {
+        std::thread::sleep(Duration::from_secs(1));
+        let started = Instant::now();
+        let now = listen::activity_summary(&watched).expect("a summary");
+        cost += started.elapsed();
+        if now != last {
+            changes += 1;
+            last = now;
+        }
+    }
+
+    let started = Instant::now();
+    let listeners = listen::listening_tcp().expect("listing listeners").len();
+    let listing = started.elapsed();
+    println!(
+        "summary of {} processes: {:?} per round, changed {changes} of {rounds} rounds; \
+         listing {listeners} listeners takes {listing:?}",
+        watched.len(),
+        cost / rounds,
+    );
+    assert!(
+        cost / rounds < listing,
+        "the summary is only worth taking while it is cheaper than listing"
+    );
+}
+
 /// What the daemon's detection costs while nothing changes, which is what
 /// the resource targets are about (requirements: 常駐時の資源).
 ///
