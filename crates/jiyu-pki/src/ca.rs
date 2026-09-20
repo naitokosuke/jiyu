@@ -21,7 +21,9 @@ const ROOT_FILE: &str = "root.pem";
 const INTERMEDIATE_FILE: &str = "intermediate.pem";
 const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
 
-const ROOT_NAME: &str = "jiyu Local Root CA";
+/// Subject of the root certificate. `jiyu uninstall` names it to take the
+/// certificate back out of the System keychain.
+pub const ROOT_NAME: &str = "jiyu Local Root CA";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
 /// Lifetime of the root and the intermediate. The intermediate lives as long

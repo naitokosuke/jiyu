@@ -21,7 +21,9 @@ use jiyu_core::table::Record;
 pub mod hook;
 pub mod runtimes;
 
-pub use hook::{Installed, install, is_installed, shells_in_use, startup_file, startup_line};
+pub use hook::{
+    Installed, Removed, install, is_installed, shells_in_use, startup_file, startup_line, uninstall,
+};
 pub use runtimes::{Runtime, runtimes};
 
 /// Variables that add jiyu's root to the runtime's default CAs.
