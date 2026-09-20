@@ -84,6 +84,37 @@ axum の graceful shutdown は開いている接続の終了を待つが、`jiyu
 制御 API の結合テストは 8 件で、状態、一覧、イベントの受信、ソケットの権限、停止時の後始末に加えて、未知のパスが 404、GET 以外が 405 を返すことを確かめる
 実機では、デーモンを入れ替えたうえで `jiyu doctor`、`jiyu ls`、`jiyu watch` を通し、新しい URL のイベントが `watch` に届くことを確認した
 
+## 待ち受けの列挙を自前にした
+
+`jiyu-platform` が OS に尋ねる入口は三つあった
+待ち受けの列挙（listeners crate）、プロセスの所有者と作業ディレクトリとコマンドライン（sysinfo）、そして活動の手がかり（libc の `proc_listpids` と `proc_pidinfo`）である
+
+調べたところ、三つとも `crates/jiyu-platform/src/listen.rs` の中だけで使われていた
+境界はすでに 1 モジュールに閉じており、「三重化」で実際に困るのは次の二点だった
+
+- ファイル記述子の走査が二重になる。手がかりを取るときに自分のユーザーのプロセスを歩き、列挙でまた全プロセスを歩く
+- 名前の衝突。jiyu 自身にも `daemon::listeners` モジュールがあり、crate の `listeners` と紛らわしい
+
+列挙を自前にした
+`proc_listpids(PROC_UID_ONLY)` で自分のユーザーのプロセスを取り、`PROC_PIDLISTFDS` でソケットの記述子を取り、`PROC_PIDFDSOCKETINFO` で TCP かつ LISTEN のものを拾う
+`sys/proc_info.h` の構造体を転写する必要があるが、`listeners` を macOS では dev-dependency として残し、同じソケットを別の方法で読む参照実装として突き合わせる
+オフセットを誤れば、URL ではなくテストが落ちる
+
+sysinfo は残した
+argv と環境変数は `KERN_PROCARGS2` を自前で解く必要があり、jiyu が読むのは目印の 1 変数だけとはいえ、環境変数の全体を自分のメモリに載せることになる
+依存 6 crate と引き換えにする理由が弱い
+
+Linux は引き続き `listeners` crate を使う（`cfg(not(target_os = "macos"))` の依存）
+
+結果は次のとおりである
+
+- `Cargo.lock`：184 → 182（−2）
+- 列挙の費用：3.0 ミリ秒 → 1.46 ミリ秒（全プロセスではなく自分のユーザーのプロセスだけを歩くため）
+- 検知 1 周のアイドル時 CPU（`scale.rs`、release）：1 コアの 0.39% → 0.15%
+- 検知の速さ：1.14 秒（変化なし）
+
 ## 残りの候補
-[#62](https://github.com/naitokosuke/jiyu/issues/62) listeners と sysinfo と libc の三重化（量ではなく OS 境界の一本化）
+
 [#63](https://github.com/naitokosuke/jiyu/issues/63) objc2 系（通知のために必要。app-kit だけが `NSPasteboard` 専用）
+
+sysinfo は、上に書いた理由で当面そのままにする

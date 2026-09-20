@@ -26,17 +26,24 @@ pub struct ListError(String);
 /// so this mostly returns the user's own sockets. Callers must still check
 /// the owner with [`Processes::inspect`].
 pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
-    let all = listeners::get_all().map_err(|err| ListError(err.to_string()))?;
-    Ok(all
-        .into_iter()
-        .filter(|l| l.protocol == listeners::Protocol::TCP && l.state == listeners::SocketState::Listen)
-        .map(|l| ListeningSocket {
-            pid: l.process.pid,
-            process_name: l.process.name,
-            executable: l.process.path,
-            addr: l.socket,
-        })
-        .collect())
+    #[cfg(target_os = "macos")]
+    {
+        Ok(macos::listening_tcp())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let all = listeners::get_all().map_err(|err| ListError(err.to_string()))?;
+        Ok(all
+            .into_iter()
+            .filter(|l| l.protocol == listeners::Protocol::TCP && l.state == listeners::SocketState::Listen)
+            .map(|l| ListeningSocket {
+                pid: l.process.pid,
+                process_name: l.process.name,
+                executable: l.process.path,
+                addr: l.socket,
+            })
+            .collect())
+    }
 }
 
 /// A cheap summary of what could have changed the listeners since the last
@@ -66,13 +73,328 @@ pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     }
 }
 
+/// Asking macOS about processes and the sockets they hold.
+///
+/// Everything here goes through `libproc` (`sys/proc_info.h`): the list of
+/// this user's processes, the file descriptors each holds, and what a
+/// descriptor is when it is a socket. The structs are transcribed from that
+/// header; `every_listener_matches_the_reference_crate` checks them against
+/// the `listeners` crate, which reads the same data its own way, so a wrong
+/// field or a changed layout fails a test rather than a URL.
 #[cfg(target_os = "macos")]
+#[allow(
+    clippy::struct_field_names,
+    dead_code,
+    reason = "the structs are the header's, field for field, so that the ones jiyu reads sit where the kernel writes them"
+)]
 mod macos {
     use std::collections::hash_map::DefaultHasher;
+    use std::ffi::{CStr, c_int, c_short, c_uchar, c_uint, c_ushort};
     use std::hash::{Hash as _, Hasher as _};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use super::ListeningSocket;
 
     /// `proc_listpids` selectors (`sys/proc_info.h`).
     const PROC_UID_ONLY: u32 = 4;
+
+    /// `proc_pidfdinfo` flavour for a socket descriptor.
+    const PROC_PIDFDSOCKETINFO: c_int = 3;
+
+    /// `soi_kind` of a TCP socket (`SOCKINFO_TCP`).
+    const SOCKINFO_TCP: c_int = 2;
+
+    /// `tcpsi_state` of a socket accepting connections (`TSI_S_LISTEN`).
+    const LISTEN: c_int = 1;
+
+    /// `insi_vflag`: which slot of `insi_laddr` holds the address. The
+    /// family does not say, because an `AF_INET6` socket bound to an
+    /// IPv4-mapped address keeps it in the four-byte slot.
+    const INI_IPV4: u8 = 0x1;
+    const INI_IPV6: u8 = 0x2;
+
+    /// The longest path `proc_pidpath` writes (`PROC_PIDPATHINFO_MAXSIZE`).
+    const PATH_MAX: usize = 4096;
+
+    /// The TCP sockets this user's processes are listening on.
+    ///
+    /// Only this user's processes are asked about: the rest cannot be read
+    /// without privileges, and jiyu serves only this user's dev servers.
+    pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
+        let mut found = Vec::new();
+        for pid in pids_of_this_user() {
+            let fds = socket_fds(pid);
+            if fds.is_empty() {
+                continue;
+            }
+            let addrs: Vec<SocketAddr> = fds.iter().filter_map(|fd| listening_addr(pid, *fd)).collect();
+            if addrs.is_empty() {
+                continue;
+            }
+            // The name and the path are read once per process that listens,
+            // not once per socket.
+            let name = process_name(pid);
+            let executable = process_path(pid);
+            let Ok(pid_u32) = u32::try_from(pid) else {
+                continue;
+            };
+            found.extend(addrs.into_iter().map(|addr| ListeningSocket {
+                pid: pid_u32,
+                process_name: name.clone(),
+                executable: executable.clone(),
+                addr,
+            }));
+        }
+        found
+    }
+
+    /// The address `fd` is listening on, or `None` when it is not a TCP
+    /// socket in the LISTEN state.
+    fn listening_addr(pid: i32, fd: i32) -> Option<SocketAddr> {
+        // SAFETY: socket_fdinfo is plain data, so zeroes are a valid value.
+        let mut info = unsafe { std::mem::zeroed::<SocketFdInfo>() };
+        let size = c_int::try_from(size_of::<SocketFdInfo>()).ok()?;
+        // SAFETY: the buffer is one whole `socket_fdinfo`, as the call is told.
+        let read = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd,
+                PROC_PIDFDSOCKETINFO,
+                std::ptr::from_mut(&mut info).cast(),
+                size,
+            )
+        };
+        if read < size || info.psi.soi_kind != SOCKINFO_TCP {
+            return None;
+        }
+        // SAFETY: `soi_kind` says the TCP arm of the union is the live one.
+        let tcp = unsafe { info.psi.soi_proto.pri_tcp };
+        if tcp.tcpsi_state != LISTEN {
+            return None;
+        }
+        let inet = tcp.tcpsi_ini;
+        // The port sits in the low half of an int, as it goes on the wire.
+        let port = u16::from_be(u16::try_from(inet.insi_lport & 0xffff).ok()?);
+        let ip = local_addr(&inet)?;
+        Some(SocketAddr::new(ip, port))
+    }
+
+    fn local_addr(inet: &InSockinfo) -> Option<IpAddr> {
+        if inet.insi_vflag & INI_IPV4 != 0 {
+            // SAFETY: the flag says the four-byte slot is the live one.
+            let raw = unsafe { inet.insi_laddr.ina_46.i46a_addr4.s_addr };
+            return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
+        }
+        if inet.insi_vflag & INI_IPV6 != 0 {
+            // SAFETY: the flag says the sixteen-byte slot is the live one.
+            let raw = unsafe { inet.insi_laddr.ina_6.addr8 };
+            return Some(IpAddr::V6(Ipv6Addr::from(raw)));
+        }
+        None
+    }
+
+    fn process_name(pid: i32) -> String {
+        let mut buf = [0i8; 64];
+        // SAFETY: the call writes at most `buf.len()` bytes, ending in NUL.
+        let written = unsafe {
+            libc::proc_name(
+                pid,
+                buf.as_mut_ptr().cast(),
+                u32::try_from(buf.len()).unwrap_or(0),
+            )
+        };
+        if written <= 0 {
+            return String::new();
+        }
+        // SAFETY: the call NUL-terminates what it writes.
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn process_path(pid: i32) -> String {
+        let mut buf = vec![0u8; PATH_MAX];
+        // SAFETY: the call writes at most `buf.len()` bytes, ending in NUL.
+        let written = unsafe {
+            libc::proc_pidpath(
+                pid,
+                buf.as_mut_ptr().cast(),
+                u32::try_from(buf.len()).unwrap_or(0),
+            )
+        };
+        let Ok(written) = usize::try_from(written) else {
+            return String::new();
+        };
+        buf.truncate(written);
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    // The structs below are `struct socket_fdinfo` and what it holds, from
+    // `sys/proc_info.h`. Only the fields jiyu reads are named for what they
+    // are; the rest are here so that the ones that matter sit at the right
+    // offset.
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SocketFdInfo {
+        pfi: ProcFileInfo,
+        psi: SocketInfo,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcFileInfo {
+        fi_openflags: u32,
+        fi_status: u32,
+        fi_offset: i64,
+        fi_type: i32,
+        fi_guardflags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SocketInfo {
+        soi_stat: VinfoStat,
+        soi_so: u64,
+        soi_pcb: u64,
+        soi_type: c_int,
+        soi_protocol: c_int,
+        soi_family: c_int,
+        soi_options: c_short,
+        soi_linger: c_short,
+        soi_state: c_short,
+        soi_qlen: c_short,
+        soi_incqlen: c_short,
+        soi_qlimit: c_short,
+        soi_timeo: c_short,
+        soi_error: c_ushort,
+        soi_oobmark: u32,
+        soi_rcv: SockbufInfo,
+        soi_snd: SockbufInfo,
+        soi_kind: c_int,
+        rfu_1: u32,
+        soi_proto: SocketInfoProto,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct VinfoStat {
+        vst_dev: u32,
+        vst_mode: u16,
+        vst_nlink: u16,
+        vst_ino: u64,
+        vst_uid: c_uint,
+        vst_gid: c_uint,
+        vst_atime: i64,
+        vst_atimensec: i64,
+        vst_mtime: i64,
+        vst_mtimensec: i64,
+        vst_ctime: i64,
+        vst_ctimensec: i64,
+        vst_birthtime: i64,
+        vst_birthtimensec: i64,
+        vst_size: i64,
+        vst_blocks: i64,
+        vst_blksize: i32,
+        vst_flags: u32,
+        vst_gen: u32,
+        vst_rdev: u32,
+        vst_qspare: [i64; 2],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SockbufInfo {
+        sbi_cc: u32,
+        sbi_hiwat: u32,
+        sbi_mbcnt: u32,
+        sbi_mbmax: u32,
+        sbi_lowat: u32,
+        sbi_flags: c_short,
+        sbi_timeo: c_short,
+    }
+
+    /// The protocol-specific tail. Its size is what the union of every
+    /// protocol takes, which `_align` stands in for; jiyu reads only the
+    /// TCP arm, and only after `soi_kind` says that is the live one.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union SocketInfoProto {
+        pri_tcp: TcpSockinfo,
+        _align: [u64; 66],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TcpSockinfo {
+        tcpsi_ini: InSockinfo,
+        tcpsi_state: c_int,
+        tcpsi_timer: [c_int; 4],
+        tcpsi_mss: c_int,
+        tcpsi_flags: u32,
+        rfu_1: u32,
+        tcpsi_tp: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct InSockinfo {
+        insi_fport: c_int,
+        insi_lport: c_int,
+        insi_gencnt: u64,
+        insi_flags: u32,
+        insi_flow: u32,
+        insi_vflag: u8,
+        insi_ip_ttl: u8,
+        rfu_1: u32,
+        insi_faddr: InAddr46,
+        insi_laddr: InAddr46,
+        insi_v4: InSockinfoV4,
+        insi_v6: InSockinfoV6,
+    }
+
+    /// `in_sockinfo`'s address slots: four bytes for IPv4, sixteen for IPv6.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union InAddr46 {
+        ina_46: In4in6Addr,
+        ina_6: In6Addr,
+        _align: [u32; 4],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct In4in6Addr {
+        i46a_pad32: [c_uint; 3],
+        i46a_addr4: InAddr,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct InAddr {
+        s_addr: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct In6Addr {
+        addr8: [u8; 16],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct InSockinfoV4 {
+        in4_tos: c_uchar,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct InSockinfoV6 {
+        in6_hlim: u8,
+        in6_cksum: c_int,
+        in6_ifindex: c_ushort,
+        in6_hops: c_short,
+    }
 
     pub(super) fn activity_summary(watched: &[u32]) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -256,6 +578,51 @@ mod tests {
             .find(|s| s.addr == addr)
             .expect("own listener is listed");
         assert_eq!(ours.pid, std::process::id());
+    }
+
+    /// jiyu reads the kernel's socket structures by offsets it spells out
+    /// itself. The `listeners` crate reads the same sockets its own way, so
+    /// it stands in for the header: a field in the wrong place, or a layout
+    /// that changed under a new macOS, fails here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_listener_matches_the_reference_crate() {
+        let ours = listening_tcp().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(
+            listening_tcp().unwrap().iter().any(|s| s.addr == addr),
+            "a listener this test just opened is found"
+        );
+
+        let theirs: Vec<(u32, std::net::SocketAddr)> = listeners::get_all()
+            .expect("the reference crate lists listeners")
+            .into_iter()
+            .filter(|l| {
+                l.protocol == listeners::Protocol::TCP
+                    && l.state == listeners::SocketState::Listen
+                    && l.process.pid != std::process::id()
+            })
+            .map(|l| (l.process.pid, l.socket))
+            .collect();
+        // Only this user's processes are ours to read, and only sockets
+        // both listings saw: one of them may have run a moment earlier.
+        let uid = crate::current_uid();
+        let mine: std::collections::BTreeSet<(u32, std::net::SocketAddr)> = Processes::new()
+            .inspect(&theirs.iter().map(|(pid, _)| *pid).collect::<Vec<_>>())
+            .into_iter()
+            .filter(|(_, info)| info.uid == Some(uid))
+            .map(|(pid, _)| pid)
+            .flat_map(|pid| theirs.iter().filter(move |(p, _)| *p == pid).copied())
+            .collect();
+        let ours: std::collections::BTreeSet<(u32, std::net::SocketAddr)> =
+            ours.iter().map(|s| (s.pid, s.addr)).collect();
+
+        let missing: Vec<_> = mine.difference(&ours).collect();
+        assert!(
+            missing.is_empty(),
+            "the reference crate found listeners jiyu did not: {missing:?}"
+        );
     }
 
     #[test]
