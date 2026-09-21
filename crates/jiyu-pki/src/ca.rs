@@ -20,6 +20,9 @@ use time::{Duration, OffsetDateTime};
 const ROOT_FILE: &str = "root.pem";
 const INTERMEDIATE_FILE: &str = "intermediate.pem";
 const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
+/// What the CA was made to vouch for, so that a CA made by an older jiyu —
+/// which vouched for more — can be told apart from one made by this jiyu.
+const PERMITTED_FILE: &str = "permitted";
 
 /// Subject of the root certificate. `jiyu uninstall` names it to take the
 /// certificate back out of the System keychain.
@@ -33,9 +36,16 @@ const CA_LIFETIME: Duration = Duration::days(3650);
 /// Lifetime of a leaf certificate (docs/design/README.md).
 pub const LEAF_LIFETIME: Duration = Duration::days(7);
 
-/// The DNS name `local` is always permitted, so turning on sharing on the
-/// local network (ADR 0012) does not require a new CA.
-const LAN_DOMAIN: &str = "local";
+/// The names this CA may vouch for are exactly the ones jiyu hands out.
+///
+/// `local` was permitted here so that turning on sharing over the local
+/// network (ADR 0012) would not need a new CA. That saved a step nobody has
+/// taken yet — the feature is off by default and unimplemented — and paid
+/// for it with the whole Bonjour namespace: every NAS, printer, and
+/// colleague's machine on whatever network the user joins. Whoever can read
+/// the intermediate key, which is any process of this user, could then be a
+/// silent man in the middle for all of them. Turning sharing on will re-make
+/// the CA instead.
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaError {
@@ -77,9 +87,32 @@ pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
         0o600,
     )?;
     write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes(), 0o644)?;
+    write(&dir.join(PERMITTED_FILE), permitted_list(tlds).as_bytes(), 0o644)?;
     // Written last: its presence means the CA is complete.
     write(&dir.join(ROOT_FILE), root.pem().as_bytes(), 0o644)?;
     Ok(())
+}
+
+/// What the CA in `dir` may vouch for, as it was written when the CA was
+/// made. `None` for a CA made before jiyu recorded this, which vouched for
+/// more names than it now does.
+pub fn permitted(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join(PERMITTED_FILE)).ok()
+}
+
+/// Whether the CA in `dir` vouches for exactly `tlds` and loopback.
+///
+/// A CA that vouches for more is not wrong in a way that breaks anything,
+/// so it keeps working; `jiyu doctor` says it can be narrowed.
+pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
+    permitted(dir).is_some_and(|written| written == permitted_list(tlds))
+}
+
+fn permitted_list(tlds: &[&str]) -> String {
+    let mut lines: Vec<String> = tlds.iter().map(|tld| format!("dns:{tld}")).collect();
+    lines.push("ip:127.0.0.1/32".to_owned());
+    lines.push("ip:::1/128".to_owned());
+    lines.join("\n") + "\n"
 }
 
 pub fn exists(dir: &Path) -> bool {
@@ -183,12 +216,11 @@ fn ca_params(
 fn name_constraints(tlds: &[&str]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = tlds
         .iter()
-        .chain([&LAN_DOMAIN])
         .map(|name| GeneralSubtree::DnsName((*name).to_owned()))
         .collect();
     permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(
         Ipv4Addr::LOCALHOST.octets(),
-        8,
+        32,
     )));
     permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix(
         Ipv6Addr::LOCALHOST.octets(),
@@ -273,11 +305,31 @@ mod tests {
     }
 
     #[test]
-    fn the_lan_domain_is_permitted_from_the_start() {
+    /// The CA vouches for jiyu's own names and nothing else. `.local` is
+    /// the Bonjour namespace — the NAS, the printer, the machine across
+    /// the desk — and this CA must not be able to speak for any of it.
+    fn nothing_outside_jiyus_own_names_can_be_vouched_for() {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
-        let leaf = ca.issue("main-shop.local").unwrap();
-        verify(&ca, &leaf, "main-shop.local").unwrap();
+        for name in ["main-shop.local", "printer.local", "shop.test"] {
+            let leaf = ca.issue(name).unwrap();
+            assert!(
+                verify(&ca, &leaf, name).is_err(),
+                "a leaf for {name} must not verify"
+            );
+        }
+    }
+
+    #[test]
+    fn what_the_ca_may_vouch_for_is_written_down_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+        assert!(permits_only(dir.path(), &["localhost"]));
+        assert!(!permits_only(dir.path(), &["test"]));
+
+        // A CA from before jiyu wrote this down reads as wider.
+        std::fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
+        assert!(!permits_only(dir.path(), &["localhost"]));
     }
 
     #[test]
@@ -289,7 +341,15 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();
-        assert_eq!(files, [INTERMEDIATE_KEY_FILE, INTERMEDIATE_FILE, ROOT_FILE]);
+        assert_eq!(
+            files,
+            [
+                INTERMEDIATE_KEY_FILE,
+                INTERMEDIATE_FILE,
+                PERMITTED_FILE,
+                ROOT_FILE
+            ]
+        );
 
         let mode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(INTERMEDIATE_KEY_FILE), 0o600);

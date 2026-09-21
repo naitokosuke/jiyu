@@ -191,10 +191,13 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn trust() -> anyhow::Result<ExitCode> {
+pub fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
     let dir = crate::ca::dir()?;
+    if renew {
+        return renew_ca(&dir);
+    }
     crate::ca::ensure(&dir)?;
     let root = jiyu_pki::ca::root_path(&dir);
     if trust::is_trusted(&root)? {
@@ -203,7 +206,7 @@ pub fn trust() -> anyhow::Result<ExitCode> {
     }
 
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
-    println!("It can only vouch for names under .localhost and .local, and for loopback addresses.");
+    println!("It can only vouch for names under .localhost and for the loopback addresses.");
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     trust::register(&root)?;
 
@@ -213,6 +216,44 @@ pub fn trust() -> anyhow::Result<ExitCode> {
     } else {
         eprintln!("macOS accepted the change but does not report the CA as trusted yet.");
         eprintln!("Check Keychain Access, or add {} by hand.", root.display());
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// `jiyu trust --renew`: makes a new CA and trusts it, taking the old one
+/// out of the keychain first.
+///
+/// For a CA made by an older jiyu, which could vouch for `.local` and for
+/// every address in 127.0.0.0/8. Nothing else needs it: the CA lasts ten
+/// years and leaf certificates are made as they are needed.
+fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
+    use jiyu_platform::trust;
+
+    let root = jiyu_pki::ca::root_path(dir);
+    println!("Making a new CA that vouches only for jiyu's own names, and trusting it.");
+    println!("The old one is taken out of the System keychain first; sudo will ask for your password.");
+    if !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty()
+        && let Err(err) = trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
+    {
+        eprintln!("Removing the old CA failed: {err:#}");
+        return Ok(ExitCode::FAILURE);
+    }
+    for file in ["root.pem", "intermediate.pem", "intermediate.key", "permitted"] {
+        match std::fs::remove_file(dir.join(file)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(anyhow::anyhow!("removing the old {file}: {err}"));
+            }
+            _ => {}
+        }
+    }
+    crate::ca::ensure(dir)?;
+    trust::register(&root)?;
+    if trust::is_trusted(&root)? {
+        println!("Done. Restart the daemon so it serves certificates from the new CA:");
+        println!("  jiyu daemon stop && jiyu daemon start");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("macOS accepted the change but does not report the new CA as trusted yet.");
         Ok(ExitCode::FAILURE)
     }
 }
