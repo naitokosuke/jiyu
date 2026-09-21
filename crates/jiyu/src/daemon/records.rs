@@ -31,6 +31,29 @@ pub async fn save_on_change(store: Store, mut records: watch::Receiver<Vec<Recor
     }
 }
 
+/// Keeps the ports tied by hand on disk (ADR 0024).
+///
+/// The core owns them, so this is the only writer: two `jiyu register`
+/// commands at once each ask the core, and the core answers one at a time.
+pub async fn save_ports_on_change(mut ports: watch::Receiver<std::sync::Arc<crate::registered::Ports>>) {
+    while ports.changed().await.is_ok() {
+        let latest = crate::registered::Ports::clone(&ports.borrow_and_update());
+        if let Err(err) = tokio::task::spawn_blocking(move || crate::registered::save(&latest)).await {
+            tracing::error!(%err, "saving the tied ports panicked");
+        }
+    }
+}
+
+/// Keeps what the user turned down on disk.
+pub async fn save_choices_on_change(mut choices: watch::Receiver<std::collections::BTreeSet<Item>>) {
+    while choices.changed().await.is_ok() {
+        let latest = choices.borrow_and_update().clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || crate::choices::save(&latest)).await {
+            tracing::error!(%err, "saving the choices panicked");
+        }
+    }
+}
+
 pub async fn save_history_on_change(mut history: watch::Receiver<BTreeMap<Item, History>>) {
     while history.changed().await.is_ok() {
         let latest = history.borrow_and_update().clone();

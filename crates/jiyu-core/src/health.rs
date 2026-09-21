@@ -106,6 +106,24 @@ impl Health {
         &self.history
     }
 
+    pub fn declined(&self) -> &BTreeSet<Item> {
+        &self.declined
+    }
+
+    /// Records that the user turned `items` down, or accepted them.
+    ///
+    /// A part turned down is shown as their choice and no longer announced,
+    /// so this must take effect while jiyu runs, not at the next start.
+    pub fn set_declined(&mut self, items: &[Item], declined: bool) {
+        for item in items {
+            if declined {
+                self.declined.insert(*item);
+            } else {
+                self.declined.remove(item);
+            }
+        }
+    }
+
     /// Records a check. Returns a notice when the item has just been found
     /// broken after working, and has not been announced yet.
     pub fn report(&mut self, item: Item, check: Check) -> Option<Notice> {

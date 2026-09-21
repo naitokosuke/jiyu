@@ -172,7 +172,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Init { yes } => jiyu::init::init(yes).await,
         Command::Register { port } => commands::register(port).await,
-        Command::Unregister { port, all } => commands::unregister(port, all),
+        Command::Unregister { port, all } => commands::unregister(port, all).await,
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
         Command::Trust { renew } => commands::trust(renew),
         Command::CaCert => commands::ca_cert(),

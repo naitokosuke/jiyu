@@ -26,20 +26,16 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
 /// `jiyu register`: ties a port to this directory, or lists the ties
 /// (ADR 0024).
 pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
-    let mut ports = crate::registered::load();
     let Some(port) = port else {
-        return Ok(list_registered(&ports));
+        return Ok(list_registered(&ties().await));
     };
     let dir = here()?;
-    match ports.add(port, dir.clone()) {
-        Some(was) => println!(
-            "Port {port} was tied to {}; it is now tied to {}.",
-            was.display(),
-            dir.display()
-        ),
-        None => println!("Port {port} is tied to {}.", dir.display()),
-    }
-    crate::registered::save(&ports)?;
+    change_ties(jiyu_api::PortChange::Tie {
+        port,
+        dir: dir.clone(),
+    })
+    .await?;
+    println!("Port {port} is tied to {}.", dir.display());
     match wait_for_url(port).await {
         Some(url) => println!("{url}"),
         None => println!(
@@ -51,51 +47,105 @@ pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
 }
 
 /// `jiyu unregister`: unties a port, or every port tied to this directory.
-pub fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
-    let mut ports = crate::registered::load();
+pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
+    let before = ties().await;
     let dir = here()?;
-    let untied = match (port, all) {
+    let here_now: Vec<u16> = before
+        .ports
+        .iter()
+        .filter(|entry| entry.dir == dir)
+        .map(|entry| entry.port)
+        .collect();
+    let change = match (port, all) {
         (Some(port), _) => {
-            let Some(entry) = ports.remove(port) else {
+            if before.get(port).is_none() {
                 eprintln!("Port {port} is not tied to any directory.");
                 return Ok(ExitCode::FAILURE);
-            };
-            vec![entry]
-        }
-        (None, true) => ports.remove_all_in(&dir),
-        (None, false) => {
-            let here: Vec<u16> = ports
-                .ports
-                .iter()
-                .filter(|entry| entry.dir == dir)
-                .map(|entry| entry.port)
-                .collect();
-            match here.as_slice() {
-                [] => {
-                    eprintln!("No port is tied to {}.", dir.display());
-                    return Ok(ExitCode::FAILURE);
-                }
-                [only] => ports.remove(*only).into_iter().collect(),
-                several => {
-                    eprintln!(
-                        "Ports {} are tied to {}; name one, or pass --all.",
-                        several.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
-                        dir.display()
-                    );
-                    return Ok(ExitCode::FAILURE);
-                }
             }
+            jiyu_api::PortChange::Untie { port }
         }
+        (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
+        (None, false) => match here_now.as_slice() {
+            [] => {
+                eprintln!("No port is tied to {}.", dir.display());
+                return Ok(ExitCode::FAILURE);
+            }
+            [only] => jiyu_api::PortChange::Untie { port: *only },
+            several => {
+                eprintln!(
+                    "Ports {} are tied to {}; name one, or pass --all.",
+                    several.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
+                    dir.display()
+                );
+                return Ok(ExitCode::FAILURE);
+            }
+        },
     };
-    crate::registered::save(&ports)?;
-    for entry in untied {
-        println!(
-            "Port {} is no longer tied to {}.",
-            entry.port,
-            entry.dir.display()
-        );
+    let after = change_ties(change).await?;
+    for entry in &before.ports {
+        if !after.iter().any(|left| left.port == entry.port) {
+            println!(
+                "Port {} is no longer tied to {}.",
+                entry.port,
+                entry.dir.display()
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The ties as they stand: from the daemon when it runs, from the file when
+/// it does not.
+async fn ties() -> crate::registered::Ports {
+    let ports = match jiyu_platform::paths::control_socket() {
+        Ok(socket) => client::ports(&socket).await.ok(),
+        Err(_) => None,
+    };
+    match ports {
+        Some(ports) => crate::registered::Ports {
+            ports: ports
+                .into_iter()
+                .map(|tied| crate::registered::Entry {
+                    port: tied.port,
+                    dir: tied.dir,
+                })
+                .collect(),
+        },
+        None => crate::registered::load(),
+    }
+}
+
+/// Asks the daemon to change the ties, so that one writer owns the file
+/// and two commands at once cannot lose each other's work (ADR 0024).
+///
+/// With no daemon to ask, the file is written here: a tie made before
+/// `jiyu daemon start` still counts.
+async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    if let Ok(ports) = client::tie_ports(&socket, &change).await {
+        return Ok(ports);
+    }
+    let mut ports = crate::registered::load();
+    match change {
+        jiyu_api::PortChange::Tie { port, dir } => {
+            ports.add(port, dir);
+        }
+        jiyu_api::PortChange::Untie { port } => {
+            ports.remove(port);
+        }
+        jiyu_api::PortChange::UntieAll { dir } => {
+            ports.remove_all_in(&dir);
+        }
+    }
+    crate::registered::save(&ports)?;
+    Ok(ports
+        .ports
+        .iter()
+        .map(|entry| jiyu_api::TiedPort {
+            port: entry.port,
+            dir: entry.dir.clone(),
+        })
+        .collect())
 }
 
 fn list_registered(ports: &crate::registered::Ports) -> ExitCode {

@@ -17,6 +17,29 @@ pub async fn servers(socket: &Path) -> anyhow::Result<Servers> {
     get_json(socket, SERVERS_PATH).await
 }
 
+/// The ports tied to a directory by hand, as the daemon holds them.
+pub async fn ports(socket: &Path) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
+    get_json(socket, jiyu_api::PORTS_PATH).await
+}
+
+/// Asks the daemon to tie or untie a port, and returns the ties that remain.
+pub async fn tie_ports(
+    socket: &Path,
+    change: &jiyu_api::PortChange,
+) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
+    post_json(socket, jiyu_api::PORTS_PATH, change).await
+}
+
+/// Tells the daemon what the user accepted or turned down, so that it stops
+/// announcing a part they turned down without waiting for a restart.
+pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyhow::Result<()> {
+    let answer = send(socket, post(jiyu_api::CHOICES_PATH, change)?).await?;
+    if !answer.status().is_success() {
+        bail!("the daemon refused the choice ({})", answer.status());
+    }
+    Ok(())
+}
+
 /// Calls `on_event` for each event the daemon sends, until the daemon closes
 /// the stream or `on_event` returns false.
 pub async fn events(socket: &Path, mut on_event: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
@@ -46,6 +69,44 @@ fn parse_sse_block(block: &str) -> Vec<Event> {
         .filter_map(|line| line.strip_prefix("data:"))
         .filter_map(|data| serde_json::from_str(data.trim()).ok())
         .collect()
+}
+
+/// Sends a request that carries a body and returns the answer whatever its
+/// status; the caller decides what a refusal means.
+async fn send(
+    socket: &Path,
+    req: Request<http_body_util::Full<Bytes>>,
+) -> anyhow::Result<hyper::Response<Incoming>> {
+    let stream = UnixStream::connect(socket).await.with_context(|| {
+        format!(
+            "connecting to the jiyu daemon at {} (is it running? `jiyu doctor` tells)",
+            socket.display()
+        )
+    })?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(conn);
+    Ok(sender.send_request(req).await?)
+}
+
+fn post(path: &str, value: &impl serde::Serialize) -> anyhow::Result<Request<http_body_util::Full<Bytes>>> {
+    let body = serde_json::to_vec(value)?;
+    Ok(Request::post(path)
+        .header("host", "jiyu")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(Bytes::from(body)))?)
+}
+
+async fn post_json<T: DeserializeOwned>(
+    socket: &Path,
+    path: &str,
+    value: &impl serde::Serialize,
+) -> anyhow::Result<T> {
+    let answer = send(socket, post(path, value)?).await?;
+    if !answer.status().is_success() {
+        bail!("the jiyu daemon answered {} to {path}", answer.status());
+    }
+    let body = answer.into_body().collect().await?.to_bytes();
+    Ok(serde_json::from_slice(&body)?)
 }
 
 async fn get_json<T: DeserializeOwned>(socket: &Path, path: &str) -> anyhow::Result<T> {

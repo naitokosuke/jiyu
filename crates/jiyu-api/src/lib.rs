@@ -9,6 +9,39 @@ pub const STATUS_PATH: &str = "/v1/status";
 pub const SERVERS_PATH: &str = "/v1/servers";
 /// Server-Sent Events, one JSON [`Event`] per `data:` line.
 pub const EVENTS_PATH: &str = "/v1/events";
+/// Ports tied to a directory by hand (ADR 0024). `POST` a [`PortChange`];
+/// the answer is every tie that remains.
+pub const PORTS_PATH: &str = "/v1/ports";
+/// What the user turned down. `POST` a [`ChoiceChange`].
+pub const CHOICES_PATH: &str = "/v1/choices";
+
+/// A change to the ports tied by hand.
+///
+/// The daemon owns the file these live in, so that two `jiyu register`
+/// commands at once cannot each write what the other wrote over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum PortChange {
+    Tie { port: u16, dir: std::path::PathBuf },
+    Untie { port: u16 },
+    UntieAll { dir: std::path::PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TiedPort {
+    pub port: u16,
+    pub dir: std::path::PathBuf,
+}
+
+/// Items the user accepted or turned down in `jiyu init` or `jiyu doctor`.
+///
+/// The daemon keeps these too: a part it was told to leave alone must stop
+/// being announced at once, not after the next restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceChange {
+    pub items: Vec<jiyu_core::health::Item>,
+    pub declined: bool,
+}
 
 /// Something that happened, in the order it happened (`jiyu watch`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,15 +9,17 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
-use hyper::body::{Bytes, Frame, Incoming};
+use hyper::body::{Body as _, Bytes, Frame, Incoming};
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use jiyu_api::{API_VERSION, EVENTS_PATH, Event, SERVERS_PATH, STATUS_PATH, Servers, Status};
+use jiyu_api::{
+    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, PORTS_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status,
+};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
@@ -27,11 +29,16 @@ type Body = BoxBody<Bytes, Infallible>;
 /// that went away is noticed rather than held forever.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// What the control API reads from the core.
+/// What the control API reads from the core, and how it asks the core to
+/// change what it owns.
 #[derive(Clone)]
 pub struct Api {
     pub servers: watch::Receiver<Arc<Servers>>,
     pub events: broadcast::Sender<Event>,
+    /// The ports tied by hand, as the core holds them.
+    pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
+    /// `None` in tests that only read.
+    pub core: Option<mpsc::Sender<super::state::Msg>>,
 }
 
 impl Api {
@@ -39,7 +46,13 @@ impl Api {
     pub fn empty() -> Self {
         let (_tx, servers) = watch::channel(Arc::new(Servers::default()));
         let (events, _) = broadcast::channel(16);
-        Self { servers, events }
+        let (_ports_tx, ports) = watch::channel(Arc::new(crate::registered::Ports::default()));
+        Self {
+            servers,
+            events,
+            ports,
+            core: None,
+        }
     }
 }
 
@@ -109,7 +122,7 @@ impl ControlServer {
             tokio::spawn(async move {
                 let service = service_fn(move |req| {
                     let api = api.clone();
-                    async move { Ok::<_, Infallible>(answer(&api, peer, &req)) }
+                    async move { Ok::<_, Infallible>(answer(&api, peer, req).await) }
                 });
                 if let Err(err) = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -128,23 +141,79 @@ impl ControlServer {
 
 /// Answers one request. Connections from another user are refused whatever
 /// they ask for.
-fn answer(api: &Api, peer: Option<u32>, req: &Request<Incoming>) -> Response<Body> {
+async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Response<Body> {
     if peer != Some(jiyu_platform::current_uid()) {
         return empty(StatusCode::FORBIDDEN);
     }
-    if req.method() != Method::GET {
-        return empty(StatusCode::METHOD_NOT_ALLOWED);
-    }
-    match req.uri().path() {
-        STATUS_PATH => json(&Status {
+    match (req.method(), req.uri().path()) {
+        (&Method::GET, STATUS_PATH) => json(&Status {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             api_version: API_VERSION,
             usage: Some(usage()),
         }),
-        SERVERS_PATH => json(&Servers::clone(&api.servers.borrow())),
-        EVENTS_PATH => events(api),
+        (&Method::GET, SERVERS_PATH) => json(&Servers::clone(&api.servers.borrow())),
+        (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),
+        (&Method::GET, EVENTS_PATH) => events(api),
+        (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
+        (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
+        (_, STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | CHOICES_PATH) => {
+            empty(StatusCode::METHOD_NOT_ALLOWED)
+        }
         _ => empty(StatusCode::NOT_FOUND),
     }
+}
+
+/// Ties a port to a directory, or unties one, and answers with the ties
+/// that remain (ADR 0024).
+async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
+    let Some(change) = read_json::<jiyu_api::PortChange>(req).await else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(core) = &api.core else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    if core
+        .send(super::state::Msg::Ports { change, answer })
+        .await
+        .is_err()
+    {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match answered.await {
+        Ok(ports) => json(&ports),
+        Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Records what the user accepted or turned down, so that the running
+/// daemon stops announcing a part they turned down.
+async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
+    let Some(change) = read_json::<jiyu_api::ChoiceChange>(req).await else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(core) = &api.core else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let msg = super::state::Msg::Declined {
+        items: change.items,
+        declined: change.declined,
+    };
+    if core.send(msg).await.is_err() {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    empty(StatusCode::NO_CONTENT)
+}
+
+/// Reads a small JSON body. The only client is this user's own CLI, so the
+/// limit is there to bound a mistake, not an attack.
+async fn read_json<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Option<T> {
+    const MOST: u64 = 64 * 1024;
+    if req.body().size_hint().upper().is_none_or(|size| size > MOST) {
+        return None;
+    }
+    let bytes = req.into_body().collect().await.ok()?.to_bytes();
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Streams events as they happen. A subscriber that falls behind skips

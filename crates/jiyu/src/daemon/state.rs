@@ -45,6 +45,16 @@ pub enum Msg {
     Reclaim { keys: Vec<Key> },
     /// The result of checking a part of jiyu that can degrade.
     Health { item: Item, check: Check },
+    /// Tie a port to a directory, or untie one (ADR 0024). The core owns
+    /// the ties so that the file has one writer.
+    Ports {
+        change: jiyu_api::PortChange,
+        /// The ties that remain, for the command that asked.
+        answer: tokio::sync::oneshot::Sender<Vec<jiyu_api::TiedPort>>,
+    },
+    /// What the user accepted or turned down. A part they turned down stops
+    /// being announced at once, rather than at the next restart.
+    Declined { items: Vec<Item>, declined: bool },
 }
 
 /// A URL assigned for the first time, to be opened and announced (ADR 0018).
@@ -62,6 +72,10 @@ pub struct Handles {
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
     pub health_history: watch::Receiver<BTreeMap<Item, History>>,
+    /// The ports tied by hand, for detection to read and for one task to
+    /// keep on disk.
+    pub tied_ports: watch::Receiver<Arc<crate::registered::Ports>>,
+    pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
     /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
     /// events and should read the view again (docs/design/README.md).
     pub events: broadcast::Sender<Event>,
@@ -72,11 +86,18 @@ pub struct Handles {
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
+    spawn_with(registry, health, crate::registered::Ports::default())
+}
+
+pub fn spawn_with(registry: Registry, health: Health, ports: crate::registered::Ports) -> Handles {
     let (tx, rx) = mpsc::channel(256);
     let state = State {
         registry,
         excluded: BTreeMap::new(),
         health,
+        ports,
+        ports_changed: false,
+        choices_changed: false,
         events: Vec::new(),
         announcements: Vec::new(),
         notices: Vec::new(),
@@ -85,6 +106,8 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry.table().records());
     let (history_tx, health_history) = watch::channel(state.health.history().clone());
+    let (ports_tx, tied_ports) = watch::channel(Arc::new(state.ports.clone()));
+    let (choices_tx, choices) = watch::channel(state.health.declined().clone());
     let (events, _) = broadcast::channel(256);
     let (announce_tx, announcements) = mpsc::unbounded_channel();
     let (notice_tx, notices) = mpsc::unbounded_channel();
@@ -93,6 +116,8 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         view: view_tx,
         records: records_tx,
         history: history_tx,
+        ports: ports_tx,
+        choices: choices_tx,
         events: events.clone(),
         announcements: announce_tx,
         notices: notice_tx,
@@ -104,6 +129,8 @@ pub fn spawn(registry: Registry, health: Health) -> Handles {
         view,
         records,
         health_history,
+        tied_ports,
+        choices,
         events,
         announcements,
         notices,
@@ -116,6 +143,10 @@ struct Publish {
     view: watch::Sender<Arc<Servers>>,
     records: watch::Sender<Vec<Record>>,
     history: watch::Sender<BTreeMap<Item, History>>,
+    /// The ties and the declined items, for detection to read and for one
+    /// task to write to disk.
+    ports: watch::Sender<Arc<crate::registered::Ports>>,
+    choices: watch::Sender<std::collections::BTreeSet<Item>>,
     events: broadcast::Sender<Event>,
     announcements: mpsc::UnboundedSender<Announcement>,
     notices: mpsc::UnboundedSender<Notice>,
@@ -125,6 +156,11 @@ struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
     health: Health,
+    /// Ports tied to a directory by hand, and whether they changed while
+    /// this message was handled.
+    ports: crate::registered::Ports,
+    ports_changed: bool,
+    choices_changed: bool,
     /// Produced while handling a message, sent after it.
     events: Vec<Event>,
     announcements: Vec<Announcement>,
@@ -152,12 +188,18 @@ impl State {
             if persist {
                 publish.records.send_replace(self.registry.table().records());
             }
-            if health_changed {
+            if health_changed || self.choices_changed {
                 publish.history.send_if_modified(|history| {
                     let changed = history != self.health.history();
                     *history = self.health.history().clone();
                     changed
                 });
+            }
+            if std::mem::take(&mut self.choices_changed) {
+                publish.choices.send_replace(self.health.declined().clone());
+            }
+            if std::mem::take(&mut self.ports_changed) {
+                publish.ports.send_replace(Arc::new(self.ports.clone()));
             }
         }
     }
@@ -165,6 +207,17 @@ impl State {
     /// Applies `msg`. Returns whether the table changed and must be saved.
     fn handle(&mut self, msg: Msg, now: u64) -> bool {
         match msg {
+            Msg::Ports { change, answer } => {
+                apply(&mut self.ports, change);
+                let _ = answer.send(tied(&self.ports));
+                self.ports_changed = true;
+                false
+            }
+            Msg::Declined { items, declined } => {
+                self.health.set_declined(&items, declined);
+                self.choices_changed = true;
+                false
+            }
             Msg::Health { item, check } => {
                 let was_ok = self.health.is_ok(item);
                 let failing_cause = match &check {
@@ -337,6 +390,32 @@ impl State {
     }
 }
 
+/// Applies one change to the ties.
+fn apply(ports: &mut crate::registered::Ports, change: jiyu_api::PortChange) {
+    match change {
+        jiyu_api::PortChange::Tie { port, dir } => {
+            ports.add(port, dir);
+        }
+        jiyu_api::PortChange::Untie { port } => {
+            ports.remove(port);
+        }
+        jiyu_api::PortChange::UntieAll { dir } => {
+            ports.remove_all_in(&dir);
+        }
+    }
+}
+
+pub(crate) fn tied(ports: &crate::registered::Ports) -> Vec<jiyu_api::TiedPort> {
+    ports
+        .ports
+        .iter()
+        .map(|entry| jiyu_api::TiedPort {
+            port: entry.port,
+            dir: entry.dir.clone(),
+        })
+        .collect()
+}
+
 /// How an item is named to the user.
 pub fn item_name(item: Item) -> &'static str {
     match item {
@@ -397,6 +476,9 @@ mod tests {
             registry: Registry::new(Table::new(DEFAULT_LIMIT)),
             excluded: BTreeMap::new(),
             health: Health::default(),
+            ports: crate::registered::Ports::default(),
+            ports_changed: false,
+            choices_changed: false,
             events: Vec::new(),
             announcements: Vec::new(),
             notices: Vec::new(),

@@ -51,7 +51,6 @@ const YOUNG_SCANS: u32 = 30;
 
 /// The listeners of the last scan, and what says whether they can have
 /// changed since.
-#[derive(Default)]
 struct Listing {
     /// The listeners themselves, sorted, to skip the work when a listing
     /// finds what the last one found.
@@ -60,10 +59,11 @@ struct Listing {
     summary: Option<u64>,
     /// How many scans in a row have trusted that summary.
     trusted: u32,
-    /// The ports tied to a directory by hand (ADR 0024), as they were read
-    /// last time, and the file they are read from.
+    /// The ports tied to a directory by hand (ADR 0024), as they were at
+    /// the last scan.
     registered: registered::Ports,
-    ties: std::path::PathBuf,
+    /// The core's copy, which every `jiyu register` goes through.
+    ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
     /// Ports whose tie was made, moved, or undone since the last scan.
     ties_changed: Vec<u16>,
     /// Servers to report again, because the tie decided them differently
@@ -86,7 +86,7 @@ impl Listing {
     /// the summary says: the sockets have not changed, what jiyu makes of
     /// them has.
     fn worth_listing(&mut self, own_pid: u32) -> bool {
-        let registered = registered::load_from(&self.ties);
+        let registered = registered::Ports::clone(&self.ties.borrow_and_update());
         if registered != self.registered {
             self.ties_changed = changed_ports(&self.registered, &registered);
             self.registered = registered;
@@ -155,12 +155,12 @@ struct ProbeResult {
     placement: Option<Placement>,
 }
 
-/// `ties` is the file holding the ports tied to a directory by hand
-/// (ADR 0024); it is read at every scan, so a tie takes effect at once.
+/// `ties` carries the ports tied to a directory by hand (ADR 0024) as the
+/// core holds them; it is read at every scan, so a tie takes effect at once.
 pub async fn run(
     core: mpsc::Sender<Msg>,
     config: std::sync::Arc<crate::config::Live>,
-    ties: std::path::PathBuf,
+    ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
@@ -171,8 +171,15 @@ pub async fn run(
     let mut known_processes = Some(BTreeMap::new());
     // The listeners of the last scan, to skip the work when nothing changed.
     let mut listing = Some(Listing {
+        sockets: Vec::new(),
+        summary: None,
+        trusted: 0,
+        registered: registered::Ports::default(),
         ties,
-        ..Listing::default()
+        ties_changed: Vec::new(),
+        reconsider: Vec::new(),
+        seen_pids: None,
+        young: HashMap::new(),
     });
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();

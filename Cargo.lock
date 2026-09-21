@@ -547,6 +547,7 @@ dependencies = [
 name = "jiyu-api"
 version = "0.0.0"
 dependencies = [
+ "jiyu-core",
  "serde",
 ]
 

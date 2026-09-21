@@ -23,7 +23,6 @@ use checks::diagnose;
 
 use jiyu_platform::service::Ports;
 
-use crate::choices::Choices;
 use crate::init::{Asker, install_agent};
 use crate::{ca, notifications, ssr};
 
@@ -80,12 +79,12 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
             }
             match what {
                 Fix::Trust => {
-                    Choices::set(&[Item::Trust], false)?;
+                    crate::choices::record(&[Item::Trust], false).await?;
                     let root = jiyu_pki::ca::root_path(&ca::dir()?);
                     trust::register(&root)?;
                 }
                 Fix::Agent if !agent_done => {
-                    Choices::set(&[Item::Autostart, Item::StandardPorts], false)?;
+                    crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
                     let home = std::env::home_dir()
                         .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
                     let ports = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
@@ -98,7 +97,7 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                 }
                 Fix::Agent => {}
                 Fix::ShellHook => {
-                    Choices::set(&[Item::ShellHook], false)?;
+                    crate::choices::record(&[Item::ShellHook], false).await?;
                     let home = std::env::home_dir()
                         .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
                     let missing: Vec<_> = ssr::shells_in_use(&home)
@@ -108,7 +107,7 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                     crate::init::install_shell_hooks(&home, &missing)?;
                 }
                 Fix::Notifications => {
-                    Choices::set(&[Item::Notifications], false)?;
+                    crate::choices::record(&[Item::Notifications], false).await?;
                     // macOS asks only once; after a "Don't Allow", only
                     // System Settings can turn notifications on.
                     if notifications::query(true)? == Some(Permission::Denied) {
