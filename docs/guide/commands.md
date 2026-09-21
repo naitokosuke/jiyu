@@ -75,9 +75,14 @@ Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
 
 プロキシのログ、Origin の変換とインターセプトの適用ログ、検知のイベントを表示し、`-f` で追い続ける
 
-### jiyu trust / untrust
+### jiyu trust [--renew] / untrust
 
 信頼ストアへの Root CA の登録をやり直す、または取り除く
+登録する用途は TLS のサーバー認証に限る
+
+`--renew` は CA を作り直してから登録する
+古い jiyu が作った CA は `.local` と `127.0.0.0/8` に対しても発行できるため、それを jiyu 自身の名前だけに狭めたいときに使う（[ADR 0015](../adr/0015-ca-name-constraints.md)）
+該当する CA があれば `jiyu doctor` が知らせる
 
 ### jiyu hosts add / remove
 

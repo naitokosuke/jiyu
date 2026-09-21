@@ -77,7 +77,12 @@ enum Command {
         yes: bool,
     },
     /// Trust jiyu's root CA in the OS trust store
-    Trust,
+    Trust {
+        /// Make a new CA first, for one made by an older jiyu that vouches
+        /// for more names than jiyu uses
+        #[arg(long)]
+        renew: bool,
+    },
     /// Print jiyu's root CA certificate, to trust it on another device
     CaCert,
     /// Print shell code that sets the CA variables for SSR runtimes
@@ -169,7 +174,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Register { port } => commands::register(port).await,
         Command::Unregister { port, all } => commands::unregister(port, all),
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
-        Command::Trust => commands::trust(),
+        Command::Trust { renew } => commands::trust(renew),
         Command::CaCert => commands::ca_cert(),
         Command::CaEnv { shell } => commands::ca_env(shell),
         Command::Run { command } => jiyu::ssr::run(&command),

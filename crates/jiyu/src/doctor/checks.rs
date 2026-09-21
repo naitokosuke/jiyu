@@ -96,13 +96,20 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let ca_dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
+    // A CA from an older jiyu can vouch for `.local` and for every address
+    // in 127.0.0.0/8, which is far more than jiyu hands out. It keeps
+    // working, so this is said rather than fixed under the user's feet.
+    let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
     findings.push(Finding {
         title: "Trust",
         state: state_for(trusted, Item::Trust),
-        detail: if trusted {
-            "the System keychain trusts jiyu's root CA".to_owned()
-        } else {
-            "browsers and curl warn about jiyu's certificates".to_owned()
+        detail: match (trusted, narrow) {
+            (true, true) => "the System keychain trusts jiyu's root CA".to_owned(),
+            (true, false) => "the System keychain trusts jiyu's root CA, which was made by an older \
+                              jiyu and can vouch for .local names as well; `jiyu trust --renew` \
+                              makes one that cannot"
+                .to_owned(),
+            (false, _) => "browsers and curl warn about jiyu's certificates".to_owned(),
         },
         fix: (!trusted).then_some(Fix::Trust),
     });
