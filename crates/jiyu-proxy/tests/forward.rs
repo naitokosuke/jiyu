@@ -206,6 +206,33 @@ async fn stopped_dev_server_is_a_bad_gateway() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 }
 
+/// A dev server that closes its listener and opens it again keeps its
+/// process and its port, so detection reports nothing and the route never
+/// changes. The name has to come back anyway.
+#[tokio::test]
+async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
+    // A port nothing listens on yet, so the first request is refused.
+    let addr = {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        taken.local_addr().unwrap()
+    };
+    let proxy = proxy_to(http(addr)).await;
+
+    let refused = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+
+    // The same address, listening again — as the same process would.
+    let served = dev_server(&addr.to_string()).await;
+    assert_eq!(served, addr);
+
+    let answered = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
+    assert_eq!(
+        answered.status(),
+        StatusCode::OK,
+        "the name must work again without the dev server changing process or port"
+    );
+}
+
 #[tokio::test]
 async fn a_request_looping_through_jiyu_is_stopped() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;

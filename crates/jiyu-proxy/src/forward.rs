@@ -68,6 +68,23 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// the guide page; detection itself takes up to about 1.5 s to notice.
 pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a refusal stands for, and how often the address is tried again
+/// while it does. A dev server that is restarting is usually back within
+/// this, and trying a loopback port that nothing listens on costs a
+/// refusal in well under a millisecond.
+const SUSPECT_FOR: Duration = Duration::from_secs(2);
+const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
+
+/// A dev server that refused a connection, and what jiyu knew at the time.
+struct Suspect {
+    /// The address that refused. Another address is another server.
+    addr: SocketAddr,
+    /// The routes as they stood, so that anything detection publishes
+    /// afterwards is taken as the newer word.
+    version: u64,
+    at: std::time::Instant,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
     pub connect: Duration,
@@ -90,8 +107,8 @@ pub struct Proxy {
     /// verified; see `jiyu_pki::loopback`.
     https: Client<HttpsConnector<HttpConnector>, Body>,
     restart_grace: Duration,
-    /// Names whose dev server refused a connection, with that server's PID.
-    suspects: Mutex<HashMap<String, u32>>,
+    /// Names whose dev server refused a connection just now.
+    suspects: Mutex<HashMap<String, Suspect>>,
     /// What each project's requests present to their upstream. Replaced
     /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
@@ -153,43 +170,75 @@ impl Proxy {
         self.routes.load().get(&host.to_ascii_lowercase()).is_some()
     }
 
-    fn is_suspect(&self, host: &str, pid: u32) -> bool {
+    /// Whether the address behind `host` refused a connection just now and
+    /// nothing has happened since that would suggest otherwise.
+    ///
+    /// The suspicion ends by itself: on a route jiyu publishes afterwards,
+    /// on a different address, or after [`SUSPECT_FOR`]. A dev server that
+    /// closes its listener and opens it again keeps its process and its
+    /// port, so tying this to the process would leave the name refused for
+    /// as long as that server ran.
+    fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
         let mut suspects = self
             .suspects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match suspects.get(host) {
-            Some(&failed) if failed == pid => true,
-            Some(_) => {
-                // Detection has reported another process since; trust it.
-                suspects.remove(host);
-                false
-            }
-            None => false,
+        let Some(suspect) = suspects.get(host) else {
+            return false;
+        };
+        let stale = suspect.addr != addr
+            || suspect.version != self.routes.version()
+            || suspect.at.elapsed() >= SUSPECT_FOR;
+        if stale {
+            suspects.remove(host);
         }
+        !stale
     }
 
-    fn mark_suspect(&self, host: &str, pid: u32) {
+    fn mark_suspect(&self, host: &str, addr: SocketAddr) {
+        let suspect = Suspect {
+            addr,
+            version: self.routes.version(),
+            at: std::time::Instant::now(),
+        };
+        let mut suspects = self
+            .suspects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Names nobody asks about again would otherwise stay for the life
+        // of the daemon.
+        suspects.retain(|_, held| held.at.elapsed() < SUSPECT_FOR);
+        suspects.insert(host.to_owned(), suspect);
+    }
+
+    /// A request that got through says more than the refusal before it.
+    fn clear_suspect(&self, host: &str) {
         self.suspects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(host.to_owned(), pid);
+            .remove(host);
     }
 
-    /// Waits up to the restart grace for detection to report a dev server
-    /// for `host` other than `failed_pid`.
-    async fn wait_for_new_server(&self, host: &str, failed_pid: u32) -> Option<(Upstream, u32)> {
+    /// Waits for the dev server on `host` to be worth trying again: a route
+    /// to another address, or the end of the pause after a refusal.
+    ///
+    /// `None` only when the name has no running server at all. Waiting ends
+    /// in trying: refusing without a connection is what kept a name down
+    /// for as long as its server lived.
+    async fn wait_for_server(&self, host: &str, refused: SocketAddr) -> Option<(Upstream, u32)> {
         let mut changes = self.routes.subscribe();
         let deadline = tokio::time::Instant::now() + self.restart_grace;
         loop {
-            if let Some((upstream, pid)) = self.current_server(host)
-                && pid != failed_pid
-            {
-                return Some((upstream, pid));
+            let current = self.current_server(host)?;
+            if current.0.addr != refused || !self.is_suspect(host, refused) {
+                return Some(current);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Some(current);
             }
             tokio::select! {
-                changed = changes.changed() => if changed.is_err() { return None },
-                () = tokio::time::sleep_until(deadline) => return None,
+                changed = changes.changed() => if changed.is_err() { return Some(current) },
+                () = tokio::time::sleep(RETRY_AFTER_REFUSAL) => {}
             }
         }
     }
@@ -485,19 +534,19 @@ async fn handle(
     }
 
     let navigation = guide::is_navigation(req.headers());
-    let Some((mut upstream, mut pid)) = proxy.current_server(&host) else {
+    let Some((mut upstream, _pid)) = proxy.current_server(&host) else {
         let situation = match proxy.routes.load().get(&host) {
             Some(Route::Stopped) => Situation::Stopped,
             _ => Situation::Unassigned,
         };
         return Ok(proxy.unavailable(&host, situation, navigation));
     };
-    // After a failed connection, nothing is sent to that process again until
-    // detection reports a server for this name anew; the port may meanwhile
-    // belong to another process, even another user's (docs/design/README.md).
-    if proxy.is_suspect(&host, pid) {
-        match proxy.wait_for_new_server(&host, pid).await {
-            Some(server) => (upstream, pid) = server,
+    // Just after a refusal, wait a moment rather than pile more requests on
+    // an address that is not answering: a page asks for dozens of things at
+    // once, and a dev server restarting after a save is back in a moment.
+    if proxy.is_suspect(&host, upstream.addr) {
+        match proxy.wait_for_server(&host, upstream.addr).await {
+            Some((server, _)) => upstream = server,
             None => return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation)),
         }
     }
@@ -535,9 +584,12 @@ async fn handle(
     let mut result = proxy.send(template.request(upstream, body.boxed())).await;
     if retryable && matches!(&result, Err(err) if err.is_connect()) {
         // Most often the dev server is restarting after a file was saved.
-        proxy.mark_suspect(&host, pid);
-        if let Some((new_upstream, _)) = proxy.wait_for_new_server(&host, pid).await {
-            upstream = new_upstream;
+        // It may come back where it was, with the same process, so the
+        // same address is tried again rather than only another one.
+        proxy.mark_suspect(&host, upstream.addr);
+        if let Some((next, _)) = proxy.wait_for_server(&host, upstream.addr).await {
+            upstream = next;
+
             result = proxy.send(template.request(upstream, empty())).await;
         }
     }
@@ -546,11 +598,13 @@ async fn handle(
         Err(err) => {
             tracing::debug!(%host, %err, "forwarding failed");
             if err.is_connect() {
-                proxy.mark_suspect(&host, pid);
+                proxy.mark_suspect(&host, upstream.addr);
             }
             return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
         }
     };
+    // Whatever was thought of this address, it answers.
+    proxy.clear_suspect(&host);
 
     if res.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(client_upgrade) = client_upgrade
