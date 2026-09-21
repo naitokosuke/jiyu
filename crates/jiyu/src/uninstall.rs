@@ -61,22 +61,26 @@ fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
 fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     let dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&dir);
-    if !root.exists() {
-        println!("- jiyu has no CA on this machine; nothing to untrust.");
+    // What the keychain holds decides, not what is left on disk: removing
+    // jiyu's files first, or saying no to this step once, must not leave a
+    // trusted certificate behind that nothing mentions again.
+    let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
+    if installed.is_empty() {
+        println!("- The System keychain holds no jiyu CA; nothing to untrust.");
         return Ok(());
     }
-    if !trust::is_trusted(&root).unwrap_or(false) {
-        println!("- The System keychain does not trust jiyu's CA; nothing to untrust.");
-        return Ok(());
-    }
-    if !ask.yes(
-        "Stop trusting jiyu's root CA and take it out of the System keychain? \
-         sudo will ask for your password.",
-    )? {
+    let how_many = match installed.len() {
+        1 => "jiyu's root CA".to_owned(),
+        n => format!("{n} jiyu root CAs (older ones from before it was re-made)"),
+    };
+    if !ask.yes(&format!(
+        "Stop trusting {how_many} and take them out of the System keychain? \
+         sudo will ask for your password."
+    ))? {
         println!("- Kept. The System keychain still trusts jiyu's CA.");
         return Ok(());
     }
-    match trust::unregister(&root, jiyu_pki::ca::ROOT_NAME) {
+    match trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME) {
         Ok(()) => println!("✓ jiyu's root CA is out of the System keychain."),
         Err(err) => println!(
             "! Removing it failed: {err}\n  \
