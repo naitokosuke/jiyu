@@ -91,7 +91,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     }
 
     // 4. Notifications.
-    notifications_step(&ask)?;
+    notifications_step(&ask).await?;
 
     // 5. What is already running.
     println!();
@@ -178,13 +178,13 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
 }
 
 /// Asks macOS, through jiyu.app, to let jiyu notify.
-fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
+async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
     match notifications::query(false)? {
         None => {
             println!("! jiyu.app is missing, so jiyu cannot show notifications; run `jiyu doctor --fix`.");
         }
         Some(Permission::Allowed) => {
-            Choices::set(&[Item::Notifications], false)?;
+            crate::choices::record(&[Item::Notifications], false).await?;
             println!("✓ jiyu shows a notification when a dev server gets a new URL.");
         }
         Some(Permission::Denied) => println!(
@@ -195,7 +195,7 @@ fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
                 "Show a notification when a dev server gets a new URL? Clicking it copies the URL. \
                  macOS will ask you to allow notifications from jiyu.",
             )? {
-                Choices::set(&[Item::Notifications], false)?;
+                crate::choices::record(&[Item::Notifications], false).await?;
                 println!("  Answer macOS's prompt in the top right corner of the screen.");
                 match notifications::query(true)? {
                     Some(Permission::Allowed) => {

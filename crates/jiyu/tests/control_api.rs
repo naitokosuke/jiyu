@@ -6,6 +6,8 @@ use std::sync::Arc;
 use jiyu::client;
 use jiyu::daemon::{Api, ControlServer};
 use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers};
+use jiyu_core::registry::Registry;
+use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -93,6 +95,94 @@ async fn answers_an_unknown_path_and_a_wrong_method() {
     daemon.stop().await;
 }
 
+/// Ties go through the daemon, so that two `jiyu register` commands at
+/// once cannot each write over what the other wrote (ADR 0024).
+#[tokio::test]
+async fn ties_are_made_and_undone_through_the_daemon() {
+    use jiyu_api::PortChange;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+        },
+    )
+    .await;
+
+    assert!(client::ports(&path).await.unwrap().is_empty());
+
+    let tied = client::tie_ports(
+        &path,
+        &PortChange::Tie {
+            port: 5173,
+            dir: "/src/shop".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(tied.len(), 1);
+    assert_eq!(tied[0].port, 5173);
+    // The core's own copy changed, which is what detection reads.
+    assert_eq!(handles.tied_ports.borrow().ports.len(), 1);
+
+    let left = client::tie_ports(&path, &PortChange::Untie { port: 5173 })
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    assert!(client::ports(&path).await.unwrap().is_empty());
+
+    daemon.stop().await;
+}
+
+/// A part the user turns down stops being announced at once, rather than
+/// at the next restart.
+#[tokio::test]
+async fn a_part_turned_down_is_told_to_the_running_daemon() {
+    use jiyu_core::health::Item;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let mut choices = handles.choices.clone();
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+        },
+    )
+    .await;
+
+    client::set_choices(
+        &path,
+        &jiyu_api::ChoiceChange {
+            items: vec![Item::Notifications],
+            declined: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    choices.changed().await.unwrap();
+    assert!(choices.borrow().contains(&Item::Notifications));
+
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn keeps_the_socket_private_to_its_owner() {
     let dir = tempfile::tempdir().unwrap();
@@ -150,7 +240,17 @@ async fn serves_the_latest_view_of_servers() {
     let path = socket_in(&dir);
     let (tx, servers) = watch::channel(Arc::new(Servers::default()));
     let events = Api::empty().events;
-    let daemon = Running::start_with(&path, Api { servers, events }).await;
+    let (_ports_tx, ports) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers,
+            events,
+            ports,
+            core: None,
+        },
+    )
+    .await;
 
     assert_eq!(client::servers(&path).await.unwrap(), Servers::default());
 

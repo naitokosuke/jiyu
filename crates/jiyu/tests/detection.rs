@@ -69,6 +69,14 @@ fn spawn_server_marked(cwd: &Path, marked: bool) -> Child {
         .unwrap()
 }
 
+/// A detector with nothing tied to a directory by hand.
+fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
+    // The sender lives as long as the test, so the receiver stays open.
+    Box::leak(Box::new(tx));
+    rx
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args([
@@ -128,11 +136,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let mut view = handles.view.clone();
     // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(
-        handles.tx.clone(),
-        config,
-        tmp.path().join("ties.json"),
-    ));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties()));
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
@@ -172,14 +176,14 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 fn started_in_a_worktree(
     config_dir: &Path,
     root: &Path,
-    ties: &Path,
+    ties: tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>>,
 ) -> (watch::Receiver<Arc<Servers>>, Child) {
     git(root, &["init", "-q"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
-    tokio::spawn(detector::run(handles.tx, config, ties.to_owned()));
+    tokio::spawn(detector::run(handles.tx, config, ties));
     let server = spawn_server_marked(root, false);
     (view, server)
 }
@@ -198,7 +202,7 @@ async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, tmp.path().join("ties.json")));
+    tokio::spawn(detector::run(handles.tx, config, no_ties()));
 
     // A free port, which the helper takes six seconds from now.
     let port = TcpListener::bind("127.0.0.1:0")
@@ -273,7 +277,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, tmp.path().join("ties.json")));
+    tokio::spawn(detector::run(handles.tx, config, no_ties()));
 
     // Started in the worktree root, so without the declaration it would
     // take the worktree's own name.
@@ -315,15 +319,13 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         .local_addr()
         .unwrap()
         .port();
-    let ties = tmp.path().join("ties.json");
     let mut tied = jiyu::registered::Ports::default();
     tied.add(port, std::fs::canonicalize(&root).unwrap());
-    std::fs::write(&ties, serde_json::to_vec(&tied).unwrap()).unwrap();
-
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    // The ties as the core holds them; `jiyu register` goes through it.
+    let handles = state::spawn_with(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default(), tied);
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, ties));
+    tokio::spawn(detector::run(handles.tx, config, handles.tied_ports.clone()));
 
     let mut server = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "helper_http_server", "--nocapture"])
@@ -350,8 +352,7 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("unregistered");
     std::fs::create_dir(&root).unwrap();
-    let (mut view, mut server) =
-        started_in_a_worktree(&tmp.path().join("config"), &root, &tmp.path().join("ties.json"));
+    let (mut view, mut server) = started_in_a_worktree(&tmp.path().join("config"), &root, no_ties());
     let pid = server.id();
 
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
@@ -387,7 +388,7 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     )
     .unwrap();
 
-    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root, &tmp.path().join("ties.json"));
+    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root, no_ties());
     let pid = server.id();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(

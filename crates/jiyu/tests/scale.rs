@@ -16,6 +16,13 @@ use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use jiyu_detect::candidate;
 use jiyu_platform::listen::{self, Processes};
 
+/// A detector with nothing tied to a directory by hand.
+fn no_ties() -> tokio::sync::watch::Receiver<std::sync::Arc<jiyu::registered::Ports>> {
+    let (tx, rx) = tokio::sync::watch::channel(std::sync::Arc::new(jiyu::registered::Ports::default()));
+    Box::leak(Box::new(tx));
+    rx
+}
+
 /// Dev servers running at once (requirements: 規模).
 const SERVERS: usize = 50;
 
@@ -223,11 +230,7 @@ async fn idle_detection_stays_under_the_processor_target() {
         jiyu_core::health::Health::default(),
     );
     let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(jiyu::daemon::detector::run(
-        handles.tx.clone(),
-        config,
-        tmp.path().join("ties.json"),
-    ));
+    tokio::spawn(jiyu::daemon::detector::run(handles.tx.clone(), config, no_ties()));
 
     // Let the first round, which reads every process, finish first.
     tokio::time::sleep(Duration::from_secs(2)).await;

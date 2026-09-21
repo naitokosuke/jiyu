@@ -21,6 +21,10 @@ impl Choices {
     }
 
     /// Records that the user turned `items` down, or accepted them.
+    ///
+    /// Only for when the daemon is not running to be told (`jiyu init`).
+    /// While it runs it owns this file, so that its idea of what the user
+    /// turned down and the file cannot drift apart.
     pub fn set(items: &[Item], declined: bool) -> anyhow::Result<()> {
         let mut choices = Self::load()?;
         for item in items {
@@ -33,6 +37,31 @@ impl Choices {
         write_json(&choices_path()?, &choices)?;
         Ok(())
     }
+}
+
+/// Records what the user accepted or turned down, telling the daemon when
+/// it is running so that it stops announcing a part they turned down at
+/// once, and writing the file itself when it is not (`jiyu init`).
+pub async fn record(items: &[Item], declined: bool) -> anyhow::Result<()> {
+    if let Ok(socket) = jiyu_platform::paths::control_socket() {
+        let change = jiyu_api::ChoiceChange {
+            items: items.to_vec(),
+            declined,
+        };
+        if crate::client::set_choices(&socket, &change).await.is_ok() {
+            return Ok(());
+        }
+    }
+    Choices::set(items, declined)
+}
+
+/// Writes the whole set, for the daemon's one writer.
+pub fn save(declined: &BTreeSet<Item>) -> anyhow::Result<()> {
+    let choices = Choices {
+        declined: declined.clone(),
+    };
+    write_json(&choices_path()?, &choices)?;
+    Ok(())
 }
 
 pub fn load_history() -> anyhow::Result<BTreeMap<Item, History>> {

@@ -43,23 +43,26 @@ pub async fn run() -> anyhow::Result<()> {
         view,
         records,
         health_history,
+        tied_ports,
+        choices: chosen,
         events,
         announcements,
         notices,
-    } = state::spawn(
+    } = state::spawn_with(
         Registry::new(table),
         Health::new(crate::choices::load_history()?, choices.declined),
+        crate::registered::load(),
     );
 
     let config = load_config()?;
     let ports = config.get().ports;
     let ssr = crate::ssr::Files::new(&data_dir);
 
-    tokio::spawn(detector::run(
-        tx.clone(),
-        config.clone(),
-        crate::registered::path()?,
-    ));
+    let ties = tied_ports.clone();
+    tokio::spawn(detector::run(tx.clone(), config.clone(), tied_ports.clone()));
+    // The core owns these two, so one task writes each of them.
+    tokio::spawn(records::save_ports_on_change(tied_ports));
+    tokio::spawn(records::save_choices_on_change(chosen));
     tokio::spawn(records::save_on_change(store, records.clone()));
     tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
     tokio::spawn(records::save_history_on_change(health_history));
@@ -96,6 +99,8 @@ pub async fn run() -> anyhow::Result<()> {
             Api {
                 servers: view,
                 events,
+                ports: ties,
+                core: Some(tx),
             },
             api::shutdown_signal(),
         )
