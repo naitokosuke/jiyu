@@ -119,6 +119,29 @@ async fn presents_the_origin_the_upstream_expects_and_answers_the_browser_its_ow
     );
 }
 
+/// Any site on the web can reach `*.localhost` — it resolves to loopback,
+/// and jiyu's certificates are trusted — so a page elsewhere must not get
+/// jiyu to present the origin the API expects and hand back the answer.
+#[tokio::test]
+async fn a_page_on_another_site_gets_no_help_reaching_the_dev_api() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let request = get("/api")
+        .header("origin", "https://evil.example.com")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, request).await;
+
+    assert!(
+        res.headers().get("access-control-allow-origin").is_none(),
+        "the upstream never allowed that origin, and jiyu must not say it did"
+    );
+    assert_eq!(
+        body_text(res).await,
+        "origin=https://evil.example.com referer=",
+        "the upstream saw the origin that really asked"
+    );
+}
+
 /// curl and server-to-server calls send no origin; adding one would tell
 /// the upstream something that is not so.
 #[tokio::test]

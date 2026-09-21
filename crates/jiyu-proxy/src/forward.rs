@@ -133,6 +133,26 @@ impl Proxy {
         self.routes.load().running(host)
     }
 
+    /// Whether `origin` is a name jiyu itself serves, running or stopped.
+    ///
+    /// An origin jiyu does not serve belongs to someone else, however much
+    /// it looks like a local name.
+    fn serves(&self, origin: &str) -> bool {
+        let Some(host) = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"))
+        else {
+            return false;
+        };
+        let host = host.split('/').next().unwrap_or(host);
+        let host = match host.rsplit_once(':') {
+            // A port, not the tail of an IPv6 address.
+            Some((before, port)) if port.chars().all(|c| c.is_ascii_digit()) => before,
+            _ => host,
+        };
+        self.routes.load().get(&host.to_ascii_lowercase()).is_some()
+    }
+
     fn is_suspect(&self, host: &str, pid: u32) -> bool {
         let mut suspects = self
             .suspects
@@ -492,7 +512,14 @@ async fn handle(
             let rewrites = proxy.rewrites.load();
             let rewrite = rewrites.for_host(&host)?;
             let origin = req.headers().get(header::ORIGIN)?.clone();
-            Some((origin, rewrite.clone()))
+            // Only for a page jiyu itself serves. Any site on the web can
+            // reach these names — they resolve to loopback and their
+            // certificates are trusted — so presenting the origin an API
+            // expects, for a request from somewhere else, would hand that
+            // site the answer with the user's cookies in it.
+            proxy
+                .serves(origin.to_str().ok()?)
+                .then_some((origin, rewrite.clone()))
         })
         .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
