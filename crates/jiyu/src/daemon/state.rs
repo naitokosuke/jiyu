@@ -13,9 +13,10 @@ use jiyu_api::{Event, ExcludedServer, HealthStatus, Place, RunningServer, Server
 use jiyu_core::health::{Check, Health, History, Item, Notice};
 use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::Registry;
+use jiyu_core::routes::{Route, Routes};
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Key, Record};
-use jiyu_proxy::{Route, Routes, SharedRoutes};
+use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, watch};
 
 /// TLD of every assigned name (ADR 0002). Configurable later.
