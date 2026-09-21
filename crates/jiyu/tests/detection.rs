@@ -18,6 +18,8 @@ use tokio::sync::watch;
 const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
 /// The port the helper binds; any free one when it is not set.
 const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
+/// Seconds the helper waits before it binds.
+const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
 
 /// Not a test on its own: when the variable is set, this runs as a child
 /// process that answers HTTP until it is killed. The detector ignores its
@@ -31,6 +33,10 @@ fn helper_http_server() {
         .ok()
         .and_then(|port| port.parse().ok())
         .unwrap_or(0);
+    // Stands in for the build a dev server does before it listens.
+    if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
+        std::thread::sleep(Duration::from_secs(wait));
+    }
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
@@ -56,6 +62,9 @@ fn spawn_server_marked(cwd: &Path, marked: bool) -> Child {
         .env(SERVE_ENV, "1")
         .current_dir(cwd)
         .stdout(Stdio::null())
+        // Without this the child holds the test harness's stderr pipe, and
+        // cargo waits for it even after the test is over.
+        .stderr(Stdio::null())
         .spawn()
         .unwrap()
 }
@@ -75,6 +84,9 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdout(Stdio::null())
+        // Without this the child holds the test harness's stderr pipe, and
+        // cargo waits for it even after the test is over.
+        .stderr(Stdio::null())
         .status()
         .unwrap();
     assert!(status.success());
@@ -172,6 +184,72 @@ fn started_in_a_worktree(
     (view, server)
 }
 
+/// A dev server builds before it listens, and nothing else on a quiet
+/// machine changes meanwhile. The URL must still arrive within the three
+/// seconds the requirements name, counted from when it starts listening.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("late");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx, config, tmp.path().join("ties.json")));
+
+    // A free port, which the helper takes six seconds from now.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "helper_http_server", "--nocapture"])
+        .env(jiyu_platform::listen::RUN_MARKER, "1")
+        .env(SERVE_ENV, "1")
+        .env(SERVE_PORT, port.to_string())
+        .env(SERVE_DELAY, "6")
+        .current_dir(&root)
+        .stdout(Stdio::null())
+        // Without this the child holds the test harness's stderr pipe, and
+        // cargo waits for it even after the test is over.
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = server.id();
+
+    // Wait for the moment it starts listening; the three seconds are
+    // counted from there (requirements: 割り当ての速さ).
+    let gave_up = Instant::now() + Duration::from_secs(20);
+    let listening = loop {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break Instant::now();
+        }
+        assert!(Instant::now() < gave_up, "the helper never started listening");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
+    assert!(servers.running.iter().any(|r| r.pid == pid));
+    // The requirement is 3 s from readiness, measured on a machine that is
+    // not busy; the slack is for this test sharing a machine with the rest
+    // of the suite, where scans stretch to 2 s (ADR 0007). What this
+    // catches is the shape of the bug it was written for: without watching
+    // young processes, the answer waited on the listing that happens every
+    // ten scans, and took about 7 s.
+    assert!(
+        listening.elapsed() < Duration::from_secs(5),
+        "the URL took {:?} after the server was listening",
+        listening.elapsed()
+    );
+
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
 /// A monorepo says which of its servers is which, instead of leaving the
 /// label to the directory each was started from (ADR 0017).
 #[tokio::test(flavor = "multi_thread")]
@@ -206,6 +284,9 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
         .env(SERVE_PORT, port.to_string())
         .current_dir(&root)
         .stdout(Stdio::null())
+        // Without this the child holds the test harness's stderr pipe, and
+        // cargo waits for it even after the test is over.
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
@@ -250,6 +331,9 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         .env(SERVE_PORT, port.to_string())
         .current_dir(&root)
         .stdout(Stdio::null())
+        // Without this the child holds the test harness's stderr pipe, and
+        // cargo waits for it even after the test is over.
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
