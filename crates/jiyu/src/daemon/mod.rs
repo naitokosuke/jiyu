@@ -84,6 +84,10 @@ pub async fn run() -> anyhow::Result<()> {
         },
     )
     .await;
+    // That answer is about how this daemon was started, which cannot
+    // change; whether jiyu is registered to start at login can, and so can
+    // the shell hook, so both are looked at again while it runs.
+    tokio::spawn(health::watch_setup(tx.clone()));
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     proxy.set_rewrites(config.get().rewrites());
