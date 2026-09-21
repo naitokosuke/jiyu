@@ -36,17 +36,6 @@ const CA_LIFETIME: Duration = Duration::days(3650);
 /// Lifetime of a leaf certificate (docs/design/README.md).
 pub const LEAF_LIFETIME: Duration = Duration::days(7);
 
-/// The names this CA may vouch for are exactly the ones jiyu hands out.
-///
-/// `local` was permitted here so that turning on sharing over the local
-/// network (ADR 0012) would not need a new CA. That saved a step nobody has
-/// taken yet — the feature is off by default and unimplemented — and paid
-/// for it with the whole Bonjour namespace: every NAS, printer, and
-/// colleague's machine on whatever network the user joins. Whoever can read
-/// the intermediate key, which is any process of this user, could then be a
-/// silent man in the middle for all of them. Turning sharing on will re-make
-/// the CA instead.
-
 #[derive(Debug, thiserror::Error)]
 pub enum CaError {
     #[error("no CA in {0}")]
@@ -167,7 +156,7 @@ impl Authority {
 
     /// Issues a leaf certificate for exactly `host`, with the intermediate in
     /// its chain. Callers decide which hosts may have one.
-    pub fn issue(&self, host: &str) -> Result<Arc<CertifiedKey>, CaError> {
+    pub fn issue(&self, host: &str) -> Result<Leaf, CaError> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec![host.to_owned()])?;
         let mut name = DistinguishedName::new();
@@ -188,8 +177,20 @@ impl Authority {
                 reason: e.to_string(),
             })?;
         let chain = vec![leaf.der().clone(), self.intermediate.clone()];
-        Ok(Arc::new(CertifiedKey::new(chain, signing_key)))
+        Ok(Leaf {
+            key: Arc::new(CertifiedKey::new(chain, signing_key)),
+            not_after: params.not_after,
+        })
     }
+}
+
+/// A leaf certificate and the moment it stops being valid.
+///
+/// The expiry travels with the certificate because that is the only clock
+/// that decides whether a browser accepts it.
+pub struct Leaf {
+    pub key: Arc<CertifiedKey>,
+    pub not_after: OffsetDateTime,
 }
 
 fn ca_params(
@@ -213,6 +214,16 @@ fn ca_params(
     params
 }
 
+/// The names this CA may vouch for are exactly the ones jiyu hands out.
+///
+/// `local` was permitted here so that turning on sharing over the local
+/// network (ADR 0012) would not need a new CA. That saved a step nobody has
+/// taken yet — the feature is off by default and unimplemented — and paid
+/// for it with the whole Bonjour namespace: every NAS, printer, and
+/// colleague's machine on whatever network the user joins. Whoever can read
+/// the intermediate key, which is any process of this user, could then be a
+/// silent man in the middle for all of them. Turning sharing on will re-make
+/// the CA instead (ADR 0015).
 fn name_constraints(tlds: &[&str]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = tlds
         .iter()
@@ -281,7 +292,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
         for host in ["main.shop.localhost", "api.fix-cart.shop.localhost"] {
-            let leaf = ca.issue(host).unwrap();
+            let leaf = ca.issue(host).unwrap().key;
             verify(&ca, &leaf, host).unwrap();
         }
     }
@@ -290,7 +301,7 @@ mod tests {
     fn a_leaf_is_valid_for_its_exact_name_only() {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
-        let leaf = ca.issue("main.shop.localhost").unwrap();
+        let leaf = ca.issue("main.shop.localhost").unwrap().key;
         assert!(verify(&ca, &leaf, "other.shop.localhost").is_err());
     }
 
@@ -299,7 +310,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
         // Even if the intermediate's key leaked and signed this, clients reject it.
-        let leaf = ca.issue("example.com").unwrap();
+        let leaf = ca.issue("example.com").unwrap().key;
         let err = verify(&ca, &leaf, "example.com").unwrap_err();
         assert!(format!("{err:?}").contains("NameConstraint"), "{err:?}");
     }
@@ -312,7 +323,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
         for name in ["main-shop.local", "printer.local", "shop.test"] {
-            let leaf = ca.issue(name).unwrap();
+            let leaf = ca.issue(name).unwrap().key;
             assert!(
                 verify(&ca, &leaf, name).is_err(),
                 "a leaf for {name} must not verify"

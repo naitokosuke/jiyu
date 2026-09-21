@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
-use crate::ca::{Authority, LEAF_LIFETIME};
+use time::OffsetDateTime;
+
+use crate::ca::Authority;
 
 /// Most leaves kept in memory. Past this, the least recently used goes.
 const CACHE_LIMIT: usize = 1024;
@@ -42,7 +44,11 @@ struct State {
 
 struct Cached {
     key: Arc<CertifiedKey>,
-    issued: Instant,
+    /// When the certificate stops being valid, which is a wall clock date.
+    /// The monotonic clock cannot stand in for it: on macOS it stops while
+    /// the machine sleeps, so a laptop shut most of the day would hold a
+    /// certificate that expired days ago and keep serving it.
+    not_after: OffsetDateTime,
     last_used: Instant,
 }
 
@@ -86,7 +92,7 @@ impl Resolver {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(cached) = state.cache.get_mut(&host)
-            && now.duration_since(cached.issued) < renew_after()
+            && still_good(cached.not_after, OffsetDateTime::now_utc())
         {
             cached.last_used = now;
             return Some(cached.key.clone());
@@ -102,10 +108,10 @@ impl Resolver {
                 return None;
             }
             state.unassigned_issued += 1;
-            return self.issue(&host);
+            return self.issue(&host).map(|leaf| leaf.key);
         }
 
-        let key = self.issue(&host)?;
+        let leaf = self.issue(&host)?;
         if state.cache.len() >= CACHE_LIMIT && !state.cache.contains_key(&host) {
             let oldest = state
                 .cache
@@ -116,11 +122,12 @@ impl Resolver {
                 state.cache.remove(&oldest);
             }
         }
+        let key = leaf.key.clone();
         state.cache.insert(
             host,
             Cached {
-                key: key.clone(),
-                issued: now,
+                key: leaf.key,
+                not_after: leaf.not_after,
                 last_used: now,
             },
         );
@@ -140,9 +147,9 @@ impl Resolver {
         labels.len() <= MAX_LABELS && labels.iter().all(|label| is_dns_label(label))
     }
 
-    fn issue(&self, host: &str) -> Option<Arc<CertifiedKey>> {
+    fn issue(&self, host: &str) -> Option<crate::ca::Leaf> {
         match self.authority.issue(host) {
-            Ok(key) => Some(key),
+            Ok(leaf) => Some(leaf),
             Err(err) => {
                 tracing::error!(%host, %err, "issuing a certificate failed");
                 None
@@ -162,9 +169,20 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
-/// Leaves are replaced once half their lifetime has passed.
-fn renew_after() -> Duration {
-    LEAF_LIFETIME.unsigned_abs() / 2
+/// How much of a leaf's life has to be left for it to be handed out again.
+/// A handshake takes milliseconds, so an hour is ample, and it keeps a
+/// certificate from expiring in the middle of a long-lived connection.
+const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
+
+/// Whether a cached leaf can still be presented at `now`.
+///
+/// Both moments are wall clock, because that is what decides whether a
+/// browser accepts the certificate. Measuring how long the leaf has been
+/// held instead would be measuring the wrong thing: on macOS the monotonic
+/// clock stops while the machine sleeps, so a laptop that is shut most of
+/// the day would keep presenting a certificate that expired days ago.
+fn still_good(not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+    now + RENEW_BEFORE < not_after
 }
 
 fn is_dns_label(label: &str) -> bool {
@@ -180,7 +198,7 @@ fn is_dns_label(label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ca;
+    use crate::ca::{self, LEAF_LIFETIME};
 
     fn resolver(dir: &tempfile::TempDir) -> Resolver {
         ca::generate(dir.path(), &["localhost"]).unwrap();
@@ -196,6 +214,32 @@ mod tests {
         let again = r.leaf_for("Main.Shop.localhost.").unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(r.cached(), 1);
+    }
+
+    /// The rule is about the certificate's own dates, not about how long
+    /// jiyu has held it. A machine that slept for a week wakes with a leaf
+    /// that expired while it slept.
+    #[test]
+    fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
+        let now = OffsetDateTime::now_utc();
+        assert!(still_good(now + time::Duration::days(7), now));
+        assert!(still_good(now + time::Duration::hours(2), now));
+        assert!(!still_good(now + time::Duration::minutes(30), now));
+        assert!(!still_good(now - time::Duration::days(1), now));
+
+        // The same leaf, seen a week later by a machine that was asleep.
+        let issued_expiry = now + LEAF_LIFETIME;
+        assert!(!still_good(issued_expiry, now + time::Duration::days(8)));
+    }
+
+    #[test]
+    fn issuing_says_when_the_leaf_stops_being_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        ca::generate(dir.path(), &["localhost"]).unwrap();
+        let authority = Authority::load(dir.path()).unwrap();
+        let leaf = authority.issue("main.shop.localhost").unwrap();
+        let left = leaf.not_after - OffsetDateTime::now_utc();
+        assert!(left <= LEAF_LIFETIME && left > LEAF_LIFETIME - time::Duration::minutes(1));
     }
 
     #[test]
