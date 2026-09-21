@@ -1,7 +1,7 @@
 //! The detection loop: scan listeners, settle changes, probe new servers,
 //! and report to the core (ADR 0007).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use jiyu_core::server::{ServerId, Upstream};
@@ -43,6 +43,12 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
 /// listing every ten seconds bounds how long such a server stays unseen.
 const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
+/// How many scans a process is watched for after it appears, which is the
+/// window in which a dev server that is still building may start to listen.
+/// Thirty seconds covers the builds seen so far; a slower one is still
+/// found by the listing that happens anyway every ten scans.
+const YOUNG_SCANS: u32 = 30;
+
 /// The listeners of the last scan, and what says whether they can have
 /// changed since.
 #[derive(Default)]
@@ -63,6 +69,10 @@ struct Listing {
     /// Servers to report again, because the tie decided them differently
     /// than the last scan did. Drained by the caller after each scan.
     reconsider: Vec<ServerId>,
+    /// The processes this user ran at the last scan, and how many scans
+    /// each recent one is still watched for.
+    seen_pids: Option<BTreeSet<u32>>,
+    young: HashMap<u32, u32>,
 }
 
 impl Listing {
@@ -82,6 +92,14 @@ impl Listing {
             self.registered = registered;
             return true;
         }
+        // A dev server binds a while after it starts — `pnpm dev` builds
+        // first — and the summary cannot see that coming: the process was
+        // already there, and listening is all that changes. So while any
+        // process is young enough to still be starting up, every scan lists
+        // in full. At rest there are none and the summary does its work.
+        if self.watch_young() {
+            return true;
+        }
         // The listeners are sorted by process, so this holds each once.
         let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
         watched.dedup();
@@ -94,6 +112,27 @@ impl Listing {
         self.summary = summary;
         self.trusted = 0;
         true
+    }
+
+    /// Whether a process started recently enough that it may still be about
+    /// to listen. Ages the ones being watched, and takes in the new.
+    fn watch_young(&mut self) -> bool {
+        let Some(pids) = listen::processes_of_this_user() else {
+            // Without a process list there is nothing cheaper than listing.
+            return true;
+        };
+        let pids: BTreeSet<u32> = pids.into_iter().collect();
+        for scans in self.young.values_mut() {
+            *scans = scans.saturating_sub(1);
+        }
+        self.young.retain(|pid, scans| *scans > 0 && pids.contains(pid));
+        if let Some(seen) = &self.seen_pids {
+            for pid in pids.difference(seen) {
+                self.young.insert(*pid, YOUNG_SCANS);
+            }
+        }
+        self.seen_pids = Some(pids);
+        !self.young.is_empty()
     }
 }
 

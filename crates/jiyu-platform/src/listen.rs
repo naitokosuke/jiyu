@@ -46,6 +46,26 @@ pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     }
 }
 
+/// The processes this user runs, sorted.
+///
+/// `None` where it is not implemented, which means the caller cannot tell
+/// a process that just started from one that has been running for hours.
+pub fn processes_of_this_user() -> Option<Vec<u32>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(
+            macos::pids_of_this_user()
+                .iter()
+                .map(|pid| pid.unsigned_abs())
+                .collect(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// A cheap summary of what could have changed the listeners since the last
 /// scan, for deciding whether a full listing is worth its cost.
 ///
@@ -409,7 +429,7 @@ mod macos {
 
     /// The processes this user runs, sorted: the kernel lists them in an
     /// order of its own, which shifts without the set having changed.
-    fn pids_of_this_user() -> Vec<i32> {
+    pub(super) fn pids_of_this_user() -> Vec<i32> {
         let uid = crate::current_uid();
         let mut pids = vec![0i32; 4096];
         loop {
