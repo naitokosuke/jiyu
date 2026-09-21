@@ -89,6 +89,12 @@ impl RouteHub {
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
     }
+
+    /// How many snapshots have been published. A reader that kept this can
+    /// tell whether what it knows has been overtaken.
+    pub fn version(&self) -> u64 {
+        *self.version.borrow()
+    }
 }
 
 pub fn shared(routes: Routes) -> SharedRoutes {
