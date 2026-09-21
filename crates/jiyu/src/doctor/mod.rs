@@ -54,6 +54,9 @@ pub enum Fix {
     Notifications,
     /// Add the hook line to the shells that lack it.
     ShellHook,
+    /// Stop the daemon and start it again, so that launchd runs the binary
+    /// that is there now.
+    RestartDaemon,
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
@@ -105,6 +108,10 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                         .filter(|s| !ssr::is_installed(&home, *s))
                         .collect();
                     crate::init::install_shell_hooks(&home, &missing)?;
+                }
+                Fix::RestartDaemon => {
+                    crate::init::stop()?;
+                    crate::init::start().await?;
                 }
                 Fix::Notifications => {
                     crate::choices::record(&[Item::Notifications], false).await?;
