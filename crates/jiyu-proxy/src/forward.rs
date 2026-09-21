@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full};
-use hyper::body::{Body as _, Bytes, Incoming};
+use http_body_util::{BodyExt, Full, StreamBody};
+
+use hyper::body::{Body as _, Bytes, Frame, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
@@ -31,6 +32,7 @@ use rustls::server::ResolvesServerCert;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
+use tokio_stream::StreamExt as _;
 
 use crate::compat;
 use crate::guide::{self, Situation};
@@ -630,8 +632,10 @@ async fn handle(
     }
     if navigation && might_be_rejection(&res) {
         let (parts, body) = res.into_parts();
-        let bytes = match body.collect().await {
-            Ok(collected) => collected.to_bytes(),
+        let bytes = match read_capped(body, compat::MAX_BODY).await {
+            Ok(Read::Whole(bytes)) => bytes,
+            // Longer than any of these rejections; send it on as it comes.
+            Ok(Read::Streaming(body)) => return Ok(Response::from_parts(parts, body)),
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
                 return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
@@ -651,6 +655,51 @@ async fn handle(
 
 /// Whether a response could be a host check rejection worth reading: a 403
 /// or 400 small enough to hold. A streamed body is passed through untouched.
+/// What came of reading an answer that may be a host check rejection.
+enum Read {
+    /// The whole body, which was within the cap.
+    Whole(Bytes),
+    /// More than the cap: what was read, followed by the rest as it comes.
+    Streaming(Body),
+}
+
+/// Reads a body while it stays under `cap`, without holding a larger one
+/// in memory or losing what was already read.
+///
+/// A rejection page is a few hundred bytes. Anything longer is not one, so
+/// it is handed on rather than buffered — the bytes already read go first,
+/// then the rest of the stream.
+async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
+    let mut stream = http_body_util::BodyStream::new(body);
+    let mut frames: Vec<Frame<Bytes>> = Vec::new();
+    let mut read = 0;
+    while let Some(frame) = stream.next().await {
+        let frame = frame?;
+        read += frame.data_ref().map_or(0, Bytes::len);
+        frames.push(frame);
+        if read > cap {
+            let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
+            let body = StreamBody::new(buffered.chain(stream)).boxed();
+            return Ok(Read::Streaming(body));
+        }
+    }
+    let mut whole = Vec::with_capacity(read);
+    for frame in frames {
+        if let Some(data) = frame.data_ref() {
+            whole.extend_from_slice(data);
+        }
+    }
+    Ok(Read::Whole(Bytes::from(whole)))
+}
+
+/// Whether this answer is worth reading to see if it is a host check
+/// turning the name away (ADR 0014).
+///
+/// The status is the whole of it. A `Content-Length` is not required: Node
+/// sends `res.end(body)` as chunked unless the length is set by hand, which
+/// is how the frameworks this is for answer. Requiring one meant the guide
+/// page never appeared for them, while the tests — whose fake server always
+/// sets a length — stayed green.
 fn might_be_rejection<B>(res: &Response<B>) -> bool {
     matches!(res.status(), StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)
         && res
@@ -658,7 +707,7 @@ fn might_be_rejection<B>(res: &Response<B>) -> bool {
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<usize>().ok())
-            .is_some_and(|len| len <= compat::MAX_BODY)
+            .is_none_or(|len| len <= compat::MAX_BODY)
 }
 
 /// The host name the request was sent to, lowercased, without a port or a
