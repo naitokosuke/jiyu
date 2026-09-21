@@ -35,7 +35,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
             title: "Daemon",
             state: State::Ok,
             detail: format!(
-                "running, started at login (jiyu {}){}",
+                "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
                 status.daemon_version,
                 resources(status.usage)
             ),
