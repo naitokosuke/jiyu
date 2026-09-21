@@ -155,6 +155,22 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::FORBIDDEN;
             Ok(res)
         }
+        // The same rejection as Node really sends it: `res.end(body)` with
+        // no length set by hand, so hyper answers chunked.
+        "/vite-blocked-chunked" => {
+            let body = format!(
+                "Blocked request. This host ({host:?}) is not allowed.\n\
+                 To allow this host, add {host:?} to `server.allowedHosts` in vite.config.js.",
+                host = header("host")
+            );
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                let _ = tx.send(Ok(Frame::data(Bytes::from(body)))).await;
+            });
+            let mut res = Response::new(ChannelBody(rx).boxed());
+            *res.status_mut() = StatusCode::FORBIDDEN;
+            Ok(res)
+        }
         _ => Ok(Response::new(Empty::new().boxed())),
     }
 }

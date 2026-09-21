@@ -278,6 +278,28 @@ async fn upgraded_connections_are_relayed_both_ways() {
     assert_eq!(&buf, b"hot update");
 }
 
+/// Node sends `res.end(body)` chunked unless the length is set by hand,
+/// which is how the frameworks this is for answer. Requiring a
+/// `Content-Length` meant the guide page never appeared for them.
+#[tokio::test]
+async fn a_rejection_sent_chunked_is_recognised_too() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let page = send(
+        proxy,
+        get("/vite-blocked-chunked")
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    let html = body_text(page).await;
+    assert!(
+        html.contains("Vite turned this name away"),
+        "the guide page, not the bare rejection: {html}"
+    );
+}
+
 #[tokio::test]
 async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
