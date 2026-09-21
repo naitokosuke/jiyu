@@ -59,19 +59,46 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
 /// deleting the certificate alone would leave a setting pointing at nothing.
 /// Both steps succeed when there is nothing to remove, so an uninstall after
 /// a partial install still finishes.
-pub fn unregister(root: &Path, common_name: &str) -> Result<(), TrustError> {
+pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustError> {
     if !cfg!(target_os = "macos") {
-        return Err(TrustError::Unsupported(root.display().to_string()));
+        return Err(TrustError::Unsupported(common_name.to_owned()));
     }
-    let mut untrusted = untrust_command(root).status()?;
-    if untrusted.success() {
-        untrusted = delete_command(common_name).status()?;
+    // With the certificate to hand, the trust setting goes first: it is
+    // keyed on the certificate. Without it — the file was removed before
+    // the keychain was — the certificates still go.
+    if let Some(root) = root.filter(|root| root.exists()) {
+        untrust_command(root).status()?;
     }
-    if untrusted.success() {
-        Ok(())
-    } else {
-        Err(TrustError::Refused(untrusted))
+    for hash in installed(common_name) {
+        let status = delete_command(&hash).status()?;
+        if !status.success() {
+            return Err(TrustError::Refused(status));
+        }
     }
+    Ok(())
+}
+
+/// The fingerprint of every certificate in the System keychain named
+/// `common_name`.
+///
+/// There can be several: re-making the CA leaves the old ones behind.
+/// Removing by fingerprint takes exactly the certificates that are there,
+/// rather than trusting a name to mean one thing.
+pub fn installed(common_name: &str) -> Vec<String> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let Ok(output) = find_command(common_name).output() else {
+        return Vec::new();
+    };
+    // Which stream `security` prints the fingerprints on has moved between
+    // releases, so both are read.
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+        .map(|hash| hash.trim().to_owned())
+        .collect()
 }
 
 /// The certificates the OS trusts, as PEM, for runtimes whose CA variable
@@ -132,7 +159,11 @@ fn register_command(root: &Path) -> Command {
     command
         .arg("/usr/bin/security")
         .arg("add-trusted-cert")
-        .args(["-d", "-r", "trustRoot", "-k", SYSTEM_KEYCHAIN])
+        // `-p ssl` keeps the trust to what jiyu is for: TLS server
+        // certificates. Without it macOS records no policy at all, which
+        // means every one of them — S/MIME, client authentication, code
+        // signing — for every user of the machine.
+        .args(["-d", "-r", "trustRoot", "-p", "ssl", "-k", SYSTEM_KEYCHAIN])
         .arg(root);
     command
 }
@@ -147,12 +178,23 @@ fn untrust_command(root: &Path) -> Command {
     command
 }
 
-fn delete_command(common_name: &str) -> Command {
+/// `-t` takes the trust settings with the certificate, for the case where
+/// the certificate file was already gone when this ran.
+fn delete_command(hash: &str) -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("/usr/bin/security")
         .arg("delete-certificate")
-        .args(["-c", common_name])
+        .args(["-Z", hash, "-t"])
+        .arg(SYSTEM_KEYCHAIN);
+    command
+}
+
+fn find_command(common_name: &str) -> Command {
+    let mut command = Command::new("/usr/bin/security");
+    command
+        .arg("find-certificate")
+        .args(["-a", "-c", common_name, "-Z"])
         .arg(SYSTEM_KEYCHAIN);
     command
 }
@@ -182,16 +224,50 @@ mod tests {
             ]
         );
 
-        let delete = delete_command("jiyu Local Root CA");
+        // By fingerprint, not by name: a name can stand for several
+        // certificates, and after the CA is re-made it does.
+        let delete = delete_command("BA1C9A11B01516E6990E8EB0CFBDADB83424822E");
         assert_eq!(delete.get_program(), "/usr/bin/sudo");
         assert_eq!(
             args(&delete),
             [
                 "/usr/bin/security",
                 "delete-certificate",
-                "-c",
-                "jiyu Local Root CA",
+                "-Z",
+                "BA1C9A11B01516E6990E8EB0CFBDADB83424822E",
+                "-t",
                 "/Library/Keychains/System.keychain"
+            ]
+        );
+    }
+
+    #[test]
+    fn trusts_the_root_for_tls_servers_only() {
+        let command = register_command(Path::new("/data/ca/root.pem"));
+        let args = args(&command);
+        let policy = args.iter().position(|a| a == "-p").expect("a policy is named");
+        assert_eq!(args[policy + 1], "ssl");
+    }
+
+    /// The certificates `security` finds are printed to stderr.
+    #[test]
+    fn reads_the_fingerprints_security_prints() {
+        assert_eq!(
+            find_command("jiyu Local Root CA").get_program(),
+            "/usr/bin/security"
+        );
+        let printed = "SHA-1 hash: BA1C9A11B01516E6990E8EB0CFBDADB83424822E\n\
+                       SHA-256 hash: 0000\n   SHA-1 hash: EFD8B0158DF60AC19209AFA90BDBE65209A24C5E\n";
+        let found: Vec<String> = printed
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+            .map(|hash| hash.trim().to_owned())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "BA1C9A11B01516E6990E8EB0CFBDADB83424822E",
+                "EFD8B0158DF60AC19209AFA90BDBE65209A24C5E"
             ]
         );
     }
@@ -218,6 +294,8 @@ mod tests {
                 "-d",
                 "-r",
                 "trustRoot",
+                "-p",
+                "ssl",
                 "-k",
                 "/Library/Keychains/System.keychain",
                 "/data/ca/root.pem"
