@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
-use crate::table::{Assigned, Key, Record, Table};
+use crate::table::{Assigned, Key, Record, Slot, Table};
 
 /// A dev server that is running and has a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,11 +60,18 @@ impl Registry {
         }
 
         let key = Key {
-            ordinal: self.free_ordinal(&placement),
+            slot: Slot::Port(id.port),
             worktree: placement.worktree,
             branch: placement.branch,
             dir: placement.dir,
         };
+        // The same server on another port, or from before jiyu kept ports,
+        // takes its old row with it rather than a new name.
+        if self.table.get(&key).is_none()
+            && let Some(old) = self.moved_here(&key, &placement.origin.base_name())
+        {
+            self.table.rekey(&old, key.clone());
+        }
         let assigned = self.table.assign(key.clone(), &placement.origin, now);
         let running = Running {
             key,
@@ -92,26 +99,27 @@ impl Registry {
         self.table.reclaim(|key| !running.contains(key) && gone(key))
     }
 
-    /// The first ordinal not used by a running server in the same place, so
-    /// a second server in one directory gets its own name, and a server that
-    /// restarts alone gets its old name back.
-    fn free_ordinal(&self, placement: &Placement) -> u32 {
-        let same_place = |r: &&Running| {
-            r.key.worktree == placement.worktree
-                && r.key.branch == placement.branch
-                && r.key.dir == placement.dir
-        };
-        let used: Vec<u32> = self
-            .running
-            .values()
-            .filter(same_place)
-            .map(|r| r.key.ordinal)
-            .collect();
-        // One more candidate than there are used ordinals, so one is free.
-        (0..)
-            .take(used.len() + 1)
-            .find(|n| !used.contains(n))
-            .expect("an unused ordinal exists")
+    /// The row of a server that is this one, seen at another port: same
+    /// place, same name before collisions were resolved, and not in use by
+    /// anything running.
+    ///
+    /// The name is what identifies it. Two servers in one directory that
+    /// answer to the same name are the case the port is there to tell
+    /// apart, so the most recently used row wins and the other keeps its
+    /// own.
+    fn moved_here(&self, key: &Key, base: &Name) -> Option<Key> {
+        let running: Vec<&Key> = self.running.values().map(|r| &r.key).collect();
+        self.table
+            .iter()
+            .filter(|(old, entry)| {
+                old.worktree == key.worktree
+                    && old.branch == key.branch
+                    && old.dir == key.dir
+                    && &entry.base == base
+                    && !running.contains(old)
+            })
+            .max_by_key(|(_, entry)| entry.last_used)
+            .map(|(old, _)| old.clone())
     }
 }
 
@@ -175,6 +183,46 @@ mod tests {
         let b = up(&mut registry, id(2, 3001), "/src/shop/apps/api", 1);
         assert_eq!(host(&a.name), "api.main.shop.localhost");
         assert_eq!(host(&b.name), "api-2.main.shop.localhost");
+    }
+
+    /// Two servers in one directory used to be told apart by which came up
+    /// first, so starting them again in the other order swapped their URLs
+    /// — the API answering on the web app's name, with the cookies that go
+    /// with it, and no notice because neither name was new.
+    #[test]
+    fn two_servers_in_one_directory_keep_their_own_names_whatever_the_order() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let web = up(&mut registry, id(1, 5173), "/src/shop", 1);
+        let api = up(&mut registry, id(2, 3000), "/src/shop", 1);
+        assert_ne!(web.name, api.name);
+
+        registry.down(id(1, 5173), 2);
+        registry.down(id(2, 3000), 2);
+
+        // The API happens to answer first this time.
+        let api_again = up(&mut registry, id(3, 3000), "/src/shop", 3);
+        let web_again = up(&mut registry, id(4, 5173), "/src/shop", 3);
+        assert_eq!(api_again.name, api.name, "the API kept its own URL");
+        assert_eq!(web_again.name, web.name, "and so did the web app");
+        assert!(!api_again.first && !web_again.first);
+    }
+
+    /// A dev server whose port was taken moves to the next one. It is the
+    /// same server in the same place, so it keeps its URL.
+    #[test]
+    fn a_server_that_comes_back_on_another_port_keeps_its_name() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let first = up(&mut registry, id(1, 5173), "/src/shop", 1);
+        registry.down(id(1, 5173), 2);
+
+        let moved = up(&mut registry, id(2, 5174), "/src/shop", 3);
+        assert_eq!(moved.name, first.name);
+        assert!(!moved.first);
+        assert_eq!(
+            registry.table().len(),
+            1,
+            "the old row moved, it was not left behind"
+        );
     }
 
     #[test]

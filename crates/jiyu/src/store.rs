@@ -9,12 +9,57 @@ use anyhow::Context;
 use jiyu_core::table::{DEFAULT_LIMIT, Record, Table};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct AssignmentsFile {
     version: u32,
     records: Vec<Record>,
+}
+
+/// Version 1, where a server's place in its directory was the order it was
+/// first seen in rather than its port.
+///
+/// Read so that the URLs a user already has keep working; each row moves to
+/// its port the next time that server runs.
+mod v1 {
+    use std::path::PathBuf;
+
+    use jiyu_core::table::{Entry, Key, Record, Slot};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    pub(super) struct File {
+        pub records: Vec<Row>,
+    }
+
+    #[derive(Deserialize)]
+    pub(super) struct Row {
+        key: OldKey,
+        entry: Entry,
+    }
+
+    #[derive(Deserialize)]
+    struct OldKey {
+        worktree: Option<PathBuf>,
+        branch: Option<String>,
+        dir: PathBuf,
+        ordinal: u32,
+    }
+
+    impl From<Row> for Record {
+        fn from(row: Row) -> Self {
+            Record {
+                key: Key {
+                    worktree: row.key.worktree,
+                    branch: row.key.branch,
+                    dir: row.key.dir,
+                    slot: Slot::Nth(row.key.ordinal),
+                },
+                entry: row.entry,
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +81,19 @@ impl Store {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new(DEFAULT_LIMIT)),
             Err(err) => return Err(err).with_context(|| format!("reading {}", self.path.display())),
         };
+        // An older schema is migrated rather than set aside: these rows are
+        // the URLs the user has in open tabs and in their notes.
+        if let Ok(file) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && file.get("version").and_then(serde_json::Value::as_u64) == Some(1)
+            && let Ok(old) = serde_json::from_value::<v1::File>(file)
+        {
+            let records: Vec<Record> = old.records.into_iter().map(Record::from).collect();
+            tracing::info!(
+                names = records.len(),
+                "read the assignments written by an older jiyu"
+            );
+            return Ok(Table::from_records(records, DEFAULT_LIMIT));
+        }
         match serde_json::from_slice::<AssignmentsFile>(&bytes) {
             Ok(file) if file.version == SCHEMA_VERSION => {
                 Ok(Table::from_records(file.records, DEFAULT_LIMIT))
@@ -108,7 +166,7 @@ mod tests {
             worktree: None,
             branch: None,
             dir: PathBuf::from("/tmp/site"),
-            ordinal: 0,
+            slot: jiyu_core::table::Slot::Port(0),
         };
         table.assign(key, &Origin::Plain { dir: "site".into() }, 7);
         table
@@ -118,6 +176,28 @@ mod tests {
     fn missing_file_gives_an_empty_table() {
         let dir = tempfile::tempdir().unwrap();
         assert!(store(&dir).load().unwrap().is_empty());
+    }
+
+    /// The names an older jiyu wrote are the URLs the user has in open tabs.
+    /// They are read, not set aside.
+    #[test]
+    fn names_written_by_an_older_jiyu_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &store.path,
+            r#"{"version":1,"records":[{"key":{"worktree":"/src/shop","branch":"main",
+               "dir":"/src/shop","ordinal":0},"entry":{"base":["main","shop"],
+               "name":["main","shop"],"running":true,"last_used":7}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let (key, entry) = table.iter().next().expect("the name survived");
+        assert_eq!(entry.name.host("localhost"), "main.shop.localhost");
+        assert_eq!(key.slot, jiyu_core::table::Slot::Nth(0));
+        assert!(!store.path.with_extension("json.unreadable").exists());
     }
 
     #[test]

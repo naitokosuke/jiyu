@@ -219,7 +219,7 @@ mod tests {
                 worktree: worktree.map(PathBuf::from),
                 branch: None,
                 dir: dir.into(),
-                ordinal: 0,
+                slot: jiyu_core::table::Slot::Port(0),
             },
             entry: Entry {
                 base: name.clone(),

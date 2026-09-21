@@ -20,8 +20,29 @@ pub struct Key {
     pub branch: Option<String>,
     /// Working directory of the process.
     pub dir: PathBuf,
-    /// Position among servers running in the same working directory, from 0.
-    pub ordinal: u32,
+    /// Which of the servers in that directory this is.
+    pub slot: Slot,
+}
+
+/// What tells two servers in one working directory apart.
+///
+/// The port is what a server has that its neighbour does not. It is not
+/// perfectly stable — a dev server whose port is taken moves to the next
+/// one — so a server that comes back elsewhere is matched by its name
+/// instead and its row is moved to the new port ([`Table::rekey`]).
+///
+/// It replaces the order in which servers were first seen, which decided
+/// nothing about which server was which: two servers in one directory
+/// swapped URLs whenever they came up in the other order, silently handing
+/// one server's cookies to the other (ADR 0017).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    Port(u16),
+    /// A row written before jiyu kept the port, kept so that the URLs from
+    /// then still work. The next time that server runs, its row moves to
+    /// its port.
+    Nth(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +152,16 @@ impl Table {
         }
     }
 
+    /// Moves the row at `from` to `to`, keeping its name.
+    ///
+    /// For a server that came back on another port: it is the same server,
+    /// in the same place, so it keeps its URL.
+    pub fn rekey(&mut self, from: &Key, to: Key) {
+        if let Some(entry) = self.entries.remove(from) {
+            self.entries.insert(to, entry);
+        }
+    }
+
     /// Marks `key` as stopped. Its name is kept.
     pub fn stop(&mut self, key: &Key, now: u64) {
         if let Some(entry) = self.entries.get_mut(key) {
@@ -194,12 +225,12 @@ impl Table {
 mod tests {
     use super::*;
 
-    fn key(branch: &str, dir: &str, ordinal: u32) -> Key {
+    fn key(branch: &str, dir: &str, port: u16) -> Key {
         Key {
             worktree: Some(PathBuf::from("/src/shop")),
             branch: Some(branch.into()),
             dir: PathBuf::from(dir),
-            ordinal,
+            slot: Slot::Port(port),
         }
     }
 
