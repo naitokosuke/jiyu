@@ -63,6 +63,12 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         },
     });
 
+    if let Some(status) = &daemon
+        && let Some(finding) = version_finding(status)
+    {
+        findings.push(finding);
+    }
+
     // The daemon knows whether launchd handed it the ports.
     let ports = match &daemon {
         Some(_) => client::servers(&socket)
@@ -76,10 +82,8 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         Some(None) => Finding {
             title: "Standard ports",
             state: State::Unknown,
-            detail: "the running daemon is older than this jiyu; restart it with \
-                     `jiyu daemon stop && jiyu daemon start`"
-                .to_owned(),
-            fix: None,
+            detail: "unknown: the running daemon is older than this jiyu".to_owned(),
+            fix: Some(Fix::RestartDaemon),
         },
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
@@ -124,6 +128,39 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         findings.push(notifications_finding(state_for));
     }
     Ok(findings)
+}
+
+/// Whether the daemon answering is the same jiyu as the one asking.
+///
+/// Upgrading replaces the binary; the daemon launchd started keeps running
+/// the old one until it is restarted. Nothing else notices: the old daemon
+/// answers every request, and settings or ties the new CLI writes may mean
+/// nothing to it. `None` while they agree, which is the usual case.
+fn version_finding(status: &jiyu_api::Status) -> Option<Finding> {
+    let cli = env!("CARGO_PKG_VERSION");
+    let same_api = status.api_version == jiyu_api::API_VERSION;
+    if status.daemon_version == cli && same_api {
+        return None;
+    }
+    let detail = if same_api {
+        format!(
+            "the running daemon is jiyu {}, this is jiyu {cli}; restart it to run the new one",
+            status.daemon_version
+        )
+    } else {
+        format!(
+            "the running daemon speaks control API v{} and this jiyu speaks v{}; \
+             restart it, and if that does not help, the two binaries are too far apart",
+            status.api_version,
+            jiyu_api::API_VERSION
+        )
+    };
+    Some(Finding {
+        title: "Versions",
+        state: State::Failing,
+        detail,
+        fix: Some(Fix::RestartDaemon),
+    })
 }
 
 /// Whether the shells in use source the hook that sets SSR CA variables.
@@ -290,5 +327,35 @@ pub fn name_resolution() -> Finding {
             "*.localhost does not resolve to loopback; Safari and curl cannot reach jiyu's names".to_owned()
         },
         fix: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(version: &str, api: u32) -> jiyu_api::Status {
+        jiyu_api::Status {
+            daemon_version: version.to_owned(),
+            api_version: api,
+            usage: None,
+        }
+    }
+
+    /// Upgrading replaces the binary, but launchd keeps running the daemon
+    /// it started. Nothing else notices, so doctor has to.
+    #[test]
+    fn a_daemon_from_another_version_is_named() {
+        let mine = env!("CARGO_PKG_VERSION");
+        assert!(version_finding(&status(mine, jiyu_api::API_VERSION)).is_none());
+
+        let older = version_finding(&status("0.0.1-old", jiyu_api::API_VERSION)).expect("a finding");
+        assert_eq!(older.state, State::Failing);
+        assert!(older.detail.contains("0.0.1-old"), "{}", older.detail);
+        assert!(older.detail.contains(mine), "{}", older.detail);
+        assert_eq!(older.fix, Some(Fix::RestartDaemon));
+
+        let api = version_finding(&status(mine, jiyu_api::API_VERSION + 1)).expect("a finding");
+        assert!(api.detail.contains("control API"), "{}", api.detail);
     }
 }
