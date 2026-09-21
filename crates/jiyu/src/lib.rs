@@ -9,6 +9,7 @@ pub mod config;
 pub mod daemon;
 pub mod doctor;
 pub mod init;
+pub mod logs;
 pub mod notifications;
 pub mod registered;
 pub mod ssr;

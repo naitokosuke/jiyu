@@ -70,6 +70,15 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Show what the daemon wrote
+    Logs {
+        /// Keep showing what it writes next
+        #[arg(short, long)]
+        follow: bool,
+        /// How many lines of the end to show first
+        #[arg(short = 'n', long)]
+        lines: Option<usize>,
+    },
     /// Take back what `jiyu init` set up on this machine
     Uninstall {
         /// Accept every recommended choice without asking
@@ -173,6 +182,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Init { yes } => jiyu::init::init(yes).await,
         Command::Register { port } => commands::register(port).await,
         Command::Unregister { port, all } => commands::unregister(port, all).await,
+        Command::Logs { follow, lines } => jiyu::logs::run(follow, lines).await,
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
         Command::Trust { renew } => commands::trust(renew),
         Command::CaCert => commands::ca_cert(),
