@@ -1,69 +1,15 @@
-//! The route snapshot: which host goes to which dev server.
+//! Handing the route snapshot from the core to the proxy.
+//!
+//! The snapshot itself belongs to the core ([`jiyu_core::routes`]), which
+//! builds it. What is here is how a request reads it: a swap the proxy
+//! loads without locking, and a version every reader can wait on.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use jiyu_core::server::Upstream;
 use tokio::sync::watch;
 
-/// What a name leads to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route {
-    /// A running dev server, and the process detection saw listening.
-    Running { upstream: Upstream, pid: u32 },
-    /// A kept name whose dev server is not running.
-    Stopped,
-}
-
-/// An immutable table from host name to route. The core builds a new one on
-/// every change and publishes it whole; the proxy reads it without locking
-/// on every request (docs/design/README.md).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Routes {
-    hosts: HashMap<String, Route>,
-    /// Hosts of running dev servers, sorted, for the guide page.
-    running: Vec<String>,
-}
-
-impl Routes {
-    pub fn get(&self, host: &str) -> Option<Route> {
-        self.hosts.get(host).copied()
-    }
-
-    /// The running dev server for `host`, if there is one.
-    pub fn running(&self, host: &str) -> Option<(Upstream, u32)> {
-        match self.get(host)? {
-            Route::Running { upstream, pid } => Some((upstream, pid)),
-            Route::Stopped => None,
-        }
-    }
-
-    pub fn running_hosts(&self) -> &[String] {
-        &self.running
-    }
-
-    pub fn len(&self) -> usize {
-        self.hosts.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.hosts.is_empty()
-    }
-}
-
-impl FromIterator<(String, Route)> for Routes {
-    fn from_iter<I: IntoIterator<Item = (String, Route)>>(iter: I) -> Self {
-        let hosts: HashMap<String, Route> = iter.into_iter().collect();
-        let mut running: Vec<String> = hosts
-            .iter()
-            .filter(|(_, route)| matches!(route, Route::Running { .. }))
-            .map(|(host, _)| host.clone())
-            .collect();
-        running.sort();
-        Self { hosts, running }
-    }
-}
+pub use jiyu_core::routes::{Route, Routes};
 
 /// Holds the current snapshot and tells waiters when a new one is published,
 /// so the guide page and requests waiting for a restart react at once
