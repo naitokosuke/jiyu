@@ -37,6 +37,22 @@ fn helper_http_server() {
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
         std::thread::sleep(Duration::from_secs(wait));
     }
+    // A helper whose kill was lost — the test binary was itself killed, say
+    // — would otherwise listen until the machine is restarted. When the
+    // binary that started it goes, this process is handed to launchd, and
+    // there is nothing left for it to serve.
+    let started_by = std::os::unix::process::parent_id();
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == started_by {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        #[allow(
+            clippy::exit,
+            reason = "the accept loop on the main thread never returns, so this is how the helper ends"
+        )]
+        std::process::exit(0);
+    });
+
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
@@ -46,27 +62,65 @@ fn helper_http_server() {
     }
 }
 
-fn spawn_server(cwd: &Path) -> Child {
+/// A helper server that is killed when the test is done with it, whether
+/// the test ended by returning or by panicking.
+///
+/// Killing it at the end of the test body is not enough: an assertion that
+/// fails panics before the kill, and the helper then listens for as long as
+/// the machine is up — detected, given a URL, and kept in the user's own
+/// table. Five of them accumulated on this machine in a day of failing
+/// timing tests.
+struct Helper(Child);
+
+impl Helper {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Kills it now, for a test about what happens when a dev server stops.
+    fn stop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        // Already stopped by the test, in which case both of these fail and
+        // there is nothing to do about it.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_server(cwd: &Path) -> Helper {
     // The marker `jiyu run` sets: this helper is a dev server, whatever
     // command started it (ADR 0023).
     spawn_server_marked(cwd, true)
 }
 
-fn spawn_server_marked(cwd: &Path, marked: bool) -> Child {
+fn spawn_server_marked(cwd: &Path, marked: bool) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     if marked {
         command.env(jiyu_platform::listen::RUN_MARKER, "1");
     }
-    command
-        .args(["--exact", "helper_http_server", "--nocapture"])
-        .env(SERVE_ENV, "1")
-        .current_dir(cwd)
-        .stdout(Stdio::null())
-        // Without this the child holds the test harness's stderr pipe, and
-        // cargo waits for it even after the test is over.
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap()
+    helper(&mut command, cwd)
+}
+
+/// Starts `command` as a helper server in `cwd`.
+fn helper(command: &mut Command, cwd: &Path) -> Helper {
+    Helper(
+        command
+            .args(["--exact", "helper_http_server", "--nocapture"])
+            .env(SERVE_ENV, "1")
+            .current_dir(cwd)
+            .stdout(Stdio::null())
+            // Without this the child holds the test harness's stderr pipe,
+            // and cargo waits for it even after the test is over.
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 /// A detector with nothing tied to a directory by hand.
@@ -161,8 +215,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
     assert!(answer.ends_with("ok"), "{answer}");
 
-    server.kill().unwrap();
-    server.wait().unwrap();
+    server.stop();
     let servers = wait_for(&mut view, |s| s.running.iter().all(|r| r.pid != pid)).await;
     assert!(
         servers
@@ -177,7 +230,7 @@ fn started_in_a_worktree(
     config_dir: &Path,
     root: &Path,
     ties: tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>>,
-) -> (watch::Receiver<Arc<Servers>>, Child) {
+) -> (watch::Receiver<Arc<Servers>>, Helper) {
     git(root, &["init", "-q"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
@@ -236,19 +289,13 @@ async fn binds_late_and_is_found_at_once(order: Order) {
         .local_addr()
         .unwrap()
         .port();
-    let mut server = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "helper_http_server", "--nocapture"])
-        .env(jiyu_platform::listen::RUN_MARKER, "1")
-        .env(SERVE_ENV, "1")
-        .env(SERVE_PORT, port.to_string())
-        .env(SERVE_DELAY, "6")
-        .current_dir(&root)
-        .stdout(Stdio::null())
-        // Without this the child holds the test harness's stderr pipe, and
-        // cargo waits for it even after the test is over.
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORT, port.to_string())
+            .env(SERVE_DELAY, "6"),
+        &root,
+    );
     let pid = server.id();
     if matches!(order, Order::ServerFirst) {
         // Long enough that the helper is in the process list before the
@@ -281,9 +328,6 @@ async fn binds_late_and_is_found_at_once(order: Order) {
         "the URL took {:?} after the server was listening",
         listening.elapsed()
     );
-
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
 
 /// A monorepo says which of its servers is which, instead of leaving the
@@ -313,25 +357,16 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
 
     // Started in the worktree root, so without the declaration it would
     // take the worktree's own name.
-    let mut server = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "helper_http_server", "--nocapture"])
-        .env(jiyu_platform::listen::RUN_MARKER, "1")
-        .env(SERVE_ENV, "1")
-        .env(SERVE_PORT, port.to_string())
-        .current_dir(&root)
-        .stdout(Stdio::null())
-        // Without this the child holds the test harness's stderr pipe, and
-        // cargo waits for it even after the test is over.
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let _server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORT, port.to_string()),
+        &root,
+    );
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
     assert_eq!(running.url, "https://api.main.declared.localhost");
-
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
 
 /// A port tied to a directory by hand gets a URL although no registered
@@ -359,24 +394,14 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx, config, handles.tied_ports.clone()));
 
-    let mut server = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "helper_http_server", "--nocapture"])
-        .env(SERVE_ENV, "1")
-        .env(SERVE_PORT, port.to_string())
-        .current_dir(&root)
-        .stdout(Stdio::null())
-        // Without this the child holds the test harness's stderr pipe, and
-        // cargo waits for it even after the test is over.
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let _server = helper(
+        Command::new(std::env::current_exe().unwrap()).env(SERVE_PORT, port.to_string()),
+        &root,
+    );
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
     assert_eq!(running.url, "https://main.tied.localhost");
-
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -384,7 +409,7 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("unregistered");
     std::fs::create_dir(&root).unwrap();
-    let (mut view, mut server) = started_in_a_worktree(&tmp.path().join("config"), &root, no_ties());
+    let (mut view, server) = started_in_a_worktree(&tmp.path().join("config"), &root, no_ties());
     let pid = server.id();
 
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
@@ -401,9 +426,6 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
         excluded.reason
     );
     assert!(servers.running.iter().all(|r| r.pid != pid));
-
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -420,14 +442,11 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     )
     .unwrap();
 
-    let (mut view, mut server) = started_in_a_worktree(&config_dir, &root, no_ties());
+    let (mut view, server) = started_in_a_worktree(&config_dir, &root, no_ties());
     let pid = server.id();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
         "https://main.registered.localhost"
     );
-
-    server.kill().unwrap();
-    server.wait().unwrap();
 }
