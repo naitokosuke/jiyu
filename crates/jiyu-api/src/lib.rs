@@ -154,6 +154,17 @@ pub enum BranchNow {
     Detached,
 }
 
+/// A dev server's host check that turned jiyu's name away, with the change
+/// that lets it through (ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCheck {
+    pub framework: String,
+    /// Where the setting lives.
+    pub file: String,
+    /// The change, as a diff to apply.
+    pub diff: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningServer {
     pub url: String,
@@ -171,6 +182,17 @@ pub struct RunningServer {
     /// wants it reads `HEAD` itself, the way `jiyu ls` does.
     #[serde(default)]
     pub branch_now: Option<BranchNow>,
+    /// This dev server's host check turned jiyu's name away, and nothing
+    /// has got through since (requirements: フレームワーク互換).
+    ///
+    /// It belongs here rather than in `health`, which is the degradation
+    /// table: that table is about parts of the machine jiyu set up, while
+    /// this is one project's own setting, and it is fixed by editing that
+    /// project rather than by any command jiyu can run. The daemon fills
+    /// it in from what the proxy saw, so every client of the control API
+    /// gets it, not only `jiyu ls` and `jiyu doctor`.
+    #[serde(default)]
+    pub rejected: Option<HostCheck>,
     pub place: Place,
     pub pid: u32,
     pub port: u16,

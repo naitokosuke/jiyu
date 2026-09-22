@@ -112,6 +112,9 @@ pub struct Proxy {
     restart_grace: Duration,
     /// Names whose dev server refused a connection just now.
     suspects: Mutex<HashMap<String, Suspect>>,
+    /// Names whose dev server turned them away at its host check, for
+    /// whoever asks the daemon rather than opening the URL (#104).
+    rejections: Arc<compat::Rejections>,
     /// What each project's requests present to their upstream. Replaced
     /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
@@ -143,6 +146,7 @@ impl Proxy {
             https: Client::builder(executor).build(tls),
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
+            rejections: Arc::new(compat::Rejections::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
             log_rewrites: AtomicBool::new(false),
         }
@@ -159,6 +163,30 @@ impl Proxy {
     /// without restarting the daemon.
     pub fn set_log_rewrites(&self, on: bool) {
         self.log_rewrites.store(on, Ordering::Relaxed);
+    }
+
+    /// What dev servers have turned away, for the control API to put beside
+    /// the servers it lists (#104).
+    ///
+    /// The proxy holds this rather than reporting it to the core, because
+    /// it is the proxy that sees both halves: the rejection, and the
+    /// request that ends it. Reporting would mean the same knowledge in two
+    /// places, and a message for every request that got through.
+    #[must_use]
+    pub fn rejections(&self) -> Arc<compat::Rejections> {
+        Arc::clone(&self.rejections)
+    }
+
+    fn mark_rejected(&self, host: &str, rejection: compat::Rejection, pid: u32) {
+        let turned = compat::Turned { rejection, pid };
+        self.rejections
+            .note(host, turned, self.routes.load().running_hosts());
+    }
+
+    /// An answer the host check would not have given says the name gets
+    /// through now, whatever it did before.
+    fn mark_accepted(&self, host: &str) {
+        self.rejections.accepted(host);
     }
 
     fn current_server(&self, host: &str) -> Option<(Upstream, u32)> {
@@ -549,7 +577,7 @@ async fn handle(
     }
 
     let navigation = guide::is_navigation(req.headers());
-    let Some((mut upstream, _pid)) = proxy.current_server(&host) else {
+    let Some((mut upstream, mut pid)) = proxy.current_server(&host) else {
         let situation = match proxy.routes.load().get(&host) {
             Some(Route::Stopped) => Situation::Stopped,
             _ => Situation::Unassigned,
@@ -561,7 +589,10 @@ async fn handle(
     // once, and a dev server restarting after a save is back in a moment.
     if proxy.is_suspect(&host, upstream.addr) {
         match proxy.wait_for_server(&host, upstream.addr).await {
-            Some((server, _)) => upstream = server,
+            Some((server, server_pid)) => {
+                upstream = server;
+                pid = server_pid;
+            }
             None => return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation)),
         }
     }
@@ -626,8 +657,9 @@ async fn handle(
         // It may come back where it was, with the same process, so the
         // same address is tried again rather than only another one.
         proxy.mark_suspect(&host, upstream.addr);
-        if let Some((next, _)) = proxy.wait_for_server(&host, upstream.addr).await {
+        if let Some((next, next_pid)) = proxy.wait_for_server(&host, upstream.addr).await {
             upstream = next;
+            pid = next_pid;
 
             result = proxy.send(template.request(upstream, empty())).await;
         }
@@ -644,6 +676,13 @@ async fn handle(
     };
     // Whatever was thought of this address, it answers.
     proxy.clear_suspect(&host);
+    // And whatever it answers with, a status no host check rejects with is
+    // proof that the name reaches it. That is the event a held rejection
+    // ends on, and it arrives on the very next request the dev server
+    // handles after the user adds the line the guide page shows (#104).
+    if !might_be_rejection(&res) {
+        proxy.mark_accepted(&host);
+    }
 
     if res.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(client_upgrade) = client_upgrade
@@ -685,8 +724,12 @@ async fn handle(
         };
         if let Some(rejection) = compat::detect(parts.status, &bytes) {
             tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
+            proxy.mark_rejected(&host, rejection, pid);
             return Ok(guide::rejected(&host, rejection));
         }
+        // A 403 or 400 the app answered itself, which means the request
+        // reached the app rather than the host check in front of it.
+        proxy.mark_accepted(&host);
         return Ok(Response::from_parts(
             parts,
             Full::new(bytes).map_err(|never| match never {}).boxed(),

@@ -110,6 +110,7 @@ pub async fn run() -> anyhow::Result<()> {
                 events,
                 ports: ties,
                 core: Some(tx),
+                rejections: Some(proxy.rejections()),
             },
             api::shutdown_signal(),
         )

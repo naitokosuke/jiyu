@@ -6,6 +6,9 @@
 //! Vite, Rails, and Django, but a project that set its own list rejects
 //! them. jiyu never edits the project; it shows the change to make.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
 use hyper::StatusCode;
 
 /// The largest response jiyu reads to recognize a rejection. The messages
@@ -57,6 +60,60 @@ const DJANGO: Rejection = Rejection {
 +ALLOWED_HOSTS = [..., \".localhost\"]",
 };
 
+/// A rejection and the dev server that answered with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turned {
+    pub rejection: Rejection,
+    /// The process that turned the name away. Another process listening
+    /// under the same name is another dev server, and has not rejected
+    /// anything.
+    pub pid: u32,
+}
+
+/// The names dev servers have turned away, as the proxy has seen them.
+///
+/// The guide page answers the browser that met the rejection, but the
+/// browser is often not where the user is, so the rejection has to outlive
+/// the request that met it for `jiyu doctor` to name it (#104).
+///
+/// It must not outlive it by much. A rejection is a property of a request
+/// rather than a state of the machine: the user adds the line the guide
+/// page shows, the dev server restarts, and the name gets through. So only
+/// the last word about each name is kept, and the proxy drops it the
+/// moment that name gets an answer which is not a host check — an event it
+/// sees on the very next request, without the daemon being restarted.
+#[derive(Debug, Default)]
+pub struct Rejections {
+    seen: Mutex<HashMap<String, Turned>>,
+}
+
+impl Rejections {
+    /// Remembers that the dev server on `host` turned the name away.
+    ///
+    /// `running` is the hosts that currently have a dev server; names that
+    /// left the list since are dropped, so nothing accumulates for the
+    /// life of the daemon.
+    pub fn note(&self, host: &str, turned: Turned, running: &[String]) {
+        let mut seen = self.lock();
+        seen.retain(|held, _| running.iter().any(|host| host == held));
+        seen.insert(host.to_owned(), turned);
+    }
+
+    /// The dev server on `host` answered as itself, so whatever it turned
+    /// away before, the name reaches it now.
+    pub fn accepted(&self, host: &str) {
+        self.lock().remove(host);
+    }
+
+    pub fn get(&self, host: &str) -> Option<Turned> {
+        self.lock().get(host).copied()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Turned>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Recognizes a host check rejection from its status and body.
 pub fn detect(status: StatusCode, body: &[u8]) -> Option<Rejection> {
     if status != StatusCode::FORBIDDEN && status != StatusCode::BAD_REQUEST {
@@ -95,6 +152,34 @@ mod tests {
         assert_eq!(detect(StatusCode::FORBIDDEN, rails.as_bytes()), Some(RAILS));
         let django = "Invalid HTTP_HOST header: 'main.shop.localhost'. You may need to add 'main.shop.localhost' to ALLOWED_HOSTS.";
         assert_eq!(detect(StatusCode::BAD_REQUEST, django.as_bytes()), Some(DJANGO));
+    }
+
+    /// What is held has to go away by itself: once the name gets through,
+    /// `jiyu doctor` must stop naming it, and nothing restarts the daemon
+    /// to make that happen (#104).
+    #[test]
+    fn a_held_rejection_ends_when_the_name_gets_through_or_stops_running() {
+        let host = "main.shop.localhost".to_owned();
+        let other = "api.main.shop.localhost".to_owned();
+        let running = [host.clone(), other.clone()];
+        let seen = Rejections::default();
+        assert!(seen.get(&host).is_none());
+
+        let turned = Turned {
+            rejection: VITE,
+            pid: 42,
+        };
+        seen.note(&host, turned, &running);
+        assert_eq!(seen.get(&host), Some(turned));
+
+        seen.accepted(&host);
+        assert!(seen.get(&host).is_none());
+
+        // A name whose dev server is gone leaves with the next rejection.
+        seen.note(&host, turned, &running);
+        seen.note(&other, turned, std::slice::from_ref(&other));
+        assert!(seen.get(&host).is_none());
+        assert_eq!(seen.get(&other), Some(turned));
     }
 
     #[test]

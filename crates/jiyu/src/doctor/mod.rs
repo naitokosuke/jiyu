@@ -142,7 +142,15 @@ pub fn report(findings: &[Finding]) -> String {
             State::Declined => "-",
             State::Unknown => "?",
         };
-        let _ = writeln!(out, "{mark} {:<16} {}", f.title, f.detail);
+        // One line per finding, so the report can be read at a glance.
+        // The one finding the user has to apply by hand — the change to
+        // make in a project's own config — carries that change under its
+        // line, indented like the fix line below (ADR 0014).
+        let mut lines = f.detail.lines();
+        let _ = writeln!(out, "{mark} {:<16} {}", f.title, lines.next().unwrap_or_default());
+        for line in lines {
+            let _ = writeln!(out, "  {line}");
+        }
         match (f.state, f.fix) {
             (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
             (State::Declined, Some(_)) => {
@@ -191,6 +199,23 @@ mod tests {
         assert!(out.contains("you turned this down"));
         assert!(!out.contains("fix:"));
         assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
+    /// The change to make in a project's own config is a diff, and jiyu
+    /// cannot apply it, so the report shows it under the line rather than
+    /// sending the user somewhere else for it (ADR 0014).
+    #[test]
+    fn a_finding_that_needs_more_than_a_line_keeps_the_rest_under_it() {
+        let out = report(&[Finding {
+            title: "Host check",
+            state: State::Failing,
+            detail: "Vite's host check turned it away:\n-  allowedHosts: [...],\n+  allowedHosts: [..., '.localhost'],".into(),
+            fix: None,
+        }]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "✗ Host check       Vite's host check turned it away:");
+        assert_eq!(lines[1], "  -  allowedHosts: [...],");
+        assert_eq!(lines[2], "  +  allowedHosts: [..., '.localhost'],");
     }
 
     #[test]

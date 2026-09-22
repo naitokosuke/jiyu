@@ -579,6 +579,7 @@ mod tests {
                 url: "https://fix-cart.shop.localhost".into(),
                 renamed_from: None,
                 branch_now: None,
+                rejected: None,
                 place: Place {
                     worktree: worktree.map(|w| w.display().to_string()),
                     repo: Some("shop".into()),
