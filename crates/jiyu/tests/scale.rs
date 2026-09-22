@@ -216,11 +216,22 @@ fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
 /// What the daemon's detection costs while nothing changes, which is what
 /// the resource targets are about (requirements: 常駐時の資源).
 ///
-/// Ignored by default: it takes 20 seconds. Run it with
+/// Ignored by default: it takes most of a minute, because it waits out the
+/// daemon's first scans before it starts measuring. `cargo xtask ci` runs
+/// it with the rest of the ignored tests; by hand it is
 /// `cargo test -p jiyu --test scale -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "takes 20 seconds"]
+#[ignore = "takes most of a minute"]
 async fn idle_detection_stays_under_the_processor_target() {
+    // The cheap path is what keeps the daemon under the target, and it
+    // needs both halves: the process list, to know which processes may
+    // still be about to listen, and the summary, to ask what they listen
+    // on. Where either is missing the daemon lists in full every scan, and
+    // measuring that here would only report the listing's cost.
+    if listen::processes_of_this_user().is_none() || listen::activity_summary(&[]).is_none() {
+        println!("no cheap path on this platform; every scan lists in full");
+        return;
+    }
     let _listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
@@ -232,8 +243,14 @@ async fn idle_detection_stays_under_the_processor_target() {
     let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(jiyu::daemon::detector::run(handles.tx.clone(), config, no_ties()));
 
-    // Let the first round, which reads every process, finish first.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Idle is what the requirement names: no proxy requests and no dev
+    // server coming or going. A daemon that has just started is not there
+    // yet — every process it finds on its first scan may be a dev server
+    // still building, so it watches them all for a while (#89) — and what
+    // it costs while doing that is a different number from the one the
+    // target is about. So the measurement begins once that window has
+    // closed and what is left is the daemon at rest.
+    tokio::time::sleep(jiyu::daemon::detector::FIRST_SCAN_YOUNG_WINDOW).await;
     let before = jiyu_platform::usage::of_this_process();
     let watched = Duration::from_secs(20);
     tokio::time::sleep(watched).await;
