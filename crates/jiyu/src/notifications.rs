@@ -39,6 +39,29 @@ pub fn install_bundle() -> anyhow::Result<PathBuf> {
     Ok(bundle::executable(&path))
 }
 
+/// Builds the bundle again when it no longer holds a copy of this binary,
+/// so that the daemon launchd starts from it is the jiyu that is asking
+/// (ADR 0019). Returns whether it built one.
+pub fn refresh_bundle() -> anyhow::Result<bool> {
+    let binary = std::env::current_exe()?.canonicalize()?;
+    let path = bundle_path()?;
+    std::fs::create_dir_all(path.parent().expect("the bundle has a directory"))?;
+    bundle::install_if_stale(&binary, &path, env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("building {}", path.display()))
+}
+
+/// Whether jiyu.app holds a copy of this binary, so that a daemon launchd
+/// started from it is this jiyu. `None` when there is no bundle to compare
+/// with, which `jiyu doctor` reports on its own line.
+pub fn bundle_is_current() -> anyhow::Result<Option<bool>> {
+    let path = bundle_path()?;
+    if !bundle::executable(&path).is_file() {
+        return Ok(None);
+    }
+    let binary = std::env::current_exe()?.canonicalize()?;
+    Ok(Some(bundle::is_built_from(&path, &binary)?))
+}
+
 /// The permission to notify, asked through the bundle. With `request`,
 /// macOS asks the user first if it has not yet.
 ///
