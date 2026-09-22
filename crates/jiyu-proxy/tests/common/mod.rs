@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, Full};
@@ -24,15 +25,24 @@ pub(crate) const HOST_NAME: &str = "main.shop.localhost";
 /// - `/stream` sends one chunk, waits, then sends another.
 /// - `/upgrade` switches protocols and echoes bytes back.
 pub(crate) async fn dev_server(bind: &str) -> SocketAddr {
+    dev_server_counting(bind).await.0
+}
+
+/// The same dev server, counting the connections it accepted, which tells
+/// whether the proxy opens one per request or keeps them.
+pub(crate) async fn dev_server_counting(bind: &str) -> (SocketAddr, Arc<AtomicUsize>) {
     let listener = TcpListener::bind(bind).await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
+            counter.fetch_add(1, Ordering::Relaxed);
             tokio::spawn(serve_dev(stream));
         }
     });
-    addr
+    (addr, accepted)
 }
 
 /// The same dev server, listening with HTTPS and a self-signed certificate,
