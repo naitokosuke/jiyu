@@ -49,6 +49,16 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         if let Some(now) = &server.branch_now {
             let _ = write!(out, "  {}", branch_now(now));
         }
+        // The URL is listed and yet does not work, so the list has to say
+        // so; the change to make is several lines, and belongs in the
+        // report rather than in a listing (requirements: フレームワーク互換).
+        if let Some(check) = &server.rejected {
+            let _ = write!(
+                out,
+                "  ! {} turned this name away  → run `jiyu doctor`",
+                check.framework
+            );
+        }
         out.push('\n');
     }
     if !all {
@@ -263,6 +273,7 @@ mod tests {
             url: url.into(),
             renamed_from: None,
             branch_now: None,
+            rejected: None,
             place: place(dir),
             pid: 1,
             port: 5173,
@@ -406,6 +417,28 @@ mod tests {
         assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    /// A URL that is listed and does not work has to say so where it is
+    /// listed; the change to make is several lines and lives in `jiyu
+    /// doctor` (requirements: フレームワーク互換).
+    #[test]
+    fn ls_says_when_the_dev_server_turned_the_name_away() {
+        let mut servers = monorepo();
+        servers.running[0].rejected = Some(jiyu_api::HostCheck {
+            framework: "Vite".into(),
+            file: "vite.config.ts (or .js, .mjs)".into(),
+            diff: "+    allowedHosts: [..., '.localhost'],".into(),
+        });
+        let out = ls(&servers, false);
+        assert!(
+            out.contains("! Vite turned this name away  → run `jiyu doctor`"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("allowedHosts"),
+            "the diff belongs in the report: {out}"
+        );
     }
 
     /// The URL keeps the branch it was named for, so the line has to say

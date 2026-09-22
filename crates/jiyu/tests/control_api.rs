@@ -114,6 +114,7 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             core: Some(handles.tx.clone()),
+            rejections: None,
         },
     )
     .await;
@@ -163,6 +164,7 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             core: Some(handles.tx.clone()),
+            rejections: None,
         },
     )
     .await;
@@ -248,6 +250,7 @@ async fn serves_the_latest_view_of_servers() {
             events,
             ports,
             core: None,
+            rejections: None,
         },
     )
     .await;
@@ -267,6 +270,79 @@ async fn serves_the_latest_view_of_servers() {
     assert_eq!(client::servers(&path).await.unwrap(), view);
 
     daemon.stop().await;
+}
+
+/// A dev server that turns jiyu's name away is shown wherever a server is
+/// shown, not only on the guide page in a browser, so the control API puts
+/// what the proxy saw beside the server it belongs to (#104).
+#[tokio::test]
+async fn a_host_check_rejection_rides_along_with_its_dev_server() {
+    use jiyu_proxy::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let rejection = compat::detect(
+        hyper::StatusCode::FORBIDDEN,
+        b"Blocked request. This host is not allowed. Add it to `server.allowedHosts`.",
+    )
+    .expect("a Vite rejection");
+    let rejections = Arc::new(compat::Rejections::default());
+    let host = "main.shop.localhost".to_owned();
+    rejections.note(
+        &host,
+        compat::Turned { rejection, pid: 7 },
+        std::slice::from_ref(&host),
+    );
+
+    let view = Servers {
+        running: vec![running_server(&host, 7)],
+        ..Servers::default()
+    };
+    let (tx, servers) = watch::channel(Arc::new(view));
+    let api = Api {
+        servers,
+        rejections: Some(Arc::clone(&rejections)),
+        ..Api::empty()
+    };
+    let daemon = Running::start_with(&path, api).await;
+
+    let listed = client::servers(&path).await.unwrap();
+    let check = listed.running[0]
+        .rejected
+        .as_ref()
+        .expect("the rejection is beside the server");
+    assert_eq!(check.framework, "Vite");
+    assert!(check.file.starts_with("vite.config.ts"));
+    assert!(check.diff.contains("allowedHosts"));
+
+    // The dev server was started again, so the process that rejected is
+    // gone and nothing it answered is held against the new one.
+    tx.send_replace(Arc::new(Servers {
+        running: vec![running_server(&host, 8)],
+        ..Servers::default()
+    }));
+    let listed = client::servers(&path).await.unwrap();
+    assert!(listed.running[0].rejected.is_none());
+
+    daemon.stop().await;
+}
+
+fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
+    jiyu_api::RunningServer {
+        url: format!("https://{host}"),
+        renamed_from: None,
+        branch_now: None,
+        rejected: None,
+        place: jiyu_api::Place {
+            worktree: Some("/src/shop".into()),
+            repo: Some("shop".into()),
+            branch: Some("main".into()),
+            dir: "/src/shop".into(),
+        },
+        pid,
+        port: 5173,
+        process_name: "node".into(),
+    }
 }
 
 #[tokio::test]

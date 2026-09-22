@@ -39,6 +39,9 @@ pub struct Api {
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
     /// `None` in tests that only read.
     pub core: Option<mpsc::Sender<super::state::Msg>>,
+    /// What the proxy has seen dev servers turn away at their host check.
+    /// `None` in a test with no proxy behind it.
+    pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
 }
 
 impl Api {
@@ -52,6 +55,7 @@ impl Api {
             events,
             ports,
             core: None,
+            rejections: None,
         }
     }
 }
@@ -151,7 +155,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             api_version: API_VERSION,
             usage: Some(usage()),
         }),
-        (&Method::GET, SERVERS_PATH) => json(&Servers::clone(&api.servers.borrow())),
+        (&Method::GET, SERVERS_PATH) => json(&servers(api)),
         (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),
         (&Method::GET, EVENTS_PATH) => events(api),
         (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
@@ -161,6 +165,37 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         }
         _ => empty(StatusCode::NOT_FOUND),
     }
+}
+
+/// The core's view of the servers, with what the proxy saw added to it.
+///
+/// A host check rejection is not in the view the core publishes, because
+/// the core never learns of it: the proxy sees both the rejection and the
+/// request that ends it, so it keeps it, and this reads it as the answer is
+/// written. That also makes the answer as fresh as the last request rather
+/// than as fresh as the last message the core handled.
+fn servers(api: &Api) -> Servers {
+    let mut servers = Servers::clone(&api.servers.borrow());
+    let Some(rejections) = &api.rejections else {
+        return servers;
+    };
+    for server in &mut servers.running {
+        let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+        let Some(turned) = rejections.get(host) else {
+            continue;
+        };
+        // A dev server started since is not the one that rejected, and has
+        // not been asked anything yet.
+        if turned.pid != server.pid {
+            continue;
+        }
+        server.rejected = Some(jiyu_api::HostCheck {
+            framework: turned.rejection.framework.to_owned(),
+            file: turned.rejection.file.to_owned(),
+            diff: turned.rejection.diff.to_owned(),
+        });
+    }
+    servers
 }
 
 /// Ties a port to a directory, or unties one, and answers with the ties

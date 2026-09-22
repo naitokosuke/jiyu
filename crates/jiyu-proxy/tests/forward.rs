@@ -19,6 +19,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
+    proxy_and_handle(upstream).await.0
+}
+
+/// The same proxy, with a handle to it, for tests that ask what it saw.
+async fn proxy_and_handle(upstream: Option<Upstream>) -> (SocketAddr, Arc<Proxy>) {
     let routes: Routes = upstream
         .map(|upstream| (HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 }))
         .into_iter()
@@ -29,9 +34,9 @@ async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
         connect: Duration::from_millis(300),
         restart_grace: Duration::from_millis(300),
     };
-    let proxy = Proxy::with_timeouts(shared(routes), timeouts);
-    tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
-    addr
+    let proxy = Arc::new(Proxy::with_timeouts(shared(routes), timeouts));
+    tokio::spawn(jiyu_proxy::serve(listener, Arc::clone(&proxy)));
+    (addr, proxy)
 }
 
 #[allow(
@@ -549,4 +554,50 @@ async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
     .await;
     assert_eq!(fetch.status(), StatusCode::FORBIDDEN);
     assert!(body_text(fetch).await.starts_with("Blocked request."));
+}
+
+/// The guide page is seen only by someone who opened the URL in a browser,
+/// which is often nobody. So the proxy keeps the rejection for the daemon
+/// to hand to `jiyu doctor` and `jiyu ls` — and lets go of it the moment
+/// the same name gets an answer that is not a host check, because by then
+/// the user has added the line and nothing turns the name away any more
+/// (#104).
+#[tokio::test]
+async fn a_rejection_is_held_for_the_name_until_the_dev_server_takes_it() {
+    let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+    assert!(
+        proxy.rejections().get(HOST_NAME).is_none(),
+        "nothing is held before anything is asked"
+    );
+
+    let page = send(
+        addr,
+        get("/vite-blocked")
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    let turned = proxy
+        .rejections()
+        .get(HOST_NAME)
+        .expect("the rejection outlives the request that met it");
+    assert_eq!(turned.rejection.framework, "Vite");
+    assert!(
+        turned
+            .rejection
+            .diff
+            .contains("allowedHosts: [..., '.localhost']")
+    );
+    assert_eq!(turned.pid, 1, "the process that turned the name away");
+
+    // The user adds the line, the dev server restarts, and the next
+    // request goes through. Nothing is restarted to clear this.
+    let ok = send(addr, get("/echo").body(Empty::new()).unwrap()).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert!(
+        proxy.rejections().get(HOST_NAME).is_none(),
+        "a name that gets through is no longer turned away"
+    );
 }

@@ -74,14 +74,19 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         findings.push(finding);
     }
 
-    // The daemon knows whether launchd handed it the ports.
-    let ports = match &daemon {
-        Some(_) => client::servers(&socket)
-            .await
-            .ok()
-            .map(|servers| servers.health.into_iter().find(|h| h.item == "standard ports")),
+    // The daemon holds both the degradation table and what the proxy saw,
+    // so one request answers the checks below that need either.
+    let servers = match &daemon {
+        Some(_) => client::servers(&socket).await.ok(),
         None => None,
     };
+    let ports = servers.as_ref().map(|servers| {
+        servers
+            .health
+            .iter()
+            .find(|h| h.item == "standard ports")
+            .cloned()
+    });
     findings.push(match ports {
         // A daemon from before this check answers without it.
         Some(None) => Finding {
@@ -131,6 +136,9 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     findings.push(config_finding(&config_dir));
     if let Some(finding) = rewrite_finding(&config_dir) {
         findings.push(finding);
+    }
+    if let Some(servers) = &servers {
+        findings.extend(host_check_findings(servers));
     }
     findings.push(name_resolution());
     if cfg!(target_os = "macos") {
@@ -307,6 +315,37 @@ fn rewrite_finding(dir: &std::path::Path) -> Option<Finding> {
     })
 }
 
+/// Dev servers whose host check turned jiyu's name away (ADR 0014).
+///
+/// The guide page says this in the browser, but the browser is often not
+/// where the user is: an agent holds the URL, the request came from a test,
+/// or the tab was opened before the dev server started and reloaded into a
+/// white screen. Then the URL simply does not work and this report is the
+/// only place left that can say why.
+///
+/// It is also the one finding `--fix` cannot take on, because jiyu never
+/// edits a project's files. So the change itself is printed here rather
+/// than pointed at: sending the user to the page for it would ask for the
+/// browser this finding exists because they did not open.
+fn host_check_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
+    servers
+        .running
+        .iter()
+        .filter_map(|server| {
+            let check = server.rejected.as_ref()?;
+            Some(Finding {
+                title: "Host check",
+                state: State::Failing,
+                detail: format!(
+                    "{}'s host check turned {} away; add \".localhost\" to {}:\n{}",
+                    check.framework, server.url, check.file, check.diff
+                ),
+                fix: None,
+            })
+        })
+        .collect()
+}
+
 /// Asked through jiyu.app, so it is right even when the daemon is not running.
 fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
     let (ok, detail, fix) = match notifications::query(false) {
@@ -429,6 +468,55 @@ mod tests {
         assert_eq!(stale.state, State::Failing);
         assert_eq!(stale.fix, Some(Fix::RestartDaemon));
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
+    }
+
+    /// The user this is for is the one who never opened the URL in a
+    /// browser, so the report has to carry the whole answer: which
+    /// framework, which URL, which file, and the change to make.
+    #[test]
+    fn a_dev_server_that_turned_the_name_away_is_named_with_the_change_to_make() {
+        let mut servers = jiyu_api::Servers {
+            running: vec![running("https://main.shop.localhost")],
+            ..jiyu_api::Servers::default()
+        };
+        assert!(
+            host_check_findings(&servers).is_empty(),
+            "nothing is said about a dev server that answers"
+        );
+
+        servers.running[0].rejected = Some(jiyu_api::HostCheck {
+            framework: "Vite".into(),
+            file: "vite.config.ts (or .js, .mjs)".into(),
+            diff: "-    allowedHosts: [...],\n+    allowedHosts: [..., '.localhost'],".into(),
+        });
+        let findings = host_check_findings(&servers);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].state, State::Failing);
+        // jiyu never edits a project's files, so `--fix` has nothing to do.
+        assert_eq!(findings[0].fix, None);
+        let detail = &findings[0].detail;
+        assert!(detail.contains("Vite"), "{detail}");
+        assert!(detail.contains("https://main.shop.localhost"), "{detail}");
+        assert!(detail.contains("vite.config.ts"), "{detail}");
+        assert!(detail.contains("allowedHosts: [..., '.localhost']"), "{detail}");
+    }
+
+    fn running(url: &str) -> jiyu_api::RunningServer {
+        jiyu_api::RunningServer {
+            url: url.to_owned(),
+            renamed_from: None,
+            branch_now: None,
+            rejected: None,
+            place: jiyu_api::Place {
+                worktree: None,
+                repo: None,
+                branch: None,
+                dir: "/src/shop".into(),
+            },
+            pid: 1,
+            port: 5173,
+            process_name: "node".into(),
+        }
     }
 
     /// A user who has a rewrite has to be told from here that the requests
