@@ -54,8 +54,9 @@ pub enum Fix {
     Notifications,
     /// Add the hook line to the shells that lack it.
     ShellHook,
-    /// Stop the daemon and start it again, so that launchd runs the binary
-    /// that is there now.
+    /// Stop the daemon and start it again. `jiyu daemon start` builds
+    /// jiyu.app again from the binary that is asking when it holds another
+    /// one, so this does move the daemon onto the new jiyu (ADR 0019).
     RestartDaemon,
 }
 

@@ -63,8 +63,13 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         },
     });
 
+    // Only the daemon launchd started runs jiyu.app's copy of jiyu; one
+    // started by hand runs the binary it was invoked as, and nothing here
+    // can compare that. A missing jiyu.app says nothing either: the
+    // "Notifications" line already names it.
+    let stale_bundle = agent_loaded && matches!(notifications::bundle_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
-        && let Some(finding) = version_finding(status)
+        && let Some(finding) = daemon_binary_finding(status, stale_bundle)
     {
         findings.push(finding);
     }
@@ -136,13 +141,25 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
 /// the old one until it is restarted. Nothing else notices: the old daemon
 /// answers every request, and settings or ties the new CLI writes may mean
 /// nothing to it. `None` while they agree, which is the usual case.
-fn version_finding(status: &jiyu_api::Status) -> Option<Finding> {
+///
+/// The version alone cannot tell them apart while a working tree is built
+/// over and over as 0.0.0, so `stale_bundle` carries the same question
+/// asked of the files: jiyu.app, which launchd runs, was built from a
+/// binary that is no longer the one here. Both are the same finding, with
+/// the same remedy — the daemon is not this jiyu, restart it — and saying
+/// it twice would only make the report longer.
+fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Option<Finding> {
     let cli = env!("CARGO_PKG_VERSION");
     let same_api = status.api_version == jiyu_api::API_VERSION;
-    if status.daemon_version == cli && same_api {
+    if status.daemon_version == cli && same_api && !stale_bundle {
         return None;
     }
-    let detail = if same_api {
+    let detail = if same_api && status.daemon_version == cli {
+        format!(
+            "the running daemon is another build of jiyu {cli}, from before this binary was put \
+             in place; restart it to run this one"
+        )
+    } else if same_api {
         format!(
             "the running daemon is jiyu {}, this is jiyu {cli}; restart it to run the new one",
             status.daemon_version
@@ -156,7 +173,7 @@ fn version_finding(status: &jiyu_api::Status) -> Option<Finding> {
         )
     };
     Some(Finding {
-        title: "Versions",
+        title: "Daemon binary",
         state: State::Failing,
         detail,
         fix: Some(Fix::RestartDaemon),
@@ -347,15 +364,28 @@ mod tests {
     #[test]
     fn a_daemon_from_another_version_is_named() {
         let mine = env!("CARGO_PKG_VERSION");
-        assert!(version_finding(&status(mine, jiyu_api::API_VERSION)).is_none());
+        assert!(daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), false).is_none());
 
-        let older = version_finding(&status("0.0.1-old", jiyu_api::API_VERSION)).expect("a finding");
+        let older =
+            daemon_binary_finding(&status("0.0.1-old", jiyu_api::API_VERSION), false).expect("a finding");
         assert_eq!(older.state, State::Failing);
         assert!(older.detail.contains("0.0.1-old"), "{}", older.detail);
         assert!(older.detail.contains(mine), "{}", older.detail);
         assert_eq!(older.fix, Some(Fix::RestartDaemon));
 
-        let api = version_finding(&status(mine, jiyu_api::API_VERSION + 1)).expect("a finding");
+        let api = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION + 1), false).expect("a finding");
         assert!(api.detail.contains("control API"), "{}", api.detail);
+    }
+
+    /// Both sides of a working tree call themselves the same version, so
+    /// the files have to be compared as well; otherwise a daemon left over
+    /// from an earlier build looks healthy, which is how this went unseen.
+    #[test]
+    fn a_daemon_from_another_build_of_the_same_version_is_named_too() {
+        let mine = env!("CARGO_PKG_VERSION");
+        let stale = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), true).expect("a finding");
+        assert_eq!(stale.state, State::Failing);
+        assert_eq!(stale.fix, Some(Fix::RestartDaemon));
+        assert!(stale.detail.contains("another build"), "{}", stale.detail);
     }
 }

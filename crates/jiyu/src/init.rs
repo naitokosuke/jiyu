@@ -264,6 +264,21 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         println!("The jiyu daemon is already running.");
         return Ok(ExitCode::SUCCESS);
     }
+    // launchd runs the copy of jiyu inside jiyu.app, not the jiyu on PATH
+    // (ADR 0019). Nothing else replaces that copy, so without this a start
+    // after an upgrade brings the old daemon back however often it is run.
+    // Only when the copy is not this binary: signing the bundle takes long
+    // enough to be felt, and a start that has nothing to bring should stay
+    // a start.
+    match notifications::refresh_bundle() {
+        Ok(true) => println!("jiyu.app now holds this jiyu; the daemon starts on it."),
+        Ok(false) => {}
+        // The daemon is still worth starting on the copy that is there.
+        Err(err) => eprintln!(
+            "! jiyu.app could not be built again ({err:#}); \
+             the daemon starts on the jiyu it already holds."
+        ),
+    }
     if let Err(err) = service::bootstrap(&plist)? {
         anyhow::bail!("launchd refused to start jiyu: {err}");
     }

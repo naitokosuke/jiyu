@@ -100,6 +100,11 @@ Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
 常駐デーモンを起動する、または止める
 止めても自動起動の登録は解除せず、次のログイン時には再び起動する
 
+デーモンは jiyu のバイナリそのものではなく、その複製を収めた app bundle から起動する（[ADR 0019](../adr/0019-macos-app-bundle.md)）
+`jiyu daemon start` は、その複製が手元の jiyu と違っていれば作り直してから起動する
+Homebrew などで jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` で稼働中のデーモンも新しいバイナリになる
+同じバイナリのままなら作り直さないため、ふだんの起動が遅くなることはない
+
 ## SSR と証明書
 
 ### jiyu run [-- &lt;command&gt;]
