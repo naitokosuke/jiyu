@@ -127,7 +127,11 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     if let Some(finding) = runtimes_finding(trusted) {
         findings.push(finding);
     }
-    findings.push(config_finding(&crate::config::dir()?));
+    let config_dir = crate::config::dir()?;
+    findings.push(config_finding(&config_dir));
+    if let Some(finding) = rewrite_finding(&config_dir) {
+        findings.push(finding);
+    }
     findings.push(name_resolution());
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
@@ -265,6 +269,44 @@ fn config_finding(dir: &std::path::Path) -> Finding {
     }
 }
 
+/// Which projects present another origin to their upstream, and whether
+/// the requests that changes are in the log (requirements: 設定と可視化).
+///
+/// This is the one feature that makes a dev server see something the
+/// browser did not send, so the report says where it is on. It is also
+/// where a user finds out that the log of those requests exists: they are
+/// not going to look for a setting they have never heard of, and the
+/// report is what they run when a request went somewhere they did not
+/// expect. Nothing is said for a machine that has no rewrite, which is
+/// most of them.
+fn rewrite_finding(dir: &std::path::Path) -> Option<Finding> {
+    // A config that cannot be read is already one failing line above.
+    let config = crate::config::load(dir).ok()?;
+    let projects: Vec<&str> = config
+        .projects
+        .iter()
+        .filter(|(_, project)| !project.rewrite.is_empty())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if projects.is_empty() {
+        return None;
+    }
+    let projects = projects.join(", ");
+    Some(Finding {
+        title: "Origin rewrite",
+        state: State::Ok,
+        detail: if config.logs.rewrites {
+            format!("on for {projects}; `jiyu logs` shows each request it changes")
+        } else {
+            format!(
+                "on for {projects}; `rewrites = true` under [logs] in the config puts each request \
+                 it changes in `jiyu logs`"
+            )
+        },
+        fix: None,
+    })
+}
+
 /// Asked through jiyu.app, so it is right even when the daemon is not running.
 fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
     let (ok, detail, fix) = match notifications::query(false) {
@@ -387,5 +429,34 @@ mod tests {
         assert_eq!(stale.state, State::Failing);
         assert_eq!(stale.fix, Some(Fix::RestartDaemon));
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
+    }
+
+    /// A user who has a rewrite has to be told from here that the requests
+    /// it changes can be put in the log; they will not go looking for a
+    /// setting nobody has mentioned.
+    #[test]
+    fn a_configured_rewrite_is_reported_with_the_way_to_see_what_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(rewrite_finding(dir.path()).is_none(), "nothing to say by default");
+
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[projects.shop.rewrite]\norigin = \"http://localhost:1111\"\n",
+        )
+        .unwrap();
+        let off = rewrite_finding(dir.path()).expect("a finding");
+        assert_eq!(off.state, State::Ok);
+        assert!(off.detail.contains("shop"), "{}", off.detail);
+        assert!(off.detail.contains("rewrites = true"), "{}", off.detail);
+
+        std::fs::write(
+            &path,
+            "[logs]\nrewrites = true\n\n[projects.shop.rewrite]\norigin = \"http://localhost:1111\"\n",
+        )
+        .unwrap();
+        let on = rewrite_finding(dir.path()).expect("a finding");
+        assert!(on.detail.contains("jiyu logs"), "{}", on.detail);
+        assert!(!on.detail.contains("rewrites = true"), "{}", on.detail);
     }
 }

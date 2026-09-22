@@ -60,6 +60,13 @@ fn get(path: &str) -> hyper::http::request::Builder {
 
 /// A proxy that presents `http://localhost:1111` for the shop project.
 async fn proxy_pinning_the_origin(upstream: Upstream) -> SocketAddr {
+    pinning(upstream, "http://localhost:1111", false).await
+}
+
+/// A proxy that presents `origin`, and the `Referer` under it, for the
+/// shop project. With `log`, it writes a line for each request it changes,
+/// as `rewrites = true` under `[logs]` asks it to.
+async fn pinning(upstream: Upstream, origin: &str, log: bool) -> SocketAddr {
     let routes: Routes = [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
         .into_iter()
         .collect();
@@ -70,13 +77,14 @@ async fn proxy_pinning_the_origin(upstream: Upstream) -> SocketAddr {
         [(
             "shop".to_owned(),
             jiyu_core::rewrite::Rewrite {
-                origin: Some("http://localhost:1111".to_owned()),
-                referer: Some("http://localhost:1111/".to_owned()),
+                origin: Some(origin.to_owned()),
+                referer: Some(format!("{origin}/")),
             },
         )]
         .into_iter()
         .collect(),
     ));
+    proxy.set_log_rewrites(log);
     tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
     addr
 }
@@ -197,6 +205,91 @@ async fn a_request_with_neither_header_passes_through_untouched() {
     let res = send(proxy, get("/api").body(Empty::new()).unwrap()).await;
     assert!(res.headers().get("access-control-allow-origin").is_none());
     assert_eq!(body_text(res).await, "origin= referer=");
+}
+
+/// A request jiyu handed to the upstream under another origin must be
+/// distinguishable, in the log, from one it passed through untouched
+/// (requirements: 設定と可視化).
+#[tokio::test]
+async fn the_log_says_what_the_browser_sent_and_what_the_upstream_was_given() {
+    captured::start();
+    let proxy = pinning(
+        http(dev_server("127.0.0.1:0").await).unwrap(),
+        "http://localhost:3333",
+        true,
+    )
+    .await;
+    let request = get("/api")
+        .header("origin", "https://main.shop.localhost")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    send(proxy, request).await;
+
+    let line = captured::line_about("http://localhost:3333");
+    assert!(line.contains(&format!("host={HOST_NAME}")), "{line}");
+    assert!(
+        line.contains("origin=https://main.shop.localhost -> http://localhost:3333"),
+        "the origin before and after: {line}"
+    );
+    assert!(
+        line.contains("referer=https://main.shop.localhost/cart -> http://localhost:3333/"),
+        "the referer before and after: {line}"
+    );
+}
+
+/// The rewrite fires for every stylesheet, font, image and ordinary
+/// navigation, which carry a `Referer` and no `Origin`. The line has to
+/// read as what happened: one header changed, the other never sent.
+#[tokio::test]
+async fn the_log_tells_a_changed_referer_from_an_origin_that_was_never_sent() {
+    captured::start();
+    let proxy = pinning(
+        http(dev_server("127.0.0.1:0").await).unwrap(),
+        "http://localhost:4444",
+        true,
+    )
+    .await;
+    let request = get("/api")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    send(proxy, request).await;
+
+    let line = captured::line_about("http://localhost:4444");
+    assert!(
+        line.contains("referer=https://main.shop.localhost/cart -> http://localhost:4444/"),
+        "{line}"
+    );
+    assert!(
+        line.contains("origin=(not sent)"),
+        "the browser sent no origin, and none was invented: {line}"
+    );
+}
+
+/// The log costs nothing until it is asked for: a line for every
+/// stylesheet, font and image would fill the 1 MB the log is held to
+/// (requirements: 観測性) in minutes.
+#[tokio::test]
+async fn nothing_is_written_until_the_setting_asks_for_it() {
+    captured::start();
+    let proxy = pinning(
+        http(dev_server("127.0.0.1:0").await).unwrap(),
+        "http://localhost:5555",
+        false,
+    )
+    .await;
+    let request = get("/api")
+        .header("origin", "https://main.shop.localhost")
+        .body(Empty::new())
+        .unwrap();
+    send(proxy, request).await;
+
+    assert_eq!(
+        captured::lines_about("http://localhost:5555"),
+        Vec::<String>::new(),
+        "the rewrite worked, and said nothing"
+    );
 }
 
 #[tokio::test]
@@ -345,6 +438,88 @@ async fn a_rejection_sent_chunked_is_recognised_too() {
         html.contains("Vite turned this name away"),
         "the guide page, not the bare rejection: {html}"
     );
+}
+
+/// The events the proxy writes, kept so that a test can read the line a
+/// rewrite left behind.
+///
+/// The subscriber is installed as the global default, once for the whole
+/// test binary: the tasks `jiyu_proxy::serve` spawns do not inherit a
+/// thread-local one, and `tracing-subscriber`, whose test helpers would do
+/// this, is not among this crate's dependencies. Tests run beside each
+/// other, so each of them asks for its own lines by the origin it pins.
+mod captured {
+    use std::fmt::Write as _;
+    use std::sync::{Mutex, Once};
+
+    use tracing::field::{Field, Visit};
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static INSTALLED: Once = Once::new();
+
+    pub(crate) fn start() {
+        INSTALLED.call_once(|| {
+            tracing::subscriber::set_global_default(Collector).expect("no other global subscriber");
+        });
+    }
+
+    /// The one line that mentions `what`, or a failure naming what was
+    /// written instead.
+    pub(crate) fn line_about(what: &str) -> String {
+        let mut lines = lines_about(what);
+        assert_eq!(lines.len(), 1, "one line about {what}, got {lines:?}");
+        lines.remove(0)
+    }
+
+    pub(crate) fn lines_about(what: &str) -> Vec<String> {
+        LINES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(what))
+            .cloned()
+            .collect()
+    }
+
+    struct Collector;
+
+    impl tracing::Subscriber for Collector {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = String::new();
+            event.record(&mut Fields(&mut line));
+            LINES.lock().unwrap().push(line);
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The fields as `jiyu logs` shows them: `name=value`, one after
+    /// another, with the message among them.
+    struct Fields<'a>(&'a mut String);
+
+    impl Visit for Fields<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            let _ = write!(self.0, "{field}={value:?} ");
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            let _ = write!(self.0, "{field}={value} ");
+        }
+    }
 }
 
 #[tokio::test]
