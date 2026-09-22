@@ -142,10 +142,57 @@ async fn a_page_on_another_site_gets_no_help_reaching_the_dev_api() {
     );
 }
 
-/// curl and server-to-server calls send no origin; adding one would tell
-/// the upstream something that is not so.
+/// A stylesheet, a font, an image, a plain script and an ordinary
+/// navigation all carry a `Referer` and no `Origin`. Those are the requests
+/// an API that allow-lists by `Referer` sees, so the rewrite has to reach
+/// them; the `Origin` the browser withheld is still not invented.
 #[tokio::test]
-async fn a_request_without_an_origin_passes_through_untouched() {
+async fn presents_the_referer_of_a_request_that_carries_no_origin() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let request = get("/api")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, request).await;
+
+    assert!(
+        res.headers().get("access-control-allow-origin").is_none(),
+        "the browser sent no origin, so there is none to reflect back to it"
+    );
+    assert_eq!(
+        body_text(res).await,
+        "origin= referer=http://localhost:1111/",
+        "the upstream saw the referer it expects, and no invented origin"
+    );
+}
+
+/// The `Referer` answers the same question about provenance the `Origin`
+/// does, so it is held against the names jiyu serves in the same way: a
+/// page elsewhere gets no help reaching the dev API by sending one.
+#[tokio::test]
+async fn a_referer_from_another_site_gets_no_help_reaching_the_dev_api() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let request = get("/api")
+        .header("referer", "https://evil.example.com/page")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, request).await;
+
+    assert!(
+        res.headers().get("access-control-allow-origin").is_none(),
+        "the upstream never allowed that origin, and jiyu must not say it did"
+    );
+    assert_eq!(
+        body_text(res).await,
+        "origin= referer=https://evil.example.com/page",
+        "the upstream saw the referer that really asked"
+    );
+}
+
+/// curl and server-to-server calls send neither header; adding one would
+/// tell the upstream something that is not so.
+#[tokio::test]
+async fn a_request_with_neither_header_passes_through_untouched() {
     let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
     let res = send(proxy, get("/api").body(Empty::new()).unwrap()).await;
     assert!(res.headers().get("access-control-allow-origin").is_none());
