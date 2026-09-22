@@ -49,7 +49,14 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     if !cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let status = verify_command(root).status()?;
+    // `-q` does not cover everything `security` has to say under a policy:
+    // it still reports on certificate transparency, on both streams. Only
+    // the exit status is wanted here, and `jiyu doctor` writes its own
+    // report to the terminal the command would print over.
+    let status = verify_command(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
     Ok(status.success())
 }
 
