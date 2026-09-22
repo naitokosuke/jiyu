@@ -70,15 +70,21 @@ pub fn processes_of_this_user() -> Option<Vec<u32>> {
 /// scan, for deciding whether a full listing is worth its cost.
 ///
 /// [`listening_tcp`] walks the file descriptors of every process and asks
-/// about every socket it finds, which is what makes it costly. This walks
-/// the process list, which is cheap, and the file descriptors of `watched`
-/// alone. A summary equal to the one before means that no process started
-/// or ended and that the processes behind the known listeners still hold
-/// the same descriptors, so the last listing still holds.
+/// about every socket it finds, which is what makes it costly. This asks
+/// the same question of `watched` alone and hashes the answer, so a summary
+/// equal to the one before means those processes listen on exactly what
+/// they listened on then.
 ///
-/// A process that was already running and opens a listener without opening
-/// or closing anything else is not covered; callers list in full now and
-/// then so that such a server is still found.
+/// It says nothing about the processes it was not given, and nothing about
+/// how many there are: a process that listens on nothing is the same to it
+/// as one that does not exist. Which processes are worth asking about is
+/// the caller's to decide — the daemon asks about the ones behind the known
+/// listeners and the ones that appeared recently enough to still be about
+/// to listen. A process outside that set which opens a listener is found by
+/// the full listing callers do now and then, not by this.
+///
+/// `watched` is hashed in the order given, so callers must keep that order
+/// steady between scans.
 ///
 /// `None` where it is not implemented, which means "list every time".
 pub fn activity_summary(watched: &[u32]) -> Option<u64> {
@@ -143,11 +149,7 @@ mod macos {
     pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
         let mut found = Vec::new();
         for pid in pids_of_this_user() {
-            let fds = socket_fds(pid);
-            if fds.is_empty() {
-                continue;
-            }
-            let addrs: Vec<SocketAddr> = fds.iter().filter_map(|fd| listening_addr(pid, *fd)).collect();
+            let addrs = listening_addrs(pid);
             if addrs.is_empty() {
                 continue;
             }
@@ -166,6 +168,14 @@ mod macos {
             }));
         }
         found
+    }
+
+    /// The addresses `pid` has a TCP socket listening on.
+    fn listening_addrs(pid: i32) -> Vec<SocketAddr> {
+        socket_fds(pid)
+            .iter()
+            .filter_map(|fd| listening_addr(pid, *fd))
+            .collect()
     }
 
     /// The address `fd` is listening on, or `None` when it is not a TCP
@@ -416,13 +426,21 @@ mod macos {
         in6_hops: c_short,
     }
 
+    /// Processes that listen on nothing are left out of the hash rather
+    /// than hashed as empty: a machine at rest starts and ends processes
+    /// every few seconds, and the caller watches the recent ones, so the
+    /// set it asks about is never the same twice. Only what those processes
+    /// listen on may move the summary (#94).
     pub(super) fn activity_summary(watched: &[u32]) -> u64 {
         let mut hasher = DefaultHasher::new();
-        pids_of_this_user().hash(&mut hasher);
         for pid in watched {
             let Ok(pid) = i32::try_from(*pid) else { continue };
+            let addrs = listening_addrs(pid);
+            if addrs.is_empty() {
+                continue;
+            }
             pid.hash(&mut hasher);
-            socket_fds(pid).hash(&mut hasher);
+            addrs.hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -662,22 +680,37 @@ mod tests {
         drop(listener);
     }
 
+    /// What keeps the daemon's share of the processor low: a machine at
+    /// rest starts and ends processes every few seconds, and none of that
+    /// says anything about the watched processes' sockets, so none of it
+    /// may cost a full listing (#94).
     #[test]
-    fn the_summary_changes_when_a_process_starts_or_ends() {
-        let Some(before) = activity_summary(&[]) else {
-            return;
-        };
-        let mut child = std::process::Command::new("/bin/sleep")
+    fn a_process_the_summary_was_not_given_does_not_change_it() {
+        if activity_summary(&[]).is_none() {
+            return; // Not implemented on this OS; the daemon lists every time.
+        }
+        // The watched process is a `sleep`, not this one: the tests of this
+        // crate run side by side in one process and open sockets of their
+        // own, which would move a summary taken over it.
+        let mut watched_child = std::process::Command::new("/bin/sleep")
             .arg("30")
             .spawn()
             .unwrap();
-        assert_ne!(
-            Some(before),
-            activity_summary(&[]),
-            "a process that started changes the summary"
+        let watched = [watched_child.id()];
+        let before = activity_summary(&watched);
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_eq!(
+            before,
+            activity_summary(&watched),
+            "a process that is not watched does not change the summary"
         );
-        child.kill().unwrap();
-        child.wait().unwrap();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        watched_child.kill().unwrap();
+        watched_child.wait().unwrap();
     }
 
     /// The summary is read from the kernel's own table, by offsets this

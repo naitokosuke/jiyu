@@ -49,6 +49,34 @@ const MAX_TRUSTED_SUMMARIES: u32 = 10;
 /// found by the listing that happens anyway every ten scans.
 const YOUNG_SCANS: u32 = 30;
 
+/// How many scans the processes already running at the first scan are
+/// watched for.
+///
+/// They are a weaker signal than a process the daemon watched appear: that
+/// one is known to be at most a scan old, so [`YOUNG_SCANS`] are that many
+/// seconds of its own life, while these have been up for a time the daemon
+/// cannot know and are mostly hours old. They are also the expensive case,
+/// being every process this user runs at once, which is what a full listing
+/// costs.
+///
+/// [`MAX_TRUSTED_SUMMARIES`] scans is where what the first scan knows runs
+/// out. By then the listing that happens anyway has run once, so every
+/// process that listens is known and the summary watches it. One that was
+/// still building at the daemon's start and binds later than that is no
+/// different from a process that has sat idle for hours and suddenly binds,
+/// which is the gap [`MAX_TRUSTED_SUMMARIES`] is there to bound.
+const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
+
+/// How long the processes of the first scan stay young, at worst: that many
+/// scans, plus the one that ages the last of them out, each of them
+/// possibly stretched to [`MAX_SCAN_INTERVAL`].
+///
+/// Until it has passed, the daemon is still taking stock of what was
+/// running before it started. What it does after is its idle behaviour,
+/// which is what the resource targets are about (requirements: 常駐時の資源),
+/// so the test that measures them waits this out first.
+pub const FIRST_SCAN_YOUNG_WINDOW: Duration = MAX_SCAN_INTERVAL.saturating_mul(FIRST_SCAN_YOUNG_SCANS + 1);
+
 /// The listeners of the last scan, and what says whether they can have
 /// changed since.
 struct Listing {
@@ -93,17 +121,31 @@ impl Listing {
             return true;
         }
         // A dev server binds a while after it starts — `pnpm dev` builds
-        // first — and the summary cannot see that coming: the process was
-        // already there, and listening is all that changes. So while any
-        // process is young enough to still be starting up, every scan lists
-        // in full. At rest there are none and the summary does its work.
-        if self.watch_young() {
+        // first — and nothing about the process is different until it does:
+        // it was already there, and opening the socket is all that changes.
+        // So the processes that recently appeared are held against the
+        // summary alongside the ones that already listen. The summary asks
+        // what everything it is given listens on, so it sees the socket a
+        // young process opens, and a scan where nothing moved still costs
+        // the cheap path rather than a full listing.
+        //
+        // Listing in full for as long as anything is young would not be a
+        // startup cost: a machine at rest starts and ends processes every
+        // few seconds, so something is nearly always within its window and
+        // the cheap path would almost never be taken (#94).
+        if !self.watch_young() {
+            // Without a process list there is nothing cheaper than listing.
             return true;
         }
         // The listeners are sorted by process, so this holds each once.
         let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
         watched.dedup();
+        watched.extend(self.young.keys().copied());
         watched.retain(|pid| *pid != own_pid);
+        // The summary hashes what it is given in order, so the same set has
+        // to read the same whichever side each pid came from.
+        watched.sort_unstable();
+        watched.dedup();
         let summary = listen::activity_summary(&watched);
         if summary.is_some() && summary == self.summary && self.trusted < MAX_TRUSTED_SUMMARIES {
             self.trusted += 1;
@@ -114,20 +156,23 @@ impl Listing {
         true
     }
 
-    /// Whether a process started recently enough that it may still be about
-    /// to listen. Ages the ones being watched, and takes in the new.
+    /// Takes in the processes that appeared since the last scan and ages
+    /// the ones already being watched, so that [`Listing::young`] holds the
+    /// ones that may still be about to listen.
     ///
-    /// On the first scan every process counts as young. The daemon has just
+    /// `false` where the platform has no process list: nothing there can be
+    /// told apart, and the caller has nothing cheaper than a full listing.
+    ///
+    /// On the first scan every process is taken in. The daemon has just
     /// started and has nothing to compare against, so it cannot tell a
     /// process that has been up for hours from one launched a second ago
     /// and still building — and the second is the case that matters, since
     /// a daemon starts at login and after every upgrade, exactly when dev
-    /// servers are starting too. Watching them all costs a full listing per
-    /// scan for the first [`YOUNG_SCANS`] scans of the daemon's life, once.
+    /// servers are starting too. They are watched for fewer scans than one
+    /// the daemon saw appear, for the reason on [`FIRST_SCAN_YOUNG_SCANS`].
     fn watch_young(&mut self) -> bool {
         let Some(pids) = listen::processes_of_this_user() else {
-            // Without a process list there is nothing cheaper than listing.
-            return true;
+            return false;
         };
         let pids: BTreeSet<u32> = pids.into_iter().collect();
         for scans in self.young.values_mut() {
@@ -142,12 +187,12 @@ impl Listing {
             }
             None => {
                 for pid in &pids {
-                    self.young.insert(*pid, YOUNG_SCANS);
+                    self.young.insert(*pid, FIRST_SCAN_YOUNG_SCANS);
                 }
             }
         }
         self.seen_pids = Some(pids);
-        !self.young.is_empty()
+        true
     }
 }
 

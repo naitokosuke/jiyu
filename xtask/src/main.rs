@@ -44,6 +44,17 @@ const CI: &[Check] = &[
         args: &["test", "--workspace"],
         needs: None,
     },
+    // The measurements behind the non-functional requirements. They are
+    // `#[ignore]`d so that the ordinary test run stays quick, which left
+    // them run by nobody: #89 went in with the idle measurement green
+    // because nothing had run it since the change that broke it (#94).
+    // They take about a minute together, and they come last so that a
+    // failure here is read after everything else has passed.
+    Check {
+        name: "measurements",
+        args: &["test", "--workspace", "--", "--ignored"],
+        needs: None,
+    },
     // Advisories, licenses, duplicate crates, and sources (deny.toml).
     Check {
         name: "dependencies",
@@ -62,7 +73,9 @@ fn main() -> ExitCode {
     } else {
         eprintln!("usage: cargo xtask ci");
         eprintln!();
-        eprintln!("  ci    run the checks GitHub Actions runs: format, lint, test, and dependencies");
+        eprintln!(
+            "  ci    run the checks GitHub Actions runs: format, lint, test, measurements, and dependencies"
+        );
         ExitCode::FAILURE
     }
 }
