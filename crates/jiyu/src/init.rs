@@ -77,8 +77,9 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
                 println!("✓ jiyu starts at login and serves on ports 80 and 443.");
             }
             Ports::None => println!(
-                "! jiyu starts at login, but launchd could not open ports 80 and 443 (another program may use them).\n  \
-                 It serves on 8480 and 8443 for now; `jiyu doctor` shows what is using the ports."
+                "! jiyu starts at login, but launchd could not open ports 80 and 443: {}.\n  \
+                 It serves on 8480 and 8443 for now; `jiyu doctor` says this again at any time.",
+                crate::doctor::ports::explanation()
             ),
         }
         if ports == Ports::Ipv4Only {
@@ -242,6 +243,18 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
         match service::bootstrap(&plist)? {
             Ok(()) => {
                 wait_for_daemon(socket).await?;
+                // launchd gives its reason for refusing the sockets here
+                // and nowhere else, while `jiyu doctor` runs much later,
+                // against a daemon launchd started at some login. So the
+                // reason is written down now or it is lost, and doctor is
+                // back to guessing at what has the ports (#107).
+                let refusal = (ports == Ports::None).then_some(last_error.as_str());
+                if let Err(err) = crate::doctor::ports::record(refusal) {
+                    tracing::warn!(
+                        err = format!("{err:#}"),
+                        "keeping launchd's reason for the ports failed"
+                    );
+                }
                 return Ok(ports);
             }
             Err(err) => {

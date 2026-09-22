@@ -97,7 +97,11 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         },
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
-            ports_finding(status, state)
+            // Only launchd is ever refused the ports. A daemon the user
+            // started by hand never asked for them, so there is no holder
+            // to name and the reason on file belongs to another daemon.
+            let why = (!status.ok && agent_loaded).then(super::ports::explanation);
+            ports_finding(status, state, why)
         }
         None => Finding {
             title: "Standard ports",
@@ -379,7 +383,12 @@ fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
     }
 }
 
-fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
+/// The standard ports, and, when they are missing, what has them.
+///
+/// `why` is the second half of the line rather than a finding of its own:
+/// it is the reason this one is failing, and a user reading "jiyu is on
+/// 8480 and 8443" wants the holder in the same breath (#107).
+fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<String>) -> Finding {
     if status.ok {
         return Finding {
             title: "Standard ports",
@@ -388,10 +397,14 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
             fix: None,
         };
     }
+    let mut detail = status.cause.unwrap_or_default();
+    if let Some(why) = why.filter(|why| !why.is_empty()) {
+        let _ = write!(detail, "; {why}");
+    }
     Finding {
         title: "Standard ports",
         state,
-        detail: status.cause.unwrap_or_default(),
+        detail,
         fix: Some(Fix::Agent),
     }
 }
@@ -517,6 +530,40 @@ mod tests {
             port: 5173,
             process_name: "node".into(),
         }
+    }
+
+    fn ports(ok: bool) -> jiyu_api::HealthStatus {
+        jiyu_api::HealthStatus {
+            item: "standard ports".to_owned(),
+            ok,
+            cause: (!ok)
+                .then(|| "launchd did not hand over ports 80 and 443; serving on 8480 and 8443".to_owned()),
+            fix: None,
+            declined: false,
+            lost: false,
+        }
+    }
+
+    /// What has the ports is the reason this line is failing, so it rides
+    /// on the same line rather than becoming one of its own (#107).
+    #[test]
+    fn the_standard_ports_line_carries_what_has_them() {
+        let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours".to_owned();
+        let named = ports_finding(ports(false), State::Failing, Some(why.clone()));
+        assert_eq!(
+            named.detail,
+            format!("launchd did not hand over ports 80 and 443; serving on 8480 and 8443; {why}")
+        );
+        assert_eq!(named.fix, Some(Fix::Agent));
+
+        // A daemon started by hand never asked launchd for the ports, so
+        // there is nothing to explain and the cause stands alone.
+        let alone = ports_finding(ports(false), State::Failing, None);
+        assert_eq!(alone.detail, ports(false).cause.unwrap());
+
+        // Nothing is appended to a line that is not failing.
+        let working = ports_finding(ports(true), State::Ok, Some(why));
+        assert!(!working.detail.contains("caddy"), "{}", working.detail);
     }
 
     /// A user who has a rewrite has to be told from here that the requests
