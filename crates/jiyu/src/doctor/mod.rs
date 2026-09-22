@@ -18,6 +18,7 @@ use jiyu_platform::notify::Permission;
 use jiyu_platform::trust;
 
 pub mod checks;
+pub mod ports;
 
 use checks::diagnose;
 
@@ -91,10 +92,14 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                     crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
                     let home = std::env::home_dir()
                         .ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
-                    let ports = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
-                    if ports == Ports::None {
+                    let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
+                    if opened == Ports::None {
+                        // install_agent has just written down launchd's own
+                        // reason, so this is the same sentence the report
+                        // below carries, not a guess at it (#107).
                         println!(
-                            "  launchd could not open ports 80 and 443; another program may be using them."
+                            "  launchd could not open ports 80 and 443: {}",
+                            ports::explanation()
                         );
                     }
                     agent_done = true;
