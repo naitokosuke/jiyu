@@ -191,8 +191,8 @@ async fn serve_https(
     ssr: crate::ssr::Files,
 ) {
     let ca_dir = data_dir.join("ca");
-    let config = match listeners::tls_config(&ca_dir, routes.clone()) {
-        Ok(config) => config,
+    let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone()) {
+        Ok(tls) => tls,
         Err(err) => {
             tracing::error!(%err, "HTTPS is unavailable");
             return;
@@ -218,6 +218,47 @@ async fn serve_https(
         jiyu_pki::ca::root_path(&ca_dir),
         core.clone(),
     ));
+    tokio::spawn(follow_ca(resolver, ca_dir));
+}
+
+/// Keeps the certificates the daemon presents in step with the CA on disk.
+///
+/// The CA can be replaced while the daemon runs: `jiyu trust --renew` makes
+/// a new one and takes the old root out of the System keychain. The daemon
+/// finds that out by looking, as it does with the settings
+/// ([`follow_rewrites`]), rather than by being told. Looking covers a CA
+/// replaced by any means, not only by that one command, and it leaves the
+/// command with no authority over the daemon — nothing has to reach in and
+/// restart it, so no connection is dropped that nobody asked to lose.
+///
+/// The CA is compared by what it contains rather than by when its files
+/// were written, since a CA restored from a backup or copied between
+/// machines carries whatever timestamps it was given. Only a CA that loads
+/// is adopted, so the moment inside `jiyu trust --renew` when the old files
+/// are deleted and the new ones are not yet written passes by without
+/// anything being swapped in; the next look, a few seconds later, finds the
+/// finished CA.
+async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
+    // Longer than the settings watcher's tick, because this reads and parses
+    // three files rather than taking one `stat`, and nothing is waiting on
+    // it more urgently: the deadline is the first handshake after a renew,
+    // and the two sudo prompts that renew asks for take longer than this.
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(EVERY).await;
+        match jiyu_pki::Authority::load(&dir) {
+            Ok(authority) => {
+                if resolver.adopt(authority) {
+                    tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+                }
+            }
+            // Expected for a moment while a new CA is being written. A CA
+            // that stays unreadable is the trust check's to report, and it
+            // is better to keep issuing from the CA already loaded than to
+            // stop presenting certificates at all.
+            Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
+        }
+    }
 }
 
 /// Keeps the proxy's rewrites in step with the settings file.

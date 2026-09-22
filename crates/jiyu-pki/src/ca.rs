@@ -154,6 +154,18 @@ impl Authority {
         &self.root
     }
 
+    /// The intermediate certificate every leaf is issued under, and which
+    /// travels in the leaf's chain.
+    ///
+    /// It says which CA this authority belongs to: two authorities loaded
+    /// from the same files hold the same bytes here, and a CA made again by
+    /// `jiyu trust --renew` holds different ones. That is how a daemon
+    /// already signing with a CA tells it from the CA now on disk, without
+    /// trusting the files' timestamps.
+    pub fn intermediate(&self) -> &CertificateDer<'static> {
+        &self.intermediate
+    }
+
     /// Issues a leaf certificate for exactly `host`, with the intermediate in
     /// its chain. Callers decide which hosts may have one.
     pub fn issue(&self, host: &str) -> Result<Leaf, CaError> {

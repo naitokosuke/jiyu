@@ -68,11 +68,18 @@ async fn bind_all(addrs: &[String]) -> Vec<TcpListener> {
 /// the TLS settings that issue leaves for jiyu's names.
 ///
 /// Creating the CA needs no privileges; trusting it is `jiyu trust`'s job.
-pub fn tls_config(dir: &Path, routes: jiyu_proxy::SharedRoutes) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+///
+/// The resolver comes back alongside the settings rustls was given, because
+/// it is the one part of them that can still be changed afterwards: the CA
+/// it signs with is replaced when the one on disk is (see `follow_ca`).
+pub fn tls_config(
+    dir: &Path,
+    routes: jiyu_proxy::SharedRoutes,
+) -> anyhow::Result<(Arc<rustls::ServerConfig>, Arc<jiyu_pki::Resolver>)> {
     crate::ca::ensure(dir)?;
     let authority = jiyu_pki::Authority::load(dir)?;
-    let resolver = jiyu_pki::Resolver::new(authority, state::TLD, move |host| {
+    let resolver = Arc::new(jiyu_pki::Resolver::new(authority, state::TLD, move |host| {
         routes.load().get(host).is_some()
-    });
-    Ok(jiyu_proxy::tls_config(Arc::new(resolver)))
+    }));
+    Ok((jiyu_proxy::tls_config(resolver.clone()), resolver))
 }
