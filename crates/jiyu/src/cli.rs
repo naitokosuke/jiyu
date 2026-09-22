@@ -46,6 +46,9 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         if let Some(from) = &server.renamed_from {
             let _ = write!(out, "  (renamed from {from})");
         }
+        if let Some(now) = &server.branch_now {
+            let _ = write!(out, "  {}", branch_now(now));
+        }
         out.push('\n');
     }
     if !all {
@@ -156,6 +159,18 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
     }
 }
 
+/// What the worktree is on now, when the URL was named for another branch.
+///
+/// The line already says which branch the URL stands for, so this says only
+/// what has changed, in the parenthetical the line uses for anything else
+/// that is true of the URL but not part of its name.
+fn branch_now(now: &jiyu_api::BranchNow) -> String {
+    match now {
+        jiyu_api::BranchNow::Branch { name } => format!("(now on {name})"),
+        jiyu_api::BranchNow::Detached => "(now detached)".to_owned(),
+    }
+}
+
 /// `repo  branch`, or the directory outside Git.
 fn describe(place: &Place) -> String {
     match (&place.worktree, &place.branch) {
@@ -247,6 +262,7 @@ mod tests {
         RunningServer {
             url: url.into(),
             renamed_from: None,
+            branch_now: None,
             place: place(dir),
             pid: 1,
             port: 5173,
@@ -390,6 +406,24 @@ mod tests {
         assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    /// The URL keeps the branch it was named for, so the line has to say
+    /// when the worktree has moved on (requirements: URL の割り当て).
+    #[test]
+    fn ls_says_when_the_worktree_is_on_another_branch() {
+        let mut servers = monorepo();
+        servers.running[0].branch_now = Some(jiyu_api::BranchNow::Branch {
+            name: "fix/cart".into(),
+        });
+        servers.running[1].branch_now = Some(jiyu_api::BranchNow::Detached);
+
+        let out = ls(&servers, false);
+        assert!(
+            out.contains("shop  main  port 5173  pid 1  (now on fix/cart)\n"),
+            "{out}"
+        );
+        assert!(out.contains("(now detached)\n"), "{out}");
     }
 
     #[test]
