@@ -74,18 +74,18 @@ async fn plain_http_through_the_proxy_stays_within_the_budget() {
     let _turn = turn().await;
     let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
     let proxy = http_proxy_to(dev).await;
-    let mut straight = keepalive(dev).await;
-    let mut proxied = keepalive(proxy).await;
+    let mut straight = keepalive("straight", dev).await;
+    let mut proxied = keepalive("proxied", proxy).await;
 
     for _ in 0..WARMUP {
-        round_trip(&mut straight, echo()).await;
-        round_trip(&mut proxied, echo()).await;
+        straight.round_trip(echo()).await;
+        proxied.round_trip(echo()).await;
     }
     let opened_before = accepted.load(Ordering::Relaxed);
     let (mut straights, mut proxies) = (Vec::new(), Vec::new());
     for _ in 0..SAMPLES {
-        straights.push(round_trip(&mut straight, echo()).await);
-        proxies.push(round_trip(&mut proxied, echo()).await);
+        straights.push(straight.round_trip(echo()).await);
+        proxies.push(proxied.round_trip(echo()).await);
     }
 
     // A proxy that opened a connection to the dev server for every request
@@ -110,17 +110,21 @@ async fn https_on_a_held_connection_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
     let setup = https_proxy_to(dev).await;
-    let mut straight = keepalive(dev).await;
-    let mut proxied = over(setup.connect(&setup.resuming).await.expect("a handshake")).await;
+    let mut straight = keepalive("straight", dev).await;
+    let mut proxied = Held::open(
+        "proxied",
+        setup.connect(&setup.resuming).await.expect("a handshake"),
+    )
+    .await;
 
     for _ in 0..WARMUP {
-        round_trip(&mut straight, echo()).await;
-        round_trip(&mut proxied, echo()).await;
+        straight.round_trip(echo()).await;
+        proxied.round_trip(echo()).await;
     }
     let (mut straights, mut proxies) = (Vec::new(), Vec::new());
     for _ in 0..SAMPLES {
-        straights.push(round_trip(&mut straight, echo()).await);
-        proxies.push(round_trip(&mut proxied, echo()).await);
+        straights.push(straight.round_trip(echo()).await);
+        proxies.push(proxied.round_trip(echo()).await);
     }
     judge(&compare(
         "HTTPS, connection held open",
@@ -183,17 +187,17 @@ async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
     let proxy = rewriting_proxy_to(dev).await;
-    let mut straight = keepalive(dev).await;
-    let mut proxied = keepalive(proxy).await;
+    let mut straight = keepalive("straight", dev).await;
+    let mut proxied = keepalive("proxied", proxy).await;
 
     for _ in 0..WARMUP {
-        round_trip(&mut straight, from_a_page()).await;
-        round_trip(&mut proxied, from_a_page()).await;
+        straight.round_trip(from_a_page()).await;
+        proxied.round_trip(from_a_page()).await;
     }
     let (mut straights, mut proxies) = (Vec::new(), Vec::new());
     for _ in 0..SAMPLES {
-        straights.push(round_trip(&mut straight, from_a_page()).await);
-        proxies.push(round_trip(&mut proxied, from_a_page()).await);
+        straights.push(straight.round_trip(from_a_page()).await);
+        proxies.push(proxied.round_trip(from_a_page()).await);
     }
     judge(&compare(
         "plain HTTP, the origin rewritten and logged",
@@ -461,26 +465,91 @@ impl Https {
 
 /// A connection to `addr` that stays open, with Nagle off on this side too,
 /// so that what is measured is the proxy and not the client's own delay.
-async fn keepalive(addr: SocketAddr) -> SendRequest<Empty<Bytes>> {
+async fn keepalive(what: &'static str, addr: SocketAddr) -> Held {
     let stream = TcpStream::connect(addr).await.unwrap();
     stream.set_nodelay(true).unwrap();
-    over(stream).await
+    Held::open(what, stream).await
 }
 
-async fn over(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> SendRequest<Empty<Bytes>> {
-    let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    sender
+/// A connection held open across round trips, keeping the reason it ended
+/// if it ends.
+///
+/// A connection that closes in the middle of a measurement has to say so
+/// plainly: every timing after it would be measuring a reconnection instead
+/// of a round trip, and `send_request` reports only that the connection is
+/// gone, never why.
+struct Held {
+    what: &'static str,
+    sender: SendRequest<Empty<Bytes>>,
+    ended: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// One round trip: the request out, the whole answer back.
-async fn round_trip(sender: &mut SendRequest<Empty<Bytes>>, req: Request<Empty<Bytes>>) -> Duration {
-    let started = Instant::now();
-    let res = sender.send_request(req).await.unwrap();
-    drain(res).await;
-    started.elapsed()
+impl Held {
+    async fn open(what: &'static str, io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> Self {
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
+            .await
+            .unwrap();
+        let ended = Arc::new(std::sync::Mutex::new(None));
+        let reason = ended.clone();
+        tokio::spawn(async move {
+            let how = match conn.await {
+                Ok(()) => "the other end closed it".to_owned(),
+                Err(err) => err.to_string(),
+            };
+            *reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(how);
+        });
+        Self { what, sender, ended }
+    }
+
+    /// One round trip: the request out, the whole answer back.
+    ///
+    /// hyper's client takes a request only once the task driving the
+    /// connection has said it wants one, and after a response that signal
+    /// comes from a task like any other. On a machine with no core to
+    /// spare it can lag behind the client's next request, and then
+    /// `send_request` refuses it as "not ready" — which is what happened
+    /// on GitHub's two-core runner, and here under ten spinning
+    /// processes. Waiting for it is this client's own scheduling and not
+    /// the proxy's doing, so the clock starts after the wait.
+    async fn round_trip(&mut self, req: Request<Empty<Bytes>>) -> Duration {
+        self.ready().await;
+        let started = Instant::now();
+        let res = match self.sender.send_request(req).await {
+            Ok(res) => res,
+            Err(err) => {
+                let ended = self
+                    .ended
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                panic!(
+                    "the {} connection stopped taking requests ({err}); it ended because {}",
+                    self.what,
+                    ended.as_deref().unwrap_or("it is still open")
+                )
+            }
+        };
+        drain(res).await;
+        started.elapsed()
+    }
+
+    /// Waits until the connection will take a request, and says what became
+    /// of it if it will not: `send_request` reports only that it is gone,
+    /// never why.
+    async fn ready(&mut self) {
+        if let Err(err) = self.sender.ready().await {
+            let ended = self
+                .ended
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            panic!(
+                "the {} connection stopped taking requests ({err}); it ended because {}",
+                self.what,
+                ended.as_deref().unwrap_or("it is still open")
+            );
+        }
+    }
 }
 
 fn echo() -> Request<Empty<Bytes>> {
@@ -509,8 +578,9 @@ async fn drain(res: Response<Incoming>) {
 /// A connection opened for one round trip, straight to the dev server.
 async fn fresh_straight(dev: SocketAddr) -> Duration {
     let started = Instant::now();
-    let mut sender = keepalive(dev).await;
-    let res = sender.send_request(echo()).await.unwrap();
+    let mut held = keepalive("straight", dev).await;
+    held.ready().await;
+    let res = held.sender.send_request(echo()).await.unwrap();
     drain(res).await;
     started.elapsed()
 }
@@ -529,8 +599,9 @@ async fn fresh_proxied(setup: &Https, client: &Arc<rustls::ClientConfig>) -> Ope
     let tls = setup.connect(client).await.expect("a handshake");
     let handshake = started.elapsed();
     let kind = tls.get_ref().1.handshake_kind();
-    let mut sender = over(tls).await;
-    let res = sender.send_request(echo()).await.unwrap();
+    let mut held = Held::open("proxied", tls).await;
+    held.ready().await;
+    let res = held.sender.send_request(echo()).await.unwrap();
     drain(res).await;
     Opened {
         round_trip: started.elapsed(),
@@ -543,9 +614,10 @@ async fn fresh_proxied(setup: &Https, client: &Arc<rustls::ClientConfig>) -> Ope
 /// server writes it at once and then waits, so anything the proxy held back
 /// shows up here rather than in the total.
 async fn first_chunk(addr: SocketAddr) -> Duration {
-    let mut sender = keepalive(addr).await;
+    let mut held = keepalive("streaming", addr).await;
+    held.ready().await;
     let started = Instant::now();
-    let res = sender.send_request(stream()).await.unwrap();
+    let res = held.sender.send_request(stream()).await.unwrap();
     let first = res.into_body().frame().await.unwrap().unwrap();
     let elapsed = started.elapsed();
     assert_eq!(first.into_data().unwrap(), "data: first\n\n");
