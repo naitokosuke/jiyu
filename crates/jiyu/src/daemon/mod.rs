@@ -71,7 +71,7 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(records::reclaim_deleted(tx.clone(), records));
     // launchd opens the log and appends to it, and nothing there ever
     // shortens it, so the daemon is the only part that can.
-    tokio::spawn(rotate::watch(crate::logs::path()?));
+    tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
 
     let (notify_urls, urls) = mpsc::unbounded_channel();
     tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
