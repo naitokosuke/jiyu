@@ -9,6 +9,7 @@
 //! - [`announce`] and [`notifier`] tell the user about new URLs
 //! - [`health`] repeats the checks behind the degradation table
 //! - [`records`] keeps what the core publishes on disk
+//! - [`rotate`] keeps the daemon's own log from growing without bound
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub mod health;
 pub mod listeners;
 pub mod notifier;
 pub mod records;
+pub mod rotate;
 pub mod state;
 
 pub use api::{Api, ControlServer};
@@ -67,6 +69,9 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
     tokio::spawn(records::save_history_on_change(health_history));
     tokio::spawn(records::reclaim_deleted(tx.clone(), records));
+    // launchd opens the log and appends to it, and nothing there ever
+    // shortens it, so the daemon is the only part that can.
+    tokio::spawn(rotate::watch(crate::logs::path()?));
 
     let (notify_urls, urls) = mpsc::unbounded_channel();
     tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
