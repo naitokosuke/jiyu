@@ -5,6 +5,14 @@
 //! task that answers messages (docs/design/README.md). Issuing takes well
 //! under a millisecond, so issuing under the lock also makes concurrent
 //! handshakes for one name share a single issuance.
+//!
+//! The authority sits under that lock too, rather than beside it. The CA
+//! can be made again while the daemon runs — `jiyu trust --renew` does
+//! exactly that — and every leaf in the cache goes stale the moment it is,
+//! because its root has just left the trust store. Keeping both under one
+//! lock makes the swap and the emptying of the cache a single step, so no
+//! handshake can fall between them and be handed a leaf from a CA nothing
+//! trusts any more.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,13 +38,13 @@ const UNASSIGNED_WINDOW: Duration = Duration::from_secs(10);
 const MAX_LABELS: usize = 4;
 
 pub struct Resolver {
-    authority: Authority,
     tld: String,
     is_assigned: Box<dyn Fn(&str) -> bool + Send + Sync>,
     state: Mutex<State>,
 }
 
 struct State {
+    authority: Authority,
     cache: HashMap<String, Cached>,
     unassigned_window_start: Instant,
     unassigned_issued: u32,
@@ -68,10 +76,10 @@ impl Resolver {
         is_assigned: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
-            authority,
             tld: tld.to_owned(),
             is_assigned: Box::new(is_assigned),
             state: Mutex::new(State {
+                authority,
                 cache: HashMap::new(),
                 unassigned_window_start: Instant::now(),
                 unassigned_issued: 0,
@@ -108,10 +116,10 @@ impl Resolver {
                 return None;
             }
             state.unassigned_issued += 1;
-            return self.issue(&host).map(|leaf| leaf.key);
+            return state.issue(&host).map(|leaf| leaf.key);
         }
 
-        let leaf = self.issue(&host)?;
+        let leaf = state.issue(&host)?;
         if state.cache.len() >= CACHE_LIMIT && !state.cache.contains_key(&host) {
             let oldest = state
                 .cache
@@ -147,6 +155,40 @@ impl Resolver {
         labels.len() <= MAX_LABELS && labels.iter().all(|label| is_dns_label(label))
     }
 
+    /// Issues from `authority` from now on, and forgets every leaf issued
+    /// from the one before it. Says whether anything changed.
+    ///
+    /// Nothing happens when `authority` is the CA already in use, which is
+    /// what makes this safe to call on a timer: the caller does not have to
+    /// know whether the CA on disk is the one being signed with, only that
+    /// it loaded.
+    ///
+    /// The cache is emptied rather than left to expire because a cached
+    /// leaf outliving the CA that signed it is exactly the failure this
+    /// exists to prevent: its chain ends at a root the trust store no
+    /// longer holds, so the browser rejects it however fresh its dates are.
+    pub fn adopt(&self, authority: Authority) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.authority.intermediate() == authority.intermediate() {
+            return false;
+        }
+        state.authority = authority;
+        state.cache.clear();
+        true
+    }
+
+    #[cfg(test)]
+    fn cached(&self) -> usize {
+        self.state.lock().unwrap().cache.len()
+    }
+}
+
+impl State {
+    /// Issues a leaf from the authority in use. Called with the lock held,
+    /// so a failure here cannot be answered by anything but `None`.
     fn issue(&self, host: &str) -> Option<crate::ca::Leaf> {
         match self.authority.issue(host) {
             Ok(leaf) => Some(leaf),
@@ -155,11 +197,6 @@ impl Resolver {
                 None
             }
         }
-    }
-
-    #[cfg(test)]
-    fn cached(&self) -> usize {
-        self.state.lock().unwrap().cache.len()
     }
 }
 
@@ -240,6 +277,42 @@ mod tests {
         let leaf = authority.issue("main.shop.localhost").unwrap();
         let left = leaf.not_after - OffsetDateTime::now_utc();
         assert!(left <= LEAF_LIFETIME && left > LEAF_LIFETIME - time::Duration::minutes(1));
+    }
+
+    /// What `jiyu trust --renew` leaves behind: the CA in the directory is
+    /// another one, and the leaf handed out before it was replaced was
+    /// signed by a root that has just left the System keychain.
+    #[test]
+    fn a_new_ca_takes_over_and_its_leaves_replace_the_old_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolver(&dir);
+        let before = r.leaf_for("main.shop.localhost").unwrap();
+        assert_eq!(r.cached(), 1);
+
+        ca::generate(dir.path(), &["localhost"]).unwrap();
+        let renewed = Authority::load(dir.path()).unwrap();
+        let intermediate = renewed.intermediate().clone();
+        assert!(r.adopt(renewed));
+        assert_eq!(r.cached(), 0, "a leaf from the old CA outlived the swap");
+
+        let after = r.leaf_for("main.shop.localhost").unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(after.cert[1], intermediate);
+        assert_ne!(before.cert[1], after.cert[1]);
+    }
+
+    /// The daemon looks at the CA on a timer, so the ordinary case is that
+    /// nothing changed; finding the same CA again must not throw away the
+    /// leaves that are still perfectly good.
+    #[test]
+    fn the_same_ca_loaded_again_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolver(&dir);
+        let before = r.leaf_for("main.shop.localhost").unwrap();
+
+        assert!(!r.adopt(Authority::load(dir.path()).unwrap()));
+        assert_eq!(r.cached(), 1);
+        assert!(Arc::ptr_eq(&before, &r.leaf_for("main.shop.localhost").unwrap()));
     }
 
     #[test]

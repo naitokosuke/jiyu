@@ -241,12 +241,12 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn trust(renew: bool) -> anyhow::Result<ExitCode> {
+pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
     let dir = crate::ca::dir()?;
     if renew {
-        return renew_ca(&dir);
+        return renew_ca(&dir).await;
     }
     crate::ca::ensure(&dir)?;
     let root = jiyu_pki::ca::root_path(&dir);
@@ -276,7 +276,7 @@ pub fn trust(renew: bool) -> anyhow::Result<ExitCode> {
 /// For a CA made by an older jiyu, which could vouch for `.local` and for
 /// every address in 127.0.0.0/8. Nothing else needs it: the CA lasts ten
 /// years and leaf certificates are made as they are needed.
-fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
+async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
     let root = jiyu_pki::ca::root_path(dir);
@@ -299,12 +299,37 @@ fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     crate::ca::ensure(dir)?;
     trust::register(&root)?;
     if trust::is_trusted(&root)? {
-        println!("Done. Restart the daemon so it serves certificates from the new CA:");
-        println!("  jiyu daemon stop && jiyu daemon start");
+        println!("Done. The new CA is trusted.");
+        println!("{}", daemon_takes_up_the_new_ca().await);
         Ok(ExitCode::SUCCESS)
     } else {
         eprintln!("macOS accepted the change but does not report the new CA as trusted yet.");
         Ok(ExitCode::FAILURE)
+    }
+}
+
+/// What is true of the daemon now that the CA under it has been replaced.
+///
+/// The daemon looks at the CA while it runs and takes up a new one by
+/// itself, so there is nothing left for the user to do — but only a daemon
+/// built from this jiyu does that, and none of it applies when no daemon is
+/// running. The command says which of those it is rather than printing an
+/// instruction that may be needless, which is how it came to ask for a
+/// restart nobody performed (#72).
+async fn daemon_takes_up_the_new_ca() -> String {
+    let Ok(socket) = jiyu_platform::paths::control_socket() else {
+        return "It is used by the next daemon that starts.".to_owned();
+    };
+    match client::status(&socket).await {
+        Ok(status) if status.daemon_version == env!("CARGO_PKG_VERSION") => {
+            "The running daemon takes it up within a few seconds; nothing else to do.".to_owned()
+        }
+        Ok(status) => format!(
+            "The running daemon is jiyu {}, not this one, so it may keep serving the old CA; \
+             restart it with `jiyu daemon stop && jiyu daemon start` if URLs stay untrusted.",
+            status.daemon_version
+        ),
+        Err(_) => "No daemon is running; the next one to start uses it.".to_owned(),
     }
 }
 

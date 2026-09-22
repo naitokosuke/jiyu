@@ -87,6 +87,8 @@ Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
 `--renew` は CA を作り直してから登録する
 古い jiyu が作った CA は `.local` と `127.0.0.0/8` に対しても発行できるため、それを jiyu 自身の名前だけに狭めたいときに使う（[ADR 0015](../adr/0015-ca-name-constraints.md)）
 該当する CA があれば `jiyu doctor` が知らせる
+デーモンは CA を見に行っているため、作り直した CA は数秒で使われるようになる
+デーモンを再起動する必要はない
 
 ### jiyu hosts add / remove
 
