@@ -193,6 +193,29 @@ fn started_in_a_worktree(
 /// seconds the requirements name, counted from when it starts listening.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
+    binds_late_and_is_found_at_once(Order::DaemonFirst).await;
+}
+
+/// The same server, already building when the daemon starts.
+///
+/// This is what a login or an upgrade looks like: the daemon comes up
+/// beside dev servers that are part-way through starting. It cannot tell
+/// them from processes that have been up for hours, so it has to treat
+/// everything it finds on its first scan as something that may be about to
+/// listen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_already_starting_when_the_daemon_does_is_found_at_once_too() {
+    binds_late_and_is_found_at_once(Order::ServerFirst).await;
+}
+
+/// Which of the two was there first. The daemon's first scan is the whole
+/// difference, so the two orders are different tests.
+enum Order {
+    DaemonFirst,
+    ServerFirst,
+}
+
+async fn binds_late_and_is_found_at_once(order: Order) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("late");
     std::fs::create_dir(&root).unwrap();
@@ -202,7 +225,10 @@ async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, no_ties()));
+    let detector = || tokio::spawn(detector::run(handles.tx.clone(), config.clone(), no_ties()));
+    if matches!(order, Order::DaemonFirst) {
+        detector();
+    }
 
     // A free port, which the helper takes six seconds from now.
     let port = TcpListener::bind("127.0.0.1:0")
@@ -224,6 +250,12 @@ async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
         .spawn()
         .unwrap();
     let pid = server.id();
+    if matches!(order, Order::ServerFirst) {
+        // Long enough that the helper is in the process list before the
+        // daemon takes its first one, which is the point of this order.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        detector();
+    }
 
     // Wait for the moment it starts listening; the three seconds are
     // counted from there (requirements: 割り当ての速さ).

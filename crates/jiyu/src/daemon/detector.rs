@@ -116,6 +116,14 @@ impl Listing {
 
     /// Whether a process started recently enough that it may still be about
     /// to listen. Ages the ones being watched, and takes in the new.
+    ///
+    /// On the first scan every process counts as young. The daemon has just
+    /// started and has nothing to compare against, so it cannot tell a
+    /// process that has been up for hours from one launched a second ago
+    /// and still building — and the second is the case that matters, since
+    /// a daemon starts at login and after every upgrade, exactly when dev
+    /// servers are starting too. Watching them all costs a full listing per
+    /// scan for the first [`YOUNG_SCANS`] scans of the daemon's life, once.
     fn watch_young(&mut self) -> bool {
         let Some(pids) = listen::processes_of_this_user() else {
             // Without a process list there is nothing cheaper than listing.
@@ -126,9 +134,16 @@ impl Listing {
             *scans = scans.saturating_sub(1);
         }
         self.young.retain(|pid, scans| *scans > 0 && pids.contains(pid));
-        if let Some(seen) = &self.seen_pids {
-            for pid in pids.difference(seen) {
-                self.young.insert(*pid, YOUNG_SCANS);
+        match &self.seen_pids {
+            Some(seen) => {
+                for pid in pids.difference(seen) {
+                    self.young.insert(*pid, YOUNG_SCANS);
+                }
+            }
+            None => {
+                for pid in &pids {
+                    self.young.insert(*pid, YOUNG_SCANS);
+                }
             }
         }
         self.seen_pids = Some(pids);
