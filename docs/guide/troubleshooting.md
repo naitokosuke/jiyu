@@ -109,5 +109,26 @@ jiyu logs -f
 
 記録しているのは、検知のイベント（URL の割り当てと停止、回収）、待ち受けの取得、設定の読み取りの失敗、通知の結果である
 `Cookie` や `Authorization` などの機微なヘッダーを伏せて要求ごとに記録することは、まだ実装していない
+
+上流へ渡す `Origin` と `Referer` の差し替えを設定している場合は、差し替えが効いたリクエストも記録できる
+
+```toml
+[logs]
+rewrites = true
+```
+
+この設定を入れると、jiyu が変えたリクエストが一行ずつ出る
+
+```
+INFO jiyu_proxy::forward: a rewrite changed what this request shows the upstream host=main.shop.localhost origin=https://main.shop.localhost -> http://localhost:1111 referer=https://main.shop.localhost/cart -> http://localhost:1111/
+```
+
+`origin` と `referer` は、左がブラウザが送った値、右が上流へ渡した値である
+片方だけを差し替えた場合、もう片方は `(kept)` と出る
+ブラウザがそもそも送らなかったヘッダーは `(not sent)` と出る（jiyu が送っていないヘッダーを足すことはない）
+何も変わらなかったリクエストは書かない
+
+既定では書かないため、差し替えを設定していても普段のログは増えない
+`jiyu doctor` の `Origin rewrite` の行が、差し替えの対象のプロジェクトと、この設定の入れ方を示す
 ログが 1 MB を超えると、中身は `daemon.log.1` へ移り、`daemon.log` は空になる
 この上限は設定で変えられる（[設定ファイル](configuration.md)）

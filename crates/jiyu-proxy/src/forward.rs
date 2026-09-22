@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -114,6 +115,10 @@ pub struct Proxy {
     /// What each project's requests present to their upstream. Replaced
     /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
+    /// Whether a request a rewrite changed is written to the log, with
+    /// what the browser sent beside what the upstream was given
+    /// (requirements: 設定と可視化). Off until the settings turn it on.
+    log_rewrites: AtomicBool,
 }
 
 impl Proxy {
@@ -139,6 +144,7 @@ impl Proxy {
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
+            log_rewrites: AtomicBool::new(false),
         }
     }
 
@@ -146,6 +152,13 @@ impl Proxy {
     /// settings. Called again whenever the settings change.
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
+    }
+
+    /// Turns the log of rewritten requests on or off. Called again
+    /// whenever the settings change, so the user sees the next request
+    /// without restarting the daemon.
+    pub fn set_log_rewrites(&self, on: bool) {
+        self.log_rewrites.store(on, Ordering::Relaxed);
     }
 
     fn current_server(&self, host: &str) -> Option<(Upstream, u32)> {
@@ -590,7 +603,20 @@ async fn handle(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     if let Some(rewrite) = &rewrite {
+        // The switch is read before anything is copied. With the log off,
+        // a request a rewrite applies to costs one relaxed load and no
+        // more: nothing is cloned, nothing is formatted, and the event
+        // below is never reached, so `tracing` never evaluates its fields.
+        // Every request no rewrite applies to — which is most of them —
+        // does not even get that far.
+        let sent = proxy
+            .log_rewrites
+            .load(Ordering::Relaxed)
+            .then(|| Sent::of(&parts.headers));
         present_origin(&mut parts.headers, rewrite);
+        if let Some(sent) = sent {
+            log_rewrite(&host, &sent, &parts.headers);
+        }
     }
     let template = Template::new(parts, upgrade, &conn, hops);
 
@@ -763,6 +789,96 @@ fn present_origin(headers: &mut HeaderMap, rewrite: &Rewrite) {
     }
 }
 
+/// The two headers as the browser sent them, kept while the upstream's own
+/// are being put in their place.
+struct Sent {
+    origin: Option<HeaderValue>,
+    referer: Option<HeaderValue>,
+}
+
+impl Sent {
+    fn of(headers: &HeaderMap) -> Self {
+        Self {
+            origin: headers.get(header::ORIGIN).cloned(),
+            referer: headers.get(header::REFERER).cloned(),
+        }
+    }
+}
+
+/// Writes the one line that says this request was changed, with what the
+/// browser sent beside what the upstream was given (requirements:
+/// 設定と可視化, 観測性).
+///
+/// `info`, because the daemon runs under launchd with the default filter
+/// and no shell environment of the user's: `RUST_LOG` is not something
+/// they can set for it, so a `debug` line would be unreachable without
+/// editing the `LaunchAgent` by hand. What keeps the log within the size
+/// the requirements give it (観測性; `jiyu::config::Logs`) is the setting
+/// being off until it is asked for, not the level.
+///
+/// Nothing is written when the rewrite left both headers as they were: a
+/// project may pin only the `Referer`, and then a request carrying only an
+/// `Origin` goes to the upstream exactly as the browser sent it. The line
+/// is about requests that were changed.
+///
+/// The `Referer` is written whole, unlike `Cookie` and `Authorization`,
+/// which the requirements say to hide: it is the page the request came
+/// from, which is the answer the reader is here for, and the rewrite only
+/// fires for a page jiyu itself serves, so it is one of the user's own
+/// names.
+fn log_rewrite(host: &str, sent: &Sent, presented: &HeaderMap) {
+    let origin = Change {
+        sent: sent.origin.as_ref(),
+        presented: presented.get(header::ORIGIN),
+    };
+    let referer = Change {
+        sent: sent.referer.as_ref(),
+        presented: presented.get(header::REFERER),
+    };
+    if !origin.changed() && !referer.changed() {
+        return;
+    }
+    tracing::info!(
+        %host,
+        origin = %origin,
+        referer = %referer,
+        "a rewrite changed what this request shows the upstream"
+    );
+}
+
+/// One header before and after the rewrite, shown so that a request where
+/// only one of the two changed reads as such.
+struct Change<'a> {
+    sent: Option<&'a HeaderValue>,
+    presented: Option<&'a HeaderValue>,
+}
+
+impl Change<'_> {
+    fn changed(&self) -> bool {
+        self.sent != self.presented
+    }
+}
+
+impl std::fmt::Display for Change<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.sent, self.presented) {
+            (None, _) => f.write_str("(not sent)"),
+            (Some(sent), Some(now)) if sent == now => write!(f, "{} (kept)", shown(sent)),
+            (Some(sent), Some(now)) => write!(f, "{} -> {}", shown(sent), shown(now)),
+            // `present_origin` replaces and never removes; said rather
+            // than hidden, so the line cannot quietly lose a header.
+            (Some(sent), None) => write!(f, "{} (removed)", shown(sent)),
+        }
+    }
+}
+
+/// A header value as it can be read. Both of these carry a URL in
+/// practice; anything that is not text is reported as being there without
+/// its bytes going into the log.
+fn shown(value: &HeaderValue) -> &str {
+    value.to_str().unwrap_or("(not text)")
+}
+
 /// Puts the browser's own origin back into the answer, so that the browser
 /// accepts it although the upstream replied to another origin.
 ///
@@ -876,6 +992,34 @@ mod tests {
             .body(())
             .unwrap();
         assert_eq!(request_host(&req).as_deref(), Some("main.shop.localhost"));
+    }
+
+    /// The line has to say which of the two headers was changed, and to
+    /// what, for a reader who is asking why the upstream saw what it saw.
+    #[test]
+    fn a_changed_header_reads_as_before_and_after_and_an_unchanged_one_says_so() {
+        let sent = HeaderValue::from_static("https://main.shop.localhost");
+        let presented = HeaderValue::from_static("http://localhost:1111");
+        let change = |sent, presented| Change { sent, presented }.to_string();
+
+        assert_eq!(
+            change(Some(&sent), Some(&presented)),
+            "https://main.shop.localhost -> http://localhost:1111"
+        );
+        assert_eq!(
+            change(Some(&sent), Some(&sent)),
+            "https://main.shop.localhost (kept)"
+        );
+        assert_eq!(change(None, None), "(not sent)");
+        // A rewrite that pins only one of the two leaves the other alone,
+        // and there is nothing to report about it.
+        assert!(
+            !Change {
+                sent: Some(&sent),
+                presented: Some(&sent),
+            }
+            .changed()
+        );
     }
 
     #[test]

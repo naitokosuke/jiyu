@@ -146,12 +146,24 @@ pub struct Logs {
     /// How large the log may grow before what it holds is moved aside
     /// ([`crate::daemon::rotate`]).
     pub max_size: Size,
+    /// Whether every request whose `Origin` or `Referer` was replaced is
+    /// written to the log, with what the browser sent beside what the
+    /// upstream was given (requirements: 設定と可視化).
+    ///
+    /// Off by default, because the rewrite now fires for every stylesheet,
+    /// font, image and ordinary navigation of a project that has one, and
+    /// a line for each would fill `max_size` in minutes. On is how a user
+    /// sees which requests are being changed, without rebuilding anything:
+    /// the daemon reads the settings again while it runs, so the next
+    /// request is in the log.
+    pub rewrites: bool,
 }
 
 impl Default for Logs {
     fn default() -> Self {
         Self {
             max_size: Size(DEFAULT_LOG_SIZE),
+            rewrites: false,
         }
     }
 }
@@ -445,6 +457,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
+    }
+
+    /// The requests a rewrite changes are not in the log until they are
+    /// asked for, and asking is one key.
+    #[test]
+    fn the_log_of_rewritten_requests_is_off_until_it_is_asked_for() {
+        assert!(!Config::default().logs.rewrites);
+        let config: Config = toml::from_str("[logs]\nrewrites = true\n").unwrap();
+        assert!(config.logs.rewrites);
+        // Asking for it says nothing about the limit.
+        assert_eq!(config.logs.max_size, Logs::default().max_size);
     }
 
     #[test]
