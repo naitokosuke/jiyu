@@ -44,10 +44,20 @@ jiyu が断った項目について通知したり、直すよう促したりす
 
 ## 更新する
 
-Homebrew で導入した場合は `brew upgrade` で、インストールスクリプトで導入した場合は `jiyu self-update` で更新する
-更新すると、稼働中のデーモンは操作なしに新しい版へ入れ替わる
+Homebrew で導入した場合は `brew upgrade` で更新する
 
-jiyu が外部のサーバーと通信するのは `jiyu self-update` を実行したときだけである
+```sh
+jiyu daemon stop && jiyu daemon start
+```
+
+バイナリを入れ替えただけでは、稼働中のデーモンは古いままである
+デーモンが動かしているのはバイナリそのものではなく、その複製を収めた app bundle であり、作り直すのは `jiyu daemon start` だからである（[ADR 0019](../adr/0019-macos-app-bundle.md)）
+入れ替えたあとに再起動を忘れていれば、`jiyu doctor` が「Daemon binary」の行で知らせる
+
+インストールスクリプトで導入した場合に更新する `jiyu self-update` は、まだ実装していない（[コマンド一覧](commands.md#まだ実装していないコマンド)）
+いまは新しいバイナリを同じ場所へ置き、上の再起動を行う
+
+jiyu が外部のサーバーと通信するのは `jiyu self-update` を実行したときだけになる予定で、いまは通信しない
 利用状況の送信や、更新の自動確認はしない
 
 ## 使うのをやめる
