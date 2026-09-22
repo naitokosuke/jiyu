@@ -24,16 +24,39 @@ pub enum TrustError {
 /// every app on the machine.
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
 
-/// Whether the OS trusts the root certificate at `root`.
+/// What jiyu's root is trusted for, and the only thing it is asked about.
+///
+/// Registering and checking have to name the same policy. They did not
+/// once, and the cost was silent: the trust setting was granted for TLS
+/// alone while the check asked about certificates in general, so a root
+/// every browser accepted was reported as one browsers warn about, and
+/// `jiyu trust --renew` ended by saying macOS had not trusted the CA it
+/// had just trusted.
+const POLICY: &str = "ssl";
+
+/// Whether the OS trusts the root certificate at `root` for what jiyu
+/// uses it for.
 ///
 /// `-l` lets the CA certificate stand in the leaf position; without it,
 /// `verify-cert` fails even for roots the system trusts. `-L` keeps it off
-/// the network.
+/// the network. `-p` has to name [`POLICY`], the same policy the trust
+/// setting was granted under: a setting scoped to TLS server certificates
+/// does not answer a question asked about certificates in general, and
+/// `verify-cert` without a policy of its own answers
+/// `CSSMERR_TP_NOT_TRUSTED` for a root that browsers accept perfectly
+/// well.
 pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     if !cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let status = verify_command(root).status()?;
+    // `-q` does not cover everything `security` has to say under a policy:
+    // it still reports on certificate transparency, on both streams. Only
+    // the exit status is wanted here, and `jiyu doctor` writes its own
+    // report to the terminal the command would print over.
+    let status = verify_command(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
     Ok(status.success())
 }
 
@@ -150,7 +173,7 @@ fn verify_command(root: &Path) -> Command {
         .arg("verify-cert")
         .arg("-c")
         .arg(root)
-        .args(["-l", "-L", "-q"]);
+        .args(["-l", "-L", "-q", "-p", POLICY]);
     command
 }
 
@@ -159,11 +182,11 @@ fn register_command(root: &Path) -> Command {
     command
         .arg("/usr/bin/security")
         .arg("add-trusted-cert")
-        // `-p ssl` keeps the trust to what jiyu is for: TLS server
+        // The policy keeps the trust to what jiyu is for: TLS server
         // certificates. Without it macOS records no policy at all, which
         // means every one of them — S/MIME, client authentication, code
         // signing — for every user of the machine.
-        .args(["-d", "-r", "trustRoot", "-p", "ssl", "-k", SYSTEM_KEYCHAIN])
+        .args(["-d", "-r", "trustRoot", "-p", POLICY, "-k", SYSTEM_KEYCHAIN])
         .arg(root);
     command
 }
@@ -249,6 +272,23 @@ mod tests {
         assert_eq!(args[policy + 1], "ssl");
     }
 
+    /// The check has to ask about the policy the registration granted. A
+    /// trust setting scoped to TLS does not answer a question asked about
+    /// certificates in general: `verify-cert` then says
+    /// `CSSMERR_TP_NOT_TRUSTED` about a root every browser accepts, and
+    /// jiyu tells the user their certificates are warned about when they
+    /// are not.
+    #[test]
+    fn the_check_asks_about_the_policy_the_registration_granted() {
+        let root = Path::new("/data/ca/root.pem");
+        let named = |command: &Command| {
+            let args = args(command);
+            let at = args.iter().position(|a| a == "-p").expect("a policy is named");
+            args[at + 1].clone()
+        };
+        assert_eq!(named(&verify_command(root)), named(&register_command(root)));
+    }
+
     /// The certificates `security` finds are printed to stderr.
     #[test]
     fn reads_the_fingerprints_security_prints() {
@@ -278,7 +318,16 @@ mod tests {
         assert_eq!(command.get_program(), "/usr/bin/security");
         assert_eq!(
             args(&command),
-            ["verify-cert", "-c", "/data/ca/root.pem", "-l", "-L", "-q"]
+            [
+                "verify-cert",
+                "-c",
+                "/data/ca/root.pem",
+                "-l",
+                "-L",
+                "-q",
+                "-p",
+                "ssl"
+            ]
         );
     }
 
@@ -303,9 +352,18 @@ mod tests {
         );
     }
 
+    /// Runs the real `security` call, and pins that it is not satisfied by
+    /// any certificate the machine happens to accept.
+    ///
+    /// A root the system ships with is trusted for the web, and under a
+    /// check that named no policy it answered yes — which is how a check
+    /// that had stopped answering jiyu's question went unnoticed. The
+    /// question here is narrower: has an administrator granted this root a
+    /// TLS trust setting in the System keychain? A built-in root has none,
+    /// so the answer is no, however trusted it is for browsing.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_root_the_system_ships_with_is_trusted() {
+    fn a_root_the_system_trusts_for_the_web_is_not_what_this_check_asks_about() {
         // Exporting a built-in root is read-only and needs no privileges.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("isrg.pem");
@@ -315,6 +373,6 @@ mod tests {
             .output()
             .unwrap();
         std::fs::write(&path, output.stdout).unwrap();
-        assert!(is_trusted(&path).unwrap());
+        assert!(!is_trusted(&path).unwrap());
     }
 }
