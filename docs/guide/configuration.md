@@ -76,10 +76,12 @@ referer = "http://localhost:1111/"   # API が Referer も見る場合だけ
 
 jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが実際に使っているオリジンへ書き戻し、`Vary: Origin` を足す
 `Access-Control-Allow-Credentials` はそのまま通すため、ブラウザ側の CORS は壊れない
-`Origin` を持たない要求（curl やサーバー間の通信）と WebSocket の昇格は素通しである
+`Origin` も `Referer` も持たない要求（curl やサーバー間の通信）と WebSocket の昇格は素通しである
 
 差し替えが働くのは、jiyu 自身が配っている名前のページからの要求に限る
 `*.localhost` はどのサイトからでも到達でき、証明書も信頼されているため、外部のページからの要求にまで API が期待するオリジンを名乗ると、その応答を相手に読ませてしまう
+どこから来た要求かは、`Origin` があればそれで、なければ `Referer` で判断する
+スタイルシートやフォント、画像、通常の遷移は `Referer` しか送らないため、`referer` だけを書いた設定もこれらに効く
 
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである

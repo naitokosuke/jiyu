@@ -554,23 +554,34 @@ async fn handle(
     }
 
     let upgrade = wants_upgrade(req.headers());
-    // What the browser really sent, to put back in the answer. A rewrite
-    // only applies to a request that carries an origin at all: curl and
-    // server-to-server calls pass through as they are, and so does the
-    // WebSocket upgrade that carries a dev server's own reload channel.
+    // What the browser really sent, to put back in the answer. Only a real
+    // `Origin`: there is nothing to reflect to a browser that sent none.
+    // The WebSocket upgrade that carries a dev server's own reload channel
+    // is left alone entirely.
     let browser_origin = (!upgrade)
+        .then(|| req.headers().get(header::ORIGIN).cloned())
+        .flatten();
+    // Which rewrite this request gets, if any. Held against the `Origin`
+    // when the request carries one and the `Referer` when it does not: a
+    // stylesheet, a font, an image, a plain script or an ordinary
+    // navigation sends only the latter, and those are exactly the requests
+    // an API that allow-lists by `Referer` sees. A request carrying
+    // neither — curl, server-to-server — passes through as it is.
+    let rewrite = (!upgrade)
         .then(|| {
             let rewrites = proxy.rewrites.load();
             let rewrite = rewrites.for_host(&host)?;
-            let origin = req.headers().get(header::ORIGIN)?.clone();
+            let provenance = browser_origin
+                .as_ref()
+                .or_else(|| req.headers().get(header::REFERER))?;
             // Only for a page jiyu itself serves. Any site on the web can
             // reach these names — they resolve to loopback and their
             // certificates are trusted — so presenting the origin an API
             // expects, for a request from somewhere else, would hand that
-            // site the answer with the user's cookies in it.
-            proxy
-                .serves(origin.to_str().ok()?)
-                .then_some((origin, rewrite.clone()))
+            // site the answer with the user's cookies in it. A whole
+            // `Referer` goes to `serves` as it stands: it trims the path
+            // off what it is given.
+            proxy.serves(provenance.to_str().ok()?).then(|| rewrite.clone())
         })
         .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -578,7 +589,7 @@ async fn handle(
     // connection; a body is consumed by the first attempt.
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
-    if let Some((_, rewrite)) = &browser_origin {
+    if let Some(rewrite) = &rewrite {
         present_origin(&mut parts.headers, rewrite);
     }
     let template = Template::new(parts, upgrade, &conn, hops);
@@ -627,7 +638,12 @@ async fn handle(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    if let Some((origin, _)) = &browser_origin {
+    // Only where the rewrite fired, and only to a browser that sent an
+    // origin of its own: a `Referer`-only request has no origin waiting for
+    // an answer.
+    if rewrite.is_some()
+        && let Some(origin) = &browser_origin
+    {
         reflect_origin(res.headers_mut(), origin);
     }
     if navigation && might_be_rejection(&res) {
@@ -727,7 +743,9 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
 }
 
 /// Presents the origin the upstream expects instead of the browser's own.
-/// The `Referer` goes with it, for an API that checks that as well.
+/// The `Referer` goes with it, for an API that checks that as well — and
+/// on its own, for the sub-resource and navigation requests that carry a
+/// `Referer` and no `Origin`.
 fn present_origin(headers: &mut HeaderMap, rewrite: &Rewrite) {
     for (name, value) in [
         (header::ORIGIN, rewrite.origin.as_deref()),
