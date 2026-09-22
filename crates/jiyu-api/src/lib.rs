@@ -142,12 +142,35 @@ pub struct Place {
     pub dir: String,
 }
 
+/// What a worktree has checked out, when that is no longer the branch its
+/// URL was named for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BranchNow {
+    Branch {
+        name: String,
+    },
+    /// A commit rather than a branch, so there is no name to compare.
+    Detached,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningServer {
     pub url: String,
     /// The URL the naming rules produced, when it collided and `url` got a
     /// numbered suffix instead.
     pub renamed_from: Option<String>,
+    /// What the worktree has checked out now, when that is no longer the
+    /// branch in `place` the URL was named for (requirements: URL の割り
+    /// 当て).
+    ///
+    /// The daemon never fills this in and always reports nothing: knowing
+    /// would mean polling every running server's worktree, and nothing acts
+    /// on a mismatch — it only has to be shown. The CLI reads it from the
+    /// worktree as it prints the list, so a client of the control API that
+    /// wants it reads `HEAD` itself, the way `jiyu ls` does.
+    #[serde(default)]
+    pub branch_now: Option<BranchNow>,
     pub place: Place,
     pub pid: u32,
     pub port: u16,

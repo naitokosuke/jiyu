@@ -74,13 +74,52 @@ fn worktree_root(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The branch checked out in `worktree`, or `None` for a detached HEAD.
+fn checked_out_branch(worktree: &Path) -> Option<String> {
+    match checked_out(worktree) {
+        CheckedOut::Branch(branch) => Some(branch),
+        CheckedOut::Detached | CheckedOut::Unknown => None,
+    }
+}
+
+/// What a worktree has checked out, as [`checked_out`] found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedOut {
+    Branch(String),
+    /// A commit rather than a branch, which is also how a `HEAD` pointing
+    /// anywhere but at a local branch reads: there is no branch name either
+    /// way.
+    Detached,
+    /// The worktree is gone, or its `HEAD` could not be read.
+    Unknown,
+}
+
+/// What `worktree` has checked out right now.
 ///
 /// `HEAD` holds `ref: refs/heads/<branch>` while a branch is checked out,
 /// and the commit's hash while it is not.
-fn checked_out_branch(worktree: &Path) -> Option<String> {
-    let head = fs::read_to_string(git_dir(worktree)?.join("HEAD")).ok()?;
-    let reference = head.trim().strip_prefix("ref:")?.trim();
-    Some(reference.strip_prefix("refs/heads/")?.to_owned())
+///
+/// The placement of a running dev server is read once, when it is found, and
+/// names its URL from then on. This is the other question: what the worktree
+/// has checked out at the moment someone asks, which `jiyu ls` compares with
+/// the branch in the URL (requirements: URL の割り当て). The user switches
+/// branches whenever they like and nothing tells jiyu, so the answer holds
+/// only for the instant it was read.
+pub fn checked_out(worktree: &Path) -> CheckedOut {
+    let Some(git_dir) = git_dir(worktree) else {
+        return CheckedOut::Unknown;
+    };
+    let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) else {
+        return CheckedOut::Unknown;
+    };
+    let branch = head
+        .trim()
+        .strip_prefix("ref:")
+        .map(str::trim)
+        .and_then(|reference| reference.strip_prefix("refs/heads/"));
+    match branch {
+        Some(branch) => CheckedOut::Branch(branch.to_owned()),
+        None => CheckedOut::Detached,
+    }
 }
 
 /// The fetch URL of the `origin` remote, read from the repository's config.
@@ -395,6 +434,23 @@ mod tests {
 
         git(&root, &["worktree", "remove", linked.to_str().unwrap()]);
         assert!(is_gone(Some(&linked), Some("fix/cart"), &linked));
+    }
+
+    /// The branch a running server was named for can stop being the branch
+    /// checked out, and only a fresh read of `HEAD` says so (#95).
+    #[test]
+    fn the_checked_out_branch_is_read_again_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        assert_eq!(checked_out(&root), CheckedOut::Branch("main".into()));
+
+        git(&root, &["checkout", "-q", "-b", "fix/cart"]);
+        assert_eq!(checked_out(&root), CheckedOut::Branch("fix/cart".into()));
+
+        git(&root, &["checkout", "-q", "--detach"]);
+        assert_eq!(checked_out(&root), CheckedOut::Detached);
+
+        assert_eq!(checked_out(&tmp.path().join("gone")), CheckedOut::Unknown);
     }
 
     #[test]
