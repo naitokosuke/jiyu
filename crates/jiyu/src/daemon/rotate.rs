@@ -29,8 +29,12 @@ use std::time::Duration;
 /// small enough to open and search at once. One previous file is kept, so
 /// the log costs at most twice this on disk.
 ///
-/// The settings are to gain a limit of their own one day (docs/requirements.md,
-/// 観測性); until then this is the limit for everyone.
+/// This is not yet what the requirements ask for. They give a default of
+/// 100 MB and seven days, oldest deleted first, and a setting to change it
+/// (docs/requirements.md, 観測性) — written for a log that also carries
+/// every proxied request, which this one does not yet. What is here bounds
+/// the growth and nothing more: there is no retention by age and no
+/// setting, and both are still owed.
 const ROTATE_AT: u64 = 1024 * 1024;
 
 /// How often the log's size is looked at.
