@@ -15,27 +15,16 @@
 //! descriptor follows, because an appending write then lands at offset
 //! zero of the same path.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+//! The bound is a size and nothing else. Deleting by age, which the
+//! requirements once asked for, has no file to work on here: the log is
+//! emptied in place rather than dated, so the only thing a day could mean
+//! is throwing away lines the user still wants — `jiyu logs` is run after
+//! a weekend precisely to see what happened before it. The requirements
+//! now say so (docs/requirements.md, 観測性).
 
-/// The size the log may reach before what it holds is moved aside.
-///
-/// The question this answers is what a person wants to find when they run
-/// `jiyu logs` after something went wrong, not how much disk a megabyte
-/// costs. Ordinary use writes on the order of 70 KB a day (202 KB over
-/// three days on the machine in the report), so a megabyte is roughly two
-/// weeks: a problem noticed days after it started is still answered by the
-/// current file alone, which is the case that matters, while the file stays
-/// small enough to open and search at once. One previous file is kept, so
-/// the log costs at most twice this on disk.
-///
-/// This is not yet what the requirements ask for. They give a default of
-/// 100 MB and seven days, oldest deleted first, and a setting to change it
-/// (docs/requirements.md, 観測性) — written for a log that also carries
-/// every proxied request, which this one does not yet. What is here bounds
-/// the growth and nothing more: there is no retention by age and no
-/// setting, and both are still owed.
-const ROTATE_AT: u64 = 1024 * 1024;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// How often the log's size is looked at.
 ///
@@ -46,14 +35,18 @@ const ROTATE_AT: u64 = 1024 * 1024;
 /// passes the limit by minutes rather than by days.
 const CHECK_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Rotates the daemon's log whenever it has passed [`ROTATE_AT`], for as
-/// long as the daemon runs.
-pub async fn watch(path: PathBuf) {
+/// Rotates the daemon's log whenever it has passed the limit in the
+/// settings, for as long as the daemon runs.
+pub async fn watch(path: PathBuf, config: Arc<crate::config::Live>) {
     let mut tick = tokio::time::interval(CHECK_INTERVAL);
     loop {
         tick.tick().await;
+        // Read at every check rather than once at the start, as the rest of
+        // the daemon follows the settings file, so that a limit the user
+        // lowers takes effect without a restart.
+        let limit = config.get().logs.max_size.bytes();
         let path = path.clone();
-        match tokio::task::spawn_blocking(move || rotate_if_large(&path, ROTATE_AT)).await {
+        match tokio::task::spawn_blocking(move || rotate_if_large(&path, limit)).await {
             Ok(Ok(Some(bytes))) => tracing::info!(bytes, "rotated the daemon's log"),
             Ok(Ok(None)) => {}
             Ok(Err(err)) => tracing::warn!(%err, "rotating the daemon's log failed"),
@@ -186,6 +179,24 @@ mod tests {
         // adding a third: what jiyu keeps is the log and the one before it.
         assert_eq!(previous(&path), "newer\n");
         assert!(!dir.path().join("daemon.log.2").exists());
+    }
+
+    /// The limit the watcher works to is the one in the settings, so a log
+    /// under the user's own number is left alone and one past it is not.
+    #[test]
+    fn the_limit_comes_from_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[logs]\nmax_size = \"2 KB\"\n").unwrap();
+        let config = crate::config::Live::new(dir.path().to_owned());
+        let limit = config.get().logs.max_size.bytes();
+
+        let path = dir.path().join("daemon.log");
+        std::fs::write(&path, "x".repeat(1536)).unwrap();
+        assert_eq!(rotate_if_large(&path, limit).unwrap(), None);
+
+        std::fs::write(&path, "x".repeat(4096)).unwrap();
+        assert_eq!(rotate_if_large(&path, limit).unwrap(), Some(4096));
+        assert_eq!(previous_len(&path), Some(4096));
     }
 
     #[test]
