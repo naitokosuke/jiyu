@@ -20,8 +20,13 @@ use super::state::Msg;
 
 /// Time between scans (ADR 0007), and how far it stretches where a scan is
 /// slow, so that scanning stays a small share of the processor.
+///
+/// The stretch is public because it is the longest the loop may leave a
+/// dev server waiting of its own accord, which is what the measurement of
+/// URL arrival in `crates/jiyu/tests/detection.rs` holds the machine to:
+/// scans further apart than this were not the loop's doing.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+pub const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 /// What the loop has done since this daemon started: how many scans it has
 /// made, and how many of them listed the listeners in full.

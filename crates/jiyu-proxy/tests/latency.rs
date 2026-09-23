@@ -499,15 +499,43 @@ async fn rewriting_proxy_to(dev: SocketAddr) -> SocketAddr {
     addr
 }
 
+/// The routes table at the size 規模 names: 500 names kept, 50 of them
+/// running, and the one this file measures among them.
+///
+/// The budget is a per-request one, so the size has to be here rather than
+/// in a test of its own: what the proxy does on every request is look the
+/// Host up, and a lookup that had become linear in the names kept would
+/// cost nothing at one name and everything at five hundred. Filling the
+/// table is free — it is built once, before the measurement — so this
+/// costs the run nothing and makes what it judges the number 規模 asks
+/// for rather than the number at size one.
 fn routes_to(dev: SocketAddr) -> Routes {
     let upstream = Upstream {
         addr: dev,
         scheme: Scheme::Http,
     };
-    [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
-        .into_iter()
+    // The name under measurement is the last of the running ones, so a
+    // lookup that walked the table would have to walk the whole of it.
+    (0..KEPT - RUNNING)
+        .map(|i| (format!("stopped-{i}.shop.localhost"), Route::Stopped))
+        .chain((0..RUNNING - 1).map(|i| {
+            (
+                format!("running-{i}.shop.localhost"),
+                Route::Running { upstream, pid: 2 },
+            )
+        }))
+        .chain(std::iter::once((
+            HOST_NAME.to_owned(),
+            Route::Running { upstream, pid: 1 },
+        )))
         .collect()
 }
+
+/// URLs kept, running and stopped (requirements: 規模).
+const KEPT: usize = 500;
+
+/// Dev servers running at once (requirements: 規模).
+const RUNNING: usize = 50;
 
 /// The proxy's HTTPS listener, with jiyu's own authority behind it, and
 /// clients that trust that authority and nothing else.

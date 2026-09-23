@@ -1,5 +1,10 @@
 //! End to end: a real process listening in a Git worktree gets a URL, and
 //! loses its running state when it exits.
+//!
+//! The measurement at the end of the file also lives here, because what it
+//! needs is what these tests have: a helper that is a dev server to the
+//! daemon, and a daemon to find it.
+#![allow(clippy::print_stdout, reason = "the measurement's timings are the point")]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -20,6 +25,12 @@ const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
 const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
 /// Seconds the helper waits before it binds.
 const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
+/// Ports the helper takes one after another, comma separated, serving each
+/// as it takes it. A dev server with several of them is what the arrival
+/// measurement samples against.
+const SERVE_PORTS: &str = "JIYU_TEST_SERVE_PORTS";
+/// Milliseconds between the ports of [`SERVE_PORTS`].
+const SERVE_STAGGER: &str = "JIYU_TEST_SERVE_STAGGER";
 /// Seconds the helper holds the port with nothing behind it: it accepts
 /// every connection and closes it without answering, the way Nuxt's Nitro
 /// does for the nine seconds it builds (#144).
@@ -53,6 +64,13 @@ fn helper_http_server() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    let ports = std::env::var(SERVE_PORTS).unwrap_or_default();
+    let stagger = Duration::from_millis(
+        std::env::var(SERVE_STAGGER)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+    );
     // Stands in for the build a dev server does before it listens.
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
         std::thread::sleep(Duration::from_secs(wait));
@@ -93,8 +111,34 @@ fn helper_http_server() {
         std::process::exit(0);
     });
 
+    // One dev server on many ports, taken one after another, which is how
+    // the arrival measurement gets its samples: what differs between them
+    // is where the server became ready within the daemon's scan cycle, and
+    // that is what the requirement's 95% is a 95% of.
+    if !ports.is_empty() {
+        let serving: Vec<_> = ports
+            .split(',')
+            .map(|port| {
+                let port: u16 = port.parse().unwrap();
+                let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+                let thread = std::thread::spawn(move || answer_http(&listener, Instant::now()));
+                std::thread::sleep(stagger);
+                thread
+            })
+            .collect();
+        for thread in serving {
+            let _ = thread.join();
+        }
+        return;
+    }
+
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let serves_from = Instant::now() + Duration::from_secs(deaf);
+    answer_http(&listener, Instant::now() + Duration::from_secs(deaf));
+}
+
+/// Answers HTTP on `listener` until the process ends, dropping every
+/// connection until `serves_from`.
+fn answer_http(listener: &TcpListener, serves_from: Instant) {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
         // The port is open and nothing is behind it yet.
@@ -481,12 +525,17 @@ async fn binds_late_and_is_found_at_once(order: Order) {
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert!(servers.running.iter().any(|r| r.pid == pid));
-    // The requirement is 3 s from readiness, measured on a machine that is
-    // not busy; the slack is for this test sharing a machine with the rest
-    // of the suite, where scans stretch to 2 s (ADR 0007). What this
-    // catches is the shape of the bug it was written for: without watching
-    // young processes, the answer waited on the listing that happens every
-    // ten scans, and took about 7 s.
+    // Not the requirement: one sample cannot be 95 in a hundred of
+    // anything, and this test runs beside the whole of the rest of the
+    // suite, where scans stretch to 2 s (ADR 0007). The requirement's 3 s
+    // is measured in `urls_arrive_within_the_requirement_at_size`, which
+    // takes its samples at the sizes 規模 names and refuses to judge them
+    // on a machine that could not keep the scan cadence.
+    //
+    // What this bound catches is the shape of the bug it was written for:
+    // without watching young processes, the answer waited on the listing
+    // that happens every ten scans, and took about 7 s. Five seconds is
+    // between the two, which is all it has to be.
     assert!(
         listening.elapsed() < Duration::from_secs(5),
         "the URL took {:?} after the server was listening",
@@ -866,4 +915,285 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
          → start it with `jiyu run`, or tie the port with `jiyu register`"
     );
     assert!(servers.running.iter().all(|r| r.pid != pid));
+}
+
+/// How long a URL takes to arrive after the dev server can answer, taken
+/// at the sizes 規模 names and often enough to say something about 95 in a
+/// hundred (requirements: 応答性, 規模).
+///
+/// Until this, the 3 seconds were checked by one sample against a bound of
+/// 5 (#168). Three things had to be decided to measure them:
+///
+/// **Where the samples come from.** Fifty dev servers started and stopped
+/// one at a time is minutes of wall clock, and a percentile wants samples,
+/// so the samples are many assignments against one daemon rather than many
+/// daemons. What varies between them is the only thing that varies in the
+/// answer: where the dev server became ready within the daemon's scan
+/// cycle. One helper takes [`SAMPLES`] ports, one every [`STAGGER`], which
+/// walks that phase across the cycle, and each port is a dev server of its
+/// own to the daemon — the port is what tells two dev servers in one
+/// directory apart (ADR 0017).
+///
+/// **Where the clock stops.** The requirement says 通知が出る, and the last
+/// thing in jiyu's hands before the OS is the announcement the core makes
+/// on a first assignment (ADR 0018); the notifier hands that straight to
+/// the desktop, and on macOS to the app bundle, which no test can stand
+/// in for. So the clock stops at the announcement, which is one channel
+/// send from the notification and a step past the registry view the other
+/// tests wait on.
+///
+/// **When not to judge.** A run on a machine too busy to keep the
+/// daemon's own cadence is measuring the machine. The loop is allowed to
+/// stretch to [`detector::MAX_SCAN_INTERVAL`] by itself (ADR 0007), so
+/// scans further apart than that are the runtime being starved and not the
+/// daemon's doing, and the run says so and judges nothing — the same
+/// refusal the idle and latency measurements make (#113, #139).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement; `cargo xtask ci` runs it"]
+async fn urls_arrive_within_the_requirement_at_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("size");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    // 500 URLs kept, which is the table at the limit 規模 names: every
+    // assignment below has to reclaim the least recently used stopped name
+    // before it can take one.
+    let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+    stopped_urls(&mut registry, DEFAULT_LIMIT);
+    assert_eq!(registry.table().records().len(), DEFAULT_LIMIT);
+
+    let mut handles = state::spawn(registry, Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+
+    // The announcements, which is where the clock stops. Read into a map
+    // by port, because that is what a sample is known by here.
+    let announced: Arc<std::sync::Mutex<std::collections::HashMap<u16, Instant>>> = Arc::default();
+    let arrivals = announced.clone();
+    tokio::spawn(async move {
+        while let Some(announcement) = handles.announcements.recv().await {
+            arrivals
+                .lock()
+                .unwrap()
+                .insert(announcement.upstream.addr.port(), Instant::now());
+        }
+    });
+
+    // 50 dev servers running, the size the samples are taken under. They
+    // are one process holding 50 ports rather than 50 processes for the
+    // same reason the samples are: what they are here for is the work they
+    // make the daemon do every scan, and that is counted per listener.
+    let started = Instant::now();
+    let standing = spawn_ports(&root, &free_ports(SERVERS), Duration::ZERO);
+    let load = standing.id();
+    // Not `wait_for`: this one waits longer, because fifty first
+    // assignments at once is more than any other test asks for, and says
+    // what is missing rather than printing a view of 500 records.
+    let gave_up = Instant::now() + Duration::from_secs(60);
+    loop {
+        let running = view
+            .borrow_and_update()
+            .running
+            .iter()
+            .filter(|r| r.pid == load)
+            .count();
+        if running >= SERVERS {
+            break;
+        }
+        assert!(
+            Instant::now() < gave_up,
+            "only {running} of the {SERVERS} standing dev servers were given URLs"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(500), view.changed()).await;
+    }
+    let standing_took = started.elapsed();
+
+    let sampling = Instant::now();
+    let scans_before = detector::counts::taken().0;
+    let ports = free_ports(SAMPLES);
+    let sampled = spawn_ports(&root, &ports, STAGGER);
+
+    // Each port in turn: the moment it answers, and then the moment its
+    // URL was announced. The helper takes them in the order it was given,
+    // so only the next one is ever asked.
+    let mut ready = Vec::new();
+    for &port in &ports {
+        let gave_up = Instant::now() + Duration::from_secs(30);
+        loop {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                ready.push(Instant::now());
+                break;
+            }
+            assert!(Instant::now() < gave_up, "the helper never took port {port}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let gave_up = Instant::now() + Duration::from_secs(30);
+    let took: Vec<Duration> = loop {
+        let took: Vec<Duration> = {
+            let arrived = announced.lock().unwrap();
+            ports
+                .iter()
+                .zip(&ready)
+                .filter_map(|(port, ready)| Some(arrived.get(port)?.saturating_duration_since(*ready)))
+                .collect()
+        };
+        if took.len() == ports.len() {
+            break took;
+        }
+        assert!(
+            Instant::now() < gave_up,
+            "only {} of {} URLs arrived",
+            took.len(),
+            ports.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let scans = detector::counts::taken().0 - scans_before;
+    let cadence = sampling.elapsed() / u32::try_from(scans.max(1)).unwrap_or(u32::MAX);
+
+    let mut sorted = took.clone();
+    sorted.sort_unstable();
+    let median = at(&sorted, 50);
+    let p95 = at(&sorted, 95);
+    let worst = *sorted.last().unwrap();
+    println!(
+        "URL arrival at {SERVERS} servers and {DEFAULT_LIMIT} URLs, {} samples one every \
+         {STAGGER:?}: median {median:?}, p95 {p95:?}, worst {worst:?}",
+        took.len(),
+    );
+    println!(
+        "  the loop scanned every {cadence:?} while this ran, of the {:?} it may stretch to; the \
+         {SERVERS} standing dev servers took {standing_took:?} to have their URLs; the clock \
+         stops at the announcement, one channel send from the notification",
+        detector::MAX_SCAN_INTERVAL,
+    );
+    drop((standing, sampled));
+
+    // A machine that could not keep the daemon's own cadence was not
+    // measuring the daemon.
+    if cadence > detector::MAX_SCAN_INTERVAL {
+        println!(
+            "  the machine was busy: the loop could not keep even the {:?} it stretches to, so \
+             the numbers above are not judged",
+            detector::MAX_SCAN_INTERVAL,
+        );
+        return;
+    }
+
+    assert!(
+        p95 < ARRIVAL_BUDGET,
+        "the 95th of {} arrivals took {p95:?}, over the {ARRIVAL_BUDGET:?} the requirement \
+         allows (median {median:?}, worst {worst:?})",
+        took.len(),
+    );
+    // The other 3 seconds in 応答性: a restarted dev server has that long
+    // to get the guide page back to the screen, and the same arrival is
+    // its first half. The second is the proxy's, bounded at
+    // `GUIDE_BUDGET` where it is measured
+    // (`crates/jiyu-proxy/tests/guide.rs`), so the two hold together only
+    // while the first stays inside what is left of the 3 seconds.
+    assert!(
+        p95 + GUIDE_BUDGET < RESTART_BUDGET,
+        "the 95th of {} arrivals took {p95:?}, which leaves less than the {GUIDE_BUDGET:?} the \
+         guide page is measured against inside the {RESTART_BUDGET:?} a restart is allowed",
+        took.len(),
+    );
+}
+
+/// The requirement: the URL arrives within this of the dev server being
+/// able to answer, in 95 of every 100 (requirements: 応答性).
+///
+/// It is the requirement and not what this Mac gave on the day.
+const ARRIVAL_BUDGET: Duration = Duration::from_secs(3);
+
+/// The requirement: a restarted dev server's guide page is back to the
+/// original screen within this (requirements: 応答性).
+const RESTART_BUDGET: Duration = Duration::from_secs(3);
+
+/// What the proxy's half of [`RESTART_BUDGET`] is measured against in
+/// `crates/jiyu-proxy/tests/guide.rs`: from the route being published to
+/// the browser being told.
+const GUIDE_BUDGET: Duration = Duration::from_millis(500);
+
+/// Dev servers running while the samples are taken (requirements: 規模).
+const SERVERS: usize = 50;
+
+/// Arrivals measured. Enough that the 95th of them is a sample and not the
+/// worst one, and few enough that the whole measurement is seconds:
+/// `cargo xtask ci` runs it on every push.
+const SAMPLES: usize = 40;
+
+/// Time between the dev servers whose arrival is measured.
+///
+/// It is not a divisor of the scan interval, so the samples walk the phase
+/// of the scan cycle instead of landing on the same point of it: 40 of
+/// them at 130 ms cover the second the loop scans in, five times over.
+const STAGGER: Duration = Duration::from_millis(130);
+
+/// The sample at `percent` of a sorted list, rounding up, so that the p95
+/// of twenty samples is the slowest of them and not the second slowest.
+fn at(sorted: &[Duration], percent: usize) -> Duration {
+    let index = (sorted.len() * percent).div_ceil(100).saturating_sub(1);
+    sorted[index]
+}
+
+/// `count` URLs that were assigned and whose dev servers have stopped,
+/// which is what most of a full table is.
+fn stopped_urls(registry: &mut Registry, count: usize) {
+    for i in 0..count {
+        let id = jiyu_core::server::ServerId {
+            pid: u32::try_from(i).unwrap() + 100_000,
+            port: 3000,
+        };
+        let root = std::path::PathBuf::from(format!("/src/shop-{i}"));
+        registry.up(
+            id,
+            jiyu_core::registry::Behind {
+                process: None,
+                run: None,
+            },
+            jiyu_core::server::Placement {
+                worktree: Some(root.clone()),
+                branch: Some(format!("branch-{i}")),
+                dir: root,
+                origin: jiyu_core::name::Origin::Git {
+                    repo: "shop".to_owned(),
+                    branch: Some(format!("branch-{i}")),
+                    worktree_dir: format!("shop-{i}"),
+                    subdir: None,
+                },
+            },
+            jiyu_core::server::Upstream {
+                addr: "127.0.0.1:3000".parse().unwrap(),
+                scheme: jiyu_core::server::Scheme::Http,
+            },
+            "node".to_owned(),
+            i as u64,
+        );
+        registry.down(id, i as u64);
+    }
+}
+
+/// Ports nothing is listening on, for a helper to take.
+fn free_ports(count: usize) -> Vec<u16> {
+    let held: Vec<TcpListener> = (0..count)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    held.iter().map(|l| l.local_addr().unwrap().port()).collect()
+}
+
+/// A helper that takes `ports` in order, `stagger` apart, and serves each.
+fn spawn_ports(cwd: &Path, ports: &[u16], stagger: Duration) -> Helper {
+    let list: Vec<String> = ports.iter().map(u16::to_string).collect();
+    helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORTS, list.join(","))
+            .env(SERVE_STAGGER, stagger.as_millis().to_string()),
+        cwd,
+    )
 }
