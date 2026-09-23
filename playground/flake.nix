@@ -31,7 +31,22 @@
               pkgs.rustc
               pkgs.go
               pkgs.ruby
-              pkgs.python3
+              # Rails is here rather than in a Gemfile so that nothing has to
+              # be installed into the playground before it runs. Puma
+              # because it is the server a generated Rails application uses,
+              # and the one whose hijacking Action Cable is written against.
+              pkgs.rubyPackages.rails
+              pkgs.rubyPackages.puma
+              pkgs.rubyPackages.rackup
+              (pkgs.python3.withPackages (
+                ps: with ps; [
+                  fastapi
+                  uvicorn
+                  # uvicorn speaks WebSocket only when one of these is here,
+                  # and answers 404 on an upgrade without saying why.
+                  websockets
+                ]
+              ))
             ];
             # vp sets itself up on every launch from the read-only store. Keep
             # its files inside the playground and leave shell profiles alone.
