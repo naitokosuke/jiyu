@@ -534,6 +534,7 @@ pub fn item_name(item: Item) -> &'static str {
         Item::Autostart => "start at login",
         Item::Notifications => "notifications",
         Item::ShellHook => "shell hook",
+        Item::NameResolution => "name resolution",
     }
 }
 

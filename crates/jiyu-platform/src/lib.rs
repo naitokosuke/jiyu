@@ -6,6 +6,7 @@ pub mod launchd;
 pub mod listen;
 pub mod notify;
 pub mod paths;
+pub mod resolver;
 pub mod service;
 pub mod trust;
 pub mod usage;

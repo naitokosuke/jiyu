@@ -5,6 +5,7 @@
 //! daemon is asked to stop. Each part lives in its own module:
 //!
 //! - [`detector`] finds dev servers and says what they are
+//! - [`dns`] answers for jiyu's TLD where the resolver does not
 //! - [`state`] is the core, the only owner of the state
 //! - [`announce`] and [`notifier`] tell the user about new URLs
 //! - [`health`] repeats the checks behind the degradation table
@@ -26,6 +27,7 @@ use crate::store::Store;
 pub mod announce;
 pub mod api;
 pub mod detector;
+pub mod dns;
 pub mod health;
 pub mod listeners;
 pub mod notifier;
@@ -139,6 +141,12 @@ pub async fn run() -> anyhow::Result<u8> {
     tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
+
+    // The names have to resolve before any of the above can be reached,
+    // and on most machines the OS does that by itself. Where it does not,
+    // `jiyu init` has left a resolver file pointing here, and only then is
+    // there anything to answer ([`dns`], ADR 0003).
+    dns::start(state::TLD).await;
 
     // Only a daemon that is missing the standard ports looks for them, and
     // it looks until it can have them, at which point it asks launchd to

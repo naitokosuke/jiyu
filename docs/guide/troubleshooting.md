@@ -98,6 +98,25 @@ jiyu は数十秒のあいだ空いたままであることを確かめてから
 ほとんどの環境では追加の設定なしで `.localhost` の名前が解決される
 解決できない環境では `jiyu init` の補助設定で対処する
 
+`jiyu doctor` の `Name resolution` の行が、いまどちらなのかを示す
+
+```
+✗ Name resolution  *.localhost does not resolve to loopback; Safari and curl cannot reach jiyu's names; /etc/resolver/localhost would send them to jiyu's own DNS
+  fix: jiyu doctor --fix
+```
+
+`jiyu doctor --fix` は `/etc/resolver/localhost` を置き、デーモンを起動し直す
+このファイルは `.localhost` で終わる名前の問い合わせだけを jiyu の DNS（`127.0.0.1` の 8453 番）へ送り、jiyu はそれをループバックのアドレスで答える
+ほかの名前は拒否し、どこへも転送しない（[ADR 0003](../adr/0003-name-resolution.md)）
+書き込みに sudo のパスワードが要るのは最初の一度だけである
+
+ファイルは置いてあるのに解決しない場合は、jiyu の DNS が上がっていない
+デーモンはこのファイルを起動時に読むため、ファイルより先に起動していると気付かない
+この場合も `jiyu doctor` がそう述べ、`jiyu doctor --fix` が起動し直す
+
+Linux には `/etc/resolver` に当たる仕組みがない
+systemd-resolved のある環境なら追加の設定は要らず、無い環境では `/etc/hosts` に書くほかない
+
 それでも解決できない場合の最終手段として、名前をホスト単位で登録する `jiyu hosts add` を用意する予定だが、まだ実装していない（[コマンド一覧](commands.md#まだ実装していないコマンド)）
 いまは `/etc/hosts` に手で書くほかない
 

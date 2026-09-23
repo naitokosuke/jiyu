@@ -29,24 +29,31 @@ pub enum Item {
     Notifications,
     /// The shell hook that sets SSR CA variables (ADR 0009).
     ShellHook,
+    /// The resolver file that sends jiyu's TLD to its own DNS, on a
+    /// machine whose resolver does not turn those names into loopback by
+    /// itself (ADR 0003).
+    NameResolution,
 }
 
 impl Item {
-    pub const ALL: [Item; 5] = [
+    pub const ALL: [Item; 6] = [
         Item::Trust,
         Item::StandardPorts,
         Item::Autostart,
         Item::Notifications,
         Item::ShellHook,
+        Item::NameResolution,
     ];
 
     /// The command that fixes the item.
     pub fn fix(self) -> &'static str {
         match self {
             Item::Trust => "jiyu trust",
-            Item::StandardPorts | Item::Autostart | Item::Notifications | Item::ShellHook => {
-                "jiyu doctor --fix"
-            }
+            Item::StandardPorts
+            | Item::Autostart
+            | Item::Notifications
+            | Item::ShellHook
+            | Item::NameResolution => "jiyu doctor --fix",
         }
     }
 }
