@@ -11,7 +11,7 @@ use jiyu_platform::notify::Permission;
 use jiyu_platform::service;
 use jiyu_platform::trust;
 
-use super::{Finding, Fix, State};
+use super::{Finding, Fix, State, clients};
 use crate::choices::Choices;
 use crate::{ca, client, notifications, ssr};
 
@@ -145,6 +145,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         fix: (!trusted).then_some(Fix::Trust),
     });
 
+    findings.push(clients_finding(&home, &root, daemon.is_some(), trusted, &declined).await);
     findings.push(shell_hook_finding(&home, &state_for));
     if let Some(finding) = runtimes_finding(trusted) {
         findings.push(finding);
@@ -242,6 +243,49 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
         detail,
         fix: Some(Fix::RestartDaemon),
     })
+}
+
+/// What the clients an agent uses say when they are asked to fetch a jiyu
+/// URL (ADR 0005, `super::clients`).
+///
+/// The name asked for is jiyu's own rather than an assigned URL: the daemon
+/// answers every name under its TLD, so this works with no dev server
+/// running, which is the state the report in #155 was taken in. The
+/// certificate is the same one either way — one CA, one name constraint.
+///
+/// Nothing is asked while the daemon is down, because then every client
+/// would fail for the reason already on the first line of the report, and
+/// six process starts would be spent saying so.
+async fn clients_finding(
+    home: &std::path::Path,
+    ca_root: &std::path::Path,
+    daemon_running: bool,
+    trusted: bool,
+    declined: &std::collections::BTreeSet<Item>,
+) -> Finding {
+    let url = format!("https://jiyu-doctor.{}", crate::daemon::state::TLD);
+    if !daemon_running {
+        return clients::not_running(&url);
+    }
+    // The same list the shell hook consults, so this line agrees with the
+    // shell the user is standing in (ADR 0009).
+    let in_repo = match (ssr::Files::locate(), std::env::current_dir()) {
+        (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
+        _ => false,
+    };
+    let asked = clients::ask_all(&url).await;
+    let chose_this = declined.contains(&Item::Trust) || declined.contains(&Item::ShellHook);
+    clients::finding(
+        &url,
+        &asked,
+        chose_this,
+        &clients::Surroundings {
+            trusted,
+            in_repo,
+            browsers: clients::browsers_installed(home),
+            ca_root: ca_root.to_owned(),
+        },
+    )
 }
 
 /// Whether the shells in use source the hook that sets SSR CA variables.

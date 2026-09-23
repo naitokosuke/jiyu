@@ -18,6 +18,7 @@ use jiyu_platform::notify::Permission;
 use jiyu_platform::trust;
 
 pub mod checks;
+pub mod clients;
 pub mod ports;
 
 use checks::diagnose;
