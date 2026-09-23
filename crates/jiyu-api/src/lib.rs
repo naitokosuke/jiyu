@@ -14,6 +14,38 @@ pub const EVENTS_PATH: &str = "/v1/events";
 pub const PORTS_PATH: &str = "/v1/ports";
 /// What the user turned down. `POST` a [`ChoiceChange`].
 pub const CHOICES_PATH: &str = "/v1/choices";
+/// A name held for a run that has not started its dev server yet (#148).
+/// `POST` a [`Reserve`]; the answer is a [`Reserved`].
+pub const RESERVE_PATH: &str = "/v1/reserve";
+
+/// `jiyu run` asking for the name of the dev server it is about to start,
+/// so that it can hand it to that server in its environment.
+///
+/// The name cannot be read off the port, which nothing has opened yet, so
+/// it is asked for against the mark the run is about to leave outside its
+/// process (ADR 0025): the daemon gives it to whichever port later turns up
+/// wearing that mark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reserve {
+    /// The process `jiyu run` is about to become, as its mark names it.
+    pub process: jiyu_core::table::Process,
+    /// Where the command runs, which is what names it (ADR 0017).
+    pub dir: std::path::PathBuf,
+    /// The command itself, as the mark records it. Two dev servers in one
+    /// directory have nothing else to tell them apart until they have
+    /// ports, and the name held for one of them must not be the name the
+    /// other answers on (`jiyu_core::table::Entry::run`).
+    pub command: String,
+}
+
+/// The name held for a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reserved {
+    /// The whole origin, as `JIYU_URL`: `https://laravel.main.shop.localhost`.
+    pub url: String,
+    /// The host alone, as `JIYU_NAME`.
+    pub host: String,
+}
 
 /// A change to the ports tied by hand.
 ///

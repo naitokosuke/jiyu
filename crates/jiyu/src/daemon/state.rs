@@ -56,6 +56,21 @@ pub enum Msg {
     /// What the user accepted or turned down. A part they turned down stops
     /// being announced at once, rather than at the next restart.
     Declined { items: Vec<Item>, declined: bool },
+    /// `jiyu run` wants the name of the dev server it is about to start
+    /// (#148). The core owns the table, so it is the only thing that can
+    /// hold a name and be sure nothing else takes it meanwhile.
+    Reserve {
+        /// The mark the run is about to leave outside its process (ADR 0025).
+        mark: Process,
+        /// The command the run was given, which is what says which of the
+        /// dev servers in a directory it is about to become (#148).
+        command: String,
+        /// Where the command runs, read before the message was sent: Git is
+        /// too slow to ask while the core holds every other decision.
+        placement: Box<Placement>,
+        /// The URL for the command that asked.
+        answer: tokio::sync::oneshot::Sender<jiyu_api::Reserved>,
+    },
 }
 
 /// Why a dev server gets no URL while jiyu does not have the standard
@@ -74,6 +89,9 @@ pub struct Seen {
     /// the next daemon knows a dev server that never stopped from one that
     /// started (#135).
     pub process: Option<Process>,
+    /// The mark of the `jiyu run` that started it, where one did (ADR 0025).
+    /// The name that run was promised is waiting under this mark (#148).
+    pub run: Option<Process>,
 }
 
 /// A URL assigned for the first time, to be opened and announced (ADR 0018).
@@ -124,7 +142,7 @@ pub fn spawn_with(registry: Registry, health: Health, ports: crate::registered::
     };
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
-    let (records_tx, records) = watch::channel(state.registry.table().records());
+    let (records_tx, records) = watch::channel(state.registry.table().kept_records());
     let (history_tx, health_history) = watch::channel(state.health.history().clone());
     let (ports_tx, tied_ports) = watch::channel(Arc::new(state.ports.clone()));
     let (choices_tx, choices) = watch::channel(state.health.declined().clone());
@@ -214,7 +232,7 @@ impl State {
                 let _ = publish.events.send(event);
             }
             if persist {
-                publish.records.send_replace(self.registry.table().records());
+                publish.records.send_replace(self.registry.table().kept_records());
             }
             if health_changed || self.choices_changed {
                 publish.history.send_if_modified(|history| {
@@ -245,6 +263,44 @@ impl State {
                 self.health.set_declined(&items, declined);
                 self.choices_changed = true;
                 false
+            }
+            Msg::Reserve {
+                mark,
+                command,
+                placement,
+                answer,
+            } => {
+                // A name is held even while jiyu is missing the standard
+                // ports and hands out no URLs (ADR 0006). The dev server
+                // this run starts is named the moment the ports come back
+                // ([`State::assign_withheld`]), and the name it was
+                // promised is the one it should get then — while what reads
+                // `JIYU_URL` writes the origin once, at startup, and never
+                // again: `public/hot` is written when Vite starts (#148).
+                //
+                // The promises of runs that ended without ever listening go
+                // now, as the marks themselves are swept by the next run
+                // (ADR 0025): a name is held for exactly as long as there is
+                // a process to give it to.
+                let dropped = self.registry.sweep_reserved(alive);
+                for record in &dropped {
+                    tracing::debug!(url = %url_of(record), "the run this URL was held for ended without listening");
+                }
+                let reserved = self.registry.reserve(mark, command, *placement, now);
+                let url = url(&reserved.name);
+                tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
+                let reclaimed = !reserved.reclaimed.is_empty();
+                for record in reserved.reclaimed {
+                    tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
+                    self.events.push(Event::Reclaimed { url: url_of(&record) });
+                }
+                let _ = answer.send(jiyu_api::Reserved {
+                    host: reserved.name.host(TLD),
+                    url,
+                });
+                // Neither the held row nor a swept one is on disk, so the
+                // file changes only where making room took a kept name.
+                reclaimed
             }
             Msg::Health { item, check } => {
                 let was_ok = self.health.is_ok(item);
@@ -337,9 +393,13 @@ impl State {
     /// the table changed and must be saved.
     fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64) -> bool {
         let upstream = seen.upstream;
+        let behind = jiyu_core::registry::Behind {
+            process: seen.process,
+            run: seen.run,
+        };
         let up = self
             .registry
-            .up(id, seen.process, seen.placement, upstream, seen.process_name, now);
+            .up(id, behind, seen.placement, upstream, seen.process_name, now);
         let assigned = up.assigned;
         let url = url(&assigned.name);
         // A process that joined a server already holding this port is the
@@ -584,6 +644,14 @@ pub fn url(name: &Name) -> String {
     format!("https://{}", name.host(TLD))
 }
 
+/// Whether the process a name is being held for is still the one wearing
+/// that pid. The microsecond it started is what makes the pair name one
+/// process and no other, exactly as it does for the marks themselves
+/// (ADR 0025).
+fn alive(process: Process) -> bool {
+    jiyu_platform::listen::started_at(process.pid) == Some(process.started_at)
+}
+
 fn url_of(record: &Record) -> String {
     url(&record.entry.name)
 }
@@ -738,6 +806,75 @@ mod tests {
 
     fn up(pid: u32, branch: &str) -> Msg {
         up_on(pid, 3000 + u16::try_from(pid).unwrap(), branch)
+    }
+
+    /// The whole of #148 through the core: `jiyu run` is told a URL before
+    /// it starts anything, that URL is in the list from that moment, and
+    /// the dev server that turns up wearing the run's mark answers on it.
+    #[test]
+    fn a_url_held_for_a_run_is_listed_and_then_answered_by_its_dev_server() {
+        let mut state = state();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let held = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        assert_eq!(held.url, "https://main.shop.localhost");
+        assert_eq!(held.host, "main.shop.localhost");
+
+        // Nothing listens yet, so the name leads to the guide page and is
+        // listed as a name with no server behind it.
+        let view = state.view();
+        assert!(view.running.is_empty());
+        assert_eq!(view.stopped.len(), 1);
+        assert_eq!(view.stopped[0].url, held.url);
+        assert_eq!(state.routes().get(&held.host), Some(Route::Stopped));
+        assert!(state.announcements.is_empty(), "nothing answers on it yet");
+
+        // `pnpm dev` finishes building and Vite listens, several processes
+        // below the run and on whatever port it found free.
+        let mut seen = up_on(9001, 5174, "main");
+        if let Msg::Up { seen, .. } = &mut seen {
+            seen.run = Some(mark);
+        }
+        state.handle(seen, 9);
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(view.running[0].url, held.url, "the URL the run was given");
+        assert!(view.stopped.is_empty(), "one row, moved to its port");
+        assert_eq!(
+            state
+                .announcements
+                .iter()
+                .map(|a| a.url.as_str())
+                .collect::<Vec<_>>(),
+            [held.url.as_str()],
+            "the URL is new, so it is announced once — when it starts answering"
+        );
+    }
+
+    fn reserve(
+        state: &mut State,
+        mark: Process,
+        command: &str,
+        branch: &str,
+        now: u64,
+    ) -> jiyu_api::Reserved {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let Msg::Up { seen, .. } = up_on(mark.pid, 3000, branch) else {
+            unreachable!("up_on builds an Up")
+        };
+        state.handle(
+            Msg::Reserve {
+                mark,
+                command: command.to_owned(),
+                placement: Box::new(seen.placement),
+                answer,
+            },
+            now,
+        );
+        answered.blocking_recv().expect("the core answered")
     }
 
     #[test]
@@ -907,6 +1044,7 @@ mod tests {
                     pid,
                     started_at: u64::from(pid),
                 }),
+                run: None,
             }),
             announce: true,
         }

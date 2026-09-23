@@ -49,7 +49,7 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Python：`cd python && python3 -m http.server 8000 --bind 127.0.0.1`
 - Rails：`cd rails && jiyu run -- ruby server.rb`
 - Laravel：`cd laravel && php artisan serve --port=8001`
-  資材と HMR は二つめの開発サーバーが配る：`cd laravel && JIYU_VITE_ORIGIN=https://<Vite の名前> jiyu run -- pnpm dev`
+  資材と HMR は二つめの開発サーバーが配る：`cd laravel && jiyu run -- pnpm dev`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
 - Django：`cd django && python manage.py runserver 8200`
 - Phoenix：`cd phoenix && jiyu run -- elixir server.exs`
@@ -83,10 +83,10 @@ Vite のほうだけ `jiyu run` を付ける
 `pnpm dev` は登録されたコマンドではないためである
 プロセスのタイトルは書き換わらないので、`jiyu ls --all` には何を起動したかが出る
 
-Vite に `JIYU_VITE_ORIGIN` を渡すのは、画面が資材をどこから読むかを決めるのが Vite 側の設定だからである
+Vite 側に `server.origin` を書くのは、画面が資材をどこから読むかを決めるのが Vite 側の設定だからである
 `public/hot` に書かれた origin がそのまま `<script src>` になり、既定ではそれが `http://[::1]:5174` になる
-jiyu は開発サーバーに自分の名前を伝えないため、`jiyu ls` が示す Vite の URL を見て渡すことになる（#148）
-渡さずに起動すると画面は出るが、資材は混在コンテンツとしてブラウザに止められる
+書き込む値は `jiyu run` が `JIYU_URL` で渡すため、`vite.config.js` に `origin: process.env.JIYU_URL` と書いてあれば、どのブランチでもどの worktree でも正しい（#148）
+`jiyu run` を付けずに起動すると画面は出るが、資材は混在コンテンツとしてブラウザに止められる
 
 `pkill -f server.rb` で Rails を止めようとしても当たらない
 タイトルを書き換えたあとのプロセスは、そのパターンに一致しないためである

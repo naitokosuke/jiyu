@@ -43,6 +43,17 @@ pub enum Slot {
     /// then still work. The next time that server runs, its row moves to
     /// its port.
     Nth(u32),
+    /// A name held for the process `jiyu run` is about to become, before
+    /// anything listens: the run's mark stands in for the port it does not
+    /// have yet (ADR 0025, #148). The row moves to its port when that
+    /// server turns up ([`Table::rekey`]).
+    ///
+    /// It is the one slot that never reaches `assignments.json`
+    /// ([`Table::kept_records`]): a reservation is one daemon's promise to
+    /// one process, it means nothing to the next daemon, and writing a
+    /// shape an older jiyu cannot read would cost the user every name they
+    /// have the first time they ran one.
+    Run(Process),
 }
 
 /// One process, told apart from every other by the microsecond the kernel
@@ -94,6 +105,25 @@ pub struct Entry {
     /// finds the name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<Process>,
+    /// The command of the `jiyu run` this name was last given to, where one
+    /// started it (ADR 0025).
+    ///
+    /// It is what tells two dev servers in one directory apart before
+    /// either has a port. The port does it afterwards, and nothing else
+    /// can: they are in the same worktree, on the same branch, in the same
+    /// directory, and their names are built from all three, so a name held
+    /// for one of them would otherwise be the name the other has been
+    /// answering on — a URL in a bookmark, moved to another application
+    /// (ADR 0017, #148). The command is what the user typed to start this
+    /// server and what they will type again, and `jiyu run` already writes
+    /// it into the mark it leaves.
+    ///
+    /// In the row rather than in a file of its own, for the reason above:
+    /// reclaiming a name takes this with it in the same step, and the two
+    /// cannot drift. A row from before it was recorded has none and is
+    /// matched by its port, as it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// One row of the table, as persisted.
@@ -157,6 +187,24 @@ impl Table {
             .collect()
     }
 
+    /// The rows that outlive this daemon: every row but the names held for
+    /// a run that has not listened yet ([`Slot::Run`]).
+    ///
+    /// This is what is written to disk and what the shell hook's list of
+    /// repositories is built from. A reservation is not a dev server that
+    /// ran; it is a promise made to a process this daemon can still see,
+    /// and the next daemon has no way to keep it.
+    pub fn kept_records(&self) -> Vec<Record> {
+        self.entries
+            .iter()
+            .filter(|(key, _)| !matches!(key.slot, Slot::Run(_)))
+            .map(|(key, entry)| Record {
+                key: key.clone(),
+                entry: entry.clone(),
+            })
+            .collect()
+    }
+
     pub fn get(&self, key: &Key) -> Option<&Entry> {
         self.entries.get(key)
     }
@@ -196,8 +244,46 @@ impl Table {
     /// A new name that collides with any kept name, running or stopped, gets
     /// `-2`, `-3`, ... on its first label.
     pub fn assign(&mut self, key: Key, origin: &Origin, process: Option<Process>, now: u64) -> Assigned {
+        self.take(key, origin, process, true, now)
+    }
+
+    /// Holds a name for `key` with nothing listening on it yet: the name
+    /// `jiyu run` gives the command it is about to start, before that
+    /// command has opened a socket for anything to find (#148).
+    ///
+    /// A held name is a stopped name in every way that shows — it is in the
+    /// list, it leads to the guide page, it blocks a collision — and it is
+    /// where the URL the child was handed points until the dev server turns
+    /// up and its row moves to its port.
+    /// The name is new: a held name never takes one another row is
+    /// answering on, because there is no telling yet which of the dev
+    /// servers in a directory this run will become. The row that already
+    /// has that name keeps it, and this one gets `-2` ([`Entry::run`]).
+    pub fn reserve(&mut self, key: &Key, origin: &Origin, command: &str, now: u64) -> Assigned {
+        let assigned = self.take(key.clone(), origin, None, false, now);
+        self.remember_run(key, command);
+        assigned
+    }
+
+    /// Records that the `jiyu run` for `command` is what started the server
+    /// at `key`, so that the next run of the same command in the same
+    /// directory is told the name this one answers on (#148).
+    pub fn remember_run(&mut self, key: &Key, command: &str) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.run = Some(command.to_owned());
+        }
+    }
+
+    fn take(
+        &mut self,
+        key: Key,
+        origin: &Origin,
+        process: Option<Process>,
+        running: bool,
+        now: u64,
+    ) -> Assigned {
         if let Some(entry) = self.entries.get_mut(&key) {
-            entry.running = true;
+            entry.running = running;
             entry.last_used = now;
             if hold(entry, process)
                 && let (Some(process), Some(port)) = (process, port_of(&key))
@@ -221,9 +307,10 @@ impl Table {
             Entry {
                 base,
                 name: name.clone(),
-                running: true,
+                running,
                 last_used: now,
                 processes: process.into_iter().collect(),
+                run: None,
             },
         );
         let reclaimed = self.reclaim_over_limit();
@@ -363,12 +450,13 @@ fn index_of(entries: &BTreeMap<Key, Entry>) -> HashMap<(Process, u16), Key> {
 ///
 /// One process can listen on two ports and then holds two names, so the
 /// process alone does not say which row is meant. A row from before jiyu
-/// kept the port has none, and is found by its key rather than by the
-/// process that holds it.
+/// kept the port has none, and neither has a name reserved for a run that
+/// has not listened yet; both are found by their key rather than by the
+/// process that holds them.
 fn port_of(key: &Key) -> Option<u16> {
     match key.slot {
         Slot::Port(port) => Some(port),
-        Slot::Nth(_) => None,
+        Slot::Nth(_) | Slot::Run(_) => None,
     }
 }
 
@@ -598,6 +686,38 @@ mod tests {
 
         table.forget_ended(|process| process == alive);
         assert_eq!(table.get(&at).unwrap().processes, [alive]);
+    }
+
+    /// A name held for a run is in the table, where it blocks a collision
+    /// and shows in the list, and nowhere else. Writing it would put a slot
+    /// an older jiyu cannot read in `assignments.json`, and an unreadable
+    /// file costs the user every name they have (`jiyu::store`).
+    #[test]
+    fn a_name_held_for_a_run_is_not_among_the_rows_that_are_kept() {
+        let mut table = Table::new(DEFAULT_LIMIT);
+        let started = key("main", "/src/shop", 5173);
+        table.assign(started.clone(), &origin("main", None), None, 1);
+        let held = Key {
+            slot: Slot::Run(Process {
+                pid: 8100,
+                started_at: 1_789_000_000_000_000,
+            }),
+            ..started
+        };
+        let reserved = table.reserve(&held, &origin("main", None), "pnpm dev", 2);
+
+        assert_eq!(
+            host(&reserved.name),
+            "main-2.shop.localhost",
+            "it blocks a collision"
+        );
+        let entry = table.get(&held).expect("held");
+        assert!(!entry.running, "nothing listens on it yet");
+        assert_eq!(entry.run.as_deref(), Some("pnpm dev"));
+        assert_eq!(table.records().len(), 2);
+        let kept = table.kept_records();
+        assert_eq!(kept.len(), 1);
+        assert!(kept.iter().all(|record| !matches!(record.key.slot, Slot::Run(_))));
     }
 
     #[test]

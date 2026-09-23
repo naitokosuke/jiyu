@@ -105,7 +105,8 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   Laravel では画面を配るのが PHP、資材と HMR を配るのが Vite で、jiyu はそれぞれに別の名前を割り当てる
   二つともプロジェクトのディレクトリから名前を取るため、後から検知された方が連番のサフィックスを持つ（[ADR 0017](../adr/0017-url-naming.md)）
   画面の `@vite` は `public/hot` に書かれた origin をそのまま `src` にするため、既定では `http://[::1]:5174` を指し、https の画面では混在コンテンツとしてブラウザに止められる
-  jiyu の名前を使わせるには、Vite 側に `server.origin` でその名前を教える（jiyu は自分が割り当てた名前を開発サーバーに伝えないため、書き下すことになる。#148）
+  jiyu の名前を使わせるには、Vite 側に `server.origin` でその名前を教える
+  名前は `jiyu run` が `JIYU_URL` で渡すため、`origin: process.env.JIYU_URL` と書けば、ブランチを変えても worktree を変えても正しい（#148）
   それだけでは足りず、`server.cors` も足す
   laravel-vite-plugin は `server.origin` をアプリ側の origin と読んで `server.cors.origin` をそこから作るため、`server.origin` を設定すると Vite が許すのは自分自身の名前だけになり、画面の名前からの読み込みが CORS で断られる
   二つの名前は必ず別であり、画面は必ず cross-origin の呼び出し元になる

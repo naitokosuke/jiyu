@@ -18,11 +18,11 @@ import { defineConfig } from 'vite'
 // backend-integrated setup, and it also settles what Vite puts in the URLs
 // it generates.
 //
-// The name has to be written down because jiyu does not tell a dev server
-// which name it was given — there is no environment variable and nothing to
-// ask. A real project would write the string; here it comes from
-// JIYU_VITE_ORIGIN, because a playground checked out on any branch would
-// otherwise carry one branch's URL.
+// `JIYU_URL` is where that name comes from. `jiyu run` asks the daemon to
+// hold this server's name before it starts the command, and hands it over
+// in the environment (#148), so this line is the same on every branch and
+// in every worktree — which a written-down name could not be, because the
+// branch is in it (ADR 0017).
 //
 // 5174 because 5173 is the playground's own Vite, and a Vite that finds its
 // port taken walks to the next free one, which would change the origin from
@@ -33,7 +33,7 @@ export default defineConfig({
   server: {
     port: 5174,
     strictPort: true,
-    origin: process.env.JIYU_VITE_ORIGIN,
+    origin: process.env.JIYU_URL,
 
     // `origin` is not enough on its own, and this is the part that is easy
     // to miss. `laravel-vite-plugin` reads `server.origin` as the origin of

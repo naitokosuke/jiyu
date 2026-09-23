@@ -234,6 +234,29 @@ mod tests {
         store(&dir).save(table_with_one_name().records()).unwrap();
         let written = fs::read_to_string(dir.path().join("jiyu/assignments.json")).unwrap();
         assert!(!written.contains("processes"), "{written}");
+        assert!(!written.contains("\"run\""), "{written}");
+    }
+
+    /// The command that started a server was added the same way the
+    /// processes were, and for the same reason: a row without it reads as a
+    /// row no `jiyu run` is known to have started, which is what it is
+    /// (#148). The version is not bumped, so a user who runs an older jiyu
+    /// again keeps every name.
+    #[test]
+    fn the_command_a_run_was_given_survives_the_file_and_is_read_by_an_older_jiyu() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let mut table = table_with_one_name();
+        let key = table.iter().next().map(|(key, _)| key.clone()).unwrap();
+        table.remember_run(&key, "pnpm dev");
+        store.save(table.records()).unwrap();
+
+        let written = fs::read_to_string(dir.path().join("jiyu/assignments.json")).unwrap();
+        assert!(written.contains("\"version\": 2"), "{written}");
+        assert!(written.contains("pnpm dev"), "{written}");
+        let read_back = store.load().unwrap();
+        let (_, entry) = read_back.iter().next().expect("the row survived");
+        assert_eq!(entry.run.as_deref(), Some("pnpm dev"));
     }
 
     #[test]
