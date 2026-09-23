@@ -1,0 +1,144 @@
+{
+  "compilerOptions": {
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "jsx": "preserve",
+    "allowSyntheticDefaultImports": true,
+    "jsxFactory": "h",
+    "jsxFragmentFactory": "Fragment",
+    "paths": {
+      "#imports": [
+        "./types/nitro-imports"
+      ],
+      "~/*": [
+        "../*"
+      ],
+      "@/*": [
+        "../*"
+      ],
+      "~~/*": [
+        "../*"
+      ],
+      "@@/*": [
+        "../*"
+      ],
+      "@unhead/vue": [
+        "../../../node_modules/.pnpm/@unhead+vue@3.4.1_@oxc-project+types@0.150.0_esbuild@0.28.2_lightningcss@1.33.0_rolldow_fc6655907e991ec5017775daa7ec9ea3/node_modules/@unhead/vue"
+      ],
+      "@nuxt/devtools": [
+        "../../../node_modules/.pnpm/@nuxt+devtools@3.4.2_db0@0.3.4_ioredis@5.11.1_supports-color@10.2.2__magic-string@1.4.1_83c94403b1565a75b38e89537f36f2e7/node_modules/@nuxt/devtools"
+      ],
+      "@vue/runtime-core": [
+        "../../../node_modules/.pnpm/@vue+runtime-core@3.5.43/node_modules/@vue/runtime-core"
+      ],
+      "@vue/compiler-sfc": [
+        "../../../node_modules/.pnpm/@vue+compiler-sfc@3.5.43/node_modules/@vue/compiler-sfc"
+      ],
+      "vue-router": [
+        "../../../node_modules/.pnpm/vue-router@5.3.1_@vue+compiler-sfc@3.5.43_esbuild@0.28.2_rolldown@1.2.9_rollup@4.63.4_v_4510ac8d1d31712b82056374cd2f659c/node_modules/vue-router"
+      ],
+      "vue-router/auto-routes": [
+        "../../../node_modules/.pnpm/vue-router@5.3.1_@vue+compiler-sfc@3.5.43_esbuild@0.28.2_rolldown@1.2.9_rollup@4.63.4_v_4510ac8d1d31712b82056374cd2f659c/node_modules/vue-router/vue-router-auto-routes.d"
+      ],
+      "@nuxt/schema": [
+        "../../../node_modules/.pnpm/@nuxt+schema@4.5.2/node_modules/@nuxt/schema"
+      ],
+      "nuxt": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt"
+      ],
+      "vite/client": [
+        "../../../node_modules/.pnpm/@voidzero-dev+vite-plus-core@0.3.3/node_modules/@voidzero-dev/vite-plus-core/dist/vite/client"
+      ],
+      "nitropack/types": [
+        "../../../node_modules/.pnpm/nitropack@2.13.4_rolldown@1.2.9_srvx@0.11.22_supports-color@10.2.2_vite@8.3.0_esbuild@0.28.2_jiti@2.7.0_terser@5.51.2_/node_modules/nitropack/types"
+      ],
+      "nitropack/runtime": [
+        "../../../node_modules/.pnpm/nitropack@2.13.4_rolldown@1.2.9_srvx@0.11.22_supports-color@10.2.2_vite@8.3.0_esbuild@0.28.2_jiti@2.7.0_terser@5.51.2_/node_modules/nitropack/runtime"
+      ],
+      "nitropack": [
+        "../../../node_modules/.pnpm/nitropack@2.13.4_rolldown@1.2.9_srvx@0.11.22_supports-color@10.2.2_vite@8.3.0_esbuild@0.28.2_jiti@2.7.0_terser@5.51.2_/node_modules/nitropack"
+      ],
+      "defu": [
+        "../../../node_modules/.pnpm/defu@6.1.7/node_modules/defu"
+      ],
+      "h3": [
+        "../../../node_modules/.pnpm/h3@1.15.11/node_modules/h3"
+      ],
+      "consola": [
+        "../../../node_modules/.pnpm/consola@3.4.2/node_modules/consola"
+      ],
+      "ofetch": [
+        "../../../node_modules/.pnpm/ofetch@1.5.1/node_modules/ofetch"
+      ],
+      "crossws": [
+        "../../../node_modules/.pnpm/crossws@0.3.5/node_modules/crossws"
+      ],
+      "#shared": [
+        "../shared"
+      ],
+      "#shared/*": [
+        "../shared/*"
+      ],
+      "#server": [
+        "../server"
+      ],
+      "#server/*": [
+        "../server/*"
+      ],
+      "#build": [
+        "./"
+      ],
+      "#build/*": [
+        "./*"
+      ],
+      "#internal/nuxt/paths": [
+        "../../../node_modules/.pnpm/@nuxt+nitro-server@4.5.2_187f4e39f805dee6067d7d613a23c108/node_modules/@nuxt/nitro-server/dist/runtime/utils/paths"
+      ],
+      "#unhead/composables": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/dist/head/runtime/composables"
+      ],
+      "#app/island-hash": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/dist/app/island-hash"
+      ],
+      "#app/island-props": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/dist/app/island-props"
+      ],
+      "#app/internal/*": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/dist/app/internal/*"
+      ],
+      "#app/types": [
+        "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/dist/app/types"
+      ]
+    },
+    "lib": [
+      "esnext",
+      "webworker",
+      "dom.iterable"
+    ],
+    "noUncheckedIndexedAccess": true,
+    "allowArbitraryExtensions": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": [
+    "./types/nitro-nuxt.d.ts",
+    "../../../node_modules/.pnpm/@nuxt+telemetry@2.9.1_@nuxt+kit@4.5.2_magic-string@1.4.1_magicast@0.5.5_rolldown@1.2.9__15d71b73da51611ed1c0321cde559924/node_modules/runtime/server",
+    "../../../node_modules/.pnpm/@nuxt+telemetry@2.9.1_@nuxt+kit@4.5.2_magic-string@1.4.1_magicast@0.5.5_rolldown@1.2.9__15d71b73da51611ed1c0321cde559924/node_modules/dist/runtime/server",
+    "../server/**/*",
+    "../shared/**/*.d.ts",
+    "./types/nitro.d.ts"
+  ],
+  "exclude": [
+    "../node_modules",
+    "../../../node_modules",
+    "../../../node_modules/.pnpm/nuxt@4.5.2_@babel+plugin-syntax-jsx@7.29.7_@babel+core@7.29.7_supports-color@10.2.2___@_0138d4b9c8a64fca1283f77181ceb29c/node_modules/nuxt/node_modules",
+    "../../../node_modules/.pnpm/@nuxt+telemetry@2.9.1_@nuxt+kit@4.5.2_magic-string@1.4.1_magicast@0.5.5_rolldown@1.2.9__15d71b73da51611ed1c0321cde559924/node_modules/@nuxt/telemetry/node_modules",
+    "../dist"
+  ]
+}

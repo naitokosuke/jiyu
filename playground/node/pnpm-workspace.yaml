@@ -1,2 +1,6 @@
 packages:
   - apps/*
+# Nuxt's build pipeline needs esbuild's own binary, which its install script
+# fetches. pnpm asks before running any install script; this is the answer.
+allowBuilds:
+  esbuild: true

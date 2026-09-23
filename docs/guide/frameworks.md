@@ -35,8 +35,10 @@ jiyu はプロジェクトのファイルを書き換えない
 ## 検証済みのもの
 
 リポジトリの `playground` で、jiyu を通して次を確かめた
+括弧内は確かめた版である
 
 - Vite（Vite+ の `vp run dev`）：画面の表示、HMR の WebSocket、ファイルの変更の反映
+- Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
 - 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し
@@ -45,7 +47,7 @@ jiyu はプロジェクトのファイルを書き換えない
 
 次のフレームワークは、まだ jiyu を通して確かめていない
 
-- Next.js、Nuxt、SvelteKit、Astro、Remix
+- Next.js、SvelteKit、Astro、Remix
 - Rails、Phoenix、Django、Laravel
 
 未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
