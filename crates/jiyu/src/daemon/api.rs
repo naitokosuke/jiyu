@@ -42,6 +42,9 @@ pub struct Api {
     /// What the proxy has seen dev servers turn away at their host check.
     /// `None` in a test with no proxy behind it.
     pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
+    /// What the proxy has seen dev servers refuse a WebSocket handshake
+    /// for. `None` in a test with no proxy behind it.
+    pub refusals: Option<Arc<jiyu_proxy::compat::Refusals>>,
 }
 
 impl Api {
@@ -56,6 +59,7 @@ impl Api {
             ports,
             core: None,
             rejections: None,
+            refusals: None,
         }
     }
 }
@@ -169,33 +173,38 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
 
 /// The core's view of the servers, with what the proxy saw added to it.
 ///
-/// A host check rejection is not in the view the core publishes, because
-/// the core never learns of it: the proxy sees both the rejection and the
-/// request that ends it, so it keeps it, and this reads it as the answer is
-/// written. That also makes the answer as fresh as the last request rather
-/// than as fresh as the last message the core handled.
+/// Neither a host check rejection nor a refused WebSocket handshake is in
+/// the view the core publishes, because the core never learns of them: the
+/// proxy sees both the refusal and the request that ends it, so it keeps
+/// them, and this reads them as the answer is written. That also makes the
+/// answer as fresh as the last request rather than as fresh as the last
+/// message the core handled.
 fn servers(api: &Api) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
-    let Some(rejections) = &api.rejections else {
-        return servers;
-    };
     for server in &mut servers.running {
         let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
-        let Some(turned) = rejections.get(host) else {
-            continue;
-        };
-        // A dev server started since is not the one that rejected, and has
-        // not been asked anything yet. A server that holds its port with
-        // several processes answers from any of them, so any of its pids
-        // is itself (#130).
-        if !server.pids.contains(&turned.pid) {
-            continue;
+        let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
+        let refused = api.refusals.as_ref().and_then(|seen| seen.get(host));
+        // A dev server started since is not the one that turned anything
+        // away, and has not been asked anything yet. A server that holds
+        // its port with several processes answers from any of them, so any
+        // of its pids is itself (#130).
+        if let Some(turned) = turned
+            && server.pids.contains(&turned.pid)
+        {
+            server.rejected = Some(jiyu_api::HostCheck {
+                framework: turned.rejection.framework.to_owned(),
+                file: turned.rejection.file.to_owned(),
+                diff: turned.rejection.diff.to_owned(),
+            });
         }
-        server.rejected = Some(jiyu_api::HostCheck {
-            framework: turned.rejection.framework.to_owned(),
-            file: turned.rejection.file.to_owned(),
-            diff: turned.rejection.diff.to_owned(),
-        });
+        if let Some(refused) = refused
+            && server.pids.contains(&refused.pid)
+        {
+            server.refused_upgrade = Some(jiyu_api::UpgradeRefused {
+                status: refused.status,
+            });
+        }
     }
     servers
 }

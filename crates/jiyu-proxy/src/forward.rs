@@ -5,7 +5,8 @@
 //! 403 or 400 answering a page navigation, read whole to recognize a host
 //! check rejection (see `compat`). Upgrades
 //! (WebSocket for HMR) are relayed byte for byte after both sides switch
-//! protocols.
+//! protocols; one that never switches is noted rather than read, because
+//! its body reaches no one.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -115,6 +116,9 @@ pub struct Proxy {
     /// Names whose dev server turned them away at its host check, for
     /// whoever asks the daemon rather than opening the URL (#104).
     rejections: Arc<compat::Rejections>,
+    /// Names whose dev server refused a WebSocket handshake for them,
+    /// which nobody learns of from the browser (#129).
+    refusals: Arc<compat::Refusals>,
     /// What each project's requests present to their upstream. Replaced
     /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
@@ -147,6 +151,7 @@ impl Proxy {
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
+            refusals: Arc::new(compat::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
             log_rewrites: AtomicBool::new(false),
         }
@@ -177,6 +182,13 @@ impl Proxy {
         Arc::clone(&self.rejections)
     }
 
+    /// What dev servers refused a WebSocket handshake for, for the control
+    /// API to put beside the servers it lists (#129).
+    #[must_use]
+    pub fn refusals(&self) -> Arc<compat::Refusals> {
+        Arc::clone(&self.refusals)
+    }
+
     fn mark_rejected(&self, host: &str, rejection: compat::Rejection, pid: u32) {
         let turned = compat::Turned { rejection, pid };
         self.rejections
@@ -186,7 +198,25 @@ impl Proxy {
     /// An answer the host check would not have given says the name gets
     /// through now, whatever it did before.
     fn mark_accepted(&self, host: &str) {
-        self.rejections.accepted(host);
+        self.rejections.forget(host);
+    }
+
+    fn mark_upgrade_refused(&self, host: &str, status: StatusCode, pid: u32) {
+        let refused = compat::RefusedUpgrade {
+            status: status.as_u16(),
+            pid,
+        };
+        self.refusals
+            .note(host, refused, self.routes.load().running_hosts());
+    }
+
+    /// A handshake that became a `101` is the only answer that says the
+    /// origin check lets this name through. An ordinary request getting an
+    /// ordinary answer says nothing about it: the two checks are separate
+    /// settings, and fixing the one in front of the pages leaves the
+    /// WebSocket exactly as it was (#129).
+    fn mark_upgrade_accepted(&self, host: &str) {
+        self.refusals.forget(host);
     }
 
     fn current_server(&self, host: &str) -> Option<(Upstream, u32)> {
@@ -598,13 +628,12 @@ async fn handle(
     }
 
     let upgrade = wants_upgrade(req.headers());
+    let origin = req.headers().get(header::ORIGIN).cloned();
     // What the browser really sent, to put back in the answer. Only a real
     // `Origin`: there is nothing to reflect to a browser that sent none.
     // The WebSocket upgrade that carries a dev server's own reload channel
     // is left alone entirely.
-    let browser_origin = (!upgrade)
-        .then(|| req.headers().get(header::ORIGIN).cloned())
-        .flatten();
+    let browser_origin = (!upgrade).then(|| origin.clone()).flatten();
     // Which rewrite this request gets, if any. Held against the `Origin`
     // when the request carries one and the `Referer` when it does not: a
     // stylesheet, a font, an image, a plain script or an ordinary
@@ -682,6 +711,34 @@ async fn handle(
     // handles after the user adds the line the guide page shows (#104).
     if !might_be_rejection(&res) {
         proxy.mark_accepted(&host);
+    }
+
+    // A WebSocket that is turned away leaves nothing behind: there is no
+    // page to replace, and the browser is told only that the socket
+    // closed. So the proxy notes the shape of it — which name, and what
+    // came back instead of a `101` — and that is all `jiyu doctor` has to
+    // go on (ADR 0014, #129).
+    //
+    // Only for a handshake a page jiyu serves opened. An `Origin` from
+    // somewhere else is another site's socket, and one that is missing
+    // altogether is a client no origin check would have been reading, so
+    // neither says anything about jiyu's names.
+    if upgrade {
+        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+            proxy.mark_upgrade_accepted(&host);
+        } else if compat::refuses_upgrade(res.status())
+            && origin
+                .as_ref()
+                .and_then(|origin| origin.to_str().ok())
+                .is_some_and(|origin| proxy.serves(origin))
+        {
+            tracing::info!(
+                %host,
+                status = res.status().as_u16(),
+                "the dev server refused a WebSocket handshake for this name"
+            );
+            proxy.mark_upgrade_refused(&host, res.status(), pid);
+        }
     }
 
     if res.status() == StatusCode::SWITCHING_PROTOCOLS

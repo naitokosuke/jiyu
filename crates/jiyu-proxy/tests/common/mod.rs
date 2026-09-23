@@ -24,6 +24,7 @@ pub(crate) const HOST_NAME: &str = "main.shop.localhost";
 /// - `/echo` answers with the request's Host, forwarding headers, and path.
 /// - `/stream` sends one chunk, waits, then sends another.
 /// - `/upgrade` switches protocols and echoes bytes back.
+/// - `/cable` does the same, but only for an origin on its own allowlist.
 pub(crate) async fn dev_server(bind: &str) -> SocketAddr {
     dev_server_counting(bind).await.0
 }
@@ -135,7 +136,17 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
                 .insert("content-type", "text/event-stream".parse().unwrap());
             Ok(res)
         }
-        "/upgrade" => {
+        // Action Cable's own check, which is on the `Origin` and separate
+        // from the host allowlist: its development default names
+        // `http://localhost:<port>` and nothing else, and what it answers
+        // an origin it does not know is a bare `404 Page not found`
+        // (`respond_to_invalid_request`), measured against Rails 7.2.3.
+        "/cable" if header("origin") != "http://localhost:1111" => {
+            let mut res = Response::new(Full::new(Bytes::from_static(b"Page not found")).boxed());
+            *res.status_mut() = StatusCode::NOT_FOUND;
+            Ok(res)
+        }
+        "/upgrade" | "/cable" => {
             let on_upgrade = hyper::upgrade::on(&mut req);
             tokio::spawn(async move {
                 let mut io = TokioIo::new(on_upgrade.await.unwrap());

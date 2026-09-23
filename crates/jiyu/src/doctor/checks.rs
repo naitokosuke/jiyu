@@ -156,6 +156,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     }
     if let Some(servers) = &servers {
         findings.extend(host_check_findings(servers));
+        findings.extend(upgrade_findings(servers));
     }
     findings.push(name_resolution(declined.contains(&Item::NameResolution)));
     if cfg!(target_os = "macos") {
@@ -390,6 +391,46 @@ fn host_check_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                 detail: format!(
                     "{}'s host check turned {} away; add \".localhost\" to {}:\n{}",
                     check.framework, server.url, check.file, check.diff
+                ),
+                fix: None,
+            })
+        })
+        .collect()
+}
+
+/// Dev servers that refused a WebSocket handshake for jiyu's name (#129).
+///
+/// This one has no guide page behind it and never will: a handshake that
+/// is turned away has no page to replace, and what the browser is told is
+/// that the socket closed. The console shows a status and nothing else. So
+/// this report is not a second place to read it — it is the only place.
+///
+/// What it can say is narrower than the host check's line. jiyu knows the
+/// shape of the failure and not the framework, because a refusal carries
+/// no body to recognize one from, so the finding states what it saw and
+/// then points at origin allowlists, which is the check every framework
+/// that has one does here. Rails is named because it is the one verified
+/// against a real dev server (`playground/rails`).
+fn upgrade_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
+    servers
+        .running
+        .iter()
+        .filter_map(|server| {
+            let refused = server.refused_upgrade?;
+            Some(Finding {
+                title: "WebSocket",
+                state: State::Failing,
+                detail: format!(
+                    "the dev server answered a WebSocket handshake for {} with {} instead of 101; \
+                     a framework that checks the Origin of a WebSocket separately from the Host \
+                     does this, because its development default names http://localhost:<port> and \
+                     no https name. In Rails it is config.action_cable.allowed_request_origins:\n\
+                     \x20Rails.application.configure do\n\
+                     +  config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.localhost/]\n\
+                     \x20end\n\
+                     If the path is one this dev server does not serve, it answers the same way \
+                     and there is nothing to add.",
+                    server.url, refused.status
                 ),
                 fix: None,
             })
@@ -664,12 +705,45 @@ mod tests {
         assert!(detail.contains("allowedHosts: [..., '.localhost']"), "{detail}");
     }
 
+    /// Here there is no browser to fall back on at all: a refused
+    /// handshake shows the user a closed socket and nothing else, so what
+    /// this report says is all there is (#129).
+    #[test]
+    fn a_dev_server_that_refused_a_websocket_is_named_with_what_to_look_at() {
+        let mut servers = jiyu_api::Servers {
+            running: vec![running("https://rails.main.shop.localhost")],
+            ..jiyu_api::Servers::default()
+        };
+        assert!(
+            upgrade_findings(&servers).is_empty(),
+            "nothing is said about a dev server whose WebSockets work"
+        );
+
+        // What Action Cable answers, measured against Rails 7.2.3.
+        servers.running[0].refused_upgrade = Some(jiyu_api::UpgradeRefused { status: 404 });
+        let findings = upgrade_findings(&servers);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].state, State::Failing);
+        // jiyu never edits a project's files, so `--fix` has nothing to do.
+        assert_eq!(findings[0].fix, None);
+        let detail = &findings[0].detail;
+        assert!(detail.contains("https://rails.main.shop.localhost"), "{detail}");
+        // The shape it saw, rather than a framework it cannot know.
+        assert!(detail.contains("404"), "{detail}");
+        assert!(detail.contains("Origin"), "{detail}");
+        assert!(
+            detail.contains("config.action_cable.allowed_request_origins"),
+            "{detail}"
+        );
+    }
+
     fn running(url: &str) -> jiyu_api::RunningServer {
         jiyu_api::RunningServer {
             url: url.to_owned(),
             renamed_from: None,
             branch_now: None,
             rejected: None,
+            refused_upgrade: None,
             place: jiyu_api::Place {
                 worktree: None,
                 repo: None,

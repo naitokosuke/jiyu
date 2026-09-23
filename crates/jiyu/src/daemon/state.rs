@@ -488,9 +488,11 @@ impl State {
                     // Whoever prints the list reads the worktree for this,
                     // so that the daemon never polls for it (#95).
                     branch_now: None,
-                    // The proxy is what saw the host check, so the control
-                    // API fills this in as it answers (#104).
+                    // The proxy is what saw the host check and the refused
+                    // handshake, so the control API fills these in as it
+                    // answers (#104, #129).
                     rejected: None,
+                    refused_upgrade: None,
                     place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
                     pids,

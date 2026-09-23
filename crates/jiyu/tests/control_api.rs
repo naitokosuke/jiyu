@@ -115,6 +115,7 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             ports: handles.tied_ports.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
+            refusals: None,
         },
     )
     .await;
@@ -165,6 +166,7 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             ports: handles.tied_ports.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
+            refusals: None,
         },
     )
     .await;
@@ -251,6 +253,7 @@ async fn serves_the_latest_view_of_servers() {
             ports,
             core: None,
             rejections: None,
+            refusals: None,
         },
     )
     .await;
@@ -327,12 +330,62 @@ async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     daemon.stop().await;
 }
 
+/// A refused WebSocket handshake has no guide page behind it at all, so
+/// the control API is the only route it has to anyone (#129).
+#[tokio::test]
+async fn a_refused_websocket_rides_along_with_its_dev_server() {
+    use jiyu_proxy::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let refusals = Arc::new(compat::Refusals::default());
+    let host = "rails.main.shop.localhost".to_owned();
+    refusals.note(
+        &host,
+        // What Action Cable answers, measured against Rails 7.2.3.
+        compat::RefusedUpgrade { status: 404, pid: 7 },
+        std::slice::from_ref(&host),
+    );
+
+    let view = Servers {
+        running: vec![running_server(&host, 7)],
+        ..Servers::default()
+    };
+    let (tx, servers) = watch::channel(Arc::new(view));
+    let api = Api {
+        servers,
+        refusals: Some(Arc::clone(&refusals)),
+        ..Api::empty()
+    };
+    let daemon = Running::start_with(&path, api).await;
+
+    let listed = client::servers(&path).await.unwrap();
+    let refused = listed.running[0]
+        .refused_upgrade
+        .expect("the refusal is beside the server");
+    assert_eq!(refused.status, 404);
+    // The host check is a separate setting and says nothing about this one.
+    assert!(listed.running[0].rejected.is_none());
+
+    // The dev server was started again, so the process that refused is
+    // gone and nothing it answered is held against the new one.
+    tx.send_replace(Arc::new(Servers {
+        running: vec![running_server(&host, 8)],
+        ..Servers::default()
+    }));
+    let listed = client::servers(&path).await.unwrap();
+    assert!(listed.running[0].refused_upgrade.is_none());
+
+    daemon.stop().await;
+}
+
 fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
     jiyu_api::RunningServer {
         url: format!("https://{host}"),
         renamed_from: None,
         branch_now: None,
         rejected: None,
+        refused_upgrade: None,
         place: jiyu_api::Place {
             worktree: Some("/src/shop".into()),
             repo: Some("shop".into()),
