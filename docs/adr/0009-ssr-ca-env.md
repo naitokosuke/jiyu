@@ -108,3 +108,5 @@ Python と Ruby の置換型の変数は実装時の結合テストで確かめ�
 ## 参照
 
 [SSR ランタイムの CA 環境変数](../tech-notes/ssr-ca-env.md)、[競合と差別化](../tech-notes/prior-art.md)、[実装時に確認する事項](../tech-notes/implementation-checks.md)
+
+ここで決めた三つの経路（シェルのフック、`jiyu run`、`jiyu ca-env`）は、CA 環境変数のほかにプロキシの除外リストも運ぶ（[ADR 0026](0026-proxy-bypass-for-jiyus-tld.md)）

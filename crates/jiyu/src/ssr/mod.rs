@@ -10,6 +10,12 @@
 //! Shells get them from a hook that `jiyu init` sources from their startup
 //! files. The hook is plain shell: it reads the list of repositories the
 //! daemon writes, so starting a shell never runs jiyu.
+//!
+//! Those same three routes — the hook, `jiyu run`, and `jiyu ca-env` —
+//! carry one variable that is not about CAs at all: the proxy bypass
+//! list, so that a proxy configured in the environment does not take
+//! jiyu's names somewhere that has never heard of them (`proxy`,
+//! ADR 0026).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,6 +25,7 @@ use anyhow::Context;
 use jiyu_core::table::Record;
 
 pub mod hook;
+pub mod proxy;
 pub mod runtimes;
 
 pub use hook::{
@@ -157,16 +164,33 @@ fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// Single-quotes `path` for sh, zsh, bash, and fish.
 fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+    quoted(&path.to_string_lossy())
+}
+
+/// Single-quotes `text` for sh, zsh, bash, and fish.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `jiyu ca-env`: code that sets every variable, for `eval`.
-pub fn ca_env(files: &Files, shell: Shell) -> String {
+///
+/// `bypass` is the value the proxy bypass variables take in the shell this
+/// is about to be evaluated in (ADR 0026), or `None` when jiyu's names
+/// already skip the proxy. It is worked out by the caller, from that
+/// shell's own environment: `jiyu ca-env` is the shell's child, so the
+/// list it inherits is the list `eval` will replace, and appending to it
+/// here keeps the output literal rather than shell that has to re-read the
+/// variable.
+pub fn ca_env(files: &Files, shell: Shell, bypass: Option<&str>) -> String {
     let mut out = String::new();
-    for (name, value) in files.variables() {
+    let variables = files.variables().into_iter().map(|(n, v)| (n, quote(v)));
+    let bypassed = bypass
+        .into_iter()
+        .flat_map(|list| proxy::BYPASS.map(|name| (name, quoted(list))));
+    for (name, value) in variables.chain(bypassed) {
         let _ = match shell {
-            Shell::Fish => writeln!(out, "set -gx {name} {}", quote(value)),
-            Shell::Zsh | Shell::Bash => writeln!(out, "export {name}={}", quote(value)),
+            Shell::Fish => writeln!(out, "set -gx {name} {value}"),
+            Shell::Zsh | Shell::Bash => writeln!(out, "export {name}={value}"),
         };
     }
     out
@@ -215,6 +239,16 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     child.args(args);
     for (name, value) in files.variables() {
         child.env(name, value);
+    }
+    // jiyu's own child, so this is not an interposition: the command the
+    // user typed is unchanged, and the only thing said to it is that
+    // jiyu's own names are not the proxy's business (ADR 0026). Read from
+    // this process, which is the environment the child would otherwise
+    // inherit, so the user's own exceptions survive.
+    if let Some(list) = proxy::bypass_here(crate::daemon::state::TLD) {
+        for name in proxy::BYPASS {
+            child.env(name, &list);
+        }
     }
     // Inherited by everything the command starts, so the daemon knows the
     // server it ends up listening on was meant as one (ADR 0023).
@@ -352,9 +386,30 @@ mod tests {
     #[test]
     fn ca_env_sets_every_variable() {
         let files = Files::new(Path::new("/d"));
-        let sh = ca_env(&files, Shell::Zsh);
+        let sh = ca_env(&files, Shell::Zsh, None);
         assert!(sh.contains("export NODE_EXTRA_CA_CERTS='/d/ca/root.pem'\n"));
         assert!(sh.contains("export SSL_CERT_FILE='/d/ssr/bundle.pem'\n"));
-        assert!(ca_env(&files, Shell::Fish).contains("set -gx DENO_CERT '/d/ca/root.pem'\n"));
+        assert!(ca_env(&files, Shell::Fish, None).contains("set -gx DENO_CERT '/d/ca/root.pem'\n"));
+    }
+
+    /// The bypass list is the caller's answer, not this function's, so a
+    /// shell whose names already skip the proxy gets no line for it and
+    /// one whose do not gets both spellings of the same value (ADR 0026).
+    #[test]
+    fn ca_env_carries_the_proxy_bypass_list_when_there_is_one() {
+        let files = Files::new(Path::new("/d"));
+        assert!(!ca_env(&files, Shell::Zsh, None).contains("NO_PROXY"));
+        let sh = ca_env(&files, Shell::Zsh, Some(".internal.corp,.localhost"));
+        assert!(
+            sh.contains("export NO_PROXY='.internal.corp,.localhost'\n"),
+            "{sh}"
+        );
+        assert!(
+            sh.contains("export no_proxy='.internal.corp,.localhost'\n"),
+            "{sh}"
+        );
+        let fish = ca_env(&files, Shell::Fish, Some(".localhost"));
+        assert!(fish.contains("set -gx NO_PROXY '.localhost'\n"), "{fish}");
+        assert!(fish.contains("set -gx no_proxy '.localhost'\n"), "{fish}");
     }
 }

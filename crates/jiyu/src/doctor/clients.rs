@@ -31,6 +31,16 @@
 //!
 //! A client is only called untrusted when it said so: an answer jiyu does
 //! not recognise is reported as "could not ask", never as a verdict.
+//!
+//! "Could not ask" had one state inside it that is a verdict, though. With
+//! a proxy configured in the environment, curl, Bun and Python send jiyu's
+//! names to it and never reach the dev server (#172), and what arrived
+//! here was a connection error filed as a shrug — the same line a machine
+//! without the client gets. jiyu can tell the two apart, because it can
+//! read the proxy variables in its own environment, which is the one the
+//! clients below inherited. So a client that failed to connect while a
+//! proxy stands between it and jiyu is reported as proxied, with the
+//! proxy named and the entry to add (`crate::ssr::proxy`).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -38,6 +48,7 @@ use std::time::Duration;
 
 use super::{Finding, State};
 use crate::ssr;
+use crate::ssr::proxy::Proxy;
 
 /// How long one client gets before the report goes on without it. Every
 /// client measured answered in under 250 ms against loopback; this is only
@@ -121,6 +132,10 @@ pub enum Reach {
     Trusted,
     /// It refused the certificate, in its own words.
     Untrusted(String),
+    /// It never got to jiyu: a proxy is configured for jiyu's names here
+    /// and the client could not connect. This says nothing about trust
+    /// either, but it says why (#172).
+    Proxied(String),
     /// Something else stopped the fetch, so this says nothing about trust.
     Unasked(String),
 }
@@ -154,6 +169,11 @@ pub struct Surroundings {
     /// Whether Playwright's browsers are on this machine.
     pub browsers: bool,
     pub ca_root: PathBuf,
+    /// The proxy that stands between the clients and jiyu here, if any
+    /// (`crate::ssr::proxy::in_the_way`).
+    pub proxy: Option<Proxy>,
+    /// jiyu's TLD, for the entry the line tells the reader to add.
+    pub tld: &'static str,
 }
 
 /// The CA variables set in this process, which every client asked from
@@ -168,12 +188,17 @@ pub fn variables_set_here() -> Vec<&'static str> {
 
 /// Asks every client on `PATH` to fetch `url`, all at once, so the line
 /// costs the slowest client rather than the sum of them.
-pub async fn ask_all(url: &str) -> Vec<Asked> {
+///
+/// The clients inherit this process's environment, proxy variables and
+/// all, because what the report is for is what the user's own commands
+/// meet. `proxied` says that environment sends jiyu's names to a proxy,
+/// which is what turns a connection failure from a shrug into a reason.
+pub async fn ask_all(url: &str, proxied: bool) -> Vec<Asked> {
     let handles: Vec<_> = CLIENTS
         .iter()
         .map(|client| {
             let url = url.to_owned();
-            tokio::spawn(async move { ask(client, &url).await })
+            tokio::spawn(async move { ask(client, &url, proxied).await })
         })
         .collect();
     let mut out = Vec::new();
@@ -187,7 +212,7 @@ pub async fn ask_all(url: &str) -> Vec<Asked> {
 
 /// `None` when the client is not on `PATH`: a machine without Deno is not
 /// a machine with a problem.
-async fn ask(client: &'static Client, url: &str) -> Option<Asked> {
+async fn ask(client: &'static Client, url: &str, proxied: bool) -> Option<Asked> {
     let args: Vec<String> = client.args.iter().map(|a| a.replace("{url}", url)).collect();
     let run = tokio::process::Command::new(client.program)
         .args(&args)
@@ -209,7 +234,7 @@ async fn ask(client: &'static Client, url: &str) -> Option<Asked> {
         Ok(Err(err)) => said(Reach::Unasked(err.to_string())),
         Ok(Ok(output)) => {
             let text = String::from_utf8_lossy(&output.stderr);
-            said(reach(output.status.code(), &text))
+            said(reach(output.status.code(), &text, proxied))
         }
     }
 }
@@ -220,7 +245,10 @@ async fn ask(client: &'static Client, url: &str) -> Option<Asked> {
 /// for a reason jiyu does not recognise — the daemon went away mid-report,
 /// a program invoked in a way a newer release changed — must not be
 /// reported as refusing the certificate.
-fn reach(code: Option<i32>, text: &str) -> Reach {
+///
+/// A refused certificate outranks `proxied`: the client got far enough to
+/// see jiyu's certificate, so the proxy is not what stopped it.
+fn reach(code: Option<i32>, text: &str, proxied: bool) -> Reach {
     if code == Some(0) {
         return Reach::Trusted;
     }
@@ -234,9 +262,35 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
     let said: String = said.chars().take(120).collect();
     if refused.is_some() || code == Some(CURL_CERT_EXIT) {
         Reach::Untrusted(said)
+    } else if proxied && never_connected(text) {
+        Reach::Proxied(said)
     } else {
         Reach::Unasked(said)
     }
+}
+
+/// Whether the client says it never got a connection at all.
+///
+/// Measured on macOS 27 with `HTTPS_PROXY` pointed at a closed port: curl
+/// 8.7.1 says `curl: (7) Failed to connect to 127.0.0.1 port 9 … Couldn't
+/// connect to server`, Bun 1.4.2 `Unable to connect. Is the computer able
+/// to access the url?`, Python 3.9.6 `<urlopen error [Errno 61] Connection
+/// refused>`. A proxy that is reachable but refuses the name answers with
+/// a status instead, which these clients report as a connection that
+/// worked, so this is deliberately the narrow half of the question: it
+/// only has to keep a message jiyu does not know from being read as a
+/// proxy's doing.
+fn never_connected(text: &str) -> bool {
+    const MARKERS: [&str; 6] = [
+        "failed to connect",
+        "couldn't connect",
+        "unable to connect",
+        "connection refused",
+        "econnrefused",
+        "etimedout",
+    ];
+    let text = text.to_lowercase();
+    MARKERS.iter().any(|m| text.contains(m))
 }
 
 /// The line on which a client said it would not verify the certificate.
@@ -322,6 +376,7 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
     let list = |names: &[&str]| names.join(", ");
     let trusted = names(|r| matches!(r, Reach::Trusted));
     let untrusted = names(|r| matches!(r, Reach::Untrusted(_)));
+    let proxied = names(|r| matches!(r, Reach::Proxied(_)));
     let unasked = names(|r| matches!(r, Reach::Unasked(_)));
 
     if asked.is_empty() {
@@ -343,7 +398,16 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         }
         lines.extend(advice(asked, s));
     }
-    if !trusted.is_empty() && !untrusted.is_empty() {
+    if !proxied.is_empty() {
+        for a in asked {
+            if let Reach::Proxied(said) = &a.reach {
+                lines.push(format!("{}: {said}", a.client));
+            }
+        }
+        lines.extend(proxy_advice(&list(&proxied), s));
+    }
+    let all_reached = untrusted.is_empty() && proxied.is_empty();
+    if !trusted.is_empty() && !all_reached {
         lines.push(format!("{} open it without a warning", list(&trusted)));
     }
     if !unasked.is_empty() {
@@ -357,9 +421,24 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         lines.push(browsers_line(&s.ca_root));
     }
 
-    let (state, head) = if !untrusted.is_empty() {
-        let state = if declined { State::Declined } else { State::Failing };
-        (state, format!("{} cannot open {url}", list(&untrusted)))
+    let (state, head) = if !untrusted.is_empty() || !proxied.is_empty() {
+        // A proxy is nobody's choice: the user turned down trust or the
+        // hook, not the company's proxy, so `declined` does not soften it.
+        let state = if declined && proxied.is_empty() {
+            State::Declined
+        } else {
+            State::Failing
+        };
+        let head = match (untrusted.is_empty(), proxied.is_empty()) {
+            (false, true) => format!("{} cannot open {url}", list(&untrusted)),
+            (true, false) => format!("{} send {url} to the proxy instead of opening it", list(&proxied)),
+            _ => format!(
+                "{} cannot open {url}, and {} send it to the proxy instead",
+                list(&untrusted),
+                list(&proxied)
+            ),
+        };
+        (state, head)
     } else if trusted.is_empty() {
         (State::Unknown, format!("no client could be asked about {url}"))
     } else {
@@ -456,6 +535,33 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     lines
 }
 
+/// Why the clients that never connected did not, and the ways out that
+/// edit no startup file.
+///
+/// jiyu itself puts `.<tld>` in the bypass list wherever it already sets
+/// the CA variables — the shell hook, `jiyu run`, `jiyu ca-env` (ADR
+/// 0026) — so a report that still says this is a client started outside
+/// all three, or a shell older than the hook that now sets it.
+fn proxy_advice(clients: &str, s: &Surroundings) -> Vec<String> {
+    let Some(proxy) = &s.proxy else {
+        return Vec::new();
+    };
+    let entry = ssr::proxy::entry(s.tld);
+    let variable = proxy.variable;
+    let address = &proxy.address;
+    vec![
+        format!(
+            "{variable} is {address} and `{entry}` is not in NO_PROXY here, so {clients} hand \
+             jiyu's names to the proxy instead of to the dev server"
+        ),
+        format!(
+            "`eval \"$(jiyu ca-env)\"` puts `{entry}` in NO_PROXY for this shell and \
+             `jiyu run -- <command>` for one command; jiyu's shell hook does it for every new \
+             shell, so a shell started before this jiyu only needs to be started again"
+        ),
+    ]
+}
+
 /// What is said about the browsers rather than asked of them.
 ///
 /// Starting one costs seconds where this whole report costs a fraction of
@@ -496,6 +602,20 @@ mod tests {
             variables_set: Vec::new(),
             browsers: false,
             ca_root: PathBuf::from("/d/ca/root.pem"),
+            proxy: None,
+            tld: "localhost",
+        }
+    }
+
+    /// The proxy the issue was reported against: four variables pointed at
+    /// a closed port (#172).
+    fn behind_a_proxy() -> Surroundings {
+        Surroundings {
+            proxy: Some(Proxy {
+                variable: "HTTPS_PROXY",
+                address: "http://127.0.0.1:9".to_owned(),
+            }),
+            ..surroundings()
         }
     }
 
@@ -505,39 +625,75 @@ mod tests {
     #[test]
     fn a_refused_certificate_is_recognised_in_each_runtimes_own_words() {
         assert_eq!(
-            reach(Some(1), "UNABLE_TO_GET_ISSUER_CERT_LOCALLY\n"),
+            reach(Some(1), "UNABLE_TO_GET_ISSUER_CERT_LOCALLY\n", false),
             Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned())
         );
         assert_eq!(
-            reach(Some(1), "unable to get local issuer certificate\n"),
+            reach(Some(1), "unable to get local issuer certificate\n", false),
             Reach::Untrusted("unable to get local issuer certificate".to_owned())
         );
         assert!(matches!(
             reach(
                 Some(1),
-                "ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED]"
+                "ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED]",
+                false
             ),
             Reach::Untrusted(_)
         ));
         // curl says it in the status as well as in the message, so the
         // verdict does not hang on its wording.
-        assert!(matches!(reach(Some(CURL_CERT_EXIT), ""), Reach::Untrusted(_)));
+        assert!(matches!(
+            reach(Some(CURL_CERT_EXIT), "", false),
+            Reach::Untrusted(_)
+        ));
+        // Behind a proxy it is still the certificate: the client saw one,
+        // so the proxy is not what stopped it.
+        assert!(matches!(
+            reach(Some(1), "unable to get local issuer certificate\n", true),
+            Reach::Untrusted(_)
+        ));
     }
 
     /// An answer jiyu does not recognise must not become a verdict: the
     /// whole point of asking is that the report stops guessing.
     #[test]
     fn an_answer_jiyu_does_not_recognise_is_not_called_untrusted() {
-        assert_eq!(reach(Some(0), ""), Reach::Trusted);
+        assert_eq!(reach(Some(0), "", false), Reach::Trusted);
         assert_eq!(
             reach(
                 Some(7),
-                "curl: (7) Failed to connect to jiyu-doctor.localhost port 443"
+                "curl: (7) Failed to connect to jiyu-doctor.localhost port 443",
+                false
             ),
             Reach::Unasked("curl: (7) Failed to connect to jiyu-doctor.localhost port 443".to_owned())
         );
         // A daemon that went away mid-report, which is not a trust answer.
-        assert!(matches!(reach(Some(1), "ECONNREFUSED\n"), Reach::Unasked(_)));
+        assert!(matches!(
+            reach(Some(1), "ECONNREFUSED\n", false),
+            Reach::Unasked(_)
+        ));
+        // With a proxy in the way, a message jiyu does not know is still a
+        // shrug: only a connection that never happened is the proxy's.
+        assert!(matches!(
+            reach(Some(1), "something new in a later release\n", true),
+            Reach::Unasked(_)
+        ));
+    }
+
+    /// The three clients the issue measured, in the words they printed
+    /// with `HTTPS_PROXY` pointed at a closed port (#172). Each of these
+    /// was filed as "could not ask" before, which reads the same as a
+    /// client that is not installed.
+    #[test]
+    fn a_client_that_never_connected_behind_a_proxy_is_reported_as_proxied() {
+        let curl = "curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server";
+        let bun = "Unable to connect. Is the computer able to access the url?";
+        let python = "urllib.error.URLError: <urlopen error [Errno 61] Connection refused>";
+        for said in [curl, bun, python] {
+            assert!(matches!(reach(Some(1), said, true), Reach::Proxied(_)), "{said}");
+            // Without a proxy the same message says nothing about one.
+            assert!(matches!(reach(Some(1), said, false), Reach::Unasked(_)), "{said}");
+        }
     }
 
     /// The symptom the issue was filed for: `✓ Trust` beside a Node that
@@ -620,6 +776,67 @@ mod tests {
             "{}",
             inside.detail
         );
+    }
+
+    /// The line the issue asked for: not "could not ask curl", but the
+    /// proxy named, the variable that carries it, and the entry to add
+    /// (#172). The state is a failure whatever the user turned down in
+    /// `jiyu init`, because a company's proxy is not something they chose
+    /// there.
+    #[test]
+    fn clients_that_went_to_the_proxy_are_told_which_proxy_and_what_to_add() {
+        let asked = [
+            asked(
+                "curl",
+                "CURL_CA_BUNDLE",
+                Reach::Proxied("curl: (7) Failed to connect to 127.0.0.1 port 9".to_owned()),
+            ),
+            asked("ruby", "SSL_CERT_FILE", Reach::Trusted),
+        ];
+        let finding = finding("https://jiyu-doctor.localhost", &asked, true, &behind_a_proxy());
+        assert_eq!(finding.state, State::Failing);
+        let detail = &finding.detail;
+        assert!(
+            detail.starts_with("curl send https://jiyu-doctor.localhost to the proxy instead of opening it"),
+            "{detail}"
+        );
+        assert!(detail.contains("HTTPS_PROXY is http://127.0.0.1:9"), "{detail}");
+        assert!(detail.contains("`.localhost` is not in NO_PROXY"), "{detail}");
+        assert!(detail.contains("jiyu ca-env"), "{detail}");
+        assert!(detail.contains("ruby open it without a warning"), "{detail}");
+        // The one word the report never contained before (#172).
+        assert!(!detail.contains("could not ask"), "{detail}");
+    }
+
+    /// A refused certificate and a swallowed name are different failures
+    /// and the head line names both, so neither is hidden behind the
+    /// other.
+    #[test]
+    fn a_certificate_refusal_and_a_proxy_are_both_named() {
+        let asked = [
+            asked(
+                "node",
+                "NODE_EXTRA_CA_CERTS",
+                Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned()),
+            ),
+            asked(
+                "bun",
+                "NODE_EXTRA_CA_CERTS",
+                Reach::Proxied("Unable to connect.".to_owned()),
+            ),
+        ];
+        let finding = finding("https://x.localhost", &asked, false, &behind_a_proxy());
+        assert_eq!(finding.state, State::Failing);
+        let detail = &finding.detail;
+        assert!(
+            detail.starts_with("node cannot open https://x.localhost, and bun send it to the proxy"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("NODE_EXTRA_CA_CERTS is what reaches node"),
+            "{detail}"
+        );
+        assert!(detail.contains("HTTPS_PROXY"), "{detail}");
     }
 
     /// Nothing to ask is not the same as a failure, and a report that says

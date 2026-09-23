@@ -47,6 +47,10 @@ eval "$(jiyu ca-env)"
 
 `jiyu init` でシェルの設定ファイルへの追記を断った場合も、この二つで同じことができる
 
+フック、`jiyu run`、`jiyu ca-env` は、CA の環境変数に加えて `NO_PROXY` と `no_proxy` に `.localhost` を足す
+プロキシが設定された環境で、jiyu の名前がそのプロキシへ送られないようにするためである（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）
+すでにある除外リストは置き換えない
+
 ## 環境変数で信頼させられないランタイム
 
 Java のように環境変数で認証局を追加できないランタイムには、`jiyu doctor` が信頼ストアへの登録と手で信頼させる手順を示す

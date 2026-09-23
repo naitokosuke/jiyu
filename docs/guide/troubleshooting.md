@@ -128,6 +128,29 @@ systemd-resolved のある環境なら追加の設定は要らず、無い環境
 それでも解決できない場合の最終手段として、名前をホスト単位で登録する `jiyu hosts add` を用意する予定だが、まだ実装していない（[コマンド一覧](commands.md#まだ実装していないコマンド)）
 いまは `/etc/hosts` に手で書くほかない
 
+## プロキシが設定されている
+
+`HTTPS_PROXY` などが設定された環境では、curl、Bun、Python は jiyu の名前もプロキシへ送る
+プロキシはこの名前を知らないため、開発サーバーには届かない
+
+jiyu は、シェルのフック、`jiyu run`、`jiyu ca-env` の三つの経路で `NO_PROXY` と `no_proxy` に `.localhost` を足す（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）
+すでにある除外リストは置き換えない
+フックを入れているなら、新しく開いたシェルではそのまま届く
+
+この経路の外から起動したクライアントは、渡された環境をそのまま使う
+その場合は `jiyu doctor` の `Clients` の行がプロキシを理由として示す
+
+```
+✗ Clients          curl, bun, python3 send https://jiyu-doctor.localhost to the proxy instead of opening it
+  curl: curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server
+  HTTPS_PROXY is http://127.0.0.1:9 and `.localhost` is not in NO_PROXY here, so curl, bun, python3 hand jiyu's names to the proxy instead of to the dev server
+```
+
+いまのシェルだけを直すなら `eval "$(jiyu ca-env)"`、一つのコマンドだけなら `jiyu run -- <command>` を使う
+
+OS 自身のプロキシ設定（システム設定のプロキシ）は jiyu が書き換えない
+ブラウザについては、Chromium が `*.localhost` を暗黙に除外するため既定の TLD なら影響を受けないと考えられるが、実機では確かめていない
+
 ## デーモンにつながらない
 
 CLI がデーモンに接続できない場合は、自動起動の故障を含めて原因を示し、`jiyu doctor --fix` へ案内する

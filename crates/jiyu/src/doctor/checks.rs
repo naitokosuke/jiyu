@@ -257,9 +257,9 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
 /// would fail for the reason already on the first line of the report, and
 /// six process starts would be spent saying so.
 ///
-/// This is where the environment is read — the CA variables, the working
-/// directory, Playwright's cache — and everything below it is given what
-/// was found rather than looking again.
+/// This is where the environment is read — the CA variables, the proxy
+/// variables, the working directory, Playwright's cache — and everything
+/// below it is given what was found rather than looking again.
 async fn clients_finding(
     home: &std::path::Path,
     ca_root: &std::path::Path,
@@ -277,7 +277,10 @@ async fn clients_finding(
         (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
         _ => false,
     };
-    let asked = clients::ask_all(&url).await;
+    // Read before the clients are asked, and from this process, which is
+    // the environment they inherit: a proxy here is a proxy for them.
+    let proxy = ssr::proxy::in_the_way(crate::daemon::state::TLD);
+    let asked = clients::ask_all(&url, proxy.is_some()).await;
     let chose_this = declined.contains(&Item::Trust) || declined.contains(&Item::ShellHook);
     clients::finding(
         &url,
@@ -291,6 +294,8 @@ async fn clients_finding(
             variables_set: clients::variables_set_here(),
             browsers: clients::browsers_installed(home),
             ca_root: ca_root.to_owned(),
+            proxy,
+            tld: crate::daemon::state::TLD,
         },
     )
 }

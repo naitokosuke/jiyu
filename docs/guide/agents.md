@@ -29,6 +29,7 @@ jiyu url
 
 `jiyu doctor` の `Clients` の行は、手元にあるコマンドラインのクライアント（curl、node、bun、deno、python3、ruby）から実際に jiyu の URL へ接続し、開けたかどうかをそのまま示す
 開けなかったクライアントには、その言い分と、シェルの設定ファイルを書き換えずに信頼させる手順（`jiyu run -- <command>` と `eval "$(jiyu ca-env)"`）を添える
+証明書ではなく環境のプロキシが原因で届かなかった場合は、そのプロキシと、`NO_PROXY` に加える項目を示す（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）
 
 ヘッドレスブラウザは起動に秒単位を要するため `jiyu doctor` からは起動しない
 Playwright のブラウザが手元にある場合は、信頼させる手順を示すにとどめる

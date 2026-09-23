@@ -284,13 +284,21 @@ pub fn ca_cert() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `jiyu ca-env`: shell code that sets the CA variables for SSR.
+/// `jiyu ca-env`: shell code that sets the CA variables for SSR, and the
+/// proxy bypass list that keeps jiyu's names out of a configured proxy.
+///
+/// This is the shape a user opts into for their own shell, so it is also
+/// the answer for the clients jiyu did not start: `eval` it and curl
+/// reaches jiyu's names from that shell without a startup file changing.
 pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     let name = shell.or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
     let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
-    print!("{}", ssr::ca_env(&files, shell));
+    // The environment read here is the shell's own, inherited through this
+    // process, which is the list the output is about to replace.
+    let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
+    print!("{}", ssr::ca_env(&files, shell, bypass.as_deref()));
     Ok(ExitCode::SUCCESS)
 }
 
