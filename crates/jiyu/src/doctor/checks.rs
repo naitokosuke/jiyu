@@ -683,6 +683,7 @@ mod tests {
             daemon_version: version.to_owned(),
             api_version: api,
             usage: None,
+            pid: None,
         }
     }
 
