@@ -129,7 +129,7 @@ Homebrew などで jiyu を入れ替えたあとに、この二つを打つ必�
 ### jiyu run [-- &lt;command&gt;]
 
 コマンドを子プロセスとして起動し、そこで待ち受けるものを開発サーバーとして jiyu に明示する
-あわせて SSR 用の環境変数を設定する
+あわせて SSR 用の環境変数と、プロキシの除外リスト（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）を設定する
 
 ```sh
 jiyu run -- pnpm dev
@@ -162,7 +162,8 @@ jiyu は、登録したコマンド（`vp run dev` などの定番のコマン�
 
 ### jiyu ca-env
 
-SSR 用の環境変数を設定するシェルのコードを出力する
+SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_proxy`）を設定するシェルのコードを出力する
+除外リストは、いまのシェルの値に jiyu の TLD を足したものであり、置き換えではない（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）
 
 ### jiyu ca-cert
 

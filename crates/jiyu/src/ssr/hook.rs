@@ -33,20 +33,37 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// repository, 19µs inside one, against 760µs for `_jiyu_ca_env` itself,
 /// which reads the list of repositories every time. That is why the guard
 /// is a separate function rather than the hook run at every prompt.
+///
+/// The proxy bypass list sits with the adding variables, set in every
+/// directory (ADR 0026): like them it is a statement about jiyu's names
+/// alone, and the shell an agent runs `curl` in is the one that has to
+/// carry it. The list the user already had is kept and jiyu's entry
+/// appended, once — the guard is a match on the entry, so a shell that
+/// inherited it from its parent and then changed directory does not grow
+/// the list a second time. Nothing has to undo it when jiyu goes away: an
+/// entry for a TLD nothing answers costs a name lookup nobody makes,
+/// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root);
     let bundle = quote(&files.bundle);
     let repos = quote(&files.repos);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
+    let bypass = super::proxy::entry(crate::daemon::state::TLD);
     match shell {
         Shell::Zsh => format!(
-            r"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
+            r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
 _jiyu_ca_env() {{
-  local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here
+  local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
     [[ -z ${{(P)v-}} && -r $root ]] && export $v=$root
   done
+  np=${{NO_PROXY:-${{no_proxy-}}}}
+  case ",$np," in
+    *",{bypass},"*) ;;
+    *) np=${{np:+$np,}}{bypass} ;;
+  esac
+  export NO_PROXY=$np no_proxy=$np
   if [[ -r $repos ]]; then
     here=${{PWD:A}}
     while IFS= read -r dir; do
@@ -79,15 +96,21 @@ autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _jiyu_ca_env
 add-zsh-hook precmd _jiyu_ca_stale
 _jiyu_ca_env
-"
+"#
         ),
         Shell::Bash => format!(
             r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
 _jiyu_ca_env() {{
-  local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here
+  local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
     if [[ -z ${{!v-}} && -r $root ]]; then export "$v=$root"; fi
   done
+  np=${{NO_PROXY:-${{no_proxy-}}}}
+  case ",$np," in
+    *",{bypass},"*) ;;
+    *) np=${{np:+$np,}}{bypass} ;;
+  esac
+  export NO_PROXY="$np" no_proxy="$np"
   if [[ -r $repos ]]; then
     here=$(pwd -P)
     while IFS= read -r dir; do
@@ -136,6 +159,19 @@ function _jiyu_ca_env --on-variable PWD
             set -gx $v $root
         end
     end
+    set -l np $NO_PROXY
+    if test -z "$np"
+        set np $no_proxy
+    end
+    if not string match -q -- '*,{bypass},*' ",$np,"
+        if test -z "$np"
+            set np {bypass}
+        else
+            set np "$np,{bypass}"
+        end
+    end
+    set -gx NO_PROXY $np
+    set -gx no_proxy $np
     set -l inside 0
     if test -r $repos
         set -l here (builtin pwd -P)
@@ -495,6 +531,65 @@ mod tests {
             let bare = run(shell, &files, &repo, &[], &script).unwrap();
             let unset = if shell == Shell::Fish { "" } else { "unset" };
             assert_eq!(bare.trim(), format!("{root}|{unset}"), "{}", shell.name());
+        }
+    }
+
+    /// The shell an agent runs `curl` in is the one that has to carry the
+    /// bypass entry, so the hook sets it in every directory, keeps what
+    /// the user already had, and writes both spellings (ADR 0026, #172).
+    /// The environment each shell sees is stated by the test — `run` clears
+    /// it — so a machine that happens to have a proxy configured cannot
+    /// change the answer.
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_hook_puts_jiyus_tld_in_the_proxy_bypass_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let entry = super::super::proxy::entry(crate::daemon::state::TLD);
+
+        for shell in Shell::ALL {
+            let print = r#"echo "$NO_PROXY|$no_proxy""#;
+            // Nothing set: jiyu's entry alone, in both spellings.
+            let Some(bare) = run(shell, &files, &elsewhere, &[], print) else {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            };
+            assert_eq!(bare.trim(), format!("{entry}|{entry}"), "{}", shell.name());
+
+            // A company's own exceptions are what make its proxy usable,
+            // so they are kept and jiyu's entry appended.
+            let theirs = run(
+                shell,
+                &files,
+                &elsewhere,
+                &[("NO_PROXY", ".internal.corp,10.0.0.0/8")],
+                print,
+            )
+            .unwrap();
+            assert_eq!(
+                theirs.trim(),
+                format!(".internal.corp,10.0.0.0/8,{entry}|.internal.corp,10.0.0.0/8,{entry}"),
+                "{}",
+                shell.name()
+            );
+
+            // The lowercase spelling answers for the uppercase one, so a
+            // shell that has only that one does not lose it.
+            let lower = run(shell, &files, &elsewhere, &[("no_proxy", ".corp")], print).unwrap();
+            assert_eq!(
+                lower.trim(),
+                format!(".corp,{entry}|.corp,{entry}"),
+                "{}",
+                shell.name()
+            );
+
+            // A shell that inherited the entry and then moved does not
+            // grow the list a second time.
+            let again = format!("cd '{}'; _jiyu_ca_env; {print}", elsewhere.display());
+            let twice = run(shell, &files, &elsewhere, &[("NO_PROXY", &entry)], &again).unwrap();
+            assert_eq!(twice.trim(), format!("{entry}|{entry}"), "{}", shell.name());
         }
     }
 
