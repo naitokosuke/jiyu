@@ -578,8 +578,13 @@ fn registration(
 ///
 /// The program keeps only its file name, which is also how a registered
 /// command is matched, so what is left reads like what the user would
-/// register.
+/// register. A command a runtime runs as a script is shown by the script's
+/// name for the same reason: `python /nix/store/…/bin/uvicorn main:app`
+/// spends the whole width on a store path, and the word the user needs to
+/// register is `uvicorn`.
 fn shorten(words: &[String]) -> String {
+    let folded = jiyu_core::devcmd::folded_script(words);
+    let words = folded.as_deref().unwrap_or(words);
     let mut line = String::new();
     for (i, word) in words.iter().enumerate() {
         let word = if i == 0 { file_name(word) } else { word };
@@ -711,5 +716,15 @@ mod tests {
     fn a_short_command_line_keeps_its_arguments() {
         let shown = shorten(&words("/opt/homebrew/bin/ruby server.rb --port 4567"));
         assert_eq!(shown, "ruby server.rb --port 4567");
+    }
+
+    /// Taken from a real Mac: uvicorn's own path is longer than the whole
+    /// line may be, so without folding the user is told to register `…`.
+    #[test]
+    fn a_script_a_runtime_runs_is_shown_by_its_own_name() {
+        let shown = shorten(&words(
+            "/nix/store/4l8r0s2r5fna7src82b5fc2hixdvfyw0-python3-3.14.7/bin/python3.14 /nix/store/j0f6wxcz3h0yj18rnrqmm4fd52zya9ky-python3.14-uvicorn-0.51.0/bin/.uvicorn-wrapped main:app --reload --port 8100",
+        ));
+        assert_eq!(shown, "uvicorn main:app --reload --port 8100");
     }
 }

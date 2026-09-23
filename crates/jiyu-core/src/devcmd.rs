@@ -6,11 +6,37 @@
 
 /// Commands jiyu registers from the start. Each is verified by starting a
 /// real dev server with it through jiyu (ADR 0014).
-pub const PRESETS: &[&str] = &["vp run dev", "cargo run", "go run", "python -m http.server"];
+///
+/// A preset is jiyu deciding for everyone that a command means "this is a
+/// dev server", so it holds only commands that are the standard way to run
+/// a dev server in their ecosystem and are not plausibly anything else.
+/// `uvicorn` is how the documentation of `FastAPI` and of Starlette starts
+/// an application, in both of the spellings a Python tool has: the console
+/// script in `bin`, and the module run by the interpreter.
+pub const PRESETS: &[&str] = &[
+    "vp run dev",
+    "cargo run",
+    "go run",
+    "python -m http.server",
+    "uvicorn",
+    "python -m uvicorn",
+];
 
 /// Runtimes that run a command written as a script: `pnpm` runs as
-/// `node /path/to/pnpm.cjs dev`. The script's name stands for the command.
-const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno"];
+/// `node /path/to/pnpm.cjs dev`, and `uvicorn` — like every Python console
+/// script — runs as `python /path/to/bin/uvicorn main:app`, because that is
+/// what its shebang makes the process. The script's name stands for the
+/// command, so the user registers `uvicorn` and not an interpreter's path.
+const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno", "python"];
+
+/// Interpreter options after which the next word is not a script: `-m`
+/// names a module and `-c` a string of code. Skipping them the way the
+/// runtime's own options are skipped would let the word after them stand
+/// for the whole command — a module name such as `http.server` in the place
+/// of the `python -m http.server` preset, or whatever a line of code ends
+/// with after the last slash. Today no module name looks like a path, so
+/// this is what keeps the rule from depending on that.
+const NOT_FOLLOWED_BY_A_SCRIPT: &[&str] = &["-m", "-c"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Command {
@@ -76,20 +102,37 @@ fn split(text: &str) -> Vec<String> {
 /// The command line as compared: the program by name only, and a script
 /// run by a runtime by the script's name.
 fn normalize(argv: &[String]) -> Vec<String> {
+    if let Some(folded) = folded_script(argv) {
+        return folded;
+    }
     let Some((first, rest)) = argv.split_first() else {
         return Vec::new();
     };
-    let program = program_name(first);
-    if SCRIPT_RUNTIMES.contains(&program.as_str()) {
-        // Skip the runtime's own options, such as `--max-old-space-size`.
-        let mut rest = rest.iter().skip_while(|word| word.starts_with('-'));
-        if let Some(script) = rest.next().filter(|word| is_script(word)) {
-            return std::iter::once(script_name(script))
-                .chain(rest.cloned())
-                .collect();
-        }
+    std::iter::once(program_name(first))
+        .chain(rest.iter().cloned())
+        .collect()
+}
+
+/// A runtime running a script, read as the command the script stands for:
+/// `node /path/to/pnpm.cjs dev` is `pnpm dev` and
+/// `python /path/to/bin/uvicorn main:app` is `uvicorn main:app`. `None`
+/// when the command line is not that, so the caller keeps what it had.
+///
+/// `jiyu ls --all` shows this too, not only `find` compares by it: the line
+/// that tells the user what to register is worth nothing if its width goes
+/// to an interpreter's path before the command's own name appears.
+pub fn folded_script(argv: &[String]) -> Option<Vec<String>> {
+    let (first, rest) = argv.split_first()?;
+    if !SCRIPT_RUNTIMES.contains(&program_name(first).as_str()) {
+        return None;
     }
-    std::iter::once(program).chain(rest.iter().cloned()).collect()
+    let mut rest = rest.iter().skip_while(|word| is_runtime_option(word));
+    let script = rest.next().filter(|word| is_script(word))?;
+    Some(
+        std::iter::once(script_name(script))
+            .chain(rest.cloned())
+            .collect(),
+    )
 }
 
 /// `/usr/bin/Python3.12` → `python`: the file name, lowercased, without a
@@ -104,18 +147,43 @@ fn program_name(path: &str) -> String {
     }
 }
 
+/// An option of the runtime itself, to be passed over while looking for the
+/// script it runs: `--max-old-space-size` and the like.
+fn is_runtime_option(word: &str) -> bool {
+    word.starts_with('-') && !NOT_FOLLOWED_BY_A_SCRIPT.contains(&word)
+}
+
 fn is_script(word: &str) -> bool {
     word.contains('/')
+        || is_python_script(word)
         || [".js", ".cjs", ".mjs", ".ts"]
             .iter()
             .any(|ext| word.ends_with(ext))
 }
 
-/// `/lib/node_modules/npm/bin/npm-cli.js` → `npm`, `pnpm.cjs` → `pnpm`.
+fn is_python_script(file: &str) -> bool {
+    std::path::Path::new(file)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+}
+
+/// `/lib/node_modules/npm/bin/npm-cli.js` → `npm`, `pnpm.cjs` → `pnpm`,
+/// `/src/shop/manage.py` → `manage.py`.
 fn script_name(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
+    // Nix puts the real program behind a wrapper and names it
+    // `.uvicorn-wrapped`; the leading dot and the suffix only keep it out
+    // of the way, and the command the user knows is `uvicorn`.
+    let file = file.strip_prefix('.').unwrap_or(file);
+    // A Python script is known by its file name — Django's is `manage.py`
+    // and never `manage` — while a script a runtime runs stands for a
+    // command whose name carries no extension (`pnpm.cjs` is `pnpm`).
+    if is_python_script(file) {
+        return file.to_owned();
+    }
     let stem = file.split('.').next().unwrap_or(file);
-    stem.strip_suffix("-cli").unwrap_or(stem).to_owned()
+    let stem = stem.strip_suffix("-cli").unwrap_or(stem);
+    stem.strip_suffix("-wrapped").unwrap_or(stem).to_owned()
 }
 
 #[cfg(test)]
@@ -207,6 +275,128 @@ mod tests {
             node.find(&[argv("node server.js --watch")]),
             Some("node server.js")
         );
+    }
+
+    /// Taken from a real Mac: `uvicorn main:app --reload --host 127.0.0.1
+    /// --port 8100` in `playground/fastapi`, read back with `ps -o command=`.
+    /// The console script is what a shebang makes the process, so the
+    /// interpreter and the script's path stand in front of the name.
+    #[test]
+    fn uvicorn_started_as_fastapis_documentation_says_matches() {
+        let lineage = [argv(
+            "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-python3.14-uvicorn-0.51.0/bin/.uvicorn-wrapped main:app --reload --host 127.0.0.1 --port 8100",
+        )];
+        assert_eq!(presets().find(&lineage), Some("uvicorn"));
+        // A virtualenv, where the same script has no wrapper around it.
+        let venv = [argv(
+            "/src/shop/.venv/bin/python /src/shop/.venv/bin/uvicorn main:app --reload",
+        )];
+        assert_eq!(presets().find(&venv), Some("uvicorn"));
+        // The module spelling is its own command line, since `-m` names a
+        // module rather than a script, so it is its own preset.
+        let module = [argv(
+            "/nix/store/x-python3-3.14.7-env/bin/python -m uvicorn main:app --reload --port 8102",
+        )];
+        assert_eq!(presets().find(&module), Some("python -m uvicorn"));
+    }
+
+    /// Taken from the same run: `--reload` puts the server in a worker that
+    /// multiprocessing starts, and its own command line says nothing about
+    /// uvicorn. It is the reloader above it that matches.
+    #[test]
+    fn the_reload_worker_matches_through_its_parent() {
+        let worker = vec![
+            "/nix/store/x-python3-3.14.7-env/bin/python3.14".to_owned(),
+            "-s".to_owned(),
+            "-c".to_owned(),
+            "from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7)"
+                .to_owned(),
+            "--multiprocessing-fork".to_owned(),
+        ];
+        assert_eq!(presets().find(std::slice::from_ref(&worker)), None);
+        let lineage = [
+            worker,
+            argv(
+                "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-uvicorn/bin/.uvicorn-wrapped main:app --reload",
+            ),
+        ];
+        assert_eq!(presets().find(&lineage), Some("uvicorn"));
+    }
+
+    /// `-m` and `-c` say the word after them is not a script, so the
+    /// interpreter stays in front of it: a module keeps the `python -m`
+    /// that names it, and a line of code is not read for the path it
+    /// happens to contain.
+    #[test]
+    fn a_module_or_a_string_of_code_is_not_a_script() {
+        assert_eq!(
+            presets().find(&[argv("/usr/bin/python3 -m http.server 8932 --bind 127.0.0.1")]),
+            Some("python -m http.server")
+        );
+        let code = vec![
+            "/usr/bin/python3".to_owned(),
+            "-c".to_owned(),
+            "import runpy; runpy.run_path('/src/shop/manage.py')".to_owned(),
+        ];
+        assert_eq!(normalize(&code), ["python", "-c", &code[2]]);
+    }
+
+    /// The same folding reaches every Python entry point, so one line in
+    /// `dev_commands` is the command the user types rather than a path.
+    /// Django's `manage.py` is a script in the project rather than in `bin`,
+    /// and keeps its extension because that is the name it is known by.
+    #[test]
+    fn a_python_entry_point_is_named_by_the_script() {
+        let commands = DevCommands::new(
+            &[],
+            &[
+                "gunicorn".to_owned(),
+                "flask run".to_owned(),
+                "manage.py runserver".to_owned(),
+            ],
+        );
+        assert_eq!(
+            commands.find(&[argv(
+                "/src/shop/.venv/bin/python /src/shop/.venv/bin/gunicorn app:app"
+            )]),
+            Some("gunicorn")
+        );
+        assert_eq!(
+            commands.find(&[argv("/usr/bin/python3.12 /src/shop/.venv/bin/flask run --debug")]),
+            Some("flask run")
+        );
+        assert_eq!(
+            commands.find(&[argv("/usr/bin/python3.12 /src/shop/manage.py runserver 8000")]),
+            Some("manage.py runserver")
+        );
+        // Written with the interpreter, the way Django's own documentation
+        // does, the registered command folds the same way and still matches.
+        let spelled_out = DevCommands::new(&[], &["python manage.py runserver".to_owned()]);
+        assert_eq!(
+            spelled_out.find(&[argv("/usr/bin/python3.12 manage.py runserver")]),
+            Some("python manage.py runserver")
+        );
+    }
+
+    /// Folding decides what a registered command is compared against, so it
+    /// must not make one script stand for another.
+    #[test]
+    fn folding_a_python_script_does_not_widen_what_matches() {
+        let commands = DevCommands::new(&[], &["manage.py runserver".to_owned()]);
+        // Another script in the same project, and the same script doing
+        // something that is not serving.
+        assert_eq!(commands.find(&[argv("/usr/bin/python3 /src/shop/seed.py")]), None);
+        assert_eq!(
+            commands.find(&[argv("/usr/bin/python3 /src/shop/manage.py test")]),
+            None
+        );
+        // Nothing Python-shaped matches on its own: the presets name the
+        // servers, not the interpreter.
+        assert_eq!(
+            presets().find(&[argv("/usr/bin/python3 /src/shop/.venv/bin/pytest -x")]),
+            None
+        );
+        assert_eq!(presets().find(&[argv("/usr/bin/python3 /src/shop/app.py")]), None);
     }
 
     #[test]

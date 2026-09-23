@@ -38,11 +38,19 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 - `cargo run`
 - `go run`
 - `python -m http.server`
+- `uvicorn`、`python -m uvicorn`（FastAPI）
+
+`uvicorn` を二通り載せるのは、Python のコマンドに綴りが二つあるためである
+`bin` の中のコンソールスクリプトと、インタプリタが `-m` で動かすモジュールで、後者はスクリプトのパスを持たないため畳めない
 
 続いて、次のコマンドを実物で確かめてから載せる
 
 - パッケージマネージャーの開発用スクリプト（`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun run dev`、`deno task dev`）
-- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`python manage.py runserver`、`mix phx.server`、`php artisan serve`）
+- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`manage.py runserver`、`flask run`、`mix phx.server`、`php artisan serve`）
+
+`gunicorn` は載せない
+本番の WSGI サーバーとして使うのが標準で、開発サーバーを意味するとは言い切れないためである
+`fastapi dev` も、playground の FastAPI に CLI（`fastapi[standard]`）が入っておらず実物で確かめられないため、確かめるまで載せない
 
 preset は、設定で個別に無効にできる
 
@@ -68,7 +76,14 @@ dev_commands = ["ruby server.rb", "./bin/server"]
 
 別の実行系の上で動くコマンドは、実行系を読み飛ばして比べる
 `pnpm` は `node /path/to/pnpm.cjs dev` のように Node.js の上で動くため、`node` とスクリプトのパスを読み飛ばし、スクリプトの名前（`pnpm`）から比べる
-読み飛ばす実行系と、スクリプトの名前の取り出し方は、preset を実物で確かめるときに決める
+Python のコンソールスクリプトも同じ形で、シェバンが `python /path/to/bin/uvicorn main:app` というプロセスを作るため、`uvicorn` から比べる
+
+スクリプトの名前は、拡張子が実行系のもの（`.js`、`.cjs`、`.mjs`、`.ts`）なら落とし、`.py` なら残す
+`pnpm.cjs` が `pnpm` と呼ばれるのに対し、Django のスクリプトは `manage.py` という名前で呼ばれるためである
+
+`-m` と `-c` の後ろは読み飛ばさない
+`-m` はモジュール、`-c` はコード文字列で、どちらもスクリプトのパスではないためである
+読み飛ばすと、`python -m http.server` が `http.server` になり、コード文字列の中のパスがコマンドの名前として読まれる
 
 ## jiyu run
 
