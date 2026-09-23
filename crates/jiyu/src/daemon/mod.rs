@@ -151,7 +151,13 @@ pub async fn run() -> anyhow::Result<u8> {
     // and on most machines the OS does that by itself. Where it does not,
     // `jiyu init` has left a resolver file pointing here, and only then is
     // there anything to answer ([`dns`], ADR 0003).
-    dns::start(state::TLD).await;
+    let dns_error = dns::start(state::TLD).await;
+    // Right after it, because whether the socket was taken is half of the
+    // answer and the other half is the machine's. Names that stop
+    // resolving cost the user every URL at once, in Safari, curl, and SSR
+    // alike, with no dialog to click through — and until #171 this was the
+    // one row of the table nothing ever reported.
+    tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
 
     // Only a daemon that is missing the standard ports looks for them, and
     // it looks until it can have them, at which point it asks launchd to

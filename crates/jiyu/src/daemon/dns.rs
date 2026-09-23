@@ -73,26 +73,38 @@ pub fn addr() -> SocketAddr {
 /// --fix`, both of which run before the daemon they hand the file to: init
 /// writes it before registering the daemon to start, and the fix restarts
 /// the daemon after writing it.
-pub async fn start(tld: &'static str) {
+///
+/// Answers why the socket is not there, where the resolver file expects it
+/// to be — `None` when the DNS is listening, and also when nothing points
+/// at it and there is nothing for it to answer. Taking the port is decided
+/// once and never tried again, so this is a fact about the whole life of
+/// the daemon, which is what lets
+/// [`health::watch_name_resolution`](super::health::watch_name_resolution)
+/// carry it into the one row the user reads it in (#171).
+pub async fn start(tld: &'static str) -> Option<String> {
     if !jiyu_platform::resolver::points_at(tld, PORT) {
         tracing::debug!(
             tld,
             file = %jiyu_platform::resolver::path(tld).display(),
             "nothing points at jiyu's DNS, so it is not listening"
         );
-        return;
+        return None;
     }
     match UdpSocket::bind(addr()).await {
         Ok(socket) => {
             tracing::info!(addr = %addr(), tld, "jiyu's DNS listening");
             tokio::spawn(serve(socket, tld));
+            None
         }
         // The names keep resolving in Chrome, Firefox, and Edge, which do
         // not ask any resolver, so this is not the end of the daemon.
-        Err(err) => tracing::error!(
-            addr = %addr(), %err,
-            "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves"
-        ),
+        Err(err) => {
+            tracing::error!(
+                addr = %addr(), %err,
+                "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves"
+            );
+            Some(err.to_string())
+        }
     }
 }
 
