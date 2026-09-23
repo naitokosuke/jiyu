@@ -5,3 +5,7 @@ result
 # SvelteKit writes its generated client and types here on every `vite dev`,
 # so there is nothing in it worth reading in a diff.
 .svelte-kit/
+
+# Nuxt's is the same: generated on every `nuxt dev`, and it went into the
+# repository by accident in #125.
+.nuxt/
