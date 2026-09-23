@@ -1,0 +1,11 @@
+{
+    "name": "jiyu/playground-laravel",
+    "description": "A Laravel dev server in one file, for checking what jiyu carries to and from one.",
+    "license": "MIT",
+    "require": {
+        "laravel/framework": "^12.0"
+    },
+    "config": {
+        "optimize-autoloader": true
+    }
+}

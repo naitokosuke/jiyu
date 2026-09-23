@@ -1,0 +1,12 @@
+{
+  "name": "playground-laravel",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite"
+  },
+  "devDependencies": {
+    "laravel-vite-plugin": "^2.0.1",
+    "vite": "^7.3.6"
+  }
+}

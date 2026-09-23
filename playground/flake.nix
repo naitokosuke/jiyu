@@ -38,6 +38,13 @@
               pkgs.rubyPackages.rails
               pkgs.rubyPackages.puma
               pkgs.rubyPackages.rackup
+              # Laravel is not in nixpkgs and only ever arrives through
+              # Composer, so unlike Rails it cannot come from here. What
+              # comes from here is the interpreter and the fetcher, and
+              # `playground/laravel` names the one package it wants; see
+              # its README section.
+              pkgs.php
+              pkgs.php.packages.composer
               (pkgs.python3.withPackages (
                 ps: with ps; [
                   fastapi
