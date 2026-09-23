@@ -494,3 +494,64 @@ async fn streams_events_as_they_happen() {
     assert_eq!(received, [first, second]);
     daemon.stop().await;
 }
+
+/// The whole way from the watcher to what `jiyu ls` prints.
+///
+/// Name resolution had a name in the table's enum and a fix, and nothing
+/// in the daemon ever reported it, so the row could not exist however
+/// broken the machine was (#171). The unit tests say what the check
+/// decides; this says that what it decides arrives where the user reads
+/// it.
+///
+/// It asserts that the row is there, not what it says: this Mac resolves
+/// `*.localhost` natively and the CI's Linux answers for itself again, and
+/// neither can be made to lose a name (#162).
+#[tokio::test]
+async fn name_resolution_reaches_the_table_the_cli_reads() {
+    use jiyu_core::health::Item;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    // No error from `dns::start`: on this machine nothing points at jiyu's
+    // DNS, so no socket was ever asked for.
+    let watcher = tokio::spawn(jiyu::daemon::health::watch_name_resolution(
+        None,
+        handles.tx.clone(),
+    ));
+    let named = jiyu::daemon::state::item_name(Item::NameResolution);
+    let row = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let health = client::servers(&path).await.unwrap().health;
+            if let Some(row) = health.into_iter().find(|row| row.item == named) {
+                return row;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first tick is immediate, so the row is there without waiting out an interval");
+    // Whatever the machine answered, a row the user can act on: a failing
+    // one carries its cause and the command that fixes it.
+    assert_eq!(row.ok, row.cause.is_none());
+    assert_eq!(row.ok, row.fix.is_none());
+
+    watcher.abort();
+    daemon.stop().await;
+}
