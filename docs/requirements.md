@@ -232,6 +232,7 @@ UI はこの API のクライアントとして実装し、差し替えられる
 
 - モバイル実機向けの接続支援（QR コード、端末への CA の配布）
 - インターネットへの公開やデプロイ
+- Linux で URL を割り当てること（標準ポート、信頼ストア、名前解決の補助設定、通知、自動起動）（[動作環境](#動作環境)）
 - Windows と WSL2
 
 ### 設定と可視化
@@ -278,10 +279,42 @@ jiyu は、利用者の明示的な操作（`jiyu self-update`）なしに外部
 導入経路は Homebrew とインストールスクリプトの二つとする
 Homebrew で導入した場合は `brew upgrade` で、インストールスクリプトで導入した場合は `jiyu self-update` で更新する
 
+どちらもまだ用意しておらず、どの段階に置くかも決めていない
+formula もインストールスクリプトもリリースのワークフローもこのリポジトリに無く、配る binary は一つも存在しない
+現在 jiyu を手に入れる方法は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドすることだけである
+どの環境向けの binary があるかという問いに[互換性](#互換性)が答えを持たないのは、このためである
+
 ### 動作環境
 
-macOS と Linux を対象とする
+jiyu が URL を割り当てる環境は macOS だけである
+版とアーキテクチャの下限は[互換性](#互換性)に定める
+
+Linux はビルドとテストの対象であり、URL を割り当てる環境ではない
 Windows と WSL2 は対象外であることを明記する
+
+Linux で URL を割り当てられないのは、標準ポートを取る経路が無いからである
+launchd が無いため、sudo なしにソケットを受け取る経路が無く、プロキシは非特権のポート（8480 と 8443）で待ち受ける
+標準ポートを使えない間 jiyu は URL を割り当てないと定めてあるため（[使用ポート](#使用ポート)、[ADR](adr/0006-standard-ports.md)）、これは Linux では URL を一度も割り当てないことを意味する
+ADR 0006 は Linux の経路として systemd の socket unit と setcap を挙げているが、どちらもまだ実装していない
+
+標準ポート以外にも、次が Linux では成り立たない
+
+- 信頼ストアへの登録、`/etc/resolver` による名前解決の補助設定、デスクトップ通知は、いずれも「この OS では対応していない」を返す
+- ログイン時の自動起動は利用者の LaunchAgent であり、`launchctl` を呼ぶ経路しか無い
+
+開発サーバーの検知は Linux でも動く
+待ち受けの一覧を macOS では自分で読み、Linux では `listeners` から得るためで、どちらも同じ一覧を返す
+
+したがって Linux で jiyu を動かすと、デーモンは起動し、開発サーバーは見つかり、`jiyu doctor` は縮退を正直に述べ、URL は一つも渡らない
+この縮退は `jiyu doctor --fix` で直せない
+直すための経路がこのリポジトリに無いためであり、[縮退と修復](#縮退と修復)が復帰を `jiyu doctor --fix` に集めると定めているのは macOS についてである
+
+Linux を URL を割り当てる環境にするには、上に挙げたものを揃えることになり、それは[機能の段階](#機能の段階)の初期スコープに含めない
+
+CI（GitHub Actions）が走らせるのは `ubuntu-latest` の 1 ジョブだけで、これが Linux をビルドとテストの対象として保つ
+ここで確かめられるのは OS に依らない側、すなわち名前の決め方、URL の表、プロキシ、制御 API、設定、CA の生成と、Linux でも動く検知である
+`#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り）は CI で一度もコンパイルされない
+macOS だけで壊れる誤りは CI を通るため、Mac で `cargo xtask ci` を走らせるまで見つからない
 
 ### 使用ポート
 
@@ -541,6 +574,63 @@ HTTP のポートへのアクセスは、同じホスト名の HTTPS の URL へ
 ### 互換性
 
 - 制御 API はバージョンを持ち、UI との版の不一致を検出して示す
+
+以下は、jiyu がどの環境で動くと主張するかを述べる
+確かめた範囲と、確かめていないが動く見込みの範囲を分けて書き、この二つを混ぜない
+前者は実機で通した事実であり、後者はコードと OS の仕様から導いた予測であって、同じ強さの主張ではないためである
+
+#### macOS の下限
+
+下限は macOS 26 とする
+
+macOS 26 以降は、追加設定なしで任意の深さの `*.localhost` をループバックへ解決する（[実装時に確認する事項](tech-notes/implementation-checks.md)）
+名前解決の補助設定を要さなくなるのがこの版であり、下限をここに置くのはそのためである
+macOS 26.5.2 と 27.0 で解決することを確かめてある
+
+確かめた範囲は macOS 27.0（ビルド 26A428）の 1 台だけである（[実機検証の記録](tech-notes/verification-2026-09.md)）
+標準ポートを sudo なしに取る唯一の経路である launchd のソケット渡しを通したのはこの版だけであり、信頼ストアへの登録、app bundle からのデスクトップ通知、割り当てた URL への macOS 同梱の curl の接続も、同じ 1 台で確かめたものである
+
+macOS 26 は、動く見込みであって、確かめた範囲ではない
+OS が名前を解決することは確かめてあり、`launch_activate_socket` によるソケット渡しに版ごとの違いを見込む根拠もないが、この版で通してはいない
+
+macOS 15 以前で動くことは主張しない
+この版では OS が `*.localhost` を解決しないため、`jiyu init` が `/etc/resolver/localhost` を置いて jiyu 自身の DNS へ向ける経路に移る（[ADR](adr/0003-name-resolution.md)）
+この経路は実装してあるが、補助設定を要するマシンで動かしたことがなく、働くかどうかは確かめていない
+置くことを断った場合と働かなかった場合は、名前を自分で解決する Chrome、Firefox、Edge だけの利用へ縮退し、Safari、curl、SSR からは URL に届かない
+
+[ADR 0005](adr/0005-trust-store-registration.md) が触れる Sequoia（macOS 15）は、下限を決めた理由ではない
+無人で信頼ストアへ登録する `authorizationdb` の回避策がその版で塞がれたという話であり、jiyu はその経路を採らず、利用者の操作の直後に OS の認可ダイアログを一度出す設計にしてある
+信頼ストアへの登録は macOS 26 以降でも同じ経路であり、下限を上げも下げもしない
+
+#### アーキテクチャ
+
+確かめた範囲は Apple Silicon（`aarch64-darwin`）だけである（[実機検証の記録](tech-notes/verification-2026-09.md)）
+
+Intel の Mac（`x86_64-darwin`）でも動く見込みだが、確かめていない
+コードにアーキテクチャごとの分岐はなく、`target_arch` を見る箇所は一つもない
+開発用のシェル（`flake.nix`）は `aarch64-darwin`、`x86_64-darwin`、`aarch64-linux`、`x86_64-linux` の四つで組み立てられる
+
+jiyu を試すための `playground` は Intel の Mac では動かない
+開発サーバーを起動する Vite+ を入れる nix-vite-plus が `aarch64-darwin`、`aarch64-linux`、`x86_64-linux` にしか対応しないためで、`playground/README.md` に記してある
+これは jiyu 本体の制約ではない
+
+どの環境向けの binary を配るかは、まだ答えを持たない
+配る binary がまだ一つも無いためである（[配布形式](#配布形式)）
+
+#### Linux
+
+Linux はビルドとテストの対象であり、jiyu が URL を割り当てる環境ではない（[動作環境](#動作環境)）
+
+#### 道具立て
+
+Rust は `rust-toolchain.toml` で 1.98.1 に固定する
+`nix develop`、rustup、GitHub Actions のいずれもこのファイルを読むため、同じ lint がどこでも同じように働く
+
+配る binary が無い現在、jiyu を手に入れるには自分でビルドすることになるため、この版はそのまま利用者に要る版である（[配布形式](#配布形式)）
+`cargo xtask ci` が使う cargo-deny は、開発用のシェルが入れる
+
+`playground` は別の flake を持ち、Vite+ を nix-vite-plus から、ほかのランタイム（Node.js、pnpm、Bun、Go、Ruby、PHP、Elixir、Python）を nixpkgs-unstable から取る
+これは jiyu を試すための環境であって、jiyu を使うために要るものではない
 
 ## CLI
 

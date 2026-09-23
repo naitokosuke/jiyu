@@ -31,7 +31,11 @@ Run `jiyu init` once per machine
 After that, you only use your normal dev command; projects need no per-project setup
 `jiyu setup` is only for approving a jiyu project config that a repository ships with
 
-jiyu targets macOS and Linux and ships as a single binary through Homebrew or an install script
+jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
+Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
+
+It will ship as a single binary through Homebrew or an install script
+Neither exists yet, so today you build it from the source with the Rust pinned in `rust-toolchain.toml`
 
 ## Development
 
