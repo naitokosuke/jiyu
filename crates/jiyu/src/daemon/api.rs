@@ -348,6 +348,7 @@ fn usage() -> jiyu_api::Usage {
     jiyu_api::Usage {
         uptime_seconds: started().elapsed().as_secs_f64(),
         cpu_seconds: usage.cpu.as_secs_f64(),
+        resident_memory_bytes: usage.resident_memory,
         peak_memory_bytes: usage.peak_memory,
     }
 }
