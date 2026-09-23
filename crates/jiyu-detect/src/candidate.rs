@@ -74,7 +74,11 @@ impl std::fmt::Display for Exclusion {
             Exclusion::OwnProcess => write!(f, "the jiyu daemon itself"),
             Exclusion::OtherUser => write!(f, "owned by another user"),
             Exclusion::Docker => write!(f, "published by Docker"),
-            Exclusion::KnownService { name } => write!(f, "known non-HTTP service ({name})"),
+            Exclusion::KnownService { name } => write!(
+                f,
+                "known non-HTTP service ({name}); an explicit start does not overrule this \
+                 → tie the port with `jiyu register`"
+            ),
             Exclusion::Debugger { name } => write!(f, "a debugger port ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
@@ -109,11 +113,14 @@ const DOCKER_PROCESSES: &[&str] = &[
 /// Process names of services that are not HTTP. Probing some of them logs
 /// warnings (Redis reports a possible attack), so they are never contacted.
 ///
-/// Only names that mean one service belong here. `beam.smp` was on this
-/// list and is not one: it is the name every BEAM process runs under, so it
-/// ruled out Phoenix, Plug, Bandit and Livebook along with the broker, and it
-/// ruled them out here, before the registered command and the `jiyu run`
-/// mark are looked at (#146).
+/// A name here decides before anything the user said is read, and nothing
+/// the user says overrules it but `jiyu register` (#151). What makes that
+/// safe is the rule for getting on the list: only a name that means one
+/// service, never the name of a runtime. `beam.smp` was on the list and is
+/// not such a name — it is what every BEAM process runs under — so it ruled
+/// out Phoenix, Plug, Bandit and Livebook along with the broker, and ruled
+/// them out here, before the registered command and the `jiyu run` mark
+/// were looked at (#146). The test below holds the list to that rule.
 const KNOWN_SERVICES: &[&str] = &[
     "postgres",
     "postmaster",
@@ -239,9 +246,23 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
     }
     // What the process was started by decides the rest (ADR 0023); the
     // command lines are read only for the candidates that get this far.
-    // Which also means an explicit start — `jiyu run`, or a registered
-    // command — cannot overrule anything decided above; whether it should
-    // is #151.
+    //
+    // Everything above is decided from a name, a port and a uid, and makes
+    // no system call, which is why it comes first: reading what started a
+    // process costs a command line per ancestor, and putting it before this
+    // would read the lineage of every `postgres`, `redis-server` and `sshd`
+    // on the machines that run them.
+    //
+    // So an explicit start — `jiyu run`, or a registered command — does not
+    // overrule a name or a port above, and that stands (#151). Nothing on
+    // those lists names anything but one service, so letting the start
+    // through would give nothing a URL that has none: the probe would reach
+    // a database, be answered with what is not HTTP — or with nothing, and
+    // then retried once a second for a minute — and exclude it one step
+    // later, having logged a possible attack in Redis on the way. The way
+    // out is the one ADR 0024 already gives, and `Exclusion::KnownService`
+    // names it: a tie made by hand replaces whatever detection made of the
+    // port.
     let _ = cwd;
     None
 }
@@ -385,16 +406,49 @@ mod tests {
         assert!(candidates.is_empty());
         let names: Vec<_> = excluded
             .into_iter()
-            .map(|(_, reason)| reason.to_string())
+            .map(|(_, reason)| match reason {
+                Exclusion::KnownService { name } => name,
+                other => panic!("{other}"),
+            })
             .collect();
         assert_eq!(
             names,
-            [
-                "known non-HTTP service (rabbitmq)",
-                "known non-HTTP service (rabbitmq management)",
-                "known non-HTTP service (rabbitmq distribution)",
-                "known non-HTTP service (epmd)",
-            ]
+            ["rabbitmq", "rabbitmq management", "rabbitmq distribution", "epmd",]
+        );
+    }
+
+    /// The list decides before the registered command and the `jiyu run`
+    /// mark are read, and only `jiyu register` gets past it (#151), so a
+    /// name that means a runtime rather than a service rules out every dev
+    /// server written for that runtime. `beam.smp` did, and the whole of
+    /// Elixir and Erlang went with it (#146).
+    #[test]
+    fn a_runtimes_name_is_never_a_known_service() {
+        for runtime in [
+            "beam.smp", "erl", "node", "deno", "bun", "ruby", "python", "python3", "php", "java", "perl",
+            "dotnet",
+        ] {
+            assert!(
+                !KNOWN_SERVICES.contains(&runtime),
+                "{runtime} is what a runtime is called, so the name says nothing about what it \
+                 is running; keep the service out by its own port instead"
+            );
+        }
+    }
+
+    /// The dead end is signposted: `jiyu run` is what the user reaches for
+    /// first and it changes nothing here, so the reason says so and names
+    /// the one way out (ADR 0024). Without that, #146 read as jiyu ignoring
+    /// an explicit start for no stated reason.
+    #[test]
+    fn a_known_service_says_that_only_a_tie_gets_past_it() {
+        let reason = Exclusion::KnownService {
+            name: "redis-server".into(),
+        };
+        assert_eq!(
+            reason.to_string(),
+            "known non-HTTP service (redis-server); an explicit start does not overrule this \
+             → tie the port with `jiyu register`"
         );
     }
 
