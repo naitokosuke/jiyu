@@ -28,38 +28,44 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     if !problems.is_empty() {
         out.push('\n');
     }
-    if servers.running.is_empty() {
-        out.push_str("No dev servers are running.\n");
-    }
-    for server in &servers.running {
-        if let Some(picks) = picks.as_deref_mut() {
-            let _ = write!(out, "[{}] ", picks.number(&server.url));
+    if let Some(why) = no_urls(servers) {
+        // In place of the list, not above it: the point is that there is
+        // nothing to list, and a URL printed here would not work (#106).
+        let _ = writeln!(out, "{why}");
+    } else {
+        if servers.running.is_empty() {
+            out.push_str("No dev servers are running.\n");
         }
-        let _ = write!(
-            out,
-            "{}  {}  port {}  pid {}",
-            server.url,
-            describe(&server.place),
-            server.port,
-            server.pid
-        );
-        if let Some(from) = &server.renamed_from {
-            let _ = write!(out, "  (renamed from {from})");
-        }
-        if let Some(now) = &server.branch_now {
-            let _ = write!(out, "  {}", branch_now(now));
-        }
-        // The URL is listed and yet does not work, so the list has to say
-        // so; the change to make is several lines, and belongs in the
-        // report rather than in a listing (requirements: フレームワーク互換).
-        if let Some(check) = &server.rejected {
+        for server in &servers.running {
+            if let Some(picks) = picks.as_deref_mut() {
+                let _ = write!(out, "[{}] ", picks.number(&server.url));
+            }
             let _ = write!(
                 out,
-                "  ! {} turned this name away  → run `jiyu doctor`",
-                check.framework
+                "{}  {}  port {}  pid {}",
+                server.url,
+                describe(&server.place),
+                server.port,
+                server.pid
             );
+            if let Some(from) = &server.renamed_from {
+                let _ = write!(out, "  (renamed from {from})");
+            }
+            if let Some(now) = &server.branch_now {
+                let _ = write!(out, "  {}", branch_now(now));
+            }
+            // The URL is listed and yet does not work, so the list has to
+            // say so; the change to make is several lines, and belongs in
+            // the report rather than in a listing (requirements: フレームワーク互換).
+            if let Some(check) = &server.rejected {
+                let _ = write!(
+                    out,
+                    "  ! {} turned this name away  → run `jiyu doctor`",
+                    check.framework
+                );
+            }
+            out.push('\n');
         }
-        out.push('\n');
     }
     if !all {
         return out;
@@ -82,6 +88,27 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         }
     }
     out
+}
+
+/// What jiyu says in place of a URL while it does not have ports 80 and
+/// 443, and `None` while it does (ADR 0006).
+///
+/// The URL jiyu promises carries no port number, and on the fallback ports
+/// nothing carries such a URL to the proxy, so every URL it could hand out
+/// now would resolve to nothing. It says that instead, once, rather than
+/// filling a list with names and letting the user find out one at a time
+/// (requirements: 既知の制約とリスク).
+///
+/// A user who turned the standard ports down in `jiyu init` is told as
+/// well: the degradation table keeps that choice out of the problems at
+/// the top of `jiyu ls`, but the consequence for their URLs is the same.
+pub fn no_urls(servers: &Servers) -> Option<&'static str> {
+    let missing = servers.health.iter().any(|h| h.item == "standard ports" && !h.ok);
+    missing.then_some(
+        "jiyu has no URL to give while it does not have ports 80 and 443: a URL without a port \
+         number would reach nothing. The names it has already given are kept. `jiyu doctor` says \
+         what has the ports.",
+    )
 }
 
 /// URLs numbered for choosing in `jiyu watch`. A URL keeps its number for
@@ -375,6 +402,46 @@ mod tests {
         let out = ls(&servers, false);
         assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
         assert!(!out.contains("start at login"));
+    }
+
+    /// Names that resolve to nothing are worse than no list at all, so the
+    /// list says why there is none (#106).
+    #[test]
+    fn ls_says_jiyu_has_no_url_to_give_while_the_standard_ports_are_missing() {
+        let ports = |declined: bool| jiyu_api::HealthStatus {
+            item: "standard ports".into(),
+            ok: false,
+            cause: Some("launchd did not hand over ports 80 and 443".into()),
+            fix: (!declined).then(|| "jiyu doctor --fix".to_owned()),
+            declined,
+            lost: false,
+        };
+        let out = ls(
+            &Servers {
+                health: vec![ports(false)],
+                ..monorepo()
+            },
+            false,
+        );
+        assert!(!out.contains("https://"), "{out}");
+        assert!(out.contains("ports 80 and 443"), "{out}");
+        assert!(out.contains("The names it has already given are kept"), "{out}");
+        assert!(!out.contains("No dev servers are running"), "{out}");
+
+        // Turning the ports down in `jiyu init` keeps the item out of the
+        // problems at the top, but the URLs are gone all the same.
+        let declined = ls(
+            &Servers {
+                health: vec![ports(true)],
+                ..monorepo()
+            },
+            false,
+        );
+        assert!(!declined.contains("https://"), "{declined}");
+        assert!(declined.contains("ports 80 and 443"), "{declined}");
+
+        // Nothing changes while the ports are there.
+        assert!(ls(&monorepo(), false).contains("https://"));
     }
 
     #[test]
