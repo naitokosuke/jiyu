@@ -229,6 +229,9 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
     if service::is_loaded() {
         stop_agent()?;
     }
+    // Setting jiyu up is the user asking for a daemon, so the crashes of
+    // whatever was here before are not held against the one about to start.
+    crate::daemon::starts::clear();
     // The daemon runs as jiyu.app, so its notifications come from jiyu (ADR 0019).
     let program = notifications::install_bundle()?;
     let mut last_error = String::new();
@@ -273,10 +276,24 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         eprintln!("jiyu is not set up to start at login yet. Run `jiyu init`.");
         return Ok(ExitCode::FAILURE);
     }
+    let socket = jiyu_platform::paths::control_socket()?;
     if service::is_loaded() {
-        println!("The jiyu daemon is already running.");
-        return Ok(ExitCode::SUCCESS);
+        if client::status(&socket).await.is_ok() {
+            println!("The jiyu daemon is already running.");
+            return Ok(ExitCode::SUCCESS);
+        }
+        // launchd still holds the job and nothing is answering, which is
+        // where a daemon that stopped itself after crashing over and over
+        // ends up (`daemon::starts`), and where any exit that was not a
+        // `jiyu daemon stop` does. `bootstrap` refuses a job launchd
+        // already has, so the job is handed back before it is asked for
+        // again — otherwise this command tells the user their daemon is
+        // running when it is not, and the crash loop has no way back.
+        stop_agent()?;
     }
+    // This is the user saying to try again, so a daemon that stopped itself
+    // starts with a clean record rather than stopping again at once.
+    crate::daemon::starts::clear();
     // launchd runs the copy of jiyu inside jiyu.app, not the jiyu on PATH
     // (ADR 0019). Nothing else replaces that copy, so without this a start
     // after an upgrade brings the old daemon back however often it is run.
@@ -295,7 +312,7 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     if let Err(err) = service::bootstrap(&plist)? {
         anyhow::bail!("launchd refused to start jiyu: {err}");
     }
-    wait_for_daemon(&jiyu_platform::paths::control_socket()?).await?;
+    wait_for_daemon(&socket).await?;
     println!("The jiyu daemon is running.");
     Ok(ExitCode::SUCCESS)
 }

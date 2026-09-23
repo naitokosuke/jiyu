@@ -10,6 +10,7 @@
 //! - [`health`] repeats the checks behind the degradation table
 //! - [`records`] keeps what the core publishes on disk
 //! - [`rotate`] keeps the daemon's own log from growing without bound
+//! - [`starts`] notices a daemon that cannot stay up and stops starting it
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 
 use std::sync::Arc;
@@ -28,13 +29,33 @@ pub mod listeners;
 pub mod notifier;
 pub mod records;
 pub mod rotate;
+pub mod starts;
 pub mod state;
 
 pub use api::{Api, ControlServer};
 
 /// Runs the daemon in the foreground until SIGINT or SIGTERM.
+///
+/// Returns immediately, and successfully, when this daemon is the third in
+/// a minute: launchd restarts only after a failed exit, so returning zero
+/// is how a daemon that cannot stay up asks not to be started again
+/// ([`starts`]). Nothing is torn down to do it, because at this point
+/// nothing has been set up.
 pub async fn run() -> anyhow::Result<()> {
     api::mark_start();
+    // Before the store, the config, and every watcher, so that a daemon
+    // which panics in one of them has still recorded that it ran.
+    if let Some(crashing) = starts::record() {
+        tracing::error!(
+            starts = crashing.starts,
+            within_seconds = crashing.within,
+            "jiyu crashed {} times in {}, so it is not starting again; what went wrong is above \
+             in this log, `jiyu doctor` says the same, and `jiyu daemon start` tries again",
+            crashing.starts,
+            starts::seconds(crashing.within),
+        );
+        return Ok(());
+    }
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let table = store.load()?;

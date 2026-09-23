@@ -30,37 +30,50 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let agent_installed = service::plist_path(&home).exists();
     let agent_loaded = service::is_loaded();
 
-    findings.push(match (&daemon, agent_loaded) {
-        (Some(status), true) => Finding {
-            title: "Daemon",
-            state: State::Ok,
-            detail: format!(
-                "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
-                status.daemon_version,
-                resources(status.usage)
-            ),
-            fix: None,
-        },
-        (Some(status), false) => Finding {
-            title: "Daemon",
-            state: state_for(false, Item::Autostart),
-            detail: format!(
-                "running by hand (jiyu {}){}; it will not start at login",
-                status.daemon_version,
-                resources(status.usage)
-            ),
-            fix: Some(Fix::Agent),
-        },
-        (None, _) => Finding {
-            title: "Daemon",
-            state: state_for(false, Item::Autostart),
-            detail: if agent_installed {
-                "not running; `jiyu daemon start` starts it".to_owned()
-            } else {
-                "not running and not set up to start at login".to_owned()
+    // A daemon that keeps dying is neither running nor stopped, and both of
+    // those answers send the user somewhere useless, so that case takes the
+    // line rather than adding one beside it (#110). Only asked of a daemon
+    // that does not answer: one that does is running, whatever it did
+    // before, and `jiyu daemon start` clears the record anyway.
+    let crashing = match daemon {
+        Some(_) => None,
+        None => crate::daemon::starts::recorded(),
+    };
+    findings.push(if let Some(crashing) = crashing {
+        crash_loop_finding(&crashing, crate::daemon::starts::now())
+    } else {
+        match (&daemon, agent_loaded) {
+            (Some(status), true) => Finding {
+                title: "Daemon",
+                state: State::Ok,
+                detail: format!(
+                    "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
+                    status.daemon_version,
+                    resources(status.usage)
+                ),
+                fix: None,
             },
-            fix: Some(Fix::Agent),
-        },
+            (Some(status), false) => Finding {
+                title: "Daemon",
+                state: state_for(false, Item::Autostart),
+                detail: format!(
+                    "running by hand (jiyu {}){}; it will not start at login",
+                    status.daemon_version,
+                    resources(status.usage)
+                ),
+                fix: Some(Fix::Agent),
+            },
+            (None, _) => Finding {
+                title: "Daemon",
+                state: state_for(false, Item::Autostart),
+                detail: if agent_installed {
+                    "not running; `jiyu daemon start` starts it".to_owned()
+                } else {
+                    "not running and not set up to start at login".to_owned()
+                },
+                fix: Some(Fix::Agent),
+            },
+        }
     });
 
     // Only the daemon launchd started runs jiyu.app's copy of jiyu; one
@@ -149,6 +162,40 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         findings.push(notifications_finding(state_for));
     }
     Ok(findings)
+}
+
+/// A daemon that dies as fast as launchd can start it, and has therefore
+/// stopped being started (requirements: 常駐と管理, `crate::daemon::starts`).
+///
+/// This is the failure a user has least to go on with. "not running" is
+/// what `jiyu doctor` said before, and it sends them to `jiyu daemon start`,
+/// which starts a daemon that dies again; "running" is what it said when
+/// the report happened to catch one of the ten-second lives in between.
+/// Neither mentions that jiyu has died eighty times since login, and the
+/// panic that explains it is in the log that neither points at.
+///
+/// So the line says all three things: that it is crashing rather than
+/// stopped, how often — because "three times in twenty seconds" is what
+/// tells a crash loop from a machine that was asleep — and that `jiyu
+/// logs` has the reason (#80). The way back rides on the same finding:
+/// `Fix::RestartDaemon` boots the job out and loads it again, which is the
+/// one thing that gets a stopped daemon started, and starting clears the
+/// record so the next daemon is judged on its own.
+fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
+    use crate::daemon::starts::{ago, seconds};
+
+    Finding {
+        title: "Daemon",
+        state: State::Failing,
+        detail: format!(
+            "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
+             `jiyu logs` has what it wrote before each of them",
+            crashing.starts,
+            seconds(crashing.within),
+            ago(now.saturating_sub(crashing.last)),
+        ),
+        fix: Some(Fix::RestartDaemon),
+    }
 }
 
 /// Whether the daemon answering is the same jiyu as the one asking.
@@ -469,6 +516,32 @@ mod tests {
 
         let api = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION + 1), false).expect("a finding");
         assert!(api.detail.contains("control API"), "{}", api.detail);
+    }
+
+    /// "not running" and "running" are both wrong for a daemon that is
+    /// dying as fast as launchd starts it, and both send the user the wrong
+    /// way. The line has to say that it is crashing, how often, and where
+    /// the reason is — and, since jiyu has stopped starting it, how to get
+    /// it back (#110).
+    #[test]
+    fn a_daemon_that_keeps_dying_is_called_crashing_rather_than_stopped() {
+        let crashing = crate::daemon::starts::Crashing {
+            starts: 3,
+            within: 24,
+            last: 10_000,
+        };
+        let finding = crash_loop_finding(&crashing, 10_120);
+        assert_eq!(finding.title, "Daemon");
+        assert_eq!(finding.state, State::Failing);
+
+        let report = super::super::report(&[finding]);
+        assert_eq!(
+            report,
+            "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
+             launchd is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
+             them\n  fix: jiyu doctor --fix\n"
+        );
+        assert!(!report.contains("not running"), "stopped is a different problem");
     }
 
     /// Both sides of a working tree call themselves the same version, so
