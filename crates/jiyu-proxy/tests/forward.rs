@@ -84,6 +84,7 @@ async fn pinning(upstream: Upstream, origin: &str, log: bool) -> SocketAddr {
             jiyu_core::rewrite::Rewrite {
                 origin: Some(origin.to_owned()),
                 referer: Some(format!("{origin}/")),
+                ..Default::default()
             },
         )]
         .into_iter()

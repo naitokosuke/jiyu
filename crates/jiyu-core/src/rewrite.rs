@@ -12,13 +12,18 @@ use serde::{Deserialize, Serialize};
 
 /// What a project's requests present to their upstream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Rewrite {
     /// The `Origin` to send instead of the browser's own.
     pub origin: Option<String>,
     /// The `Referer` to send instead of the browser's own, for an API that
     /// checks that too.
     pub referer: Option<String>,
+    /// Anything else the user wrote in this table, so that a misspelled
+    /// `origin` is named rather than taking the rest of the config file
+    /// down with it ([`crate::unknown`]).
+    #[serde(flatten)]
+    pub unknown: crate::unknown::Unknown,
 }
 
 impl Rewrite {
@@ -77,6 +82,7 @@ mod tests {
                 Rewrite {
                     origin: Some("http://localhost:1111".to_owned()),
                     referer: None,
+                    ..Default::default()
                 },
             ),
             ("blog".to_owned(), Rewrite::default()),
