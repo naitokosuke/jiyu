@@ -571,15 +571,43 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<Strin
 
 /// What the daemon has used since it started, when it reports it
 /// (requirements: 常駐時の資源).
+///
+/// This is the only place either number is read of the daemon a user is
+/// actually running: nothing in the test suite starts one, and on macOS a
+/// process cannot read another's usage, so the daemon reads its own and
+/// answers with it here. The measurements in `crates/jiyu/tests/scale.rs`
+/// hold the parts to their targets; this line holds the whole.
+///
+/// The resident set leads, because it is the reading the 50 MB is about.
+/// The peak follows it rather than standing in for it: a high-water mark
+/// never comes back down, so a daemon sitting well inside the target can
+/// still report a peak from its first scan, when it read every process on
+/// the machine. A daemon from before the resident set was reported sends
+/// zero for it, and then only the peak is shown.
 fn resources(usage: Option<jiyu_api::Usage>) -> String {
     let Some(usage) = usage else {
         return String::new();
     };
+    let memory = if usage.resident_memory_bytes == 0 {
+        format!("{} MB at its peak", megabytes(usage.peak_memory_bytes))
+    } else {
+        format!(
+            "{} MB of the {MEMORY_TARGET_MB} MB it is allowed, {} MB at its peak",
+            megabytes(usage.resident_memory_bytes),
+            megabytes(usage.peak_memory_bytes)
+        )
+    };
     format!(
-        ", using {:.2}% of a core and {} MB since it started",
+        ", using {:.2}% of a core since it started and holding {memory}",
         usage.cpu_share(),
-        usage.peak_memory_bytes / 1024 / 1024
     )
+}
+
+/// The resident set an idle daemon is allowed (requirements: 常駐時の資源).
+const MEMORY_TARGET_MB: u64 = 50;
+
+fn megabytes(bytes: u64) -> u64 {
+    bytes / 1024 / 1024
 }
 
 /// Whether a name under `tld` resolves to loopback on this machine.

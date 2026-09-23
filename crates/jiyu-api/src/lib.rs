@@ -127,7 +127,14 @@ pub struct Usage {
     pub uptime_seconds: f64,
     /// Processor time it used in that span, in user space and in the kernel.
     pub cpu_seconds: f64,
-    /// The largest resident set it has held, in bytes.
+    /// The resident set it holds now, in bytes, which is what the 50 MB of
+    /// 常駐時の資源 is about. Zero from a daemon from before this field,
+    /// and from a platform that does not answer.
+    #[serde(default)]
+    pub resident_memory_bytes: u64,
+    /// The largest resident set it has held, in bytes. A high-water mark
+    /// that never comes back down, so it is reported beside the resident
+    /// set rather than instead of it.
     pub peak_memory_bytes: u64,
 }
 
