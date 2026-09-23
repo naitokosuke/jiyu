@@ -311,10 +311,17 @@ ADR 0006 は Linux の経路として systemd の socket unit と setcap を挙�
 
 Linux を URL を割り当てる環境にするには、上に挙げたものを揃えることになり、それは[機能の段階](#機能の段階)の初期スコープに含めない
 
-CI（GitHub Actions）が走らせるのは `ubuntu-latest` の 1 ジョブだけで、これが Linux をビルドとテストの対象として保つ
+CI（GitHub Actions）が走らせるのは `ubuntu-latest` の 2 ジョブで、どちらも Linux の上で走る
+一つは `cargo xtask ci` を走らせ、これが Linux をビルドとテストの対象として保つ
 ここで確かめられるのは OS に依らない側、すなわち名前の決め方、URL の表、プロキシ、制御 API、設定、CA の生成と、Linux でも動く検知である
-`#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り）は CI で一度もコンパイルされない
-macOS だけで壊れる誤りは CI を通るため、Mac で `cargo xtask ci` を走らせるまで見つからない
+
+もう一つは `jiyu-platform` を `aarch64-apple-darwin` 向けに型検査するだけで、何も実行しない
+`#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定）はここでコンパイルされる
+Mac のランナーを借りずに済むのは、このクレートの依存が最後まで Rust だからである
+ワークスペースの残りは `ring` に届き、`ring` は対象向けに C をビルドするため Apple SDK を要するが、Linux のランナーはこれを持たない
+
+したがって `crates/jiyu` にある macOS の分岐と、macOS で走るテストは、いまも Mac の `cargo xtask ci` が最初にコンパイルする
+macOS のランナーを置かないのは費用のためで、非公開リポジトリでは Linux の 10 倍で課金され、このリポジトリが CI を走らせる回数では含まれる分を超える
 
 ### 使用ポート
 
