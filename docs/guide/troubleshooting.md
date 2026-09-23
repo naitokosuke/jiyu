@@ -92,7 +92,33 @@ jiyu はポート番号の付いた URL を代わりに渡すことはせず、�
 
 CLI がデーモンに接続できない場合は、自動起動の故障を含めて原因を示し、`jiyu doctor --fix` へ案内する
 デーモンが異常終了した場合は自動で再起動し、割り当てた URL と承認の記録は失われない
-異常終了が短時間に繰り返された場合は再起動を止め、その旨を `jiyu doctor` に示す
+再起動までは 10 秒ほど空く
+
+異常終了が短時間に繰り返された場合は、再起動を止める
+具体的には、1 分のあいだに 3 回目の起動になったデーモンは、何も立ち上げずにそのまま終了する
+起動した時刻は `~/.local/state/jiyu/starts.json` に記録してあり、これを見て判断する
+
+止まったことは `jiyu doctor` の `Daemon` の行に出る
+
+```
+✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; launchd is no longer restarting it
+  `jiyu logs` has what it wrote before each of them
+  fix: jiyu doctor --fix
+```
+
+起動していないことと、繰り返し落ちていることは別の状態であり、直し方も違うため、行を分けて示す
+落ちた原因そのものは `jiyu logs` に出る
+
+```sh
+jiyu logs
+```
+
+直したうえで動かし直すには `jiyu daemon start` を使う
+`jiyu doctor --fix` でも同じことができる
+どちらも記録した起動時刻を消してから起動するため、前の周回の回数は持ち越さない
+
+自動起動の登録はこのときも解除されない
+次のログインでも起動するが、原因が直っていなければ 3 回目でまた止まる
 
 デーモンを手で止めるには `jiyu daemon stop` を使う
 自動起動の登録は解除されず、次のログイン時に再び起動する
