@@ -25,6 +25,7 @@ pub fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
 
     agent_step(&ask, &home)?;
     ca_step(&ask)?;
+    resolver_step(&ask)?;
     hooks_step(&ask, &home)?;
     files_step(&ask)?;
     settings_step(&ask)?;
@@ -94,6 +95,38 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
             "! Removing it failed: {err}\n  \
              Keychain Access can remove \"{}\" from the System keychain by hand.",
             jiyu_pki::ca::ROOT_NAME
+        ),
+    }
+    Ok(())
+}
+
+/// Takes away the resolver file that sends jiyu's TLD to its own DNS
+/// (requirements: `jiyu uninstall` lists 名前解決の補助設定 among what it
+/// must take back).
+///
+/// The file is under `/etc`, so removing it needs a password, and it is
+/// asked for like every other privileged step. What is there decides: a
+/// resolver file for the same domain that points somewhere else belongs to
+/// another tool, and jiyu leaves it alone.
+fn resolver_step(ask: &Asker) -> anyhow::Result<()> {
+    let tld = crate::daemon::state::TLD;
+    let file = jiyu_platform::resolver::path(tld);
+    if !jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT) {
+        println!("- No resolver file of jiyu's for *.{tld}; nothing to remove.");
+        return Ok(());
+    }
+    if !ask.yes(&format!(
+        "Remove {}, so *.{tld} stops being sent to jiyu's DNS? sudo will ask for your password.",
+        file.display()
+    ))? {
+        println!("- Kept. *.{tld} still resolves through jiyu while its daemon runs.");
+        return Ok(());
+    }
+    match jiyu_platform::resolver::remove(tld) {
+        Ok(()) => println!("✓ Removed {}.", file.display()),
+        Err(err) => println!(
+            "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
+            file.display()
         ),
     }
     Ok(())

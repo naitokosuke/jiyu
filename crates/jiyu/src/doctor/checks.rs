@@ -157,7 +157,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     if let Some(servers) = &servers {
         findings.extend(host_check_findings(servers));
     }
-    findings.push(name_resolution());
+    findings.push(name_resolution(declined.contains(&Item::NameResolution)));
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
     }
@@ -460,7 +460,6 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<Strin
     }
 }
 
-/// Whether `*.localhost` resolves to loopback without any setup (ADR 0003).
 /// What the daemon has used since it started, when it reports it
 /// (requirements: 常駐時の資源).
 fn resources(usage: Option<jiyu_api::Usage>) -> String {
@@ -474,21 +473,95 @@ fn resources(usage: Option<jiyu_api::Usage>) -> String {
     )
 }
 
-pub fn name_resolution() -> Finding {
-    let resolved: Vec<_> = ("jiyu-doctor.localhost", 443)
+/// Whether a name under `tld` resolves to loopback on this machine.
+///
+/// This asks the question rather than the OS's version, which is the only
+/// way to get it right: `*.localhost` is resolved natively by macOS 26 and
+/// later and by a Linux with systemd-resolved, by jiyu's own DNS where a
+/// resolver file points at it, and by nothing at all elsewhere. A version
+/// test would answer for the first case and be wrong the moment anything
+/// moves (ADR 0003).
+///
+/// It goes through `getaddrinfo`, which is what Safari, curl, and every
+/// SSR runtime use; the browsers that resolve `.localhost` in their own
+/// code are not asked and do not need to be.
+pub fn resolves(tld: &str) -> bool {
+    let resolved: Vec<_> = (format!("jiyu-doctor.{tld}"), 443)
         .to_socket_addrs()
         .map(std::iter::Iterator::collect)
         .unwrap_or_default();
-    let ok = !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback());
+    !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback())
+}
+
+/// Whether the names jiyu hands out resolve, and what jiyu can do about it
+/// when they do not (ADR 0003).
+///
+/// Where the machine does not resolve them by itself, the way out is a
+/// resolver file pointing at jiyu's own DNS, which `--fix` can write. That
+/// is a macOS path: `/etc/resolver` is where macOS looks and there is no
+/// equivalent elsewhere, so on Linux this line says what would make the
+/// names work rather than offering a fix jiyu does not have.
+pub fn name_resolution(declined: bool) -> Finding {
+    let tld = crate::daemon::state::TLD;
+    let ours = jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT);
+    name_resolution_finding(resolves(tld), ours, declined)
+}
+
+/// The line itself, given what the machine answers. Split out because the
+/// machine jiyu is developed on resolves these names natively, so the
+/// failing half of this — the half the whole feature is for — would
+/// otherwise be reachable by no test here.
+fn name_resolution_finding(resolves: bool, ours: bool, declined: bool) -> Finding {
+    let tld = crate::daemon::state::TLD;
+    let helper = jiyu_platform::resolver::path(tld);
+    if resolves {
+        return Finding {
+            title: "Name resolution",
+            state: State::Ok,
+            // Two facts rather than one cause: with the file in place the
+            // names would also resolve on a machine that does it natively,
+            // and which of the two answered is not something this can see.
+            detail: if ours {
+                format!(
+                    "*.{tld} resolves to loopback, and {} sends those names to jiyu's own DNS",
+                    helper.display()
+                )
+            } else {
+                format!("*.{tld} resolves to loopback")
+            },
+            fix: None,
+        };
+    }
+    let lost = format!("*.{tld} does not resolve to loopback; Safari and curl cannot reach jiyu's names");
+    if !jiyu_platform::resolver::is_supported() {
+        return Finding {
+            title: "Name resolution",
+            state: State::Failing,
+            detail: format!(
+                "{lost}. Chrome, Firefox, and Edge resolve them on their own; for the rest, \
+                 this OS needs systemd-resolved or the names in /etc/hosts"
+            ),
+            fix: None,
+        };
+    }
+    // The file is there and the names still do not resolve, which means
+    // jiyu's DNS is not answering: the daemon takes it up at its start,
+    // and it was started before the file was written, or not at all. Both
+    // are mended by the restart `--fix` does anyway.
+    let detail = if ours {
+        format!(
+            "{lost}; {} points at jiyu's DNS, which is not answering, so the daemon has to be \
+             started again",
+            helper.display()
+        )
+    } else {
+        format!("{lost}; {} would send them to jiyu's own DNS", helper.display())
+    };
     Finding {
         title: "Name resolution",
-        state: if ok { State::Ok } else { State::Failing },
-        detail: if ok {
-            "*.localhost resolves to loopback".to_owned()
-        } else {
-            "*.localhost does not resolve to loopback; Safari and curl cannot reach jiyu's names".to_owned()
-        },
-        fix: None,
+        state: if declined { State::Declined } else { State::Failing },
+        detail,
+        fix: Some(Fix::NameResolution),
     }
 }
 
@@ -644,6 +717,69 @@ mod tests {
         // Nothing is appended to a line that is not failing.
         let working = ports_finding(ports(true), State::Ok, Some(why));
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
+    }
+
+    /// Where the names do not resolve, this line used to end at `fix:
+    /// None`: jiyu told the user it could not work and offered nothing to
+    /// do about it (#121). It now names the file that would make them
+    /// resolve, and `--fix` writes it.
+    #[test]
+    fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {
+        let finding = name_resolution_finding(false, false, false);
+        assert_eq!(finding.state, State::Failing);
+        assert!(finding.detail.contains("does not resolve"), "{}", finding.detail);
+        if cfg!(target_os = "macos") {
+            assert_eq!(finding.fix, Some(Fix::NameResolution));
+            assert!(
+                finding.detail.contains("/etc/resolver/localhost"),
+                "{}",
+                finding.detail
+            );
+            assert!(super::super::report(&[finding]).contains("fix: jiyu doctor --fix"));
+        } else {
+            // There is no /etc/resolver to write, so the line says what
+            // would make the names work rather than offering a fix jiyu
+            // does not have.
+            assert_eq!(finding.fix, None);
+            assert!(finding.detail.contains("systemd-resolved"), "{}", finding.detail);
+        }
+    }
+
+    /// The resolver file is in place and the names still do not resolve,
+    /// which is what a daemon that started before the file was written
+    /// looks like: its DNS is not listening. The line has to say that,
+    /// because "write the file" is not the thing left to do.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_resolver_file_with_nothing_answering_is_called_out_as_that() {
+        let finding = name_resolution_finding(false, true, false);
+        assert_eq!(finding.state, State::Failing);
+        assert!(finding.detail.contains("not answering"), "{}", finding.detail);
+        assert_eq!(finding.fix, Some(Fix::NameResolution));
+
+        // Turned down in `jiyu init`: the user's choice, not a failure,
+        // and `--fix` asks before turning it on (requirements: 縮退と修復).
+        let declined = name_resolution_finding(false, false, true);
+        assert_eq!(declined.state, State::Declined);
+        assert!(super::super::report(&[declined]).contains("you turned this down"));
+    }
+
+    /// When jiyu's own DNS is what makes the names resolve, the line says
+    /// so: the user has a file under `/etc` that nothing else explains.
+    #[test]
+    fn a_working_machine_says_whether_jiyu_is_what_makes_it_work() {
+        let native = name_resolution_finding(true, false, false);
+        assert_eq!(native.state, State::Ok);
+        assert_eq!(native.fix, None);
+        assert!(!native.detail.contains("/etc/resolver"), "{}", native.detail);
+
+        let through_jiyu = name_resolution_finding(true, true, false);
+        assert_eq!(through_jiyu.state, State::Ok);
+        assert!(
+            through_jiyu.detail.contains("jiyu's own DNS"),
+            "{}",
+            through_jiyu.detail
+        );
     }
 
     /// A user who has a rewrite has to be told from here that the requests

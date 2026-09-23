@@ -55,6 +55,9 @@ pub enum Fix {
     Notifications,
     /// Add the hook line to the shells that lack it.
     ShellHook,
+    /// Write the resolver file that sends jiyu's TLD to its own DNS, and
+    /// restart the daemon so that the DNS is there to answer (ADR 0003).
+    NameResolution,
     /// Stop the daemon and start it again. `jiyu daemon start` builds
     /// jiyu.app again from the binary that is asking when it holds another
     /// one, so this does move the daemon onto the new jiyu (ADR 0019).
@@ -114,6 +117,27 @@ pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
                         .filter(|s| !ssr::is_installed(&home, *s))
                         .collect();
                     crate::init::install_shell_hooks(&home, &missing)?;
+                }
+                Fix::NameResolution => {
+                    crate::choices::record(&[Item::NameResolution], false).await?;
+                    let tld = crate::daemon::state::TLD;
+                    let port = crate::daemon::dns::PORT;
+                    println!(
+                        "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
+                         sudo will ask for your password.",
+                        jiyu_platform::resolver::path(tld).display()
+                    );
+                    jiyu_platform::resolver::install(tld, port)?;
+                    // The daemon reads that file once, when it starts, and
+                    // the one running now started before it existed. So
+                    // the file alone resolves nothing until the daemon
+                    // comes back (`jiyu::daemon::dns`).
+                    if jiyu_platform::service::is_loaded() {
+                        crate::init::stop()?;
+                        crate::init::start().await?;
+                    } else {
+                        println!("  jiyu's DNS comes up with the daemon; `jiyu daemon start` starts it.");
+                    }
                 }
                 Fix::RestartDaemon => {
                     crate::init::stop()?;
@@ -227,7 +251,7 @@ mod tests {
     fn this_machine_resolves_localhost_names_to_loopback() {
         // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
         if cfg!(target_os = "macos") {
-            assert_eq!(checks::name_resolution().state, State::Ok);
+            assert_eq!(checks::name_resolution(false).state, State::Ok);
         }
     }
 }

@@ -57,10 +57,15 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
 
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
 
-    // 2. CA variables for SSR, through the shell hook.
+    // 2. Name resolution, where this machine does not do it by itself.
+    // Before the daemon is registered below, because the daemon reads the
+    // resolver file when it starts (`crate::daemon::dns`).
+    name_resolution_step(&ask)?;
+
+    // 3. CA variables for SSR, through the shell hook.
     shell_hook_step(&ask, &home)?;
 
-    // 3. Starting at login, on the standard ports.
+    // 4. Starting at login, on the standard ports.
     let socket = jiyu_platform::paths::control_socket()?;
     if client::status(&socket).await.is_ok() && !service::is_loaded() {
         println!("! A jiyu daemon started by hand is running. Stop it (Ctrl+C) and run `jiyu init` again.");
@@ -91,10 +96,10 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // 4. Notifications.
+    // 5. Notifications.
     notifications_step(&ask).await?;
 
-    // 5. What is already running.
+    // 6. What is already running.
     println!();
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
@@ -105,6 +110,69 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     }
     println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Sets up name resolution, but only on a machine that needs it (ADR 0003).
+///
+/// What decides is whether the names resolve here, asked by resolving one
+/// — not which OS this is. macOS 26 and later, a Linux with
+/// systemd-resolved, and anything else that has learned to turn
+/// `*.localhost` into loopback all answer yes, and none of them is asked
+/// for a password (requirements: 権限境界). A version test would have to
+/// be rewritten every time one of them changes, and would be wrong until
+/// it was.
+///
+/// Where the answer is no, the machine gets `/etc/resolver/<tld>`, which
+/// sends those names to jiyu's own DNS and nowhere else. Writing it is the
+/// one privileged part, and it happens here, in a step the user just asked
+/// for.
+fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
+    let tld = crate::daemon::state::TLD;
+    let port = crate::daemon::dns::PORT;
+    if crate::doctor::checks::resolves(tld) {
+        Choices::set(&[Item::NameResolution], false)?;
+        println!("✓ This machine resolves *.{tld} to loopback by itself; nothing to set up.");
+        return Ok(());
+    }
+    if !jiyu_platform::resolver::is_supported() {
+        println!(
+            "! *.{tld} does not resolve here, and this OS has no /etc/resolver for jiyu to point \
+             at its own DNS.\n  Chrome, Firefox, and Edge resolve the names themselves; Safari, \
+             curl, and SSR need systemd-resolved or the names in /etc/hosts."
+        );
+        return Ok(());
+    }
+    let file = jiyu_platform::resolver::path(tld);
+    if jiyu_platform::resolver::points_at(tld, port) {
+        Choices::set(&[Item::NameResolution], false)?;
+        println!(
+            "✓ {} already sends *.{tld} to jiyu's DNS; it answers once the daemon is running.",
+            file.display()
+        );
+        return Ok(());
+    }
+    if ask.yes(&format!(
+        "*.{tld} does not resolve here. Write {} so those names go to jiyu's own DNS on \
+         127.0.0.1 port {port}? It answers for .{tld} and nothing else, always with a loopback \
+         address, and never forwards a query. sudo will ask for your password.",
+        file.display()
+    ))? {
+        Choices::set(&[Item::NameResolution], false)?;
+        jiyu_platform::resolver::install(tld, port)?;
+        println!(
+            "✓ {} sends *.{tld} to jiyu's DNS, which starts with the daemon.",
+            file.display()
+        );
+    } else {
+        // Remembered, so jiyu shows it as their choice rather than as a
+        // fault to fix (requirements: 縮退と修復).
+        Choices::set(&[Item::NameResolution], true)?;
+        println!(
+            "- Skipped. Chrome, Firefox, and Edge open jiyu's URLs anyway; Safari, curl, and SSR \
+             will not reach them until you run `jiyu doctor --fix`."
+        );
+    }
+    Ok(())
 }
 
 /// Adds the hook line to the startup files of the shells in use, so SSR
