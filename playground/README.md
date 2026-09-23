@@ -32,11 +32,13 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Ruby：`cd ruby && ruby server.rb`
 - Python：`cd python && python3 -m http.server 8000 --bind 127.0.0.1`
 - Rails：`cd rails && ruby server.rb`
-- FastAPI：`cd fastapi && jiyu run -- uvicorn main:app --reload --host 127.0.0.1 --port 8100`
+- FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
 
-Rails と FastAPI だけ、起動しても URL が付かない
+Rails だけ、起動しても URL が付かない
 
-FastAPI は `uvicorn` が登録したコマンドに入っていないため、`jiyu run` を付けて起動する
+FastAPI は、FastAPI 自身のドキュメントどおりの起動で URL が付く
+`uvicorn` は preset で、シェバンが作るプロセス（`python /nix/store/…/bin/.uvicorn-wrapped main:app`）もコマンドの名前まで畳んで比べるためである
+`python -m uvicorn main:app --reload --host 127.0.0.1 --port 8100` でも同じように付く
 Rails は Puma がプロセスのタイトルを書き換えてしまい、起動したコマンドも `jiyu run` の目印も読めなくなるため、`jiyu register 3003` でポートを結び付ける（[ADR 0024](../docs/adr/0024-registered-ports.md)）
 
 ## 割り当たる名前
