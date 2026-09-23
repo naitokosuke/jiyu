@@ -1,6 +1,6 @@
 //! The table of assigned names, kept across restarts (ADR 0017).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub enum Slot {
 /// the pair name one process and no other for as long as the machine is
 /// up, and it survives `exec`; it is the same pair `jiyu run` keys the
 /// marks it leaves outside a process on (ADR 0025, #127).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Process {
     pub pid: u32,
     /// Microseconds since the Unix epoch, as
@@ -115,6 +115,16 @@ pub struct Assigned {
 #[derive(Clone, Debug)]
 pub struct Table {
     entries: BTreeMap<Key, Entry>,
+    /// Which row each recorded process holds, so that [`Table::held_by`]
+    /// does not read every row to answer.
+    ///
+    /// The rows are the record — this is only a way back into them, built
+    /// from them and rebuilt whenever they are loaded. Asking each row in
+    /// turn was what a table of five hundred names could not afford: every
+    /// first assignment read the whole table, which made filling one
+    /// quadratic and took it past the second the requirements allow
+    /// (docs/requirements.md, 規模).
+    holders: HashMap<(Process, u16), Key>,
     limit: usize,
 }
 
@@ -122,13 +132,19 @@ impl Table {
     pub fn new(limit: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
+            holders: HashMap::new(),
             limit,
         }
     }
 
     pub fn from_records(records: impl IntoIterator<Item = Record>, limit: usize) -> Self {
-        let entries = records.into_iter().map(|r| (r.key, r.entry)).collect();
-        Self { entries, limit }
+        let entries: BTreeMap<Key, Entry> = records.into_iter().map(|r| (r.key, r.entry)).collect();
+        let holders = index_of(&entries);
+        Self {
+            entries,
+            holders,
+            limit,
+        }
     }
 
     pub fn records(&self) -> Vec<Record> {
@@ -169,10 +185,8 @@ impl Table {
     /// A process cannot move between ports without stopping, so a row that
     /// this process holds on this port is the one it holds now.
     pub fn held_by(&self, process: Process, port: u16) -> Option<&Key> {
-        self.entries
-            .iter()
-            .find(|(key, entry)| key.slot == Slot::Port(port) && entry.processes.contains(&process))
-            .map(|(key, _)| key)
+        let (key, _) = self.entries.get_key_value(self.holders.get(&(process, port))?)?;
+        Some(key)
     }
 
     /// Marks `key` as running and returns its name, assigning a new one if
@@ -185,7 +199,11 @@ impl Table {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.running = true;
             entry.last_used = now;
-            hold(entry, process);
+            if hold(entry, process)
+                && let (Some(process), Some(port)) = (process, port_of(&key))
+            {
+                self.holders.insert((process, port), key);
+            }
             return Assigned {
                 name: entry.name.clone(),
                 first: false,
@@ -195,6 +213,9 @@ impl Table {
 
         let base = origin.base_name();
         let name = self.unique(&base);
+        if let (Some(process), Some(port)) = (process, port_of(&key)) {
+            self.holders.insert((process, port), key.clone());
+        }
         self.entries.insert(
             key,
             Entry {
@@ -219,6 +240,14 @@ impl Table {
     /// in the same place, so it keeps its URL.
     pub fn rekey(&mut self, from: &Key, to: Key) {
         if let Some(entry) = self.entries.remove(from) {
+            for process in &entry.processes {
+                if let Some(port) = port_of(from) {
+                    self.holders.remove(&(*process, port));
+                }
+                if let Some(port) = port_of(&to) {
+                    self.holders.insert((*process, port), to.clone());
+                }
+            }
             self.entries.insert(to, entry);
         }
     }
@@ -236,6 +265,9 @@ impl Table {
     pub fn release(&mut self, key: &Key, process: Process) {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.processes.retain(|held| held != &process);
+            if let Some(port) = port_of(key) {
+                self.holders.remove(&(process, port));
+            }
         }
     }
 
@@ -251,6 +283,7 @@ impl Table {
         for entry in self.entries.values_mut() {
             entry.processes.retain(|process| alive(*process));
         }
+        self.holders = index_of(&self.entries);
     }
 
     /// Marks every name as stopped, keeping when each was last used.
@@ -300,19 +333,56 @@ impl Table {
     }
 
     fn remove(&mut self, key: Key) -> Option<Record> {
-        self.entries.remove(&key).map(|entry| Record { key, entry })
+        let entry = self.entries.remove(&key)?;
+        if let Some(port) = port_of(&key) {
+            for process in &entry.processes {
+                self.holders.remove(&(*process, port));
+            }
+        }
+        Some(Record { key, entry })
+    }
+}
+
+/// The way back from a process to the row it holds, built from the rows.
+///
+/// Used wherever keeping the index in step one change at a time would be
+/// more work than reading the rows again: loading a table, and dropping
+/// every process that has ended.
+fn index_of(entries: &BTreeMap<Key, Entry>) -> HashMap<(Process, u16), Key> {
+    entries
+        .iter()
+        .flat_map(|(key, entry)| {
+            port_of(key)
+                .into_iter()
+                .flat_map(move |port| entry.processes.iter().map(move |p| ((*p, port), key.clone())))
+        })
+        .collect()
+}
+
+/// The port a row is for, when it has one.
+///
+/// One process can listen on two ports and then holds two names, so the
+/// process alone does not say which row is meant. A row from before jiyu
+/// kept the port has none, and is found by its key rather than by the
+/// process that holds it.
+fn port_of(key: &Key) -> Option<u16> {
+    match key.slot {
+        Slot::Port(port) => Some(port),
+        Slot::Nth(_) => None,
     }
 }
 
 /// Records that `process` holds `entry`'s name. A process already recorded
 /// is not recorded twice: a daemon reporting a server it already knows is
 /// the usual case.
-fn hold(entry: &mut Entry, process: Option<Process>) {
+fn hold(entry: &mut Entry, process: Option<Process>) -> bool {
     if let Some(process) = process
         && !entry.processes.contains(&process)
     {
         entry.processes.push(process);
+        return true;
     }
+    false
 }
 
 #[cfg(test)]
