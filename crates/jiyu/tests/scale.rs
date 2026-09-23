@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use jiyu_core::name::Origin;
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
-use jiyu_core::table::{DEFAULT_LIMIT, Table};
+use jiyu_core::table::{DEFAULT_LIMIT, Process, Table};
 use jiyu_detect::candidate;
 use jiyu_platform::listen::{self, Processes};
 
@@ -90,7 +90,17 @@ fn keeping_five_hundred_urls_stays_quick() {
             pid: u32::try_from(i).expect("fits") + 1000,
             port: 3000,
         };
-        registry.up(id, placement(i), upstream(), "node".to_owned(), i as u64);
+        registry.up(
+            id,
+            Some(Process {
+                pid: id.pid,
+                started_at: u64::from(id.pid),
+            }),
+            placement(i),
+            upstream(),
+            "node".to_owned(),
+            i as u64,
+        );
     }
     let filled = started.elapsed();
 
@@ -101,7 +111,17 @@ fn keeping_five_hundred_urls_stays_quick() {
             pid: u32::try_from(i).expect("fits") + 1000,
             port: 3000,
         };
-        registry.up(id, placement(i), upstream(), "node".to_owned(), i as u64);
+        registry.up(
+            id,
+            Some(Process {
+                pid: id.pid,
+                started_at: u64::from(id.pid),
+            }),
+            placement(i),
+            upstream(),
+            "node".to_owned(),
+            i as u64,
+        );
     }
     let repeat = again.elapsed();
     println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?}");

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
-use crate::table::{Assigned, Key, Record, Slot, Table};
+use crate::table::{Assigned, Key, Process, Record, Slot, Table};
 
 /// A dev server that is running and has a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +14,10 @@ pub struct Running {
     pub origin: Origin,
     pub upstream: Upstream,
     pub process_name: String,
+    /// Which process this is, where the platform can say; the table records
+    /// it beside the name so that the next daemon knows this server by it
+    /// (#135).
+    pub process: Option<Process>,
     /// When this process was first seen listening, in seconds since the
     /// Unix epoch.
     ///
@@ -50,6 +54,10 @@ pub struct Registry {
 impl Registry {
     /// Starts from a table loaded from disk. Nothing is running yet, whatever
     /// the table says, because the servers it saw belong to a previous run.
+    ///
+    /// The processes each row records are kept: a dev server that outlived
+    /// the daemon before this one is still listening, and that is how it is
+    /// recognised rather than named again ([`Registry::up`], #135).
     pub fn new(mut table: Table) -> Self {
         table.stop_all();
         Self {
@@ -71,6 +79,7 @@ impl Registry {
     pub fn up(
         &mut self,
         id: ServerId,
+        process: Option<Process>,
         placement: Placement,
         upstream: Upstream,
         process_name: String,
@@ -87,11 +96,32 @@ impl Registry {
             };
         }
 
-        let key = Key {
+        let here = Key {
             slot: Slot::Port(id.port),
             worktree: placement.worktree,
             branch: placement.branch,
             dir: placement.dir,
+        };
+        // A dev server that was already listening when this daemon started
+        // is not a dev server that started. The branch above is the one its
+        // worktree is on at this moment, which is not the one it was on when
+        // the server started, and the URL changes when the dev server is
+        // started again, not when the daemon is (requirements: URL の割り当て,
+        // ADR 0017, #135). The table knows this process, so its row is that
+        // server's row and is taken as it stands — the branch in the key is
+        // still the one the server started on, and `jiyu ls` says which
+        // branch the worktree is on now.
+        //
+        // What it does not reach is a process no daemon ever recorded: a
+        // forking server that replaced its worker while no daemon was
+        // watching brings back a process jiyu has never seen. That worker
+        // takes a row of its own, so the port shows twice in the list until
+        // its supervisor stops — but the supervisor is recognised, so the
+        // URL the user has goes on reaching the server, which is what the
+        // requirement is about.
+        let key = match process.and_then(|process| self.table.held_by(process, id.port)) {
+            Some(known) => known.clone(),
+            None => here,
         };
         // A second process on the same port, in the same place, is the same
         // server seen twice: a reloader and its worker share the socket, so
@@ -104,13 +134,14 @@ impl Registry {
         {
             self.table.rekey(&old, key.clone());
         }
-        let assigned = self.table.assign(key.clone(), &placement.origin, now);
+        let assigned = self.table.assign(key.clone(), &placement.origin, process, now);
         let running = Running {
             key,
             name: assigned.name.clone(),
             origin: placement.origin,
             upstream,
             process_name,
+            process,
             since: now,
         };
         self.running.insert(id, running);
@@ -125,6 +156,12 @@ impl Registry {
     /// only stopped when nothing is left listening on it (#130).
     pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped> {
         let running = self.running.remove(&id)?;
+        // This process holds nothing now, so the row stops saying it does;
+        // what is left is the processes a later daemon would still find
+        // listening (#135).
+        if let Some(process) = running.process {
+            self.table.release(&running.key, process);
+        }
         let last = self.holders(&running.key).next().is_none();
         if last {
             self.table.stop(&running.key, now);
@@ -178,17 +215,29 @@ mod tests {
     use crate::table::DEFAULT_LIMIT;
 
     fn placement(dir: &str) -> Placement {
+        on_branch(dir, "main")
+    }
+
+    /// Where a server runs, as the detector reads it: `branch` is whatever
+    /// the worktree has checked out at that moment.
+    fn on_branch(dir: &str, branch: &str) -> Placement {
         Placement {
             worktree: Some(PathBuf::from("/src/shop")),
-            branch: Some("main".into()),
+            branch: Some(branch.into()),
             dir: PathBuf::from(dir),
             origin: Origin::Git {
                 repo: "shop".into(),
-                branch: Some("main".into()),
+                branch: Some(branch.into()),
                 worktree_dir: "shop".into(),
                 subdir: (dir != "/src/shop").then(|| dir.rsplit('/').next().unwrap().into()),
             },
         }
+    }
+
+    /// A process, as the platform reads it: the pid and the microsecond it
+    /// started.
+    fn process(pid: u32, started_at: u64) -> Process {
+        Process { pid, started_at }
     }
 
     fn upstream(port: u16) -> Upstream {
@@ -204,7 +253,14 @@ mod tests {
 
     fn up(registry: &mut Registry, id: ServerId, dir: &str, now: u64) -> Assigned {
         registry
-            .up(id, placement(dir), upstream(id.port), "node".into(), now)
+            .up(
+                id,
+                Some(process(id.pid, u64::from(id.pid))),
+                placement(dir),
+                upstream(id.port),
+                "node".into(),
+                now,
+            )
             .assigned
     }
 
@@ -282,6 +338,7 @@ mod tests {
         let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
         let reloader = registry.up(
             id(1, 8100),
+            Some(process(1, 1)),
             placement("/src/shop"),
             upstream(8100),
             "python".into(),
@@ -290,6 +347,7 @@ mod tests {
         assert!(reloader.assigned.first && !reloader.joined);
         let worker = registry.up(
             id(2, 8100),
+            Some(process(2, 2)),
             placement("/src/shop"),
             upstream(8100),
             "python".into(),
@@ -307,6 +365,7 @@ mod tests {
 
         let again = registry.up(
             id(3, 8100),
+            Some(process(3, 3)),
             placement("/src/shop"),
             upstream(8100),
             "python".into(),
@@ -318,6 +377,183 @@ mod tests {
         let last = registry.down(id(1, 8100), 4).expect("the reloader was running");
         assert!(last.last);
         assert!(registry.table().iter().all(|(_, entry)| !entry.running));
+    }
+
+    /// The daemon restarting is not the dev server restarting. A server that
+    /// never stopped keeps its URL, even though its worktree has moved to
+    /// another branch since and the new daemon reads that branch — which is
+    /// what gave one Python server three names in a morning (#135).
+    #[test]
+    fn a_server_that_never_stopped_keeps_its_url_across_a_daemon_restart() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let first = registry
+            .up(
+                id(87372, 8932),
+                Some(process(87372, 1_789_000_000_000_000)),
+                on_branch("/src/shop", "main"),
+                upstream(8932),
+                "python".into(),
+                1,
+            )
+            .assigned;
+        assert_eq!(host(&first.name), "main.shop.localhost");
+
+        // The daemon is replaced — an upgrade does this by itself (ADR 0019)
+        // — and the worktree has moved to another branch meanwhile. The
+        // server did not stop: the same process is still listening.
+        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let again = next
+            .up(
+                id(87372, 8932),
+                Some(process(87372, 1_789_000_000_000_000)),
+                on_branch("/src/shop", "fix/one-row-per-server"),
+                upstream(8932),
+                "python".into(),
+                2,
+            )
+            .assigned;
+        assert_eq!(host(&again.name), "main.shop.localhost", "the URL is the promise");
+        assert!(!again.first, "nothing was assigned, so nothing is announced");
+        assert_eq!(next.table().len(), 1, "no second row was left behind");
+    }
+
+    /// The other half of the rule: a dev server that really is started again,
+    /// on a worktree that has moved to another branch, is named for the
+    /// branch it started on (requirements: URL の割り当て). The pid comes
+    /// round again here, which is why the start time is recorded with it.
+    #[test]
+    fn a_server_started_again_on_another_branch_gets_that_branch() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        registry.up(
+            id(87372, 8932),
+            Some(process(87372, 1_789_000_000_000_000)),
+            on_branch("/src/shop", "main"),
+            upstream(8932),
+            "python".into(),
+            1,
+        );
+        registry.down(id(87372, 8932), 2);
+
+        // The user switches branch and starts it again. The new process
+        // happens to wear the pid the old one had.
+        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let started = next
+            .up(
+                id(87372, 8932),
+                Some(process(87372, 1_789_000_009_000_000)),
+                on_branch("/src/shop", "fix/title-rewrite"),
+                upstream(8932),
+                "python".into(),
+                3,
+            )
+            .assigned;
+        assert_eq!(host(&started.name), "fix-title-rewrite.shop.localhost");
+        assert!(started.first, "a name of its own, so it is announced");
+        assert_eq!(next.table().len(), 2, "the old name is kept as stopped");
+    }
+
+    /// A forking dev server holds its port with several processes, and which
+    /// of them a new daemon sees first is not decided by anything. Whichever
+    /// it is finds the name, and the other joins it rather than taking a
+    /// second name for the same port (#130, #135).
+    #[test]
+    fn a_forking_server_keeps_one_url_across_a_daemon_restart_whichever_process_is_seen_first() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        for (pid, started_at) in [(1, 10), (2, 20)] {
+            registry.up(
+                id(pid, 8100),
+                Some(process(pid, started_at)),
+                on_branch("/src/shop", "main"),
+                upstream(8100),
+                "python".into(),
+                1,
+            );
+        }
+
+        // The worker, not the reloader, is the first one the new daemon
+        // hears about.
+        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let mut names = Vec::new();
+        for (pid, started_at) in [(2, 20), (1, 10)] {
+            let up = next.up(
+                id(pid, 8100),
+                Some(process(pid, started_at)),
+                on_branch("/src/shop", "fix/cart"),
+                upstream(8100),
+                "python".into(),
+                2,
+            );
+            names.push(host(&up.assigned.name));
+        }
+        assert_eq!(names, ["main.shop.localhost", "main.shop.localhost"]);
+        assert_eq!(next.table().len(), 1);
+    }
+
+    /// Two dev servers that used one port at different times are two
+    /// servers. Handing the first one's name to the second would be worse
+    /// than a name that changes, so the row is found by the process that
+    /// holds it and not by the port it holds.
+    #[test]
+    fn a_stopped_servers_name_is_not_handed_to_the_next_server_on_its_port() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        registry.up(
+            id(1, 3000),
+            Some(process(1, 10)),
+            on_branch("/src/shop", "main"),
+            upstream(3000),
+            "node".into(),
+            1,
+        );
+        registry.down(id(1, 3000), 2);
+        registry.up(
+            id(2, 3000),
+            Some(process(2, 20)),
+            on_branch("/src/shop", "fix/cart"),
+            upstream(3000),
+            "node".into(),
+            3,
+        );
+
+        // The daemon is replaced while the second server is still running.
+        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let again = next
+            .up(
+                id(2, 3000),
+                Some(process(2, 20)),
+                on_branch("/src/shop", "main"),
+                upstream(3000),
+                "node".into(),
+                4,
+            )
+            .assigned;
+        assert_eq!(
+            host(&again.name),
+            "fix-cart.shop.localhost",
+            "its own name, not the one the first server left on this port"
+        );
+    }
+
+    /// Where the platform cannot say when a process started, nothing is
+    /// recorded and nothing is recognised: the branch read now names the
+    /// server, as it did before.
+    #[test]
+    fn without_a_start_time_nothing_is_recorded_beside_the_name() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        registry.up(
+            id(1, 3000),
+            None,
+            on_branch("/src/shop", "main"),
+            upstream(3000),
+            "node".into(),
+            1,
+        );
+        assert!(
+            registry
+                .table()
+                .iter()
+                .all(|(_, entry)| entry.processes.is_empty()),
+            "no process to record"
+        );
     }
 
     #[test]

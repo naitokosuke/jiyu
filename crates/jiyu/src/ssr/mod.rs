@@ -249,6 +249,7 @@ mod tests {
                 name,
                 running: false,
                 last_used: 0,
+                processes: Vec::new(),
             },
         }
     }

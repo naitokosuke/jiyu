@@ -67,7 +67,12 @@ pub async fn run() -> anyhow::Result<u8> {
     }
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
-    let table = store.load()?;
+    let mut table = store.load()?;
+    // The processes the table records were seen by the daemon before this
+    // one. The ones still listening are how their dev servers are recognised
+    // rather than named again (#135); the ones that ended while no daemon
+    // was watching are nothing to this one, so they go.
+    table.forget_ended(|process| jiyu_platform::listen::started_at(process.pid) == Some(process.started_at));
     let choices = crate::choices::Choices::load()?;
     let state::Handles {
         tx,

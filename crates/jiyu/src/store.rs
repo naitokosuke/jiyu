@@ -168,7 +168,7 @@ mod tests {
             dir: PathBuf::from("/tmp/site"),
             slot: jiyu_core::table::Slot::Port(0),
         };
-        table.assign(key, &Origin::Plain { dir: "site".into() }, 7);
+        table.assign(key, &Origin::Plain { dir: "site".into() }, None, 7);
         table
     }
 
@@ -198,6 +198,42 @@ mod tests {
         assert_eq!(entry.name.host("localhost"), "main.shop.localhost");
         assert_eq!(key.slot, jiyu_core::table::Slot::Nth(0));
         assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    /// The processes a row records were added without a new schema version,
+    /// because a row without them reads as a row whose server was last held
+    /// by nothing — which is what it is (#135). Bumping the version would
+    /// have thrown every name away the first time a user ran an older jiyu
+    /// again, and since ADR 0019 the binary behind the daemon changes by
+    /// itself.
+    #[test]
+    fn names_written_before_processes_were_recorded_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &store.path,
+            r#"{"version":2,"records":[{"key":{"worktree":"/src/shop","branch":"main",
+               "dir":"/src/shop","slot":{"port":8932}},"entry":{"base":["main","shop"],
+               "name":["main","shop"],"running":true,"last_used":7}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let (_, entry) = table.iter().next().expect("the name survived");
+        assert_eq!(entry.name.host("localhost"), "main.shop.localhost");
+        assert!(entry.processes.is_empty());
+        assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    /// A row with no process to record is written exactly as it was before,
+    /// so an older jiyu reads the file it always read.
+    #[test]
+    fn a_row_holding_no_process_is_written_as_it_always_was() {
+        let dir = tempfile::tempdir().unwrap();
+        store(&dir).save(table_with_one_name().records()).unwrap();
+        let written = fs::read_to_string(dir.path().join("jiyu/assignments.json")).unwrap();
+        assert!(!written.contains("processes"), "{written}");
     }
 
     #[test]

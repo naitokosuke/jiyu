@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use jiyu_core::server::{ServerId, Upstream};
+use jiyu_core::table::Process;
 use jiyu_detect::candidate::{self, Candidate, Exclusion};
 use jiyu_detect::git::{self, Placement};
 use jiyu_detect::probe::{self, Classification, Timeouts};
@@ -545,6 +546,7 @@ fn take_registered(scanned: &mut Scanned, sockets: &[listen::ListeningSocket], p
             executable: first.executable.clone(),
             addrs: listening.map(|s| s.addr.ip()).collect(),
             cwd: Some(entry.dir.clone()),
+            started_at: listen::started_at(first.pid),
         };
         // Detection may have made this port into another server, or into a
         // reason for having none; the tie replaces both.
@@ -706,11 +708,20 @@ async fn handle_probe(
                     addr: result.upstream_addr,
                     scheme,
                 };
-                let msg = Msg::Up {
-                    id: result.id,
+                let seen = super::state::Seen {
                     placement,
                     upstream,
                     process_name: candidate.process_name.clone(),
+                    // The pid on its own says nothing across a restart, so
+                    // it travels with the microsecond it started (#135).
+                    process: candidate.started_at.map(|started_at| Process {
+                        pid: result.id.pid,
+                        started_at,
+                    }),
+                };
+                let msg = Msg::Up {
+                    id: result.id,
+                    seen: Box::new(seen),
                     announce,
                 };
                 send(core, msg).await;
