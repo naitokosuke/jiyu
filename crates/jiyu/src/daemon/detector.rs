@@ -418,6 +418,9 @@ struct Decision {
     exclusion: Option<Exclusion>,
     /// Where it runs, for naming it (ADR 0017).
     placement: Option<Placement>,
+    /// The mark of the `jiyu run` that started it, where one did
+    /// (ADR 0025): the name held for that run is waiting under it (#148).
+    run: Option<Process>,
 }
 
 type Scanned = HashMap<ServerId, (Candidate, Decision)>;
@@ -483,6 +486,7 @@ fn scan(
             let decision = Decision {
                 exclusion: Some(reason),
                 placement: None,
+                run: None,
             };
             (c.id, (c, decision))
         }))
@@ -586,6 +590,10 @@ fn take_registered(scanned: &mut Scanned, sockets: &[listen::ListeningSocket], p
         let decision = Decision {
             exclusion: None,
             placement: Some(git::place(&entry.dir)),
+            // A tie says which directory names this port, whatever
+            // started it, so it takes the tie's name and not a run's
+            // (ADR 0024).
+            run: None,
         };
         scanned.insert(candidate.id, (candidate, decision));
     }
@@ -613,7 +621,7 @@ fn registration(
     // The marker `jiyu run` sets travels in the environment; the mark it
     // leaves beside it is for the servers that lose their environment, and
     // it is looked up by the process and its ancestors alike (#127).
-    let by_run = marks.marked_in(&lineage.pids);
+    let run = marks.matching(&lineage.pids);
     // A project registers its own commands for everyone working on it.
     let commands = if project.dev_commands.is_empty() {
         commands.clone()
@@ -623,16 +631,19 @@ fn registration(
     let matched = commands.find_at(&lineage.commands);
     // Which process the user started, before the project has its say: what
     // `jiyu run` marked, or the ancestor whose command line is registered.
-    let started_by = by_run.or_else(|| matched.and_then(|(step, _)| lineage.command_pids.get(step).copied()));
+    let started_by = run
+        .map(|mark| mark.pid)
+        .or_else(|| matched.and_then(|(step, _)| lineage.command_pids.get(step).copied()));
     if let Some(place) = &mut placement {
         name_as_started(place, started_by, processes);
         name_as_declared(place, &project, candidate.id.port);
     }
-    if lineage.marked || by_run.is_some() {
+    if lineage.marked || run.is_some() {
         tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
         return Decision {
             exclusion: None,
             placement,
+            run,
         };
     }
     if let Some((_, matched)) = matched {
@@ -644,6 +655,7 @@ fn registration(
         return Decision {
             exclusion: None,
             placement,
+            run,
         };
     }
     // Nothing registered matched, and this process has no command line for
@@ -653,6 +665,7 @@ fn registration(
         return Decision {
             exclusion: Some(Exclusion::Renamed { title }),
             placement,
+            run,
         };
     }
     Decision {
@@ -665,6 +678,7 @@ fn registration(
                 .collect(),
         }),
         placement,
+        run,
     }
 }
 
@@ -736,7 +750,8 @@ async fn handle_probe(
 ) {
     // The server may have vanished while it was being probed; its Down has
     // already been sent, so an Up now would bring back a dead server.
-    let Some((candidate, _)) = latest.get(&result.id).filter(|_| settler.is_reported(result.id)) else {
+    let Some((candidate, decision)) = latest.get(&result.id).filter(|_| settler.is_reported(result.id))
+    else {
         return;
     };
     let reason = match result.classification {
@@ -756,6 +771,9 @@ async fn handle_probe(
                         pid: result.id.pid,
                         started_at,
                     }),
+                    // The mark of the run that started it, so the core can
+                    // give it the name that run was promised (#148).
+                    run: decision.run,
                 };
                 let msg = Msg::Up {
                     id: result.id,

@@ -180,12 +180,30 @@ pub fn ensure(files: &Files) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `jiyu run -- <command>`: runs the command with every variable set, and
-/// marks what it starts as a dev server (ADR 0023).
+/// The whole origin of the dev server this run is about to start:
+/// `https://laravel.main.shop.localhost`. What goes into Vite's
+/// `server.origin` and into an asset tag.
+pub const URL_VAR: &str = "JIYU_URL";
+
+/// The host alone, for a config that builds its own URL or adds the name to
+/// an allowlist.
+pub const NAME_VAR: &str = "JIYU_NAME";
+
+/// How long `jiyu run` waits for the daemon to name the server it is about
+/// to start.
+///
+/// The daemon answers over a Unix socket on this machine, so this is not a
+/// budget: it is the bound on how long a daemon that has stopped answering
+/// may hold up a command that is the user's, not jiyu's.
+const NAMING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `jiyu run -- <command>`: runs the command with every variable set, tells
+/// it the name jiyu gives it, and marks what it starts as a dev server
+/// (ADR 0023).
 ///
 /// For a command jiyu has no registration for, and for launchers that do
 /// not go through a shell (an IDE's run button).
-pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
+pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     use std::os::unix::process::CommandExt;
 
     let (program, args) = command
@@ -206,7 +224,10 @@ pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     // it — which is every Rails application, because Puma does this (#127).
     // So the same thing is said once more outside the process, for the pid
     // this one is about to become.
-    if let Err(err) = mark_this_run(command) {
+    // The one line that says which dev server this run is about to be: the
+    // mark records it, and the name is held against it (#148).
+    let line = command.join(" ");
+    if let Err(err) = mark_this_run(&line) {
         // The marker above still covers most of what `jiyu run` starts, so
         // this is worth a line on the way past rather than a refusal to run
         // the command the user asked for.
@@ -217,6 +238,9 @@ pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
             );
         }
     }
+    // After the mark, because the name is held against it: the daemon gives
+    // the name to whichever port later turns up wearing that mark (#148).
+    name_this_run(&mut child, line).await;
     // Replaces this process, so signals and the exit status are the command's own.
     let err = child.exec();
     Err(err).with_context(|| format!("running {program}"))
@@ -224,9 +248,69 @@ pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
 
 /// Leaves the mark `jiyu run` is recognised by when the command it starts
 /// loses the environment marker (`crate::runmark`).
-fn mark_this_run(command: &[String]) -> anyhow::Result<()> {
-    crate::runmark::Marks::located()?.mark_self(&command.join(" "))?;
+fn mark_this_run(command: &str) -> anyhow::Result<()> {
+    crate::runmark::Marks::located()?.mark_self(command)?;
     Ok(())
+}
+
+/// Tells the child the name jiyu gives the dev server it is about to be.
+///
+/// The name cannot be worked out here: it is settled when a port is seen,
+/// and two servers in one directory differ by nothing else. So the daemon
+/// is asked to hold one against the mark this run just left, and hands it
+/// to the port that turns up wearing it (#148).
+///
+/// `command` goes with the request because it is what the daemon has to
+/// tell this run from the other dev server in the same directory before
+/// either has a port (`jiyu_core::table::Entry::run`).
+///
+/// Where no name comes back, the variables are cleared rather than guessed
+/// at. The command still runs — it is the user's, not jiyu's — and a
+/// `process.env.JIYU_URL` that is unset is a value a config can test,
+/// while a URL that reaches nothing is one it cannot. Clearing matters as
+/// much as setting: a `jiyu run` inside a `jiyu run` would otherwise leave
+/// the outer server's name in the inner one's environment, which is the
+/// silent kind of wrong this is here to end.
+async fn name_this_run(child: &mut std::process::Command, command: String) {
+    child.env_remove(URL_VAR);
+    child.env_remove(NAME_VAR);
+    let Some(mark) = crate::runmark::Marks::of_this_process() else {
+        return; // No mark was left, so nothing can be held against one.
+    };
+    let Ok(dir) = std::env::current_dir() else {
+        return;
+    };
+    let Ok(socket) = jiyu_platform::paths::control_socket() else {
+        return;
+    };
+    let asked = jiyu_api::Reserve {
+        process: mark,
+        dir,
+        command,
+    };
+    let named = tokio::time::timeout(NAMING_TIMEOUT, crate::client::reserve(&socket, &asked)).await;
+    match named {
+        Ok(Ok(reserved)) => {
+            child.env(URL_VAR, &reserved.url);
+            child.env(NAME_VAR, &reserved.host);
+        }
+        // The daemon is the only thing that can name a dev server, so
+        // without one there is no name to give. Said once, because a
+        // config that reads the variable will otherwise fail further on
+        // and blame itself.
+        Ok(Err(err)) => warn(&format!(
+            "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
+        )),
+        Err(_) => warn(&format!(
+            "no {URL_VAR} for this run: the daemon did not answer within {}s",
+            NAMING_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+#[allow(clippy::print_stderr, reason = "the CLI talks to the user on the terminal")]
+fn warn(message: &str) {
+    eprintln!("jiyu: {message}");
 }
 
 #[cfg(test)]
@@ -250,6 +334,7 @@ mod tests {
                 running: false,
                 last_used: 0,
                 processes: Vec::new(),
+                run: None,
             },
         }
     }

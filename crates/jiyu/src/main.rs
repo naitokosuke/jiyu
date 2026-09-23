@@ -194,7 +194,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Trust { renew } => commands::trust(renew).await,
         Command::CaCert => commands::ca_cert(),
         Command::CaEnv { shell } => commands::ca_env(shell),
-        Command::Run { command } => jiyu::ssr::run(&command),
+        Command::Run { command } => jiyu::ssr::run(&command).await,
         Command::Daemon { command } => match command {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,

@@ -145,6 +145,59 @@ async fn ties_are_made_and_undone_through_the_daemon() {
     daemon.stop().await;
 }
 
+/// `jiyu run` cannot work the name out for itself — it is settled when a
+/// port is seen, and nothing has opened one yet — so it asks the daemon to
+/// hold one against the mark it is about to leave (#148).
+#[tokio::test]
+async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    let project = dir.path().join("laravel");
+    std::fs::create_dir_all(&project).unwrap();
+    let asked = jiyu_api::Reserve {
+        process: jiyu_core::table::Process {
+            pid: 8100,
+            started_at: 1_789_000_000_000_000,
+        },
+        dir: project,
+        command: "pnpm dev".to_owned(),
+    };
+    let reserved = client::reserve(&path, &asked).await.unwrap();
+    assert_eq!(reserved.host, "laravel.localhost");
+    assert_eq!(reserved.url, "https://laravel.localhost");
+
+    // The URL the run was given exists before anything listens on it, and
+    // the list says so: it leads to the guide page rather than to nothing,
+    // and a name `jiyu ls --all` denied would be one the user is holding.
+    let servers = client::servers(&path).await.unwrap();
+    assert!(servers.running.is_empty());
+    let stopped: Vec<&str> = servers.stopped.iter().map(|name| name.url.as_str()).collect();
+    assert_eq!(stopped, [reserved.url]);
+
+    // It is this daemon's promise to one process, so it is not among the
+    // rows kept on disk for the next one.
+    assert!(handles.records.borrow().is_empty());
+
+    daemon.stop().await;
+}
+
 /// A part the user turns down stops being announced at once, rather than
 /// at the next restart.
 #[tokio::test]

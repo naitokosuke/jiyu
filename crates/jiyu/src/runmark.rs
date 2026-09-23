@@ -100,24 +100,31 @@ impl Marks {
         std::fs::write(self.dir.join(mark.file_name()), command)
     }
 
-    /// Whether `jiyu run` started any of `pids` — the process that listens,
-    /// or one of its ancestors, so that the dev server a marked command
-    /// goes on to start is marked too.
-    pub fn any_of(&self, pids: &[u32]) -> bool {
-        self.marked_in(pids).is_some()
-    }
-
-    /// Which of `pids` `jiyu run` started, taking the nearest to the
-    /// process that listens when a marked command is itself under one.
+    /// The mark of the `jiyu run` that started any of `pids` — the process
+    /// that listens, or one of its ancestors, so that the dev server a
+    /// marked command goes on to start is marked too.
     ///
-    /// That process is the command the user typed, and where it runs is
+    /// The mark itself, and not only that there is one, because it is what
+    /// the name held for that run is waiting under (#148), and because the
+    /// process it names is the command the user typed: where that runs is
     /// where they started the server, whatever directory the framework
     /// moved the listening process into (#147).
-    pub fn marked_in(&self, pids: &[u32]) -> Option<u32> {
+    ///
+    /// `pids` has the process itself first and its ancestors after it, so
+    /// the nearest run is the one that answers: a `jiyu run` inside a
+    /// `jiyu run` started this server, and the outer one started something
+    /// else.
+    pub fn matching(&self, pids: &[u32]) -> Option<jiyu_core::table::Process> {
         let marks = self.read();
-        pids.iter()
-            .copied()
-            .find(|pid| marks.iter().any(|mark| mark.pid == *pid && mark.still_running()))
+        pids.iter().find_map(|pid| {
+            marks
+                .iter()
+                .find(|mark| mark.pid == *pid && mark.still_running())
+                .map(|mark| jiyu_core::table::Process {
+                    pid: mark.pid,
+                    started_at: mark.started_at,
+                })
+        })
     }
 
     fn read(&self) -> Vec<Mark> {
@@ -144,6 +151,20 @@ impl Marks {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// The mark this process would leave: the pid it keeps through `exec`
+    /// and the microsecond the kernel says it started.
+    ///
+    /// `None` where the machine cannot say when a process started, which is
+    /// where no mark is left either — and so where no name can be held for
+    /// one ([`Marks::mark`], #148).
+    pub fn of_this_process() -> Option<jiyu_core::table::Process> {
+        let pid = std::process::id();
+        Some(jiyu_core::table::Process {
+            pid,
+            started_at: jiyu_platform::listen::started_at(pid)?,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -168,21 +189,26 @@ mod tests {
     fn this_process_is_marked_and_recognised_by_its_own_mark() {
         let tmp = tempfile::tempdir().unwrap();
         let marks = Marks::in_dir(tmp.path().join("run-marks"));
-        assert!(!marks.any_of(&[std::process::id()]), "nothing is marked yet");
+        assert!(
+            marks.matching(&[std::process::id()]).is_none(),
+            "nothing is marked yet"
+        );
         marks.mark_self("ruby server.rb").unwrap();
         if jiyu_platform::listen::started_at(std::process::id()).is_none() {
             return; // Marks are not left where they cannot be checked.
         }
-        assert!(marks.any_of(&[std::process::id()]));
-        assert!(marks.any_of(&[1, std::process::id()]), "an ancestor counts too");
-        assert!(!marks.any_of(&[1]));
+        assert_eq!(marks.matching(&[std::process::id()]), Marks::of_this_process());
+        assert!(
+            marks.matching(&[1, std::process::id()]).is_some(),
+            "an ancestor counts too"
+        );
+        assert!(marks.matching(&[1]).is_none());
         // Which process it was is what says where the server was started
         // from, so the answer names it and not merely that there is one.
         assert_eq!(
-            marks.marked_in(&[1, std::process::id()]),
+            marks.matching(&[1, std::process::id()]).map(|mark| mark.pid),
             Some(std::process::id())
         );
-        assert_eq!(marks.marked_in(&[1]), None);
     }
 
     /// The whole point of the start time: the pid alone would hand the URL
@@ -196,7 +222,7 @@ mod tests {
         std::fs::create_dir_all(marks.dir()).unwrap();
         std::fs::write(marks.dir().join(stale.file_name()), "ruby server.rb").unwrap();
         assert!(
-            !marks.any_of(&[pid]),
+            marks.matching(&[pid]).is_none(),
             "this process did not start in 1970, so the mark is not its own"
         );
         marks.sweep();

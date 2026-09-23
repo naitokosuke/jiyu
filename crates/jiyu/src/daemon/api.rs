@@ -16,7 +16,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, PORTS_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status,
+    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH,
+    Servers, Status,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -164,7 +165,8 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (&Method::GET, EVENTS_PATH) => events(api),
         (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
-        (_, STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | CHOICES_PATH) => {
+        (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
+        (_, STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | CHOICES_PATH | RESERVE_PATH) => {
             empty(StatusCode::METHOD_NOT_ALLOWED)
         }
         _ => empty(StatusCode::NOT_FOUND),
@@ -228,6 +230,44 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     }
     match answered.await {
         Ok(ports) => json(&ports),
+        Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Holds the name of a dev server that is about to start, for the
+/// `jiyu run` that is about to start it (#148).
+///
+/// Where the command runs is read here rather than by the core: asking Git
+/// takes milliseconds, and the core answers every other question in the
+/// daemon one at a time. The detector reads it the same way, before it says
+/// anything about a server it found.
+async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
+    let Some(asked) = read_json::<jiyu_api::Reserve>(req).await else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(core) = &api.core else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let jiyu_api::Reserve {
+        process,
+        dir,
+        command,
+    } = asked;
+    let Ok(placement) = tokio::task::spawn_blocking(move || jiyu_detect::git::place(&dir)).await else {
+        return empty(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let msg = super::state::Msg::Reserve {
+        mark: process,
+        command,
+        placement: Box::new(placement),
+        answer,
+    };
+    if core.send(msg).await.is_err() {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match answered.await {
+        Ok(reserved) => json(&reserved),
         Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

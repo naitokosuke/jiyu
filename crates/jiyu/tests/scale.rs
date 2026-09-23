@@ -92,10 +92,13 @@ fn keeping_five_hundred_urls_stays_quick() {
         };
         registry.up(
             id,
-            Some(Process {
-                pid: id.pid,
-                started_at: u64::from(id.pid),
-            }),
+            jiyu_core::registry::Behind {
+                process: Some(Process {
+                    pid: id.pid,
+                    started_at: u64::from(id.pid),
+                }),
+                run: None,
+            },
             placement(i),
             upstream(),
             "node".to_owned(),
@@ -113,10 +116,13 @@ fn keeping_five_hundred_urls_stays_quick() {
         };
         registry.up(
             id,
-            Some(Process {
-                pid: id.pid,
-                started_at: u64::from(id.pid),
-            }),
+            jiyu_core::registry::Behind {
+                process: Some(Process {
+                    pid: id.pid,
+                    started_at: u64::from(id.pid),
+                }),
+                run: None,
+            },
             placement(i),
             upstream(),
             "node".to_owned(),

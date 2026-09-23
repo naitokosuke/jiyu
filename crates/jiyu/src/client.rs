@@ -30,6 +30,12 @@ pub async fn tie_ports(
     post_json(socket, jiyu_api::PORTS_PATH, change).await
 }
 
+/// Asks the daemon to hold the name of the dev server this run is about to
+/// start, against the mark it is about to leave (#148).
+pub async fn reserve(socket: &Path, asked: &jiyu_api::Reserve) -> anyhow::Result<jiyu_api::Reserved> {
+    post_json(socket, jiyu_api::RESERVE_PATH, asked).await
+}
+
 /// Tells the daemon what the user accepted or turned down, so that it stops
 /// announcing a part they turned down without waiting for a restart.
 pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyhow::Result<()> {
