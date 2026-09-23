@@ -82,9 +82,8 @@ pub async fn run() -> anyhow::Result<()> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let ties = tied_ports.clone();
-    tokio::spawn(detector::run(tx.clone(), config.clone(), tied_ports.clone()));
     // The core owns these two, so one task writes each of them.
-    tokio::spawn(records::save_ports_on_change(tied_ports));
+    tokio::spawn(records::save_ports_on_change(tied_ports.clone()));
     tokio::spawn(records::save_choices_on_change(chosen));
     tokio::spawn(records::save_on_change(store, records.clone()));
     tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
@@ -120,6 +119,12 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
     serve_http(&tx, &proxy, ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
+
+    // After the ports, because taking them is what answers the question the
+    // core asks of every dev server it is told about: whether a URL handed
+    // out now would reach anything (ADR 0006). Started before them, the
+    // first servers found would be named while that is still unknown.
+    tokio::spawn(detector::run(tx.clone(), config.clone(), tied_ports));
 
     let path = jiyu_platform::paths::control_socket()?;
     let server = ControlServer::bind(&path).await?;
@@ -183,10 +188,14 @@ async fn serve_http(
             Check::Ok
         } else if started_at_login {
             health::failing(&format!(
-                "launchd did not hand over ports 80 and 443; serving on {fallback}"
+                "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs; \
+                 it serves on {fallback} meanwhile"
             ))
         } else {
-            health::failing(&format!("without launchd, jiyu serves on {fallback}"))
+            health::failing(&format!(
+                "jiyu was not started by launchd, so it has no ports 80 and 443 and can give out \
+                 no URLs; it serves on {fallback} meanwhile"
+            ))
         },
     )
     .await;

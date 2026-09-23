@@ -58,6 +58,23 @@ pub enum Msg {
     Declined { items: Vec<Item>, declined: bool },
 }
 
+/// Why a dev server gets no URL while jiyu does not have the standard
+/// ports, as `jiyu ls --all` shows it.
+pub const NO_STANDARD_PORTS: &str =
+    "jiyu does not have ports 80 and 443, so a URL for it would reach nothing";
+
+/// A dev server found while jiyu had no URL to give it (ADR 0006).
+///
+/// The detector reports a server once, when it appears (ADR 0007), so the
+/// core keeps what it was told: the ports coming back have to name these
+/// servers without the user restarting anything they are running
+/// (requirements: 使用ポート).
+struct Withheld {
+    placement: Placement,
+    upstream: Upstream,
+    process_name: String,
+}
+
 /// A URL assigned for the first time, to be opened and announced (ADR 0018).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
@@ -95,6 +112,7 @@ pub fn spawn_with(registry: Registry, health: Health, ports: crate::registered::
     let state = State {
         registry,
         excluded: BTreeMap::new(),
+        withheld: BTreeMap::new(),
         health,
         ports,
         ports_changed: false,
@@ -156,6 +174,8 @@ struct Publish {
 struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
+    /// Dev servers that would have a URL if jiyu had the standard ports.
+    withheld: BTreeMap<ServerId, Withheld>,
     health: Health,
     /// Ports tied to a directory by hand, and whether they changed while
     /// this message was handled.
@@ -242,7 +262,11 @@ impl State {
                     }
                     _ => {}
                 }
-                false
+                // The standard ports coming back is what makes a URL worth
+                // handing out again, and the dev servers refused a name
+                // meanwhile are still running: nothing would report them a
+                // second time (ADR 0007), so the core names them here.
+                item == Item::StandardPorts && self.assigns_urls() && self.assign_withheld(now)
             }
             Msg::Up {
                 id,
@@ -252,32 +276,27 @@ impl State {
                 announce,
             } => {
                 self.excluded.remove(&id);
-                let assigned = self.registry.up(id, placement, upstream, process_name, now);
-                let url = url(&assigned.name);
-                if assigned.first {
-                    tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
-                    if announce {
-                        self.announcements.push(Announcement {
-                            url: url.clone(),
-                            host: assigned.name.host(TLD),
+                if !self.assigns_urls() {
+                    tracing::info!(
+                        pid = id.pid,
+                        port = id.port,
+                        "no URL for this server: jiyu does not have ports 80 and 443"
+                    );
+                    self.withheld.insert(
+                        id,
+                        Withheld {
+                            placement,
                             upstream,
-                        });
-                    }
-                } else {
-                    tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
+                            process_name,
+                        },
+                    );
+                    return false;
                 }
-                for record in assigned.reclaimed {
-                    tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
-                    self.events.push(Event::Reclaimed { url: url_of(&record) });
-                }
-                self.events.push(Event::Assigned {
-                    url,
-                    first: assigned.first,
-                });
-                true
+                self.assign(id, placement, upstream, process_name, announce, now)
             }
             Msg::Down { id } => {
                 self.excluded.remove(&id);
+                self.withheld.remove(&id);
                 match self.registry.down(id, now) {
                     Some(running) => {
                         let url = url(&running.name);
@@ -294,6 +313,7 @@ impl State {
                 reason,
             } => {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
+                self.withheld.remove(&id);
                 self.excluded.insert(id, (process_name, reason));
                 false
             }
@@ -306,6 +326,79 @@ impl State {
                 !reclaimed.is_empty()
             }
         }
+    }
+
+    /// Gives `id` its name, keeping the one it already had. Returns whether
+    /// the table changed and must be saved.
+    fn assign(
+        &mut self,
+        id: ServerId,
+        placement: Placement,
+        upstream: Upstream,
+        process_name: String,
+        announce: bool,
+        now: u64,
+    ) -> bool {
+        let assigned = self.registry.up(id, placement, upstream, process_name, now);
+        let url = url(&assigned.name);
+        if assigned.first {
+            tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
+            if announce {
+                self.announcements.push(Announcement {
+                    url: url.clone(),
+                    host: assigned.name.host(TLD),
+                    upstream,
+                });
+            }
+        } else {
+            tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
+        }
+        for record in assigned.reclaimed {
+            tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
+            self.events.push(Event::Reclaimed { url: url_of(&record) });
+        }
+        self.events.push(Event::Assigned {
+            url,
+            first: assigned.first,
+        });
+        true
+    }
+
+    /// Whether a URL handed out now would reach anything.
+    ///
+    /// Without ports 80 and 443 it would not: the URL carries no port
+    /// number, and nothing delivers it to the port the proxy fell back to
+    /// (ADR 0006). Handing one out anyway, opening it in a browser and
+    /// raising a notification for it is worse than saying jiyu has no URL
+    /// to give (requirements: 既知の制約とリスク). The degradation table is
+    /// where the answer already lives, so the core reads it there rather
+    /// than being told the same thing twice.
+    ///
+    /// A user who turned the standard ports down in `jiyu init` counts the
+    /// same. That choice is about what jiyu may ask of the machine, not
+    /// about being handed URLs that cannot work.
+    fn assigns_urls(&self) -> bool {
+        self.health.is_ok(Item::StandardPorts) != Some(false)
+    }
+
+    /// Names every server held back while the standard ports were missing.
+    ///
+    /// None of them is announced: they were all running before jiyu could
+    /// name them, which is the case ADR 0018 lists rather than announces,
+    /// and a browser tab for each at once is not what the user asked for.
+    fn assign_withheld(&mut self, now: u64) -> bool {
+        let mut saved = false;
+        for (id, server) in std::mem::take(&mut self.withheld) {
+            saved |= self.assign(
+                id,
+                server.placement,
+                server.upstream,
+                server.process_name,
+                false,
+                now,
+            );
+        }
+        saved
     }
 
     /// Every kept name: running ones lead to their dev server, stopped ones
@@ -365,6 +458,15 @@ impl State {
                 last_used: entry.last_used,
             })
             .collect();
+        // A server held back for want of the standard ports belongs with the
+        // ones jiyu decided not to name: it is listening, it has no URL, and
+        // the list is where the reason is said per process.
+        let withheld = self.withheld.iter().map(|(id, server)| ExcludedServer {
+            pid: id.pid,
+            port: id.port,
+            process_name: server.process_name.clone(),
+            reason: NO_STANDARD_PORTS.to_owned(),
+        });
         let excluded = self
             .excluded
             .iter()
@@ -374,6 +476,7 @@ impl State {
                 process_name: process_name.clone(),
                 reason: reason.clone(),
             })
+            .chain(withheld)
             .collect();
         let health = self
             .health
@@ -482,6 +585,7 @@ mod tests {
         State {
             registry: Registry::new(Table::new(DEFAULT_LIMIT)),
             excluded: BTreeMap::new(),
+            withheld: BTreeMap::new(),
             health: Health::default(),
             ports: crate::registered::Ports::default(),
             ports_changed: false,
@@ -661,6 +765,79 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+    }
+
+    /// A URL without a port number reaches nothing while jiyu is on the
+    /// fallback ports, so it is not given out, opened, or announced — and
+    /// the names already in the table are left where they are (#106).
+    #[test]
+    fn no_url_is_given_out_while_the_standard_ports_are_missing() {
+        let mut state = state();
+        state.handle(standard_ports(Check::Ok), 1);
+        state.handle(up(1, "main"), 1);
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        );
+        state.announcements.clear();
+        state.events.clear();
+
+        state.handle(
+            standard_ports(health_failing("launchd did not hand over ports 80 and 443")),
+            3,
+        );
+        // Nothing to save: the table is not touched while no URL is given out.
+        assert!(!state.handle(up(2, "fix"), 4));
+        assert!(state.announcements.is_empty(), "no URL is announced or opened");
+        assert!(
+            !state.events.iter().any(|e| matches!(e, Event::Assigned { .. })),
+            "{:?}",
+            state.events
+        );
+
+        let view = state.view();
+        assert!(view.running.is_empty(), "no URL is listed");
+        assert_eq!(view.excluded.len(), 1);
+        assert_eq!(view.excluded[0].pid, 2);
+        assert_eq!(view.excluded[0].reason, NO_STANDARD_PORTS);
+        // The name given before the ports went missing is the user's and
+        // stays in the table (ADR 0017).
+        assert_eq!(view.stopped.len(), 1);
+        assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
+    }
+
+    /// Whoever frees the ports does not then have to restart the dev
+    /// servers: the core names them itself (#106).
+    #[test]
+    fn the_ports_coming_back_names_the_servers_held_back() {
+        let mut state = state();
+        state.handle(standard_ports(health_failing("no ports 80 and 443")), 1);
+        state.handle(up(1, "main"), 2);
+        assert!(state.view().running.is_empty());
+
+        assert!(state.handle(standard_ports(Check::Ok), 3), "the table is saved");
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(view.running[0].url, "https://main.shop.localhost");
+        assert!(view.excluded.is_empty());
+        // The server was running before jiyu could name it, so its URL is
+        // listed rather than opened in a browser (ADR 0018).
+        assert!(state.announcements.is_empty(), "{:?}", state.announcements);
+    }
+
+    fn standard_ports(check: Check) -> Msg {
+        Msg::Health {
+            item: Item::StandardPorts,
+            check,
+        }
+    }
+
+    fn health_failing(cause: &str) -> Check {
+        Check::Failing {
+            cause: cause.to_owned(),
+        }
     }
 
     #[test]

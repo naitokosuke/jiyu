@@ -238,6 +238,12 @@ async fn wait_for_url(port: u16) -> Option<String> {
 /// `jiyu url`: the URL of the dev server in the current worktree.
 pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
     let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    // An agent that reads this URL would hold one that reaches nothing, so
+    // it gets the reason and a failure instead (#106).
+    if let Some(why) = cli::no_urls(&servers) {
+        eprintln!("{why}");
+        return Ok(ExitCode::FAILURE);
+    }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
     match cli::url(&servers, &here, all) {
         UrlChoice::Urls(urls) => {
@@ -383,6 +389,12 @@ async fn daemon_takes_up_the_new_ca() -> String {
 /// `jiyu open`: the URL for the current directory, or one chosen from a list.
 pub async fn open() -> anyhow::Result<ExitCode> {
     let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    // Opening a browser at a name that resolves to nothing tells the user
+    // less than saying why there is nothing to open (#106).
+    if let Some(why) = cli::no_urls(&servers) {
+        eprintln!("{why}");
+        return Ok(ExitCode::FAILURE);
+    }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
     let url = match cli::url(&servers, &here, false) {
         UrlChoice::Urls(urls) => urls.into_iter().next(),

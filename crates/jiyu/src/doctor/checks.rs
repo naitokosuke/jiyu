@@ -435,6 +435,10 @@ fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
 /// `why` is the second half of the line rather than a finding of its own:
 /// it is the reason this one is failing, and a user reading "jiyu is on
 /// 8480 and 8443" wants the holder in the same breath (#107).
+///
+/// The cause the daemon reports leads with what the user loses — jiyu can
+/// give out no URLs at all until the ports come back (ADR 0006, #106) — so
+/// this line carries that first and the holder after it.
 fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<String>) -> Finding {
     if status.ok {
         return Finding {
@@ -609,8 +613,11 @@ mod tests {
         jiyu_api::HealthStatus {
             item: "standard ports".to_owned(),
             ok,
-            cause: (!ok)
-                .then(|| "launchd did not hand over ports 80 and 443; serving on 8480 and 8443".to_owned()),
+            cause: (!ok).then(|| {
+                "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs; \
+                 it serves on 8480 and 8443 meanwhile"
+                    .to_owned()
+            }),
             fix: None,
             declined: false,
             lost: false,
@@ -623,10 +630,10 @@ mod tests {
     fn the_standard_ports_line_carries_what_has_them() {
         let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours".to_owned();
         let named = ports_finding(ports(false), State::Failing, Some(why.clone()));
-        assert_eq!(
-            named.detail,
-            format!("launchd did not hand over ports 80 and 443; serving on 8480 and 8443; {why}")
-        );
+        assert_eq!(named.detail, format!("{}; {why}", ports(false).cause.unwrap()));
+        // What the user loses comes first: no URL works until the ports are
+        // back (#106).
+        assert!(named.detail.contains("can give out no URLs"), "{}", named.detail);
         assert_eq!(named.fix, Some(Fix::Agent));
 
         // A daemon started by hand never asked launchd for the ports, so

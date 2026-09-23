@@ -13,7 +13,7 @@ Worktree を三つ並べて開発サーバーを起動すると、`localhost:517
 
 jiyu は同じ三つに `https://main.shop.localhost`、`https://fix-cart.shop.localhost`、`https://new-checkout.shop.localhost` を割り当てる
 URL にポート番号は付かず、読めばブランチとリポジトリが分かり、開発サーバーを何度起動し直しても同じ URL が返ってくる
-標準ポートを使えない環境でも、jiyu は裏側で別のポートに切り替え、アクセスする URL にポート番号が付くことはない
+ポート番号の付いた URL を渡すことはなく、標準ポートを使えない環境では、URL を渡す代わりにその理由を示す（[標準ポートを使えない](guide/troubleshooting.md#標準ポートを使えない)）
 モノレポで API も一緒に起動すれば、`https://api.main.shop.localhost` のように、パッケージの名前が付いた URL が設定なしで増える
 
 ## 起動コマンドを一文字も変えない
