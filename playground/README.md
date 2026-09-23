@@ -25,8 +25,10 @@ nix-vite-plus が対応するのは aarch64-darwin、aarch64-linux、x86_64-linu
 どれも `playground` で `nix develop` した後に実行する
 jiyu を動かしていれば、起動から数秒で URL が割り当たる（`jiyu ls` で確かめられる）
 
-- Vite と Bun と Nuxt と SvelteKit（モノレポ）：`cd node && vp run dev`
-  フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）と SvelteKit（`apps/sveltekit`）が同時に起動する
+- JavaScript のフレームワーク（モノレポ）：`cd node && vp run dev`
+  フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）と SvelteKit（`apps/sveltekit`）と Next.js（`apps/nextjs`）と Astro（`apps/astro`）と React Router（`apps/react-router`）が同時に起動する
+  七つ同時に起動すると、最初の一回は読み込みが重なって、いくつかが URL をもらえないことがある（#144）
+  `jiyu ls --all` が「answered, but not with HTTP」と言っていたらそれで、`vp run dev` を止めて起動し直すと付く
 - Rust：`cd rust && cargo run`
 - Go：`cd go && go run .`
 - Ruby：`cd ruby && ruby server.rb`
@@ -57,6 +59,9 @@ Puma がプロセスのタイトルを書き換えるためである
 - Bun：`https://api.main.jiyu.localhost`
 - Nuxt：`https://nuxt.main.jiyu.localhost`
 - SvelteKit：`https://sveltekit.main.jiyu.localhost`
+- Next.js：`https://nextjs.main.jiyu.localhost`
+- Astro：`https://astro.main.jiyu.localhost`
+- React Router：`https://react-router.main.jiyu.localhost`
 - Rails：`https://rails.main.jiyu.localhost`
 - FastAPI：`https://fastapi.main.jiyu.localhost`
 - Rust：`https://rust.main.jiyu.localhost`
@@ -64,10 +69,30 @@ Puma がプロセスのタイトルを書き換えるためである
 - Ruby：`https://ruby.main.jiyu.localhost`
 - Python：`https://python.main.jiyu.localhost`
 
-各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Rails 3003、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
-Nuxt が既定の 3000 ではないのは、Bun がそこにいるためである（`apps/nuxt/nuxt.config.ts`）
-SvelteKit が既定の 5173 ではないのは、Vite がそこにいるためである（`apps/sveltekit/vite.config.js`）
+各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
 
-HMR を確かめるには、Vite を開いたまま `node/apps/web/main.js` を書き換える
-Nuxt なら `node/apps/nuxt/app.vue` の段落を、SvelteKit なら `node/apps/sveltekit/src/routes/+page.svelte` の段落を書き換える
+既定のポートのままなのは Vite と Astro だけである
+Nuxt と Next.js の既定の 3000 には Bun がいて、SvelteKit と React Router の既定の 5173 には Vite がいる
+理由はそれぞれの設定ファイル（`apps/nuxt/nuxt.config.ts`、`apps/sveltekit/vite.config.js`、`apps/astro/astro.config.mjs`、`apps/react-router/vite.config.js`）に書いてある
+Next.js だけ設定ファイルに開発時のポートを書く場所がないため、`apps/nextjs/package.json` の `dev` が `next dev -p 3005` になっている
+
+`apps/nextjs` だけディレクトリ名がフレームワーク名と違う
+pnpm のワークスペースでパッケージ名を `next` にすると、自分の依存の `next` と同じ名前になるためである
+
+HMR を確かめるには、開いたまま次のファイルを書き換える
+どれも「This paragraph is the one to edit when checking HMR.」の段落が、書き換えるためだけに置いてある
+
+- Vite：`node/apps/web/main.js`
+- Nuxt：`node/apps/nuxt/app.vue`
+- SvelteKit：`node/apps/sveltekit/src/routes/+page.svelte`
+- Next.js：`node/apps/nextjs/app/page.jsx`
+- Astro：`node/apps/astro/src/pages/index.astro`
+- React Router：`node/apps/react-router/app/routes/home.jsx`
+
+届き方はフレームワークごとに違う
+Vite の上の三つ（SvelteKit、Astro、React Router）は Vite の WebSocket を使い、Astro はページの書き換えに `full-reload` を、React Router は `js-update` を返す
+Next.js は `/_next/hmr` に自前の WebSocket を開き、Server Component の書き換えには `serverComponentChanges` と `built` を返す
+
 SSR が効いていることは、画面の「Server-rendered at」の時刻が、読み込み直すまで変わらないことで分かる
+どのページも、その時刻はサーバーで作った一つの値をハイドレーションにも渡している
+ブラウザが自分で読み直す値を表に出すと、ページ自身が作ったハイドレーションの食い違いが jiyu のせいに見えるためである

@@ -9,3 +9,23 @@ result
 # Nuxt's is the same: generated on every `nuxt dev`, and it went into the
 # repository by accident in #125.
 .nuxt/
+
+# Next.js, Astro and React Router each keep their own version of the same
+# thing — a directory rebuilt on every `dev`, large, and of no use to anyone
+# reading a diff. Listed before the first run rather than after, because
+# .next alone is tens of thousands of files.
+.next/
+.astro/
+.react-router/
+
+# Nothing here is ever built for production, but the two frameworks that
+# would write these do it into the app's own directory, and a stray build
+# output is worse to find in a diff than to list here.
+node/apps/astro/dist/
+node/apps/react-router/build/
+
+# `react-router dev` adds a missing dependency to package.json by running
+# npm, which leaves an npm lockfile in a pnpm workspace. The dependency it
+# wanted (isbot) is declared now, so this should not come back — but it came
+# back once already.
+node/apps/react-router/package-lock.json

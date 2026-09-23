@@ -1,0 +1,12 @@
+{
+  "name": "nextjs",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3005"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
