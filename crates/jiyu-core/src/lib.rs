@@ -11,3 +11,4 @@ pub mod rewrite;
 pub mod routes;
 pub mod server;
 pub mod table;
+pub mod unknown;

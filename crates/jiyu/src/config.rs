@@ -4,6 +4,9 @@
 //! optional; a missing file means the defaults. The daemon reads the file
 //! again when it changes, so a setting takes effect without a restart,
 //! except the fallback ports, which are bound once at start.
+//!
+//! A key jiyu does not read costs only that key: it is skipped, and named
+//! in `jiyu doctor` and in the daemon's log ([`Config::unknown_keys`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,10 +14,11 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use jiyu_core::devcmd::DevCommands;
+use jiyu_core::unknown::Unknown;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// Open a newly assigned URL in the browser (ADR 0018).
     pub open_in_browser: bool,
@@ -29,16 +33,24 @@ pub struct Config {
     pub logs: Logs,
     /// Settings that apply to one project, by its name (ADR 0017): the
     /// last label of its names before the TLD.
+    ///
+    /// These live in the user's own file rather than the project's,
+    /// because ADR 0016 asks for an approval only where the settings
+    /// arrive with the clone. A key the user typed here is their own.
     pub projects: std::collections::BTreeMap<String, Project>,
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 /// What the user set for one project of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Project {
     /// What this project's requests present to their upstream, for a dev
     /// API that only accepts one origin.
     pub rewrite: jiyu_core::rewrite::Rewrite,
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Config {
@@ -56,11 +68,116 @@ impl Config {
                 .collect(),
         )
     }
+
+    /// The keys in the file that this build does not read, each with the
+    /// path a person would write it at.
+    ///
+    /// The global config used to refuse the whole file over one of these
+    /// (`deny_unknown_fields`), and the daemon then kept the last good
+    /// config: every other setting in the file stopped working, silently,
+    /// until the next `jiyu doctor` (#169). The requirements list settings
+    /// nothing reads yet, so the likeliest unknown key is one the user was
+    /// told about, and losing their working settings is the worst of the
+    /// three answers — worse than skipping the key, and worse than an error
+    /// that names it. Skipping and naming is what is left.
+    pub fn unknown_keys(&self) -> Vec<UnknownKey> {
+        let nested = [
+            ("ports", &self.ports.unknown),
+            ("ignore", &self.ignore.unknown),
+            ("logs", &self.logs.unknown),
+        ];
+        let mut keys: Vec<UnknownKey> = self.unknown.keys().map(UnknownKey::at).collect();
+        for (table, unknown) in nested {
+            keys.extend(unknown.keys().map(|key| UnknownKey::at(format!("{table}.{key}"))));
+        }
+        for (name, project) in &self.projects {
+            keys.extend(
+                project
+                    .unknown
+                    .keys()
+                    .map(|key| UnknownKey::at(format!("projects.{name}.{key}"))),
+            );
+            keys.extend(
+                project
+                    .rewrite
+                    .unknown
+                    .keys()
+                    .map(|key| UnknownKey::at(format!("projects.{name}.rewrite.{key}"))),
+            );
+        }
+        keys
+    }
 }
+
+/// A key the config file carried that jiyu does not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownKey {
+    /// The key as it would be written, such as `tld` or `ignore.patterns`.
+    pub path: String,
+    /// Where the setting stands, when this is one the requirements list
+    /// and nothing reads yet.
+    pub not_built: Option<&'static str>,
+}
+
+impl UnknownKey {
+    fn at(path: impl Into<String>) -> Self {
+        let path = path.into();
+        let not_built = NOT_BUILT
+            .iter()
+            .find_map(|(key, stands)| (*key == path).then_some(*stands));
+        Self { path, not_built }
+    }
+}
+
+impl std::fmt::Display for UnknownKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.not_built {
+            Some(stands) => write!(f, "`{}` is not built yet: {stands}", self.path),
+            // A misspelling and a setting whose key nobody has decided on
+            // land here together, and the reader is the one who can tell
+            // them apart — so the line says where each answer is.
+            None => write!(
+                f,
+                "`{}` is not a setting jiyu has; the guide lists the keys it reads, and the \
+                 requirements mark the settings it does not read yet",
+                self.path
+            ),
+        }
+    }
+}
+
+/// Keys the requirements list (設定ファイル) whose name is settled but
+/// whose reader is not written, so that writing one is answered with where
+/// it stands rather than with "no such setting".
+///
+/// Only the two whose spelling the documents already fix are here: `tld` is
+/// the key ADR 0002 promised, and `patterns` is the third member of a table
+/// whose other two ([`Ignore`]) are read. For the rest of the unbuilt
+/// settings — not registering with the trust store, publishing on the
+/// network, Docker's ports — no key name has been decided, and guessing one
+/// here would put a name in the user's mouth that nothing else in jiyu uses.
+const NOT_BUILT: [(&str, &str); 2] = [
+    (
+        "tld",
+        "every name still ends in `.localhost`, which the CA's name constraints, \
+         the resolver and the DNS answers all assume (ADR 0002)",
+    ),
+    (
+        "ignore.patterns",
+        "`ignore` takes whole ports and whole process names, matched exactly",
+    ),
+];
 
 /// A project's own settings, from `jiyu.toml` or `jiyu.json` at the root of
 /// its worktree. Only the keys below are read; the rest of the project
 /// settings belong to features that came later.
+///
+/// Both files now skip a key they do not read rather than refusing the
+/// file. Only the global one names what it skipped: that file is the one
+/// the user typed into, and a key that does nothing is theirs to fix. A
+/// project file arrives with the clone, so its unread keys are as likely to
+/// be a teammate's settings for a jiyu newer than this one, and a report
+/// about a file the reader cannot change is noise.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
@@ -118,16 +235,19 @@ impl Default for Config {
             ignore: Ignore::default(),
             logs: Logs::default(),
             projects: std::collections::BTreeMap::new(),
+            unknown: Unknown::default(),
         }
     }
 }
 
 /// Where the proxy listens when it does not have ports 80 and 443.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct Ports {
     pub http: u16,
     pub https: u16,
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Default for Ports {
@@ -135,13 +255,14 @@ impl Default for Ports {
         Self {
             http: 8480,
             https: 8443,
+            unknown: Unknown::default(),
         }
     }
 }
 
 /// What the daemon does with its own log (requirements: 観測性).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct Logs {
     /// How large the log may grow before what it holds is moved aside
     /// ([`crate::daemon::rotate`]).
@@ -175,6 +296,8 @@ pub struct Logs {
     /// work, which is what they would be looking for; turning this on is
     /// worth raising `max_size` with it.
     pub requests: bool,
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Default for Logs {
@@ -183,6 +306,7 @@ impl Default for Logs {
             max_size: Size(DEFAULT_LOG_SIZE),
             rewrites: false,
             requests: false,
+            unknown: Unknown::default(),
         }
     }
 }
@@ -267,11 +391,13 @@ impl<'de> Deserialize<'de> for Size {
 
 /// Listening processes that never get a URL.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Ignore {
     pub ports: Vec<u16>,
     /// Process names, matched exactly.
     pub processes: Vec<String>,
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Ignore {
@@ -400,6 +526,13 @@ impl Live {
             Ok(config) => {
                 if config != state.config {
                     tracing::info!(?config, "config loaded");
+                    // Once per edit, next to the line that says what was
+                    // loaded, so that `jiyu logs` answers "why is my
+                    // setting doing nothing" without waiting for a
+                    // `jiyu doctor` the user has no reason to run.
+                    for key in config.unknown_keys() {
+                        tracing::warn!(key = key.path, "a key in the config file is not read: {key}");
+                    }
                 }
                 state.config = config;
             }
@@ -517,9 +650,87 @@ mod tests {
         assert!(toml::from_str::<Config>("[logs]\nmax_size = 1048576\n").is_err());
     }
 
+    /// The file the user typed the key into holds every other setting they
+    /// rely on, and a daemon that refuses the file turns all of them off
+    /// at once. The key is skipped and named instead (#169).
     #[test]
-    fn a_misspelled_key_is_an_error() {
-        assert!(toml::from_str::<Config>("open_in_brwser = false").is_err());
+    fn a_key_jiyu_does_not_read_costs_only_that_key() {
+        let config: Config = toml::from_str(
+            "open_in_brwser = false\nnotifications = false\ndev_commands = [\"./bin/server\"]\n",
+        )
+        .unwrap();
+        assert!(config.open_in_browser, "the misspelling set nothing");
+        assert!(!config.notifications, "the keys beside it are still read");
+        assert_eq!(config.dev_commands, ["./bin/server"]);
+
+        let named = config.unknown_keys();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].path, "open_in_brwser");
+        assert_eq!(named[0].not_built, None);
+        assert!(
+            named[0].to_string().contains("is not a setting jiyu has"),
+            "{}",
+            named[0]
+        );
+    }
+
+    /// A key the requirements list is not the same mistake as a
+    /// misspelling: the user read it in jiyu's own documents, so the answer
+    /// is where the setting stands, not that no such setting exists.
+    #[test]
+    fn a_key_the_requirements_list_says_it_is_not_built_yet() {
+        let config: Config =
+            toml::from_str("tld = \"test\"\n[ignore]\npatterns = [\"*-storybook\"]\n").unwrap();
+        let named = config.unknown_keys();
+        let paths: Vec<&str> = named.iter().map(|k| k.path.as_str()).collect();
+        assert_eq!(paths, ["tld", "ignore.patterns"]);
+        for key in &named {
+            assert!(key.not_built.is_some(), "{key:?}");
+            assert!(key.to_string().contains("is not built yet"), "{key}");
+        }
+        assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
+    }
+
+    /// Every table of the file, not only its top level: a key inside
+    /// `[logs]` or `[projects.<name>.rewrite]` used to fail the whole file
+    /// just as `tld` did.
+    #[test]
+    fn an_unknown_key_in_a_nested_table_is_named_with_its_path() {
+        let config: Config = toml::from_str(
+            "[ports]\nhttp = 9480\nhttp3 = 9443\n\
+             [logs]\ndestination = \"~/jiyu.log\"\n\
+             [projects.shop]\nintercept = []\n\
+             [projects.shop.rewrite]\norgin = \"http://localhost:1111\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.ports.http, 9480, "the table's own keys still parse");
+        assert_eq!(config.ports.https, Ports::default().https);
+        let paths: Vec<String> = config.unknown_keys().into_iter().map(|k| k.path).collect();
+        assert_eq!(
+            paths,
+            [
+                "ports.http3",
+                "logs.destination",
+                "projects.shop.intercept",
+                "projects.shop.rewrite.orgin"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_jiyu_reads_whole_has_nothing_to_name() {
+        let config: Config = toml::from_str(
+            "open_in_browser = false\n[ignore]\nprocesses = [\"storybook\"]\n[projects.shop.rewrite]\norigin = \"http://localhost:1111\"\n",
+        )
+        .unwrap();
+        assert!(config.unknown_keys().is_empty());
+        assert_eq!(
+            config
+                .rewrites()
+                .for_host("fix-cart.shop.localhost")
+                .and_then(|r| r.origin.as_deref()),
+            Some("http://localhost:1111")
+        );
     }
 
     #[test]
@@ -527,7 +738,7 @@ mod tests {
         let path = Path::new("config.json");
         let config: Config = parse(
             path,
-            r#"{"notifications": false, "ignore": {"processes": ["storybook"]}}"#,
+            r#"{"notifications": false, "tld": "test", "ignore": {"processes": ["storybook"]}}"#,
         )
         .unwrap();
         assert!(!config.notifications);
@@ -535,6 +746,10 @@ mod tests {
             config.ignore.rule_for(6006, "storybook").as_deref(),
             Some("process storybook")
         );
+        // The JSON file loses no more to an unknown key than the TOML one.
+        let named = config.unknown_keys();
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].path, "tld");
     }
 
     #[test]
@@ -564,6 +779,31 @@ mod tests {
         bump_mtime(&path);
         let config = live.get();
         assert!(config.notifications && !config.open_in_browser);
+    }
+
+    /// Keeping the last good config is for a file that cannot be read at
+    /// all. A key jiyu does not read is not that: the edit beside it takes
+    /// effect, and the key is named in the log and in `jiyu doctor`.
+    #[test]
+    fn a_key_jiyu_does_not_read_does_not_send_the_daemon_back_to_the_last_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "notifications = false").unwrap();
+        let live = Live::new(dir.path().to_owned());
+        assert!(!live.get().notifications);
+
+        std::fs::write(&path, "tld = \"test\"\nopen_in_browser = false\n").unwrap();
+        bump_mtime(&path);
+        let config = live.get();
+        assert!(!config.open_in_browser, "the new file is in effect");
+        assert!(
+            config.notifications,
+            "and the setting it dropped went back to its default"
+        );
+        assert_eq!(
+            config.unknown_keys().first().map(|k| k.path.clone()),
+            Some("tld".to_owned())
+        );
     }
 
     /// home-manager switches a config by pointing the link at another file in

@@ -347,8 +347,14 @@ fn runtimes_finding(trusted: bool) -> Option<Finding> {
     })
 }
 
-/// Whether the config file can be read. The daemon keeps its last good
-/// config when it cannot, so an error here means edits are not in effect.
+/// Whether the config file can be read, and which of its keys jiyu does
+/// not read. The daemon keeps its last good config when the file cannot be
+/// read at all, so an error here means edits are not in effect.
+///
+/// A key jiyu does not read is failing rather than a remark, because the
+/// user wrote it to change something and it changed nothing: that is the
+/// shape 縮退したまま成功したかのように振る舞わない is for. It arrives
+/// here whole — the rest of the file is in effect (#169).
 fn config_finding(dir: &std::path::Path) -> Finding {
     let located = crate::config::locate(dir);
     let (state, mut detail) = match (&located.path, crate::config::load(dir)) {
@@ -356,7 +362,18 @@ fn config_finding(dir: &std::path::Path) -> Finding {
             State::Ok,
             format!("no config file in {}; using the defaults", dir.display()),
         ),
-        (Some(path), Ok(_)) => (State::Ok, format!("{} is in effect", path.display())),
+        (Some(path), Ok(config)) => {
+            let unknown = config.unknown_keys();
+            if unknown.is_empty() {
+                (State::Ok, format!("{} is in effect", path.display()))
+            } else {
+                let mut detail = format!("{} is in effect, except:", path.display());
+                for key in unknown {
+                    let _ = write!(detail, "\n{key}");
+                }
+                (State::Failing, detail)
+            }
+        }
         (Some(_), Err(err)) => (
             State::Failing,
             format!(
@@ -935,5 +952,39 @@ mod tests {
         let on = rewrite_finding(dir.path()).expect("a finding");
         assert!(on.detail.contains("jiyu logs"), "{}", on.detail);
         assert!(!on.detail.contains("rewrites = true"), "{}", on.detail);
+    }
+
+    /// The report is where a key jiyu does not read stops being silent, and
+    /// it has to say which key and where that setting stands — the daemon
+    /// went on with the rest of the file, so nothing else will say it
+    /// (#169).
+    #[test]
+    fn a_key_the_config_carries_and_jiyu_does_not_read_is_named_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "notifications = false\n").unwrap();
+        let read = config_finding(dir.path());
+        assert_eq!(read.state, State::Ok);
+        assert!(read.detail.contains("is in effect"), "{}", read.detail);
+
+        std::fs::write(&path, "tld = \"test\"\nopen_in_brwser = false\n").unwrap();
+        let named = config_finding(dir.path());
+        assert_eq!(named.state, State::Failing);
+        assert!(named.detail.contains("is in effect, except"), "{}", named.detail);
+        assert!(
+            named.detail.contains("`tld` is not built yet"),
+            "{}",
+            named.detail
+        );
+        assert!(
+            named
+                .detail
+                .contains("`open_in_brwser` is not a setting jiyu has"),
+            "{}",
+            named.detail
+        );
+        // What the daemon does with the file is unchanged, so the line must
+        // not repeat the wording for a file it threw away.
+        assert!(!named.detail.contains("last good config"), "{}", named.detail);
     }
 }

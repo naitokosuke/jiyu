@@ -144,8 +144,8 @@ pub async fn run() -> anyhow::Result<u8> {
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
-    let standard = serve_http(&tx, &proxy, ports, started_at_login).await;
-    serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
+    let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
+    serve_https(&tx, &routes, &proxy, &ports, &data_dir, ssr).await;
 
     // The names have to resolve before any of the above can be reached,
     // and on most machines the OS does that by itself. Where it does not,
@@ -250,7 +250,7 @@ async fn start_notifications(core: &mpsc::Sender<state::Msg>) -> anyhow::Result<
 async fn serve_http(
     core: &mpsc::Sender<state::Msg>,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: crate::config::Ports,
+    ports: &crate::config::Ports,
     started_at_login: bool,
 ) -> bool {
     let (http, standard) = listeners::take("http", &listeners::fallback_addrs(ports.http)).await;
@@ -293,7 +293,7 @@ async fn serve_https(
     core: &mpsc::Sender<state::Msg>,
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: crate::config::Ports,
+    ports: &crate::config::Ports,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
 ) {

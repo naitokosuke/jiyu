@@ -32,8 +32,14 @@ macOS でも同じ規則に従い、`XDG_CONFIG_HOME` を設定していなけ�
 - Docker 由来のポートを検知の対象にすること（対象外）
 - 機微なヘッダーを伏せずにログへ記録すること（伏せる）
 - ログの保存先と、ログの大きさの上限（1 MB）
+- プロジェクトごとの、上流へ渡す `Origin` と `Referer` の差し替え（差し替えない）
 
 標準ポートを使えないときの待ち受けポートを変えても、アクセスする URL にポート番号が付くことはない
+
+このうち、TLD、信頼ストアへの登録を試みないこと、同一ネットワークへの公開、無視リストのパターン、Docker 由来のポート、機微なヘッダー、ログの保存先は、まだ読む側がない
+[要件定義書](../requirements.md#設定ファイル)が、項目ごとにいまどこにあるかを記している
+書いてしまっても、その鍵だけが読み飛ばされ、ファイルのほかの設定はそのまま効く
+読み飛ばした鍵は `jiyu doctor` の `Config` の行に名前が出る
 
 ## いま使える鍵
 
@@ -68,6 +74,10 @@ max_size = "1MB"
 requests = false
 # Origin や Referer を差し替えたリクエストをすべてログに書く（既定は変換の種類ごとに一度）
 rewrites = false
+
+# プロジェクトごとに、上流へ渡す Origin と Referer を差し替える
+[projects.shop.rewrite]
+origin = "http://localhost:1111"
 ```
 
 `logs.max_size` は、`B`、`KB`、`MB`、`GB` を付けた整数で書く
@@ -106,6 +116,9 @@ referer = "http://localhost:1111/"   # API が Referer も見る場合だけ
 鍵はプロジェクトの名前（URL の TLD の一つ手前のラベル、通常はリポジトリ名）である
 一つ書けばそのプロジェクトのすべての worktree に効く。`shop.localhost` も `fix-cart.shop.localhost` も対象になる
 
+書く場所がプロジェクト設定ではなくグローバル設定なのは、[承認](project-config.md#承認)が守るのは clone で手元に入る他人の設定だからである（[ADR 0016](../adr/0016-project-approval.md)）
+自分の設定ファイルに自分で書いた値は承認の対象にならず、`jiyu setup` を待たずに使える
+
 jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが実際に使っているオリジンへ書き戻し、`Vary: Origin` を足す
 `Access-Control-Allow-Credentials` はそのまま通すため、ブラウザ側の CORS は壊れない
 `Origin` も `Referer` も持たない要求（curl やサーバー間の通信）と WebSocket の昇格は素通しである
@@ -131,4 +144,7 @@ jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが�
 ただし待ち受けポートは起動時に一度だけ使うため、`jiyu daemon stop && jiyu daemon start` で反映する
 無視リストは、それ以降に検知した開発サーバーに効き、すでに URL を割り当てた開発サーバーには起動し直したときに効く
 
-鍵の綴りを誤るなどして読めない場合、デーモンは最後に読めた設定を使い続け、`jiyu doctor` が誤りの箇所を示す
+鍵の綴りを誤った場合は、その鍵だけが読み飛ばされ、ほかの設定はそのまま効く
+読み飛ばした鍵は `jiyu doctor` の `Config` の行とデーモンのログに名前が出る
+
+値の側が読めない場合（`max_size = 1048576` のように単位がない、TOML として壊れているなど）は、ファイルを読めないため、デーモンは最後に読めた設定を使い続け、`jiyu doctor` が誤りの箇所を示す

@@ -488,6 +488,7 @@ async fn rewriting_proxy_to(dev: SocketAddr) -> SocketAddr {
             jiyu_core::rewrite::Rewrite {
                 origin: Some("http://localhost:1111".to_owned()),
                 referer: Some("http://localhost:1111/".to_owned()),
+                ..Default::default()
             },
         )]
         .into_iter()
