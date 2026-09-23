@@ -174,16 +174,35 @@ jiyu logs -f
 実体は `~/.local/state/jiyu/daemon.log` で、デーモンは launchd の下で動くためここに溜まる
 
 記録しているのは、検知のイベント（URL の割り当てと停止、回収）、待ち受けの取得、設定の読み取りの失敗、通知の結果である
-`Cookie` や `Authorization` などの機微なヘッダーを伏せて要求ごとに記録することは、まだ実装していない
+プロキシが運べなかったリクエストと、開発サーバーがエラーで答えたリクエストも、そのつど一行ずつ出る
 
-上流へ渡す `Origin` と `Referer` の差し替えを設定している場合は、差し替えが効いたリクエストも記録できる
+```
+INFO jiyu_proxy::forward: GET /api/cart -> 404 from port 5173 host=main.shop.localhost ms=1.2
+INFO jiyu_proxy::forward: GET / -> 503 from jiyu host=fix-cart.shop.localhost ms=0.1
+```
+
+`from port` に続くのは、答えた開発サーバーの待ち受けポートである
+worktree を並べていると名前を取り違えることがあるため、どのサーバーが答えたかはここで確かめる
+`from jiyu` は、開発サーバーまで届かず jiyu が代わりに答えたことを示す
+`ms` はブラウザが待った時間である
+
+うまくいったリクエストも含めて全部を見るには、設定で有効にする
 
 ```toml
 [logs]
-rewrites = true
+requests = true
+max_size = "50 MB"
 ```
 
-この設定を入れると、jiyu が変えたリクエストが一行ずつ出る
+一つの画面の読み込みが百を超えるリクエストになるため、既定の 1 MB は読み込み 50 回ほどで埋まる
+全部を記録する間は、上限もあわせて引き上げておく
+
+ヘッダーと本文はログに書かない
+`Cookie` や `Authorization` を伏せるのではなく、行に入れない
+クエリ文字列も書かず、あったことだけを `?…` で示す
+ログイン後に戻る `code` や API のキーがそこに載るためである
+
+上流へ渡す `Origin` と `Referer` の差し替えを設定している場合は、差し替えが効いたことも記録に出る
 
 ```
 INFO jiyu_proxy::forward: a rewrite changed what this request shows the upstream host=main.shop.localhost origin=https://main.shop.localhost -> http://localhost:1111 referer=https://main.shop.localhost/cart -> http://localhost:1111/
@@ -194,7 +213,15 @@ INFO jiyu_proxy::forward: a rewrite changed what this request shows the upstream
 ブラウザがそもそも送らなかったヘッダーは `(not sent)` と出る（jiyu が送っていないヘッダーを足すことはない）
 何も変わらなかったリクエストは書かない
 
-既定では書かないため、差し替えを設定していても普段のログは増えない
+既定では、同じ変換を受けるリクエストのうち最初の一つだけを書く
+差し替えを設定していても普段のログは増えず、差し替えが効いていることは設定なしで確かめられる
+一つ一つのリクエストについて見たいときは、次を入れる
+
+```toml
+[logs]
+rewrites = true
+```
+
 `jiyu doctor` の `Origin rewrite` の行が、差し替えの対象のプロジェクトと、この設定の入れ方を示す
 ログが 1 MB を超えると、中身は `daemon.log.1` へ移り、`daemon.log` は空になる
 この上限は設定で変えられる（[設定ファイル](configuration.md)）

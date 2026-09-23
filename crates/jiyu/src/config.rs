@@ -152,11 +152,29 @@ pub struct Logs {
     ///
     /// Off by default, because the rewrite now fires for every stylesheet,
     /// font, image and ordinary navigation of a project that has one, and
-    /// a line for each would fill `max_size` in minutes. On is how a user
-    /// sees which requests are being changed, without rebuilding anything:
-    /// the daemon reads the settings again while it runs, so the next
-    /// request is in the log.
+    /// a line for each would fill `max_size` in minutes. That a rewrite is
+    /// in effect, and what it turns each header into, is in the log
+    /// whatever this says: the proxy writes the first request of each shape
+    /// by itself. This is for the other question — whether the rewrite
+    /// reached one particular request — and it is answered without
+    /// restarting anything, because the daemon reads the settings again
+    /// while it runs.
     pub rewrites: bool,
+    /// Whether every request the proxy carried is written to the log, one
+    /// line each (requirements: 観測性).
+    ///
+    /// Off by default, and for what it costs the log rather than for what
+    /// it costs a request: the request pays for the line whether or not it
+    /// is written and the measurement cannot see it
+    /// (`carrying_a_request_and_logging_it_stays_within_the_budget`),
+    /// while a page load of a hundred requests writes 20 KB at 199 bytes a
+    /// line, so the default `max_size` is 52 page loads
+    /// (`crates/jiyu/tests/log_volume.rs`). That would take with it the
+    /// days of daemon events that are what `jiyu logs` is usually opened
+    /// for. What a user gets without asking is the requests that did not
+    /// work, which is what they would be looking for; turning this on is
+    /// worth raising `max_size` with it.
+    pub requests: bool,
 }
 
 impl Default for Logs {
@@ -164,6 +182,7 @@ impl Default for Logs {
         Self {
             max_size: Size(DEFAULT_LOG_SIZE),
             rewrites: false,
+            requests: false,
         }
     }
 }
@@ -179,11 +198,11 @@ impl Default for Logs {
 /// while the file stays small enough to open and search at once. One
 /// previous file is kept, so the log costs at most twice this on disk.
 ///
-/// The requirements give 100 MB (docs/requirements.md, 観測性), written
-/// for a log that also carries every proxied request, which this one does
-/// not yet. A megabyte is the same two weeks measured against what the
-/// daemon actually writes; when request logging lands it becomes minutes,
-/// and the default has to be looked at again then.
+/// The requirements give the same megabyte (docs/requirements.md, 観測性,
+/// amended by #88), and say what it is measured against: the daemon's own
+/// events and the requests the proxy could not carry. Every request is a
+/// setting ([`Logs::requests`]), and turning it on is what turns the two
+/// weeks into an afternoon, so the two are one decision.
 const DEFAULT_LOG_SIZE: u64 = 1024 * 1024;
 
 /// A size as a person writes it, such as `"1 MB"` or `"512 KB"`.
@@ -459,14 +478,18 @@ mod tests {
         assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
     }
 
-    /// The requests a rewrite changes are not in the log until they are
-    /// asked for, and asking is one key.
+    /// Neither of the line-per-request logs is on until it is asked for,
+    /// and asking is one key each: a line for every stylesheet, font and
+    /// image would fill the limit below in an afternoon
+    /// (`crates/jiyu/tests/log_volume.rs`).
     #[test]
-    fn the_log_of_rewritten_requests_is_off_until_it_is_asked_for() {
+    fn a_line_for_every_request_is_off_until_it_is_asked_for() {
         assert!(!Config::default().logs.rewrites);
-        let config: Config = toml::from_str("[logs]\nrewrites = true\n").unwrap();
+        assert!(!Config::default().logs.requests);
+        let config: Config = toml::from_str("[logs]\nrewrites = true\nrequests = true\n").unwrap();
         assert!(config.logs.rewrites);
-        // Asking for it says nothing about the limit.
+        assert!(config.logs.requests);
+        // Asking for either says nothing about the limit.
         assert_eq!(config.logs.max_size, Logs::default().max_size);
     }
 
