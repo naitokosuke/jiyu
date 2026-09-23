@@ -67,6 +67,16 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
                     check.framework
                 );
             }
+            // The pages may well work while every WebSocket is dead, which
+            // is a thing nobody notices from the outside, so the listing
+            // says it even though the framework has no name here (#129).
+            if let Some(refused) = server.refused_upgrade {
+                let _ = write!(
+                    out,
+                    "  ! WebSocket refused ({})  → run `jiyu doctor`",
+                    refused.status
+                );
+            }
             out.push('\n');
         }
     }
@@ -319,6 +329,7 @@ mod tests {
             renamed_from: None,
             branch_now: None,
             rejected: None,
+            refused_upgrade: None,
             place: place(dir),
             pid: 1,
             pids: vec![1],
@@ -541,6 +552,20 @@ mod tests {
         assert!(
             !out.contains("allowedHosts"),
             "the diff belongs in the report: {out}"
+        );
+    }
+
+    /// Here the URL works and every WebSocket under it does not, which is
+    /// a thing nobody notices from outside, so the listing says it even
+    /// though there is no framework to name (#129).
+    #[test]
+    fn ls_says_when_the_dev_server_refused_a_websocket() {
+        let mut servers = monorepo();
+        servers.running[0].refused_upgrade = Some(jiyu_api::UpgradeRefused { status: 404 });
+        let out = ls(&servers, false);
+        assert!(
+            out.contains("! WebSocket refused (404)  → run `jiyu doctor`"),
+            "{out}"
         );
     }
 

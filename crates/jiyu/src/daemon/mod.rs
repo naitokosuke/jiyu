@@ -181,6 +181,7 @@ pub async fn run() -> anyhow::Result<u8> {
                 ports: ties,
                 core: Some(tx),
                 rejections: Some(proxy.rejections()),
+                refusals: Some(proxy.refusals()),
             },
             stop(handover.clone()),
         )

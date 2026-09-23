@@ -27,10 +27,20 @@ class Playground < Rails::Application
   # none of its own.
   config.hosts << /.*\.localhost/
 
-  # And without this, Action Cable refuses the WebSocket. Its own check is
-  # on the `Origin`, separate from the host allowlist above, and its
-  # development default names only `http://localhost:<port>` and the
-  # loopback address — never an https jiyu name.
+  # Action Cable has a second check, on the `Origin`, separate from the
+  # host allowlist above. Its development default names only
+  # `http://localhost:<port>` and the loopback address — never an https
+  # jiyu name.
+  #
+  # A page on this very name gets through even without this line, because
+  # `allow_same_origin_as_host` is on by default and jiyu sends
+  # `X-Forwarded-Proto: https`, so the `Origin` comes out equal to the
+  # scheme and host Rails sees. A page on *another* jiyu name does not —
+  # a front end under one name and this API under another is the ordinary
+  # shape of a jiyu project — and Action Cable answers `404 Page not
+  # found` with `Request origin not allowed` in the log. This line is what
+  # covers that, and it is a regexp for the same reason `config.hosts`
+  # needs one.
   config.action_cable.allowed_request_origins = [/https:\/\/.*\.localhost/]
 end
 

@@ -592,6 +592,7 @@ mod tests {
                 renamed_from: None,
                 branch_now: None,
                 rejected: None,
+                refused_upgrade: None,
                 place: Place {
                     worktree: worktree.map(|w| w.display().to_string()),
                     repo: Some("shop".into()),

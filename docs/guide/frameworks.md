@@ -36,6 +36,24 @@ jiyu はプロジェクトのファイルを書き換えない
 設定を書き足して開発サーバーを起動し直せば、次の要求で表示は消える
 デーモンを起動し直す必要はない
 
+## WebSocket の Origin の検査
+
+ホストの許可リストとは別に、WebSocket の `Origin` を検査するフレームワークがある
+Rails の Action Cable、Django Channels、Phoenix、Tornado がそれで、開発時の既定が名前として持つのは `http://localhost:<port>` と loopback のアドレスだけである
+jiyu の https の名前はそこに載っていないため、ハンドシェイクが断られる
+
+このときに返るのは 403 か 404 で、その本文は誰の目にも入らない
+案内ページを差し替える相手がなく、ブラウザに残るのは閉じたソケットだけである
+そのため jiyu は、jiyu 自身が出しているページから開かれたハンドシェイクが 403 か 404 で終わったことを覚えておき、`jiyu doctor` の `WebSocket` の行と `jiyu ls` の行末に示す
+
+示すのは見たままであり、どのフレームワークが断ったかは言わない
+断り方に本文がない以上、フレームワークを見分ける手がかりがないからである
+どの名前のハンドシェイクが 101 にならず何が返ったかを示し、最初に見るべきものとして Origin の許可リストを挙げ、実機で確かめた例として Rails の `config.action_cable.allowed_request_origins` を添える
+
+表示が消えるのは、同じ名前のハンドシェイクが次に 101 になったときである
+ページの要求が通っても消えない
+二つの検査は別の設定であり、ページ側を直しても WebSocket は断られたままだからである
+
 ## 検証済みのもの
 
 リポジトリの `playground` で、jiyu を通して次を確かめた
@@ -50,7 +68,8 @@ jiyu はプロジェクトのファイルを書き換えない
   `event.url` から絶対 URL を組み立てるコードは、ブラウザが https で開いている画面に `http://` の URL を返すことになる
   相対パスの `redirect` やリンクには影響しない
 - Rails（7.2.3）：画面の表示、Action Cable の WebSocket
-  既定のままでは拒否されるため、`config.hosts` と `config.action_cable.allowed_request_origins` の二つを足す必要がある（`playground/rails/server.rb` に理由つきで書いてある）
+  画面は既定のままではすべて拒否されるため、`config.hosts` を足す必要がある
+  Action Cable は、同じ名前のページから開いたソケットなら `allow_same_origin_as_host` の既定と jiyu の `X-Forwarded-Proto: https` によって通るが、別の jiyu の名前から開いたソケットは `404 Page not found` で断られるため、`config.action_cable.allowed_request_origins` も足す（`playground/rails/server.rb` に理由つきで書いてある）
   Puma がプロセスのタイトルを書き換えるため、URL を得るには `jiyu run -- <command>` で起動する（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
 - FastAPI（0.141.1、uvicorn 0.51.0）：画面の表示、WebSocket の往復、Server-Sent Events が書かれたとおりの間隔で届くこと
 - Bun の `Bun.serve`：応答の転送

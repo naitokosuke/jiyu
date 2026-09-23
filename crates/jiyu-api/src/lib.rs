@@ -165,6 +165,21 @@ pub struct HostCheck {
     pub diff: String,
 }
 
+/// A dev server that answered a WebSocket handshake for jiyu's name with a
+/// refusal rather than a `101` (ADR 0014).
+///
+/// It names no framework, no file and no diff, unlike [`HostCheck`],
+/// because a handshake that fails has no body to recognize one from. All
+/// there is to report is the shape: which name, and what came back. The
+/// advice that goes with it is about origins in general — the check that
+/// does this is an origin allowlist in every framework that has one — with
+/// the setting jiyu has actually verified named as the example.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeRefused {
+    /// The status the dev server answered the handshake with.
+    pub status: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningServer {
     pub url: String,
@@ -193,6 +208,15 @@ pub struct RunningServer {
     /// gets it, not only `jiyu ls` and `jiyu doctor`.
     #[serde(default)]
     pub rejected: Option<HostCheck>,
+    /// This dev server refused a WebSocket handshake for jiyu's name, and
+    /// none has succeeded since (requirements: フレームワーク互換).
+    ///
+    /// Beside `rejected` rather than inside it: the two are turned away by
+    /// different settings and end on different events, and this one cannot
+    /// say which framework did it. A daemon from before this field reports
+    /// nothing.
+    #[serde(default)]
+    pub refused_upgrade: Option<UpgradeRefused>,
     pub place: Place,
     /// The process that has held the port longest, which for a dev server
     /// that reloads by forking is the reloader rather than the worker

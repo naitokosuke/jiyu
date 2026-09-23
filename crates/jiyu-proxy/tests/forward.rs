@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::{HOST_NAME, body_text, dev_server, dev_server_https};
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{CONNECTION, HOST, UPGRADE};
+use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::server::{Scheme, Upstream};
@@ -600,4 +600,97 @@ async fn a_rejection_is_held_for_the_name_until_the_dev_server_takes_it() {
         proxy.rejections().get(HOST_NAME).is_none(),
         "a name that gets through is no longer turned away"
     );
+}
+
+fn handshake(path: &str, origin: &str) -> hyper::http::request::Builder {
+    get(path)
+        .header(CONNECTION, "upgrade")
+        .header(UPGRADE, "websocket")
+        .header(ORIGIN, origin)
+}
+
+/// A dev server that refuses the handshake leaves the user with a socket
+/// that closed and nothing else: there is no page to put the fix on, and
+/// the framework has no name to it either, since a refusal carries no body
+/// to read one from. So the proxy keeps the shape of it for `jiyu doctor`,
+/// and only a handshake that succeeds on the same name ends it — an
+/// ordinary request says nothing, because the origin check and the host
+/// check are separate settings (#129).
+#[tokio::test]
+async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
+    let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+    assert!(
+        proxy.refusals().get(HOST_NAME).is_none(),
+        "nothing is held before anything is asked"
+    );
+
+    let origin = format!("https://{HOST_NAME}");
+    let refused = send(addr, handshake("/cable", &origin).body(Empty::new()).unwrap()).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    let held = proxy
+        .refusals()
+        .get(HOST_NAME)
+        .expect("the refusal outlives the handshake that met it");
+    assert_eq!(held.status, 404);
+    assert_eq!(held.pid, 1, "the process that refused");
+
+    // Pages work; every channel is dead. That is the whole of this bug, so
+    // an answer to an ordinary request must not be read as the end of it.
+    let ok = send(addr, get("/echo").body(Empty::new()).unwrap()).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert!(
+        proxy.refusals().get(HOST_NAME).is_some(),
+        "a page getting through says nothing about the WebSocket"
+    );
+
+    // The user adds the origin, and the next handshake switches protocols.
+    let accepted = send(
+        addr,
+        handshake("/cable", "http://localhost:1111")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(accepted.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert!(
+        proxy.refusals().get(HOST_NAME).is_none(),
+        "a handshake that succeeds ends it, with nothing restarted"
+    );
+}
+
+/// The shape is narrow on purpose. A socket another site opened is that
+/// site's business, and a dev server that is merely unwell is not refusing
+/// anything, so neither is held against the name (#129).
+#[tokio::test]
+async fn only_a_refusal_of_a_page_jiyu_serves_is_held() {
+    let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+
+    // An origin jiyu does not serve: the page belongs to someone else.
+    let elsewhere = send(
+        addr,
+        handshake("/cable", "https://example.com")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(elsewhere.status(), StatusCode::NOT_FOUND);
+    assert!(proxy.refusals().get(HOST_NAME).is_none());
+
+    // A client that sent no origin at all, which no origin check reads.
+    let bare = send(
+        addr,
+        get("/cable")
+            .header(CONNECTION, "upgrade")
+            .header(UPGRADE, "websocket")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bare.status(), StatusCode::NOT_FOUND);
+    assert!(proxy.refusals().get(HOST_NAME).is_none());
+
+    // The same status, on a request that asked for no upgrade.
+    let page = send(addr, get("/cable").body(Empty::new()).unwrap()).await;
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    assert!(proxy.refusals().get(HOST_NAME).is_none());
 }
