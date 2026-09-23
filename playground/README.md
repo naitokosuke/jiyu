@@ -41,8 +41,8 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 
 - JavaScript のフレームワーク（モノレポ）：`cd node && vp run dev`
   フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）と SvelteKit（`apps/sveltekit`）と Next.js（`apps/nextjs`）と Astro（`apps/astro`）と React Router（`apps/react-router`）が同時に起動する
-  七つ同時に起動すると、最初の一回は読み込みが重なって、いくつかが URL をもらえないことがある（#144）
-  `jiyu ls --all` が「answered, but not with HTTP」と言っていたらそれで、`vp run dev` を止めて起動し直すと付く
+  七つ同時に起動すると、最初の一回は読み込みが重なり、ポートを開けてから答えられるようになるまでに十秒近くかかるものが出る
+  jiyu はその間も判定し直すため、答えられるようになった時点で URL が付く（#144）
 - Rust：`cd rust && cargo run`
 - Go：`cd go && go run .`
 - Ruby：`cd ruby && ruby server.rb`
