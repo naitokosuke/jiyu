@@ -14,6 +14,13 @@
 //! measurements stage runs the `#[ignore]`d tests of the whole workspace,
 //! so it runs these from here just the same.
 //!
+//! What these paths must not stop doing — one leaf certificate per name, a
+//! resumed session on the second connection, one connection to the dev
+//! server for every request — is asserted exactly in `tests/reuse.rs`.
+//! Those are counts rather than timings, so they hold on a busy machine and
+//! in either build, and they run with the ordinary tests. This file is for
+//! the part of the requirement that only a clock can answer.
+//!
 //! Ignored by default so the ordinary test run stays quick. By hand:
 //! `cargo test -p jiyu-proxy --test latency -- --ignored --nocapture`.
 #![allow(clippy::print_stdout, reason = "the timings are the point")]
@@ -50,6 +57,20 @@ use tokio_rustls::client::TlsStream;
 /// measurement whose bound is yesterday's result reports the machine's mood
 /// rather than a regression.
 const BUDGET: Duration = Duration::from_millis(5);
+
+/// How far the straight-through 99th percentile may sit above its own
+/// median before the run is taken as having happened on a machine that was
+/// busy with something else.
+///
+/// The baseline is the same request to the same dev server with nothing of
+/// jiyu's in the way, so its own spread is the machine talking and not the
+/// proxy: whatever stalls it stalls the proxied samples taken between them
+/// just the same. Half a millisecond, a tenth of the budget, is a line
+/// that neither side of it comes near: on this Mac with nothing else
+/// running, the baseline's p99 sits 24 to 293 microseconds above its
+/// median, and beside another build it sits 0.6 to 11.6 milliseconds above
+/// it.
+const QUIET: Duration = Duration::from_micros(500);
 
 /// Round trips measured on a connection that stays open, which is what a
 /// browser holds while a page loads.
@@ -233,8 +254,9 @@ async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
     ));
 }
 
-/// The verdict, and why it is taken on the median while the requirement is
-/// about the 99th.
+/// The verdict: the median every time, and the 99th percentile the
+/// requirement is written in whenever this run was in a position to say
+/// anything about it.
 ///
 /// These run wherever `cargo xtask ci` runs: on a developer's Mac with
 /// builds in other windows, and on GitHub's shared Linux runner, where two
@@ -246,21 +268,46 @@ async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
 /// only that the machine was busy, and a measurement people learn to re-run
 /// is a measurement nobody reads — which is how #94 happened.
 ///
-/// So the test judges the median, which a stall cannot move without half
-/// the samples being stalled, and prints the whole shape. The threshold is
-/// the requirement itself either way, never what the machine gave today: on
-/// this Mac the median runs from 0.04 ms to 0.4 ms depending on the path,
-/// so a change that costs a millisecond is visible in the printed p99, and
-/// one that costs an order of magnitude fails here.
+/// So the median is judged every time: a stall cannot move it without half
+/// the samples being stalled. On this Mac it runs from 0.04 ms to 0.4 ms
+/// depending on the path, so a change that costs an order of magnitude
+/// fails here whatever else the machine is doing.
 ///
-/// What the p99 of the requirement means is therefore taken on a quiet
-/// machine, by hand, and written into
-/// `docs/tech-notes/performance-2026-09.md` with the conditions beside it.
-fn judge(added: &Shape) {
+/// The p99 is judged on the runs where the machine was quiet, and the run
+/// itself says which those are: the straight-through baseline is the same
+/// request with nothing of jiyu's in the way, and when its own p99 sits
+/// close to its own median, nothing was stalling while the proxied samples
+/// were taken between them. That is the state in which the requirement's
+/// 99 in 100 can be held against the proxy rather than against the machine,
+/// and it is the ordinary state of a developer's Mac — so this is not a
+/// verdict that only ever runs by hand (#113). On the runs where the
+/// baseline is spread out, the numbers are printed and the p99 is left
+/// alone, which is all a busy machine has earned the right to say.
+///
+/// The threshold is the requirement itself either way, never what the
+/// machine gave today.
+fn judge(measured: &Measured) {
+    let added = &measured.added;
     assert!(
         added.median <= BUDGET,
         "the proxy added {:?} to the middle round trip, over the {BUDGET:?} the requirement allows",
         added.median
+    );
+
+    let spread = measured.straight.p99.saturating_sub(measured.straight.median);
+    if spread > QUIET {
+        println!(
+            "  the machine was busy: the same request with nothing in the way spread {spread:?} \
+             between its median and its p99, so the p99 above is not judged"
+        );
+        return;
+    }
+    assert!(
+        added.p99 <= BUDGET,
+        "the proxy added {:?} to the slowest round trip in a hundred, over the {BUDGET:?} the \
+         requirement allows, on a machine quiet enough for that to be the proxy's doing (the \
+         same request straight through spread only {spread:?})",
+        added.p99
     );
 }
 
@@ -279,7 +326,12 @@ fn judge(added: &Shape) {
 /// down in `docs/tech-notes/performance-2026-09.md`; taking it again is
 /// `cargo test --release -p jiyu-proxy --test latency -- --ignored
 /// --nocapture` on a machine with nothing else on it.
-fn judge_what_a_handshake_costs(added: &Shape) {
+///
+/// What would make this path cost more — a leaf minted per handshake
+/// instead of per name, a session that stops resuming, a connection that
+/// shakes hands twice — is checked as a count in `tests/reuse.rs`, which
+/// the ordinary test run runs in either build.
+fn judge_what_a_handshake_costs(measured: &Measured) {
     if cfg!(debug_assertions) {
         println!(
             "  not judged in a debug build: the handshake alone costs several times what it costs \
@@ -287,7 +339,7 @@ fn judge_what_a_handshake_costs(added: &Shape) {
         );
         return;
     }
-    judge(added);
+    judge(measured);
 }
 
 /// The measurements take the machine one at a time. The harness would
@@ -305,7 +357,7 @@ async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
 /// one: the median is what this request costs the machine with nothing in
 /// the way, and a stall while the baseline was being taken must not buy the
 /// proxy room. Stalls on the proxied side count in full.
-fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> Shape {
+fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> Measured {
     let straight = Shape::of(straight);
     let mut added: Vec<Duration> = proxied
         .iter()
@@ -317,7 +369,15 @@ fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> 
         "{label} ({} requests): straight {straight}; through the proxy {proxied}; added {added}",
         added.samples
     );
-    added
+    Measured { straight, added }
+}
+
+/// One path measured: what the proxy added, and the baseline it was taken
+/// against, which is the only witness the run has to how busy the machine
+/// was while it ran.
+struct Measured {
+    straight: Shape,
+    added: Shape,
 }
 
 /// The shape of a set of timings: what a round trip usually costs, what the

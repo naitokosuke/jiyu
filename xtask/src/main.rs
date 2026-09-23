@@ -50,9 +50,16 @@ const CI: &[Check] = &[
     // because nothing had run it since the change that broke it (#94).
     // They take about a minute together, and they come last so that a
     // failure here is read after everything else has passed.
+    //
+    // `--nocapture` because what they print is the point. Each of them
+    // passes on a bound that is looser than the number it took, and the
+    // number is what says how much room is left and what the machine was
+    // doing at the time; the latency measurement also says there when it
+    // found the machine too busy to judge its 99th percentile (#113).
+    // Without this the whole stage prints nothing unless it fails.
     Check {
         name: "measurements",
-        args: &["test", "--workspace", "--", "--ignored"],
+        args: &["test", "--workspace", "--", "--ignored", "--nocapture"],
         needs: None,
     },
     // Advisories, licenses, duplicate crates, and sources (deny.toml).
