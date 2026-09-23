@@ -108,8 +108,10 @@ jiyu はプロジェクトのファイルを書き換えないので、この項
 
 デーモンは jiyu のバイナリそのものではなく、その複製を収めた app bundle から起動する（[ADR 0019](../adr/0019-macos-app-bundle.md)）
 `jiyu daemon start` は、その複製が手元の jiyu と違っていれば作り直してから起動する
-Homebrew などで jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` で稼働中のデーモンも新しいバイナリになる
 同じバイナリのままなら作り直さないため、ふだんの起動が遅くなることはない
+
+Homebrew などで jiyu を入れ替えたあとに、この二つを打つ必要はない
+稼働中のデーモンは自分が作られたバイナリを見ており、入れ替わりに気づくと自分で新しい版と入れ替わる（[更新する](getting-started.md#更新する)）
 
 ## SSR と証明書
 

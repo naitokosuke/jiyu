@@ -11,6 +11,7 @@
 //! - [`records`] keeps what the core publishes on disk
 //! - [`rotate`] keeps the daemon's own log from growing without bound
 //! - [`starts`] notices a daemon that cannot stay up and stops starting it
+//! - [`upgrade`] replaces the daemon when the binary behind it changes
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 
 use std::sync::Arc;
@@ -31,17 +32,21 @@ pub mod records;
 pub mod rotate;
 pub mod starts;
 pub mod state;
+pub mod upgrade;
 
 pub use api::{Api, ControlServer};
 
-/// Runs the daemon in the foreground until SIGINT or SIGTERM.
+/// Runs the daemon in the foreground until SIGINT, SIGTERM, or a handover
+/// to a new binary, and answers with the status to exit with: zero for a
+/// stop, and [`jiyu_platform::service::HANDOVER_EXIT`] for a handover, so
+/// that launchd starts the successor (ADR 0019).
 ///
-/// Returns immediately, and successfully, when this daemon is the third in
-/// a minute: launchd restarts only after a failed exit, so returning zero
-/// is how a daemon that cannot stay up asks not to be started again
-/// ([`starts`]). Nothing is torn down to do it, because at this point
-/// nothing has been set up.
-pub async fn run() -> anyhow::Result<()> {
+/// Returns zero immediately when this daemon is the third in a minute:
+/// launchd restarts only after a failed exit, so returning zero is how a
+/// daemon that cannot stay up asks not to be started again ([`starts`]).
+/// Nothing is torn down to do it, because at this point nothing has been
+/// set up.
+pub async fn run() -> anyhow::Result<u8> {
     api::mark_start();
     // Before the store, the config, and every watcher, so that a daemon
     // which panics in one of them has still recorded that it ran.
@@ -54,7 +59,7 @@ pub async fn run() -> anyhow::Result<()> {
             crashing.starts,
             starts::seconds(crashing.within),
         );
-        return Ok(());
+        return Ok(0);
     }
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
@@ -114,6 +119,19 @@ pub async fn run() -> anyhow::Result<()> {
     // the shell hook, so both are looked at again while it runs.
     tokio::spawn(health::watch_setup(tx.clone()));
 
+    let handover = upgrade::Handover::default();
+    // Only the daemon launchd started runs a copy of jiyu inside jiyu.app,
+    // and only launchd will start a successor; one started by hand is
+    // already running the binary that would be watched, and exiting would
+    // leave nothing behind it (ADR 0019).
+    if cfg!(target_os = "macos") && started_at_login {
+        tokio::spawn(upgrade::watch(
+            jiyu_platform::bundle::path(&data_dir),
+            env!("CARGO_PKG_VERSION").to_owned(),
+            handover.clone(),
+        ));
+    }
+
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     apply_rewrites(&proxy, &rewrite_settings(&config.get()));
     tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
@@ -138,9 +156,30 @@ pub async fn run() -> anyhow::Result<()> {
                 core: Some(tx),
                 rejections: Some(proxy.rejections()),
             },
-            api::shutdown_signal(),
+            stop(handover.clone()),
         )
-        .await
+        .await?;
+    if !handover.wanted() {
+        return Ok(0);
+    }
+    // The start this exit leads to is one jiyu asked for, so it is not
+    // held against the daemon that takes over: launchd cannot tell a
+    // handover from a panic, and without this the record of starts could
+    // not either ([`starts::note_handover`]). Left to the last moment,
+    // because it is spent by the next start whether or not this one
+    // reaches it.
+    starts::note_handover();
+    Ok(jiyu_platform::service::HANDOVER_EXIT)
+}
+
+/// Resolves when the daemon should stop serving: on SIGINT or SIGTERM, and
+/// on a handover to a new binary, which ends the daemon the same way and
+/// differs only in the status it then exits with.
+async fn stop(handover: upgrade::Handover) {
+    tokio::select! {
+        () = api::shutdown_signal() => {}
+        () = handover.asked() => {}
+    }
 }
 
 fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
