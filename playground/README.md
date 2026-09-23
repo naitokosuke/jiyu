@@ -31,15 +31,22 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Go：`cd go && go run .`
 - Ruby：`cd ruby && ruby server.rb`
 - Python：`cd python && python3 -m http.server 8000 --bind 127.0.0.1`
-- Rails：`cd rails && ruby server.rb`
+- Rails：`cd rails && jiyu run -- ruby server.rb`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
-
-Rails だけ、起動しても URL が付かない
 
 FastAPI は、FastAPI 自身のドキュメントどおりの起動で URL が付く
 `uvicorn` は preset で、シェバンが作るプロセス（`python /nix/store/…/bin/.uvicorn-wrapped main:app`）もコマンドの名前まで畳んで比べるためである
 `python -m uvicorn main:app --reload --host 127.0.0.1 --port 8100` でも同じように付く
-Rails は Puma がプロセスのタイトルを書き換えてしまい、起動したコマンドも `jiyu run` の目印も読めなくなるため、`jiyu register 3003` でポートを結び付ける（[ADR 0024](../docs/adr/0024-registered-ports.md)）
+
+Rails だけ、`jiyu run` を付けて起動する
+Puma がプロセスのタイトルを書き換えるためである
+書き換えは起動したコマンドラインごと消してしまい、登録できるコマンドが残らない
+`jiyu run` はプロセスの外にも印を残すため、タイトルを書き換えても明示は失われない（[ADR 0025](../docs/adr/0025-run-marks-outside-the-process.md)）
+`jiyu run` を付けずに起動すると、`jiyu ls --all` に「何を起動したか名乗らない」プロセスとして出る
+
+`pkill -f server.rb` で Rails を止めようとしても当たらない
+タイトルを書き換えたあとのプロセスは、そのパターンに一致しないためである
+`jiyu ls --all` か `lsof -nP -iTCP:3003 -sTCP:LISTEN` が示す pid を止める
 
 ## 割り当たる名前
 

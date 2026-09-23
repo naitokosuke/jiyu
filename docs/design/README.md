@@ -356,6 +356,9 @@ Cargo のワークスペースとし、次の crate に分ける
 - `retake`：標準ポートが空くのを待ち、LaunchAgent を読み込み直させる（[ADR 0006](../adr/0006-standard-ports.md)）
 - `api`：制御 API
 
+`registered` と `runmark` は、デーモンと CLI の双方が読み書きするこのマシンの状態を持つ
+`registered` は手で結び付けたポート（[ADR 0024](../adr/0024-registered-ports.md)）、`runmark` は `jiyu run` がプロセスの外に残す印（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）である
+
 CLI は、`main` が引数を解釈して `commands` の関数へ渡す形にし、表示の組み立ては `cli` に置く
 `doctor` は、判定（`doctor::checks`）と表示（`doctor`）に分ける
 `ssr` は、環境変数とファイル（`ssr`）、シェルのフック（`ssr::hook`）、ランタイムの下限（`ssr::runtimes`）に分ける

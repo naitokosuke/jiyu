@@ -56,6 +56,11 @@ pub enum Exclusion {
     /// lines of the process and its ancestors, so the user can see what to
     /// register.
     NotRegistered { commands: Vec<String> },
+    /// The process wrote a title of its own over the region that held its
+    /// command line, so there is nothing left saying what it ran, and no
+    /// command to register (#127). Carries the title, which is all it says
+    /// about itself.
+    Renamed { title: String },
 }
 
 impl std::fmt::Display for Exclusion {
@@ -79,6 +84,11 @@ impl std::fmt::Display for Exclusion {
                 }
                 Ok(())
             }
+            Exclusion::Renamed { title } => write!(
+                f,
+                "does not say what it ran; it renamed itself \"{title}\" \
+                 → start it with `jiyu run`, or tie the port with `jiyu register`"
+            ),
         }
     }
 }
@@ -353,6 +363,22 @@ mod tests {
         assert_eq!(
             reason.to_string(),
             "not started by a registered command (ran: node server.js, under: zsh)"
+        );
+    }
+
+    /// A process whose command line is gone is never described by whatever
+    /// bytes lie where it used to be: the environment used to be read as
+    /// though it were the command line, and `jiyu ls --all` printed it
+    /// (#127).
+    #[test]
+    fn a_renamed_process_says_it_cannot_say_what_it_ran() {
+        let reason = Exclusion::Renamed {
+            title: "puma 8.0.2 (tcp://127.0.0.1:3003) [rails]".into(),
+        };
+        assert_eq!(
+            reason.to_string(),
+            "does not say what it ran; it renamed itself \"puma 8.0.2 (tcp://127.0.0.1:3003) [rails]\" \
+             → start it with `jiyu run`, or tie the port with `jiyu register`"
         );
     }
 

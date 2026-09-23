@@ -119,7 +119,7 @@ mod macos {
     use std::hash::{Hash as _, Hasher as _};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-    use super::ListeningSocket;
+    use super::{Lineage, ListeningSocket, MAX_ANCESTORS, RUN_MARKER};
 
     /// `proc_listpids` selectors (`sys/proc_info.h`).
     const PROC_UID_ONLY: u32 = 4;
@@ -496,6 +496,339 @@ mod macos {
             .map(|fd| fd.proc_fd)
             .collect()
     }
+
+    /// `proc_bsdinfo` of `pid`: its parent and when it started.
+    pub(super) fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+        // SAFETY: proc_bsdinfo is plain data, so zeroes are a valid value.
+        let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdinfo>() };
+        let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+        // SAFETY: the buffer is one whole `proc_bsdinfo`, as the call is told.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                std::ptr::from_mut(&mut info).cast(),
+                size,
+            )
+        };
+        (read >= size).then_some(info)
+    }
+
+    pub(super) fn started_at(info: &libc::proc_bsdinfo) -> u64 {
+        info.pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec)
+    }
+
+    /// The command lines of `pid` and its ancestors, read from the kernel.
+    ///
+    /// Both the parentage and the arguments come from the kernel's own
+    /// tables rather than from `sysinfo`, because what a process says it
+    /// ran needs reading exactly: the count of arguments is the kernel's,
+    /// and jiyu stops at it. Reading on past it is how the environment
+    /// ended up printed as though it were the command line (#127).
+    pub(super) fn lineage(pid: u32) -> Lineage {
+        let mut lineage = Lineage::default();
+        let mut next = i32::try_from(pid).ok();
+        for step in 0..MAX_ANCESTORS {
+            let Some(current) = next.take() else { break };
+            let Some(info) = bsd_info(current) else { break };
+            let Ok(current_u32) = u32::try_from(current) else {
+                break;
+            };
+            lineage.pids.push(current_u32);
+            match arguments(current) {
+                Arguments::Read { argv, marked } => {
+                    // The marker is only read for the process itself;
+                    // children inherit it, so an ancestor cannot add one it
+                    // lacks.
+                    if step == 0 {
+                        lineage.marked = marked;
+                    }
+                    if !argv.is_empty() {
+                        lineage.commands.push(argv);
+                    }
+                }
+                Arguments::Renamed { title } => {
+                    if step == 0 {
+                        lineage.renamed = Some(title);
+                    }
+                }
+                Arguments::Unknown => {}
+            }
+            // Beyond `launchd` there is nothing to read, and a process
+            // whose parent has exited is handed to it.
+            next = (info.pbi_ppid > 1).then(|| i32::try_from(info.pbi_ppid).unwrap_or(0));
+        }
+        lineage
+    }
+
+    /// What a process says it ran.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Arguments {
+        /// The command line, and whether the environment carries the marker
+        /// `jiyu run` sets.
+        Read { argv: Vec<String>, marked: bool },
+        /// The process wrote a title over the region that held its command
+        /// line and its environment, and this is the title (#127).
+        Renamed { title: String },
+        /// The kernel would not say: the process has exited, or it belongs
+        /// to another user.
+        Unknown,
+    }
+
+    fn arguments(pid: i32) -> Arguments {
+        let Some(buf) = proc_args(pid) else {
+            return Arguments::Unknown;
+        };
+        parse_proc_args(&buf)
+    }
+
+    /// The raw answer of `KERN_PROCARGS2` for `pid`.
+    ///
+    /// This is not a copy the kernel took at `exec`: it reads the region at
+    /// the top of the process's own stack, which is why a process that
+    /// writes over it leaves nothing for anyone to read (#127).
+    fn proc_args(pid: i32) -> Option<Vec<u8>> {
+        let mut max: c_int = 0;
+        let mut size = size_of::<c_int>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        // SAFETY: the call writes one `c_int`, as `size` says.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                std::ptr::from_mut(&mut max).cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let capacity = usize::try_from(max).ok()?;
+        if read != 0 || capacity == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; capacity];
+        let mut size = capacity;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        // SAFETY: the buffer holds `size` bytes, as the call is told.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return None;
+        }
+        buf.truncate(size.min(capacity));
+        Some(buf)
+    }
+
+    /// Splits what `KERN_PROCARGS2` answers: the number of arguments, the
+    /// path the process was executed from, that many arguments, and then
+    /// the environment, each ending in a NUL.
+    ///
+    /// Only the kernel's count of arguments is read, and never a byte past
+    /// it. Reading on past it is how the environment came to be printed as
+    /// though it were the command line (#127).
+    ///
+    /// A process that writes a title over the region keeps the count and
+    /// the first string, and leaves NULs where the rest of the command
+    /// line was, so an argument that reads as empty, or a count that is
+    /// never met, is the tell. A process that really ran with one argument
+    /// and renamed itself cannot be told from one that did not, and jiyu
+    /// takes it at its word.
+    ///
+    /// The environment is not part of that judgement, because a missing
+    /// environment means nothing: macOS keeps the environment of a binary
+    /// Apple signed out of this answer, so `/bin/zsh` has none here while
+    /// a Ruby from Nix has its own. That also means the marker `jiyu run`
+    /// sets is invisible for such a binary, which is the other reason
+    /// `jiyu run` leaves a mark that does not live in the process.
+    fn parse_proc_args(buf: &[u8]) -> Arguments {
+        let Some((count, rest)) = buf.split_at_checked(size_of::<c_int>()) else {
+            return Arguments::Unknown;
+        };
+        let argc = c_int::from_ne_bytes(count.try_into().unwrap_or([0; 4]));
+        let Ok(argc) = usize::try_from(argc) else {
+            return Arguments::Unknown;
+        };
+        let mut strings = rest.split(|byte| *byte == 0);
+        // The path the process was executed from, then the padding that
+        // aligns what follows. This is the only run of NULs jiyu skips:
+        // the arguments and the environment sit one after another.
+        if strings.next().is_none() {
+            return Arguments::Unknown;
+        }
+        let mut strings = strings.skip_while(|word| word.is_empty());
+        // Not reserved by `argc`: the count is read out of the answer, and
+        // the loop below is bounded by the answer's own length anyway.
+        let mut argv = Vec::new();
+        for _ in 0..argc {
+            let Some(word) = strings.next() else {
+                break;
+            };
+            if word.is_empty() && !argv.is_empty() {
+                return renamed(&argv);
+            }
+            argv.push(String::from_utf8_lossy(word).into_owned());
+        }
+        if argv.len() < argc || argv.is_empty() {
+            return renamed(&argv);
+        }
+        // The environment ends at the empty string standing for the NULL
+        // that terminates it; what follows is dyld's own, not the user's.
+        let marked = strings
+            .take_while(|entry| !entry.is_empty())
+            .any(|entry| entry.split(|byte| *byte == b'=').next() == Some(RUN_MARKER.as_bytes()));
+        Arguments::Read { argv, marked }
+    }
+
+    fn renamed(argv: &[String]) -> Arguments {
+        match argv.first() {
+            Some(title) => Arguments::Renamed {
+                title: title.trim_end().to_owned(),
+            },
+            None => Arguments::Unknown,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Builds what `KERN_PROCARGS2` answers.
+        fn answer(argc: i32, exec_path: &str, strings: &[&str], padding: usize) -> Vec<u8> {
+            let mut buf = argc.to_ne_bytes().to_vec();
+            buf.extend_from_slice(exec_path.as_bytes());
+            buf.push(0);
+            // The kernel aligns what follows the path.
+            buf.resize(buf.len() + padding, 0);
+            for word in strings {
+                buf.extend_from_slice(word.as_bytes());
+                buf.push(0);
+            }
+            buf
+        }
+
+        /// Taken from a `ruby server.rb` on this Mac.
+        #[test]
+        fn a_command_line_is_read_up_to_the_count_the_kernel_gives() {
+            let buf = answer(
+                2,
+                "/nix/store/x-ruby-3.4.9/bin/ruby",
+                &[
+                    "ruby",
+                    "server.rb",
+                    "SHELL=/bin/zsh",
+                    "TERM=xterm",
+                    "",
+                    "ptr_munge=",
+                ],
+                7,
+            );
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Read {
+                    argv: vec!["ruby".to_owned(), "server.rb".to_owned()],
+                    marked: false,
+                }
+            );
+        }
+
+        #[test]
+        fn the_marker_is_read_from_the_environment_beside_the_command_line() {
+            let buf = answer(1, "/bin/x", &["x", "JIYU_RUN=1", "TERM=xterm"], 0);
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Read {
+                    argv: vec!["x".to_owned()],
+                    marked: true,
+                }
+            );
+            // A variable whose name merely begins the same way is not it.
+            let buf = answer(1, "/bin/x", &["x", "JIYU_RUNNER=1"], 0);
+            assert!(matches!(
+                parse_proc_args(&buf),
+                Arguments::Read { marked: false, .. }
+            ));
+        }
+
+        /// Taken from the playground's Rails server, which runs under Puma:
+        /// the count still says two arguments, and the second of them, and
+        /// the whole environment, are NULs (#127).
+        #[test]
+        fn a_process_that_wrote_a_title_over_its_command_line_says_nothing_but_the_title() {
+            let buf = answer(
+                2,
+                "/nix/store/x-ruby-3.4.9/bin/ruby",
+                &["puma 8.0.2 (tcp://127.0.0.1:3003) [rails] ", "", "", ""],
+                7,
+            );
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Renamed {
+                    title: "puma 8.0.2 (tcp://127.0.0.1:3003) [rails]".to_owned(),
+                }
+            );
+        }
+
+        /// The same process, its title short enough that the region ends
+        /// before the count of arguments is met.
+        #[test]
+        fn a_command_line_that_runs_out_before_the_count_is_a_title_too() {
+            let buf = answer(3, "/bin/x", &["puma 8.0.2 [rails]"], 3);
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Renamed {
+                    title: "puma 8.0.2 [rails]".to_owned(),
+                }
+            );
+        }
+
+        /// Measured on this Mac: macOS answers for `/bin/zsh -l` with its
+        /// two arguments and nothing else, because the environment of a
+        /// binary Apple signed is kept out of this answer. Such a process
+        /// says what it ran perfectly well, and taking a missing
+        /// environment for a rewritten command line would put every
+        /// Apple-signed program in the wrong bucket.
+        #[test]
+        fn a_binary_whose_environment_macos_hides_still_says_what_it_ran() {
+            let buf = answer(2, "/bin/zsh", &["-/bin/zsh", "-l"], 7);
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Read {
+                    argv: vec!["-/bin/zsh".to_owned(), "-l".to_owned()],
+                    marked: false,
+                }
+            );
+        }
+
+        #[test]
+        fn an_answer_the_kernel_could_not_fill_says_nothing() {
+            assert_eq!(parse_proc_args(&[]), Arguments::Unknown);
+            assert_eq!(parse_proc_args(&1i32.to_ne_bytes()), Arguments::Unknown);
+        }
+
+        /// The reading above against the real thing: this process knows
+        /// what it was run with and when it started.
+        #[test]
+        fn this_process_reads_as_what_it_was_run_with() {
+            let pid = i32::try_from(std::process::id()).unwrap();
+            let own: Vec<String> = std::env::args().collect();
+            let Arguments::Read { argv, .. } = arguments(pid) else {
+                panic!("a test binary does not rename itself");
+            };
+            assert_eq!(argv, own);
+            assert!(bsd_info(pid).is_some_and(|info| started_at(&info) > 0));
+        }
+    }
 }
 
 /// Owner and working directory of a process.
@@ -513,13 +846,42 @@ pub const RUN_MARKER: &str = "JIYU_RUN";
 /// the shell that started it.
 const MAX_ANCESTORS: usize = 16;
 
+/// When a process started, in microseconds since the epoch, as the kernel
+/// took it down at fork.
+///
+/// It survives `exec`, so it still names the process after `jiyu run` has
+/// replaced itself with the command it was given, and it tells a process
+/// apart from a later one that happens to have the same pid (#127).
+///
+/// `None` where it is not implemented, which means a mark left by
+/// `jiyu run` cannot be checked and is not believed.
+pub fn started_at(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::bsd_info(i32::try_from(pid).ok()?).map(|info| macos::started_at(&info))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// A process's command line and those of its ancestors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
-    /// The process itself first, then its ancestors.
+    /// The process itself first, then its ancestors. A process that does
+    /// not say what it ran is left out.
     pub commands: Vec<Vec<String>>,
+    /// The process itself first, then its ancestors, whether or not each
+    /// said what it ran. What a mark from `jiyu run` is looked up by.
+    pub pids: Vec<u32>,
     /// Started under `jiyu run`.
     pub marked: bool,
+    /// The process wrote a title of its own over the region that held its
+    /// command line, so there is nothing left to read; this is the title
+    /// (#127). Puma does this, and Unicorn, gunicorn and Sidekiq with it.
+    pub renamed: Option<String>,
 }
 
 /// Reads process details, reusing buffers between calls.
@@ -566,7 +928,24 @@ impl Processes {
     ///
     /// Only the marker is read from the environment; the rest of a process's
     /// environment may hold secrets and is not kept.
+    ///
+    /// macOS reads this from the kernel itself, so that the arguments are
+    /// counted the way the kernel counts them (see `macos::parse_proc_args`);
+    /// the buffers `sysinfo` keeps are for [`Processes::inspect`] there.
     pub fn lineage(&mut self, pid: u32) -> Lineage {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = &mut self.system;
+            macos::lineage(pid)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.lineage_through_sysinfo(pid)
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn lineage_through_sysinfo(&mut self, pid: u32) -> Lineage {
         let mut lineage = Lineage::default();
         let mut next = Some(Pid::from_u32(pid));
         for step in 0..MAX_ANCESTORS {
@@ -582,6 +961,7 @@ impl Processes {
             let Some(process) = self.system.process(current) else {
                 break;
             };
+            lineage.pids.push(current.as_u32());
             if step == 0 {
                 lineage.marked = process
                     .environ()

@@ -201,9 +201,32 @@ pub fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     // Inherited by everything the command starts, so the daemon knows the
     // server it ends up listening on was meant as one (ADR 0023).
     child.env(jiyu_platform::listen::RUN_MARKER, "1");
+    // A dev server that renames itself writes over the region holding both
+    // its command line and its environment, and the marker above goes with
+    // it — which is every Rails application, because Puma does this (#127).
+    // So the same thing is said once more outside the process, for the pid
+    // this one is about to become.
+    if let Err(err) = mark_this_run(command) {
+        // The marker above still covers most of what `jiyu run` starts, so
+        // this is worth a line on the way past rather than a refusal to run
+        // the command the user asked for.
+        #[allow(clippy::print_stderr, reason = "the CLI talks to the user on the terminal")]
+        {
+            eprintln!(
+                "jiyu: could not leave a mark for this run ({err}); a server that renames itself may get no URL"
+            );
+        }
+    }
     // Replaces this process, so signals and the exit status are the command's own.
     let err = child.exec();
     Err(err).with_context(|| format!("running {program}"))
+}
+
+/// Leaves the mark `jiyu run` is recognised by when the command it starts
+/// loses the environment marker (`crate::runmark`).
+fn mark_this_run(command: &[String]) -> anyhow::Result<()> {
+    crate::runmark::Marks::located()?.mark_self(&command.join(" "))?;
+    Ok(())
 }
 
 #[cfg(test)]

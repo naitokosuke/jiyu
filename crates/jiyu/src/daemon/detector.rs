@@ -77,8 +77,8 @@ const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
 /// so the test that measures them waits this out first.
 pub const FIRST_SCAN_YOUNG_WINDOW: Duration = MAX_SCAN_INTERVAL.saturating_mul(FIRST_SCAN_YOUNG_SCANS + 1);
 
-/// The listeners of the last scan, and what says whether they can have
-/// changed since.
+/// The listeners of the last scan, what says whether they can have changed
+/// since, and the state each scan decides them against.
 struct Listing {
     /// The listeners themselves, sorted, to skip the work when a listing
     /// finds what the last one found.
@@ -92,6 +92,9 @@ struct Listing {
     registered: registered::Ports,
     /// The core's copy, which every `jiyu register` goes through.
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
+    /// Where `jiyu run` says which process it started (ADR 0025), for the
+    /// dev servers that lose the environment marker.
+    marks: crate::runmark::Marks,
     /// Ports whose tie was made, moved, or undone since the last scan.
     ties_changed: Vec<u16>,
     /// Servers to report again, because the tie decided them differently
@@ -217,10 +220,14 @@ struct ProbeResult {
 
 /// `ties` carries the ports tied to a directory by hand (ADR 0024) as the
 /// core holds them; it is read at every scan, so a tie takes effect at once.
+///
+/// `marks` is where `jiyu run` says which process it started, for the dev
+/// servers that lose the environment marker (`crate::runmark`).
 pub async fn run(
     core: mpsc::Sender<Msg>,
     config: std::sync::Arc<crate::config::Live>,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
+    marks: crate::runmark::Marks,
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
@@ -236,6 +243,7 @@ pub async fn run(
         trusted: 0,
         registered: registered::Ports::default(),
         ties,
+        marks,
         ties_changed: Vec::new(),
         reconsider: Vec::new(),
         seen_pids: None,
@@ -415,6 +423,7 @@ fn scan(
     known.retain(|pid, _| pids.binary_search(pid).is_ok());
     let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid);
     let commands = settings.commands();
+    let marks = &listing.marks;
     let mut scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
@@ -422,7 +431,7 @@ fn scan(
             // server is decided once and the answer is kept.
             let mut decision = decided
                 .entry(c.id)
-                .or_insert_with(|| registration(processes, &c, &commands))
+                .or_insert_with(|| registration(processes, &c, &commands, marks))
                 .clone();
             if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name) {
                 decision.exclusion = Some(Exclusion::Ignored { rule });
@@ -521,6 +530,7 @@ fn registration(
     processes: &mut Processes,
     candidate: &Candidate,
     commands: &jiyu_core::devcmd::DevCommands,
+    marks: &crate::runmark::Marks,
 ) -> Decision {
     // Where the process runs decides its name (ADR 0017) and which project
     // settings apply; both are read once, here.
@@ -536,7 +546,10 @@ fn registration(
         name_as_declared(place, &project, candidate.id.port);
     }
     let lineage = processes.lineage(candidate.id.pid);
-    if lineage.marked {
+    // The marker `jiyu run` sets travels in the environment; the mark it
+    // leaves beside it is for the servers that lose their environment, and
+    // it is looked up by the process and its ancestors alike (#127).
+    if lineage.marked || marks.any_of(&lineage.pids) {
         tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
         return Decision {
             exclusion: None,
@@ -557,6 +570,15 @@ fn registration(
         );
         return Decision {
             exclusion: None,
+            placement,
+        };
+    }
+    // Nothing registered matched, and this process has no command line for
+    // the user to register: it wrote a title over it. Saying so, and where
+    // the way out is, beats naming a command that was never run (#127).
+    if let Some(title) = lineage.renamed {
+        return Decision {
+            exclusion: Some(Exclusion::Renamed { title }),
             placement,
         };
     }
