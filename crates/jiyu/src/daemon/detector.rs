@@ -19,8 +19,34 @@ use super::state::Msg;
 
 /// Time between scans (ADR 0007), and how far it stretches where a scan is
 /// slow, so that scanning stays a small share of the processor.
-const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// What the loop has done since this daemon started: how many scans it has
+/// made, and how many of them listed the listeners in full.
+///
+/// Taking the cheap path instead of listing is the whole of how the daemon
+/// stays under its processor target
+/// (docs/tech-notes/performance-2026-09.md), and this is that in a form a
+/// busy machine cannot change. The time the loop costs is partly the
+/// machine's, so a measurement of it says different things on a quiet Mac
+/// and beside three builds; how often the loop listed is the same number
+/// either way. It is what #94 broke — a window that never closed, so every
+/// scan listed — and the measurement in `crates/jiyu/tests/scale.rs` holds
+/// the loop to it whatever the machine was doing.
+///
+/// Two relaxed adds once a second, read by nothing but that measurement.
+pub mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) static SCANS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LISTINGS: AtomicU64 = AtomicU64::new(0);
+
+    /// The scans so far, and how many of them listed in full.
+    pub fn taken() -> (u64, u64) {
+        (SCANS.load(Ordering::Relaxed), LISTINGS.load(Ordering::Relaxed))
+    }
+}
 
 /// The share of the interval a scan may take before the interval stretches
 /// (ADR 0007).
@@ -41,7 +67,12 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
 /// are listed in full anyway. The summary misses a process that was already
 /// running and opens a listener without touching anything else, so a full
 /// listing every ten seconds bounds how long such a server stays unseen.
-const MAX_TRUSTED_SUMMARIES: u32 = 10;
+///
+/// Public because it is also the shape of the daemon's own idle cost: one
+/// cheap summary a scan and one listing in this many. The measurement in
+/// `crates/jiyu/tests/scale.rs` builds what that work costs on the machine
+/// it is running on out of the same two numbers.
+pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
 /// How many scans a process is watched for after it appears, which is the
 /// window in which a dev server that is still building may start to listen.
@@ -392,12 +423,14 @@ fn scan(
     known: &mut BTreeMap<u32, listen::ProcessInfo>,
     listing: &mut Listing,
 ) -> Result<Option<Scanned>, listen::ListError> {
+    counts::SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Listing the listeners costs several milliseconds, so a cheap summary
     // decides first whether anything can have changed. This is the usual
     // case at rest, and what keeps the daemon's share of the processor low.
     if !listing.worth_listing(own_pid) {
         return Ok(None);
     }
+    counts::LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
     // Nothing listens differently than a moment ago, and the ties are the

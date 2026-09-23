@@ -170,12 +170,9 @@ impl Drop for Helper {
     }
 }
 
-fn spawn_server(cwd: &Path) -> Helper {
-    // The marker `jiyu run` sets: this helper is a dev server, whatever
-    // command started it (ADR 0023).
-    spawn_server_marked(cwd, true)
-}
-
+/// Starts a helper in `cwd`, with or without the marker `jiyu run` sets:
+/// with it the helper is a dev server whatever command started it
+/// (ADR 0023), and without it nothing says so.
 fn spawn_server_marked(cwd: &Path, marked: bool) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     if marked {
@@ -280,13 +277,32 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let proxy = jiyu_proxy::Proxy::new(handles.routes.clone());
     tokio::spawn(jiyu_proxy::serve(proxy_listener, Arc::new(proxy)));
 
-    let mut server = spawn_server(&root);
+    // A port of the test's choosing, so that what the URL names can be
+    // held against it below.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORT, port.to_string()),
+        &root,
+    );
     let pid = server.id();
     let started = Instant::now();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     let running = servers.running.iter().find(|r| r.pid == pid).unwrap();
     assert_eq!(running.url, "https://main.shop.localhost");
     assert_eq!(running.place.branch.as_deref(), Some("main"));
+    // The detector looks at the whole machine, so a dev server somebody
+    // left running from an earlier session is in the same table as this
+    // one. What the request below asks is whether the URL reaches *this*
+    // server, and it can only ask that if the URL names this server's port:
+    // otherwise a wrong answer would be read as the proxy failing rather
+    // than as the name having been given to something else.
+    assert_eq!(running.port, port, "the URL names another server's port");
     // The requirement is 3 s from readiness; the child also needs time to start.
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -295,7 +311,11 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     );
 
     let answer = get_through_proxy(proxy_addr, "main.shop.localhost").await;
-    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert!(
+        answer.starts_with("HTTP/1.1 200 OK"),
+        "the proxy did not reach the server on port {port}; anything but the server's own answer \
+         here is jiyu's own page, so read the status before the body: {answer}"
+    );
     assert!(answer.ends_with("ok"), "{answer}");
 
     server.stop();
