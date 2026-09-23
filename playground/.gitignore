@@ -29,3 +29,16 @@ node/apps/react-router/build/
 # wanted (isbot) is declared now, so this should not come back — but it came
 # back once already.
 node/apps/react-router/package-lock.json
+
+# What `composer install` and the two dev servers leave in laravel/.
+# `vendor/` is the packages themselves; `storage/` and `bootstrap/cache` are
+# Laravel's scratch space, which it fills the first time anything logs or
+# boots; `public/hot` is written by Vite while it runs and deleted when it
+# stops; `public/build` is what `vite build` would leave, and `.vite/` is
+# Vite's dependency cache.
+laravel/vendor/
+laravel/storage/
+laravel/bootstrap/cache/
+laravel/public/hot
+laravel/public/build/
+laravel/.vite/

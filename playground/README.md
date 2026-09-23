@@ -9,9 +9,10 @@ jiyu を試すための開発サーバーを、言語ごとに最小の構成で
 cd playground
 nix develop
 (cd node && pnpm install)
+(cd laravel && composer install && pnpm install)
 ```
 
-`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、Python と、Vite+ の `vp` を用意する
+`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、PHP、Python と、Vite+ の `vp` を用意する
 Vite+ は nixpkgs にまだないため、[nix-vite-plus](https://github.com/ryoppippi/nix-vite-plus) から入れる
 
 `vp` は起動のたびに自身の環境を整える
@@ -19,6 +20,11 @@ devShell はその置き場所を `playground/.vp` に向け（`VP_HOME`）、�
 初回の `vp` は `.vp` にシムを作るだけで、ホームディレクトリには何も書かない
 
 nix-vite-plus が対応するのは aarch64-darwin、aarch64-linux、x86_64-linux で、Intel の Mac は対象外である
+
+Rails や FastAPI と違って Laravel だけは devShell に入れられない
+nixpkgs にないうえ、Laravel は Composer 以外の届き方を持たないためである
+devShell が用意するのは PHP と Composer までで、`playground/laravel/composer.json` が要求するのは `laravel/framework` 一つである
+`playground/node` が `pnpm install` を要るのと同じ扱いになる
 
 ## 起動
 
@@ -34,6 +40,8 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Ruby：`cd ruby && ruby server.rb`
 - Python：`cd python && python3 -m http.server 8000 --bind 127.0.0.1`
 - Rails：`cd rails && jiyu run -- ruby server.rb`
+- Laravel：`cd laravel && jiyu run -- php artisan serve --port=8001`
+  資材と HMR は二つめの開発サーバーが配る：`cd laravel && JIYU_VITE_ORIGIN=https://<Vite の名前> jiyu run -- pnpm dev`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
 
 FastAPI は、FastAPI 自身のドキュメントどおりの起動で URL が付く
@@ -45,6 +53,16 @@ Puma がプロセスのタイトルを書き換えるためである
 書き換えは起動したコマンドラインごと消してしまい、登録できるコマンドが残らない
 `jiyu run` はプロセスの外にも印を残すため、タイトルを書き換えても明示は失われない（[ADR 0025](../docs/adr/0025-run-marks-outside-the-process.md)）
 `jiyu run` を付けずに起動すると、`jiyu ls --all` に「何を起動したか名乗らない」プロセスとして出る
+
+Laravel の二つは、Rails とは別の理由で `jiyu run` を付ける
+`php artisan serve` も `pnpm dev`（Vite）も、登録されたコマンドではないためである
+プロセスのタイトルは書き換わらないので、`jiyu ls --all` には何を起動したかが出る（`ran: php -S 127.0.0.1:8001 …, under: php artisan serve --port=8001`）
+足りないのは登録だけで、`jiyu register "php artisan serve"` でも同じことになる（#147）
+
+Vite に `JIYU_VITE_ORIGIN` を渡すのは、画面が資材をどこから読むかを決めるのが Vite 側の設定だからである
+`public/hot` に書かれた origin がそのまま `<script src>` になり、既定ではそれが `http://[::1]:5174` になる
+jiyu は開発サーバーに自分の名前を伝えないため、`jiyu ls` が示す Vite の URL を見て渡すことになる（#148）
+渡さずに起動すると画面は出るが、資材は混在コンテンツとしてブラウザに止められる
 
 `pkill -f server.rb` で Rails を止めようとしても当たらない
 タイトルを書き換えたあとのプロセスは、そのパターンに一致しないためである
@@ -63,13 +81,15 @@ Puma がプロセスのタイトルを書き換えるためである
 - Astro：`https://astro.main.jiyu.localhost`
 - React Router：`https://react-router.main.jiyu.localhost`
 - Rails：`https://rails.main.jiyu.localhost`
+- Laravel の Vite：`https://laravel.main.jiyu.localhost`
+- Laravel の PHP：`https://public.main.jiyu.localhost`
 - FastAPI：`https://fastapi.main.jiyu.localhost`
 - Rust：`https://rust.main.jiyu.localhost`
 - Go：`https://go.main.jiyu.localhost`
 - Ruby：`https://ruby.main.jiyu.localhost`
 - Python：`https://python.main.jiyu.localhost`
 
-各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
+各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、Laravel 8001、Laravel の Vite 5174、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
 
 既定のポートのままなのは Vite と Astro だけである
 Nuxt と Next.js の既定の 3000 には Bun がいて、SvelteKit と React Router の既定の 5173 には Vite がいる
@@ -92,7 +112,7 @@ HMR を確かめるには、開いたまま次のファイルを書き換える
 届き方はフレームワークごとに違う
 Vite の上の三つ（SvelteKit、Astro、React Router）は Vite の WebSocket を使い、Astro はページの書き換えに `full-reload` を、React Router は `js-update` を返す
 Next.js は `/_next/hmr` に自前の WebSocket を開き、Server Component の書き換えには `serverComponentChanges` と `built` を返す
-
+Laravel なら `laravel/resources/js/app.js` の文言を書き換えると、画面の最後の段落が読み込み直さずに変わる
 SSR が効いていることは、画面の「Server-rendered at」の時刻が、読み込み直すまで変わらないことで分かる
 どのページも、その時刻はサーバーで作った一つの値をハイドレーションにも渡している
 ブラウザが自分で読み直す値を表に出すと、ページ自身が作ったハイドレーションの食い違いが jiyu のせいに見えるためである

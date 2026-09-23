@@ -86,6 +86,21 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   画面は既定のままではすべて拒否されるため、`config.hosts` を足す必要がある
   Action Cable は、同じ名前のページから開いたソケットなら `allow_same_origin_as_host` の既定と jiyu の `X-Forwarded-Proto: https` によって通るが、別の jiyu の名前から開いたソケットは `404 Page not found` で断られるため、`config.action_cable.allowed_request_origins` も足す（`playground/rails/server.rb` に理由つきで書いてある）
   Puma がプロセスのタイトルを書き換えるため、URL を得るには `jiyu run -- <command>` で起動する（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
+- Laravel（12.69.2、PHP 8.4.25、Vite 7.3.6、laravel-vite-plugin 2.1.0）：SSR した画面の表示、Vite が配る資材の読み込み、HMR
+  Host の検査はどこにもない
+  `php artisan serve` が内側で動かす PHP 組み込みサーバーは許可リストを持たず、Laravel の既定のミドルウェアにもないため、jiyu の名前はそのまま通る
+  `url()` と `route()` が `https://` を返すかどうかは `TrustProxies` 次第で、`trustProxies(at: '*')` を足せば返す
+  足さないと、ブラウザが https で開いている画面に `http://` の絶対 URL を返す（SvelteKit と同じ結果だが、Laravel には設定がある）
+  jiyu は `X-Forwarded-Port` を送らないため、ポートは scheme の既定になり、`url()` に開発サーバーのポートは出ない
+  `php artisan serve` は登録されたコマンドではなく、待ち受ける子プロセスを `public/` で動かすため、URL を得るには `jiyu run` で起動し、名前は `public.<branch>.<repo>` になる（#147）
+- Laravel の Vite（同上）：一つのアプリが開発サーバー二つになる形
+  Laravel では画面を配るのが PHP、資材と HMR を配るのが Vite で、jiyu はそれぞれに別の名前を割り当てる
+  画面の `@vite` は `public/hot` に書かれた origin をそのまま `src` にするため、既定では `http://[::1]:5174` を指し、https の画面では混在コンテンツとしてブラウザに止められる
+  jiyu の名前を使わせるには、Vite 側に `server.origin` でその名前を教える（jiyu は自分が割り当てた名前を開発サーバーに伝えないため、書き下すことになる。#148）
+  それだけでは足りず、`server.cors` も足す
+  laravel-vite-plugin は `server.origin` をアプリ側の origin と読んで `server.cors.origin` をそこから作るため、`server.origin` を設定すると Vite が許すのは自分自身の名前だけになり、画面の名前からの読み込みが CORS で断られる
+  二つの名前は必ず別であり、画面は必ず cross-origin の呼び出し元になる
+  両方を足した状態で、資材は jiyu を通って届き、HMR の更新もブラウザに届く（`playground/laravel/vite.config.js` に理由つきで書いてある）
 - FastAPI（0.141.1、uvicorn 0.51.0）：画面の表示、WebSocket の往復、Server-Sent Events が書かれたとおりの間隔で届くこと
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
@@ -114,7 +129,7 @@ jiyu に直せることではない
 
 次のフレームワークは、まだ jiyu を通して確かめていない
 
-- Phoenix、Django、Laravel
+- Phoenix、Django
 
 未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
 動かない場合は、`jiyu ls --all` と `jiyu doctor` の出力を添えて報告してほしい
