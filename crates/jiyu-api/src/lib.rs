@@ -215,9 +215,20 @@ pub struct UpgradeRefused {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningServer {
     pub url: String,
-    /// The URL the naming rules produced, when it collided and `url` got a
-    /// numbered suffix instead.
-    pub renamed_from: Option<String>,
+    /// The URL another name here is using, which is why `url` carries a
+    /// numbered suffix (requirements: URL の割り当て).
+    ///
+    /// It says what is true of this URL now, not what happened to it: a
+    /// suffixed name has carried its suffix since the moment it was given,
+    /// and no name in the table ever changes (ADR 0017). It was reported as
+    /// `renamed_from` until #163, which read as a history — every suffixed
+    /// URL was listed as renamed from a name it had never held.
+    ///
+    /// Nothing when the plain name is free again, which it is once the row
+    /// holding it is reclaimed: the suffix stays, because the URL a user
+    /// has stays, but there is no longer anything to point at.
+    #[serde(default)]
+    pub collides_with: Option<String>,
     /// What the worktree has checked out now, when that is no longer the
     /// branch in `place` the URL was named for (requirements: URL の割り
     /// 当て).

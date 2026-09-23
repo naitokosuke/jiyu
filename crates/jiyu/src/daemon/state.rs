@@ -4,7 +4,7 @@
 //! table (numbered suffixes, reclaiming) never race. After every message it
 //! publishes the view for the control API and the records to persist.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -507,6 +507,21 @@ impl State {
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
         }
+        // Every name the table has, so that a suffixed URL can say which
+        // name is using the plain one it was built from. Read here rather
+        // than derived from the row: a row's name never changes, so the
+        // difference between the two says nothing about what happened to
+        // this URL, only about what else is in the table — and what else is
+        // in the table can go, when the row holding the plain name is
+        // reclaimed (#163). Gathered once rather than per row: the table
+        // holds five hundred names and the list is built on every message
+        // (docs/requirements.md, 規模).
+        let taken: HashSet<&Name> = self
+            .registry
+            .table()
+            .iter()
+            .map(|(_, entry)| &entry.name)
+            .collect();
         by_server
             .into_values()
             .map(|mut processes| {
@@ -526,7 +541,7 @@ impl State {
                 pids.sort_unstable();
                 RunningServer {
                     url: url(&running.name),
-                    renamed_from: (base != &running.name).then(|| url(base)),
+                    collides_with: (base != &running.name && taken.contains(base)).then(|| url(base)),
                     // Whoever prints the list reads the worktree for this,
                     // so that the daemon never polls for it (#95).
                     branch_now: None,
@@ -688,7 +703,7 @@ mod tests {
     use std::path::PathBuf;
 
     use jiyu_core::server::Scheme;
-    use jiyu_core::table::{DEFAULT_LIMIT, Table};
+    use jiyu_core::table::{DEFAULT_LIMIT, Slot, Table};
 
     use super::*;
 
@@ -878,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn view_shows_running_renamed_stopped_and_excluded() {
+    fn view_shows_running_suffixed_stopped_and_excluded() {
         let mut state = state();
         state.handle(up(1, "fix/cart"), 1);
         state.handle(up(2, "fix_cart"), 1);
@@ -906,7 +921,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            view.running[1].renamed_from.as_deref(),
+            view.running[1].collides_with.as_deref(),
             Some("https://fix-cart.shop.localhost")
         );
         assert_eq!(view.running[0].place.repo.as_deref(), Some("shop"));
@@ -914,6 +929,112 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+    }
+
+    /// A name that has carried its suffix since it was made, and a URL that
+    /// really did move, told apart — the list used to say the same words
+    /// about both (#163).
+    ///
+    /// Two dev servers run in one directory, so the second is `main-2` from
+    /// the moment it exists; the view taken before it appeared shows the
+    /// plain name already on the other server's port, which is where it
+    /// stays. Then both stop and one comes back on a port neither had. It
+    /// takes the row last used here, which is the other one's, so whichever
+    /// server this is, one of the two URLs a user had for them now leads to
+    /// the guide page instead. Nothing says that happened, because nothing
+    /// in the table can: a row keeps the name it was given (ADR 0017), and
+    /// which of two servers in a directory this one is was the port's to
+    /// say. Every line says only what is true of its own URL now.
+    #[test]
+    fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
+        let mut state = state();
+        state.handle(up_on(1, 5173, "main"), 1);
+        let before = state.view();
+        assert_eq!(before.running.len(), 1);
+        assert_eq!(before.running[0].url, "https://main.shop.localhost");
+        assert_eq!(before.running[0].port, 5173);
+
+        state.handle(up_on(2, 5174, "main"), 2);
+        let view = state.view();
+        assert_eq!(view.running[1].url, "https://main-2.shop.localhost");
+        assert_eq!(
+            view.running[1].collides_with.as_deref(),
+            Some("https://main.shop.localhost"),
+            "the plain name is the other server's, and was before this row existed"
+        );
+        let out = crate::cli::ls(&view, false);
+        assert!(
+            out.contains("https://main-2.shop.localhost  shop  main  port 5174  pid 2  (main is taken)\n"),
+            "{out}"
+        );
+        assert!(!out.contains("renamed"), "{out}");
+
+        // Both stop, and one of them comes back on a port neither had.
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 5173 },
+            },
+            3,
+        );
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 2, port: 5174 },
+            },
+            4,
+        );
+        state.handle(up_on(3, 5175, "main"), 5);
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(
+            view.running[0].url, "https://main-2.shop.localhost",
+            "the row last used in this place"
+        );
+        assert_eq!(view.stopped.len(), 1);
+        assert_eq!(
+            view.stopped[0].url, "https://main.shop.localhost",
+            "the other row kept its name; nothing was renamed"
+        );
+        let out = crate::cli::ls(&view, false);
+        assert!(out.contains("port 5175  pid 3  (main is taken)\n"), "{out}");
+        assert!(!out.contains("renamed"), "{out}");
+    }
+
+    /// A plain name nothing holds any more is not called taken.
+    ///
+    /// The suffix stays, because the URL the user has stays (ADR 0017), but
+    /// what it was given for has gone with the row that had the plain name.
+    /// The difference between a row's name and the name it was built from
+    /// never goes, so a line derived from it went on naming that URL for as
+    /// long as the suffixed one existed (#163).
+    #[test]
+    fn a_suffixed_url_says_nothing_once_the_plain_name_is_free_again() {
+        let mut state = state();
+        state.handle(up_on(1, 5173, "main"), 1);
+        state.handle(up_on(2, 5174, "main"), 2);
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 5173 },
+            },
+            3,
+        );
+        let plain = Key {
+            worktree: Some(PathBuf::from("/src/shop")),
+            branch: Some("main".into()),
+            dir: PathBuf::from("/src/shop"),
+            slot: Slot::Port(5173),
+        };
+        assert!(state.handle(Msg::Reclaim { keys: vec![plain] }, 4));
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(
+            view.running[0].url, "https://main-2.shop.localhost",
+            "the URL keeps the suffix it was given"
+        );
+        assert_eq!(view.running[0].collides_with, None);
+        let out = crate::cli::ls(&view, false);
+        assert!(!out.contains("is taken"), "{out}");
     }
 
     /// `uvicorn --reload` holds its port with a reloader and the worker it

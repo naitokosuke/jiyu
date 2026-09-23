@@ -663,6 +663,69 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
+/// Two dev servers in one directory, which is where a numbered suffix
+/// comes from (requirements: URL の割り当て).
+///
+/// The second of them is suffixed from the moment it is named: it never
+/// answered on the plain name, which the first one is answering on the
+/// whole time. The list used to call that a rename, in the same words it
+/// used when a URL really had moved, so a user checking whether their URL
+/// had held was told it had not (#163).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A repository name no other test uses: the detector sees every
+    // listening process on the machine, and a server of another test in a
+    // repository of the same name would be the name these two collide
+    // with, rather than each other.
+    let root = tmp.path().join("two-servers");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+
+    let first = spawn_server_marked(&root, true);
+    let second = spawn_server_marked(&root, true);
+    let pids = [first.id(), second.id()];
+    let servers = wait_for(&mut view, |s| {
+        pids.iter().all(|pid| s.running.iter().any(|r| r.pid == *pid))
+    })
+    .await;
+
+    let ours: Vec<_> = servers.running.iter().filter(|r| pids.contains(&r.pid)).collect();
+    let plain = ours
+        .iter()
+        .find(|r| r.collides_with.is_none())
+        .expect("one of the two has the plain name");
+    let suffixed = ours
+        .iter()
+        .find(|r| r.collides_with.is_some())
+        .expect("the other has the suffix");
+    assert_eq!(
+        suffixed.collides_with.as_deref(),
+        Some(plain.url.as_str()),
+        "it points at the URL that has the name, which is in the same list"
+    );
+    let (label, rest) = plain
+        .url
+        .strip_prefix("https://")
+        .and_then(|host| host.split_once('.'))
+        .expect("a URL of at least two labels");
+    assert_eq!(suffixed.url, format!("https://{label}-2.{rest}"));
+
+    let out = jiyu::cli::ls(&servers, false);
+    let line = out
+        .lines()
+        .find(|line| line.starts_with(&suffixed.url))
+        .unwrap_or_else(|| panic!("no line for {}: {out}", suffixed.url));
+    assert!(line.ends_with(&format!("({label} is taken)")), "{line}");
+    assert!(!line.contains("renamed"), "{line}");
+}
+
 /// A framework that serves from a directory of its own: the name comes
 /// from the project the command was started in, not from the directory the
 /// framework moved the listening process into (ADR 0017, #147).

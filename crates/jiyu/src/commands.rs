@@ -592,7 +592,7 @@ mod tests {
         Servers {
             running: vec![RunningServer {
                 url: "https://fix-cart.shop.localhost".into(),
-                renamed_from: None,
+                collides_with: None,
                 branch_now: None,
                 rejected: None,
                 refused_upgrade: None,

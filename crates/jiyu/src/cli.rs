@@ -51,8 +51,8 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             if let Some(more) = more_processes(server) {
                 let _ = write!(out, "  {more}");
             }
-            if let Some(from) = &server.renamed_from {
-                let _ = write!(out, "  (renamed from {from})");
+            if let Some(other) = &server.collides_with {
+                let _ = write!(out, "  ({} is taken)", first_label(other));
             }
             if let Some(now) = &server.branch_now {
                 let _ = write!(out, "  {}", branch_now(now));
@@ -224,6 +224,17 @@ fn more_processes(server: &RunningServer) -> Option<String> {
     }
 }
 
+/// The first label of a URL's host, which is the whole of what tells a
+/// suffixed name from the plain one it was built from.
+///
+/// The list says `(api is taken)` rather than the URL that has it: the rest
+/// of that URL is the same as this line's own, which is a few characters to
+/// the left, and the line is read at a glance (#163).
+fn first_label(url: &str) -> &str {
+    let host = url.split_once("://").map_or(url, |(_, host)| host);
+    host.split('.').next().unwrap_or(host)
+}
+
 /// What the worktree is on now, when the URL was named for another branch.
 ///
 /// The line already says which branch the URL stands for, so this says only
@@ -326,7 +337,7 @@ mod tests {
     fn running(url: &str, dir: &str) -> RunningServer {
         RunningServer {
             url: url.into(),
-            renamed_from: None,
+            collides_with: None,
             branch_now: None,
             rejected: None,
             refused_upgrade: None,
@@ -501,7 +512,6 @@ mod tests {
     #[test]
     fn ls_puts_urls_first_and_shows_more_with_all() {
         let mut servers = monorepo();
-        servers.running[1].renamed_from = Some("https://api.main.shop.localhost".into());
         servers.excluded.push(ExcludedServer {
             pid: 9,
             port: 5432,
@@ -511,9 +521,32 @@ mod tests {
 
         let short = ls(&servers, false);
         assert!(short.starts_with("https://main.shop.localhost  shop  main  port 5173"));
-        assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    /// A numbered suffix is something that is true of the URL now — another
+    /// name here has the plain one — and not something that happened to it.
+    /// The line used to read `(renamed from https://api.main.shop.localhost)`
+    /// on a URL that had never been anything else (#163).
+    #[test]
+    fn ls_says_which_name_a_suffixed_url_could_not_have() {
+        let mut servers = monorepo();
+        servers.running[1].url = "https://api-2.main.shop.localhost".into();
+        servers.running[1].collides_with = Some("https://api.main.shop.localhost".into());
+
+        let out = ls(&servers, false);
+        assert!(out.contains("https://api-2.main.shop.localhost"), "{out}");
+        assert!(out.contains("(api is taken)"), "{out}");
+        assert!(!out.contains("renamed"), "{out}");
+        // Only the first label differs, and the rest of the name is on the
+        // same line already.
+        assert!(
+            !out.contains("(https://api.main.shop.localhost is taken)"),
+            "{out}"
+        );
+        // The plain name is the ordinary case and says nothing extra.
+        assert!(!ls(&monorepo(), false).contains("is taken"));
     }
 
     /// One dev server is one line even when it holds its port with several
