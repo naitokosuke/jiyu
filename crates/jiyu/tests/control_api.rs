@@ -435,7 +435,7 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
 fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
     jiyu_api::RunningServer {
         url: format!("https://{host}"),
-        renamed_from: None,
+        collides_with: None,
         branch_now: None,
         rejected: None,
         refused_upgrade: None,

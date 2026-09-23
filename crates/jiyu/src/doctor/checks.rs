@@ -791,7 +791,7 @@ mod tests {
     fn running(url: &str) -> jiyu_api::RunningServer {
         jiyu_api::RunningServer {
             url: url.to_owned(),
-            renamed_from: None,
+            collides_with: None,
             branch_now: None,
             rejected: None,
             refused_upgrade: None,
