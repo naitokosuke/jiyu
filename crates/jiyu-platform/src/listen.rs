@@ -1005,7 +1005,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn every_listener_matches_the_reference_crate() {
-        let ours = listening_tcp().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         assert!(
@@ -1013,7 +1012,68 @@ mod tests {
             "a listener this test just opened is found"
         );
 
-        let theirs: Vec<(u32, std::net::SocketAddr)> = listeners::get_all()
+        // Dev servers start and stop on a developer's machine while this
+        // runs, and one that began listening after jiyu's listing would
+        // read here as a socket jiyu cannot see. So the reference crate is
+        // asked on either side of jiyu's listing, and only what it found
+        // both times — and which was therefore listening throughout — is
+        // held against it.
+        let before = theirs();
+        let ours: std::collections::BTreeSet<Socket> = listening_tcp()
+            .unwrap()
+            .iter()
+            .map(|s| socket(s.pid, s.addr))
+            .collect();
+        let after = theirs();
+
+        // Only this user's processes are ours to read at all.
+        let uid = crate::current_uid();
+        let pids: Vec<u32> = before.iter().map(|(pid, ..)| *pid).collect();
+        let mine: std::collections::BTreeSet<u32> = Processes::new()
+            .inspect(&pids)
+            .into_iter()
+            .filter(|(_, info)| info.uid == Some(uid))
+            .map(|(pid, _)| pid)
+            .collect();
+
+        let missing: Vec<&Socket> = before
+            .intersection(&after)
+            .filter(|(pid, ..)| mine.contains(pid))
+            .filter(|socket| !ours.contains(socket))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the reference crate found listeners jiyu did not: {missing:?}"
+        );
+    }
+
+    /// A listening socket as the test above compares them: which process
+    /// holds it, which address, and which port — except that "every
+    /// address" is left as that rather than as a particular one.
+    ///
+    /// A dev server that binds every interface, as Bun and Next.js do, has
+    /// one dual-stack socket, and the kernel marks it as both an IPv4 and
+    /// an IPv6 socket. jiyu reads the IPv4 slot first, because an `AF_INET6`
+    /// socket bound to an IPv4-mapped address keeps its address there; the
+    /// reference crate reads the IPv6 one. So the same socket comes back as
+    /// `0.0.0.0:3000` from one and `[::]:3000` from the other, and neither
+    /// is wrong — jiyu reaches such a server on loopback either way. What
+    /// this test is for is whether the fields are being read from the right
+    /// offsets, and they are being read from the right offsets in both.
+    #[cfg(target_os = "macos")]
+    type Socket = (u32, Option<std::net::IpAddr>, u16);
+
+    #[cfg(target_os = "macos")]
+    fn socket(pid: u32, addr: SocketAddr) -> Socket {
+        let ip = (!addr.ip().is_unspecified()).then(|| addr.ip());
+        (pid, ip, addr.port())
+    }
+
+    /// What the reference crate finds, other than this process's own
+    /// sockets: the tests here open and close listeners as they go.
+    #[cfg(target_os = "macos")]
+    fn theirs() -> std::collections::BTreeSet<Socket> {
+        listeners::get_all()
             .expect("the reference crate lists listeners")
             .into_iter()
             .filter(|l| {
@@ -1021,26 +1081,8 @@ mod tests {
                     && l.state == listeners::SocketState::Listen
                     && l.process.pid != std::process::id()
             })
-            .map(|l| (l.process.pid, l.socket))
-            .collect();
-        // Only this user's processes are ours to read, and only sockets
-        // both listings saw: one of them may have run a moment earlier.
-        let uid = crate::current_uid();
-        let mine: std::collections::BTreeSet<(u32, std::net::SocketAddr)> = Processes::new()
-            .inspect(&theirs.iter().map(|(pid, _)| *pid).collect::<Vec<_>>())
-            .into_iter()
-            .filter(|(_, info)| info.uid == Some(uid))
-            .map(|(pid, _)| pid)
-            .flat_map(|pid| theirs.iter().filter(move |(p, _)| *p == pid).copied())
-            .collect();
-        let ours: std::collections::BTreeSet<(u32, std::net::SocketAddr)> =
-            ours.iter().map(|s| (s.pid, s.addr)).collect();
-
-        let missing: Vec<_> = mine.difference(&ours).collect();
-        assert!(
-            missing.is_empty(),
-            "the reference crate found listeners jiyu did not: {missing:?}"
-        );
+            .map(|l| socket(l.process.pid, l.socket))
+            .collect()
     }
 
     #[test]

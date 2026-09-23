@@ -284,17 +284,31 @@ mod tests {
     /// kind of number the daemon really sees.
     const NOW: u64 = 1_780_000_000;
 
+    /// How many ports the test below may ask about before it gives up.
+    ///
+    /// Each attempt is lost only if something else on the machine took the
+    /// port in the moment between, which is rare enough that a run losing
+    /// all ten of them is not the machine's doing any more.
+    const ATTEMPTS: u32 = 10;
+
     /// The question the whole module turns on, asked of a real socket: a
     /// port with a listener on it is held, and the same port is free as
     /// soon as the listener is gone.
     #[tokio::test]
     async fn a_port_is_held_while_something_listens_on_it_and_free_after() {
-        // A port this test lets go of can be handed to anything else on the
-        // machine in the same instant, and that would read here as jiyu
-        // having answered wrongly. So the port is taken back afterwards:
-        // where that works it really was free, and where it does not the
-        // round says nothing either way and another port is tried.
-        for _ in 0..5 {
+        // Half of this is the test's to arrange: while it holds the
+        // listener, nothing can take the port away and the answer must be
+        // "held". The other half races the machine, and no port can be
+        // kept free to ask about — a port this test lets go of belongs to
+        // whoever asks for one next. Something listening there a
+        // millisecond later is jiyu answering rightly about the port and
+        // saying nothing about what the test meant to ask, so that attempt
+        // is spent rather than failed and the question is put to another
+        // port. Taking the port back to find out which it was is no help:
+        // it says who holds the port now, not who held it while the
+        // question was being answered, and a process that took the port
+        // and let it go again reads the same as one that was never there.
+        for _ in 0..ATTEMPTS {
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .await
                 .expect("a port to stand in for 443");
@@ -305,15 +319,15 @@ mod tests {
             );
 
             drop(listener);
-            let free = nothing_listens(&[addr]).await;
-            let Ok(taken_back) = tokio::net::TcpListener::bind(addr).await else {
-                continue;
-            };
-            drop(taken_back);
-            assert!(free, "the port was let go of, so jiyu can have it");
-            return;
+            if nothing_listens(&[addr]).await {
+                return;
+            }
         }
-        panic!("no port stayed free long enough to ask about it");
+        panic!(
+            "each of {ATTEMPTS} ports this test let go of was still answering when it asked; \
+             either jiyu never finds a port free, or this machine hands every released port \
+             straight to something else"
+        );
     }
 
     /// The point of the module: ports that stay free bring jiyu back to

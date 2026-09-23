@@ -54,8 +54,12 @@ const CI: &[Check] = &[
     // `--nocapture` because what they print is the point. Each of them
     // passes on a bound that is looser than the number it took, and the
     // number is what says how much room is left and what the machine was
-    // doing at the time; the latency measurement also says there when it
-    // found the machine too busy to judge its 99th percentile (#113).
+    // doing at the time. Both of them also say there when they found the
+    // machine too busy for the number to be jiyu's doing rather than the
+    // machine's, and leave that part unjudged: the latency measurement its
+    // 99th percentile (#113), the idle measurement the processor share
+    // (#139). What they still judge on any machine is judged there too, so
+    // a failure in this stage is the change and not the load.
     // Without this the whole stage prints nothing unless it fails.
     Check {
         name: "measurements",
