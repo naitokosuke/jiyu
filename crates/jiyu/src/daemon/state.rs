@@ -15,7 +15,7 @@ use jiyu_core::name::{Name, Origin};
 use jiyu_core::registry::{Registry, Running};
 use jiyu_core::routes::{Route, Routes};
 use jiyu_core::server::{Placement, ServerId, Upstream};
-use jiyu_core::table::{Key, Record};
+use jiyu_core::table::{Key, Process, Record};
 use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -27,9 +27,9 @@ pub enum Msg {
     /// A server answers HTTP or HTTPS.
     Up {
         id: ServerId,
-        placement: Placement,
-        upstream: Upstream,
-        process_name: String,
+        /// Boxed because it is far the largest thing said to the core, and
+        /// every message in the channel is as big as the largest.
+        seen: Box<Seen>,
         /// False for servers already running when the daemon started; their
         /// URLs are listed, not announced (ADR 0018).
         announce: bool,
@@ -63,16 +63,17 @@ pub enum Msg {
 pub const NO_STANDARD_PORTS: &str =
     "jiyu does not have ports 80 and 443, so a URL for it would reach nothing";
 
-/// A dev server found while jiyu had no URL to give it (ADR 0006).
-///
-/// The detector reports a server once, when it appears (ADR 0007), so the
-/// core keeps what it was told: the ports coming back have to name these
-/// servers without the user restarting anything they are running
-/// (requirements: 使用ポート).
-struct Withheld {
-    placement: Placement,
-    upstream: Upstream,
-    process_name: String,
+/// A listening dev server, as the detector saw it.
+#[derive(Debug)]
+pub struct Seen {
+    pub placement: Placement,
+    pub upstream: Upstream,
+    pub process_name: String,
+    /// Which process this is: its pid and the microsecond it started, where
+    /// the platform can say. The table records it beside the name, so that
+    /// the next daemon knows a dev server that never stopped from one that
+    /// started (#135).
+    pub process: Option<Process>,
 }
 
 /// A URL assigned for the first time, to be opened and announced (ADR 0018).
@@ -174,8 +175,14 @@ struct Publish {
 struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
-    /// Dev servers that would have a URL if jiyu had the standard ports.
-    withheld: BTreeMap<ServerId, Withheld>,
+    /// Dev servers that would have a URL if jiyu had the standard ports
+    /// (ADR 0006).
+    ///
+    /// The detector reports a server once, when it appears (ADR 0007), so
+    /// the core keeps what it was told: the ports coming back have to name
+    /// these servers without the user restarting anything they are running
+    /// (requirements: 使用ポート).
+    withheld: BTreeMap<ServerId, Seen>,
     health: Health,
     /// Ports tied to a directory by hand, and whether they changed while
     /// this message was handled.
@@ -268,13 +275,7 @@ impl State {
                 // second time (ADR 0007), so the core names them here.
                 item == Item::StandardPorts && self.assigns_urls() && self.assign_withheld(now)
             }
-            Msg::Up {
-                id,
-                placement,
-                upstream,
-                process_name,
-                announce,
-            } => {
+            Msg::Up { id, seen, announce } => {
                 self.excluded.remove(&id);
                 if !self.assigns_urls() {
                     tracing::info!(
@@ -282,17 +283,10 @@ impl State {
                         port = id.port,
                         "no URL for this server: jiyu does not have ports 80 and 443"
                     );
-                    self.withheld.insert(
-                        id,
-                        Withheld {
-                            placement,
-                            upstream,
-                            process_name,
-                        },
-                    );
+                    self.withheld.insert(id, *seen);
                     return false;
                 }
-                self.assign(id, placement, upstream, process_name, announce, now)
+                self.assign(id, *seen, announce, now)
             }
             Msg::Down { id } => {
                 self.excluded.remove(&id);
@@ -341,16 +335,11 @@ impl State {
 
     /// Gives `id` its name, keeping the one it already had. Returns whether
     /// the table changed and must be saved.
-    fn assign(
-        &mut self,
-        id: ServerId,
-        placement: Placement,
-        upstream: Upstream,
-        process_name: String,
-        announce: bool,
-        now: u64,
-    ) -> bool {
-        let up = self.registry.up(id, placement, upstream, process_name, now);
+    fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64) -> bool {
+        let upstream = seen.upstream;
+        let up = self
+            .registry
+            .up(id, seen.process, seen.placement, upstream, seen.process_name, now);
         let assigned = up.assigned;
         let url = url(&assigned.name);
         // A process that joined a server already holding this port is the
@@ -409,14 +398,7 @@ impl State {
     fn assign_withheld(&mut self, now: u64) -> bool {
         let mut saved = false;
         for (id, server) in std::mem::take(&mut self.withheld) {
-            saved |= self.assign(
-                id,
-                server.placement,
-                server.upstream,
-                server.process_name,
-                false,
-                now,
-            );
+            saved |= self.assign(id, server, false, now);
         }
         saved
     }
@@ -676,22 +658,13 @@ mod tests {
         assert_eq!(state.announcements.len(), 1);
 
         // A new URL for a server already running when the daemon started is not either.
-        let Msg::Up {
-            id,
-            placement,
-            upstream,
-            process_name,
-            ..
-        } = up(3, "fix")
-        else {
+        let Msg::Up { id, seen, .. } = up(3, "fix") else {
             unreachable!()
         };
         state.handle(
             Msg::Up {
                 id,
-                placement,
-                upstream,
-                process_name,
+                seen,
                 announce: false,
             },
             4,
@@ -764,29 +737,7 @@ mod tests {
     }
 
     fn up(pid: u32, branch: &str) -> Msg {
-        Msg::Up {
-            id: ServerId {
-                pid,
-                port: 3000 + u16::try_from(pid).unwrap(),
-            },
-            placement: Placement {
-                worktree: Some(PathBuf::from("/src/shop")),
-                branch: Some(branch.into()),
-                dir: PathBuf::from("/src/shop"),
-                origin: Origin::Git {
-                    repo: "shop".into(),
-                    branch: Some(branch.into()),
-                    worktree_dir: "shop".into(),
-                    subdir: None,
-                },
-            },
-            upstream: Upstream {
-                addr: ([127, 0, 0, 1], 3000).into(),
-                scheme: Scheme::Http,
-            },
-            process_name: "node".into(),
-            announce: true,
-        }
+        up_on(pid, 3000 + u16::try_from(pid).unwrap(), branch)
     }
 
     #[test]
@@ -928,26 +879,36 @@ mod tests {
         assert!(view.stopped.is_empty());
     }
 
-    /// One dev server on `port`, held by `pid`.
+    /// One dev server on `port`, held by `pid`, whose worktree has `branch`
+    /// checked out at the moment it is seen.
     fn up_on(pid: u32, port: u16, branch: &str) -> Msg {
-        let Msg::Up {
-            placement,
-            process_name,
-            announce,
-            ..
-        } = up(1, branch)
-        else {
-            unreachable!()
-        };
         Msg::Up {
             id: ServerId { pid, port },
-            placement,
-            upstream: Upstream {
-                addr: ([127, 0, 0, 1], port).into(),
-                scheme: Scheme::Http,
-            },
-            process_name,
-            announce,
+            seen: Box::new(Seen {
+                placement: Placement {
+                    worktree: Some(PathBuf::from("/src/shop")),
+                    branch: Some(branch.into()),
+                    dir: PathBuf::from("/src/shop"),
+                    origin: Origin::Git {
+                        repo: "shop".into(),
+                        branch: Some(branch.into()),
+                        worktree_dir: "shop".into(),
+                        subdir: None,
+                    },
+                },
+                upstream: Upstream {
+                    addr: ([127, 0, 0, 1], port).into(),
+                    scheme: Scheme::Http,
+                },
+                process_name: "node".into(),
+                // Every test process here starts at its own microsecond, as
+                // two real processes do.
+                process: Some(Process {
+                    pid,
+                    started_at: u64::from(pid),
+                }),
+            }),
+            announce: true,
         }
     }
 

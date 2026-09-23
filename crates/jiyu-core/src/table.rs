@@ -45,6 +45,22 @@ pub enum Slot {
     Nth(u32),
 }
 
+/// One process, told apart from every other by the microsecond the kernel
+/// says it started.
+///
+/// A pid on its own comes round again, so a pid on its own would hand a
+/// name to whatever process wears it next. The start time is what makes
+/// the pair name one process and no other for as long as the machine is
+/// up, and it survives `exec`; it is the same pair `jiyu run` keys the
+/// marks it leaves outside a process on (ADR 0025, #127).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Process {
+    pub pid: u32,
+    /// Microseconds since the Unix epoch, as
+    /// `jiyu_platform::listen::started_at` reads them.
+    pub started_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The name as built from the origin, before collisions were resolved.
@@ -54,6 +70,30 @@ pub struct Entry {
     pub running: bool,
     /// Last time the name was assigned or stopped, in seconds since the Unix epoch.
     pub last_used: u64,
+    /// The processes seen listening for this name, kept so that a daemon
+    /// starting again can tell a dev server that is new to it from one that
+    /// is new (#135).
+    ///
+    /// A daemon starts with nothing running and reads the branch each
+    /// worktree is on now, which is not the branch its dev servers were
+    /// started on; naming by that would rename a server that never stopped,
+    /// and since ADR 0019 the daemon replaces itself at every upgrade. A
+    /// process that is in here is a process this name was already given to,
+    /// whatever the key says about the branch.
+    ///
+    /// It lives in the row rather than in a file of its own so that the two
+    /// cannot drift: reclaiming a name takes its processes with it in the
+    /// same step, and a row written by a daemon before this one is read with
+    /// the name it belongs to. It means nothing after the machine restarts —
+    /// pids and start times are gone with it — and then it simply matches
+    /// nothing, leaving the names themselves, which do survive.
+    ///
+    /// Several processes can hold one port, a reloader and the worker it
+    /// forked, and they are one server under one name (#130), so they are
+    /// all in here: whichever of them a new daemon happens to see first
+    /// finds the name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<Process>,
 }
 
 /// One row of the table, as persisted.
@@ -117,15 +157,35 @@ impl Table {
         self.entries.is_empty()
     }
 
+    /// The key of the name `process` was last seen listening for on `port`.
+    ///
+    /// This is how a daemon recognises a dev server it has already named
+    /// after starting again with nothing running (#135). The pair names one
+    /// process, so the answer is that server's row whatever branch its
+    /// worktree is on now.
+    ///
+    /// The port is asked for as well because one process can listen on two
+    /// of them, and two ports are two dev servers with two names (ADR 0017).
+    /// A process cannot move between ports without stopping, so a row that
+    /// this process holds on this port is the one it holds now.
+    pub fn held_by(&self, process: Process, port: u16) -> Option<&Key> {
+        self.entries
+            .iter()
+            .find(|(key, entry)| key.slot == Slot::Port(port) && entry.processes.contains(&process))
+            .map(|(key, _)| key)
+    }
+
     /// Marks `key` as running and returns its name, assigning a new one if
-    /// the key has none.
+    /// the key has none. `process`, where the platform can say which process
+    /// this is, is recorded as one of the processes holding the name.
     ///
     /// A new name that collides with any kept name, running or stopped, gets
     /// `-2`, `-3`, ... on its first label.
-    pub fn assign(&mut self, key: Key, origin: &Origin, now: u64) -> Assigned {
+    pub fn assign(&mut self, key: Key, origin: &Origin, process: Option<Process>, now: u64) -> Assigned {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.running = true;
             entry.last_used = now;
+            hold(entry, process);
             return Assigned {
                 name: entry.name.clone(),
                 first: false,
@@ -142,6 +202,7 @@ impl Table {
                 name: name.clone(),
                 running: true,
                 last_used: now,
+                processes: process.into_iter().collect(),
             },
         );
         let reclaimed = self.reclaim_over_limit();
@@ -167,6 +228,28 @@ impl Table {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.running = false;
             entry.last_used = now;
+        }
+    }
+
+    /// Forgets that `process` held the name at `key`, because it stopped
+    /// listening. What is left is the processes that still hold it.
+    pub fn release(&mut self, key: &Key, process: Process) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.processes.retain(|held| held != &process);
+        }
+    }
+
+    /// Drops every recorded process that `alive` says has ended.
+    ///
+    /// The processes in a table read from disk were recorded by a daemon
+    /// that is no longer running, and the ones that ended while it was gone
+    /// are nothing to this daemon. Keeping them would cost nothing but a few
+    /// bytes a restart — no live process can ever wear a dead one's pid and
+    /// its microsecond both — but a record of what exists should hold only
+    /// what exists.
+    pub fn forget_ended(&mut self, mut alive: impl FnMut(Process) -> bool) {
+        for entry in self.entries.values_mut() {
+            entry.processes.retain(|process| alive(*process));
         }
     }
 
@@ -221,6 +304,17 @@ impl Table {
     }
 }
 
+/// Records that `process` holds `entry`'s name. A process already recorded
+/// is not recorded twice: a daemon reporting a server it already knows is
+/// the usual case.
+fn hold(entry: &mut Entry, process: Option<Process>) {
+    if let Some(process) = process
+        && !entry.processes.contains(&process)
+    {
+        entry.processes.push(process);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,14 +341,20 @@ mod tests {
         name.host("localhost")
     }
 
+    /// Assigning a name with no process behind it, which is what these
+    /// tests are about unless they say otherwise.
+    fn assign(table: &mut Table, key: Key, origin: &Origin, now: u64) -> Assigned {
+        table.assign(key, origin, None, now)
+    }
+
     #[test]
     fn first_assignment_is_reported_once() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        let first = table.assign(key("main", "/src/shop", 0), &origin("main", None), 1);
+        let first = assign(&mut table, key("main", "/src/shop", 0), &origin("main", None), 1);
         assert!(first.first);
 
         table.stop(&key("main", "/src/shop", 0), 2);
-        let again = table.assign(key("main", "/src/shop", 0), &origin("main", None), 3);
+        let again = assign(&mut table, key("main", "/src/shop", 0), &origin("main", None), 3);
         assert!(!again.first);
         assert_eq!(again.name, first.name);
     }
@@ -262,9 +362,24 @@ mod tests {
     #[test]
     fn collisions_get_numbered_suffixes_in_order() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        let a = table.assign(key("fix/cart", "/src/shop", 0), &origin("fix/cart", None), 1);
-        let b = table.assign(key("fix_cart", "/src/shop", 0), &origin("fix_cart", None), 2);
-        let c = table.assign(key("fix-cart", "/src/shop", 0), &origin("fix-cart", None), 3);
+        let a = assign(
+            &mut table,
+            key("fix/cart", "/src/shop", 0),
+            &origin("fix/cart", None),
+            1,
+        );
+        let b = assign(
+            &mut table,
+            key("fix_cart", "/src/shop", 0),
+            &origin("fix_cart", None),
+            2,
+        );
+        let c = assign(
+            &mut table,
+            key("fix-cart", "/src/shop", 0),
+            &origin("fix-cart", None),
+            3,
+        );
         assert_eq!(host(&a.name), "fix-cart.shop.localhost");
         assert_eq!(host(&b.name), "fix-cart-2.shop.localhost");
         assert_eq!(host(&c.name), "fix-cart-3.shop.localhost");
@@ -274,16 +389,9 @@ mod tests {
     #[test]
     fn second_server_in_the_same_directory_is_numbered() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        let a = table.assign(
-            key("main", "/src/shop/apps/api", 0),
-            &origin("main", Some("api")),
-            1,
-        );
-        let b = table.assign(
-            key("main", "/src/shop/apps/api", 1),
-            &origin("main", Some("api")),
-            2,
-        );
+        let dir = "/src/shop/apps/api";
+        let a = assign(&mut table, key("main", dir, 0), &origin("main", Some("api")), 1);
+        let b = assign(&mut table, key("main", dir, 1), &origin("main", Some("api")), 2);
         assert_eq!(host(&a.name), "api.main.shop.localhost");
         assert_eq!(host(&b.name), "api-2.main.shop.localhost");
     }
@@ -291,21 +399,31 @@ mod tests {
     #[test]
     fn stopped_names_still_block_collisions() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        table.assign(key("fix/cart", "/src/shop", 0), &origin("fix/cart", None), 1);
+        assign(
+            &mut table,
+            key("fix/cart", "/src/shop", 0),
+            &origin("fix/cart", None),
+            1,
+        );
         table.stop(&key("fix/cart", "/src/shop", 0), 2);
-        let b = table.assign(key("fix_cart", "/src/shop", 0), &origin("fix_cart", None), 3);
+        let b = assign(
+            &mut table,
+            key("fix_cart", "/src/shop", 0),
+            &origin("fix_cart", None),
+            3,
+        );
         assert_eq!(host(&b.name), "fix-cart-2.shop.localhost");
     }
 
     #[test]
     fn over_the_limit_the_least_recently_used_stopped_name_goes() {
         let mut table = Table::new(2);
-        table.assign(key("a", "/src/shop", 0), &origin("a", None), 1);
-        table.assign(key("b", "/src/shop", 0), &origin("b", None), 2);
+        assign(&mut table, key("a", "/src/shop", 0), &origin("a", None), 1);
+        assign(&mut table, key("b", "/src/shop", 0), &origin("b", None), 2);
         table.stop(&key("a", "/src/shop", 0), 3);
         table.stop(&key("b", "/src/shop", 0), 4);
 
-        let c = table.assign(key("c", "/src/shop", 0), &origin("c", None), 5);
+        let c = assign(&mut table, key("c", "/src/shop", 0), &origin("c", None), 5);
         assert_eq!(c.reclaimed.len(), 1);
         assert_eq!(c.reclaimed[0].key, key("a", "/src/shop", 0));
         assert!(table.get(&key("b", "/src/shop", 0)).is_some());
@@ -314,8 +432,8 @@ mod tests {
     #[test]
     fn running_names_are_never_reclaimed_even_over_the_limit() {
         let mut table = Table::new(1);
-        table.assign(key("a", "/src/shop", 0), &origin("a", None), 1);
-        let b = table.assign(key("b", "/src/shop", 0), &origin("b", None), 2);
+        assign(&mut table, key("a", "/src/shop", 0), &origin("a", None), 1);
+        let b = assign(&mut table, key("b", "/src/shop", 0), &origin("b", None), 2);
         assert!(b.first);
         assert!(b.reclaimed.is_empty());
         assert_eq!(table.len(), 2);
@@ -324,20 +442,99 @@ mod tests {
     #[test]
     fn reclaim_removes_all_matching_keys_at_once() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        table.assign(key("a", "/src/shop", 0), &origin("a", None), 1);
-        table.assign(key("a", "/src/shop/apps/api", 0), &origin("a", Some("api")), 1);
-        table.assign(key("b", "/src/shop", 0), &origin("b", None), 1);
+        assign(&mut table, key("a", "/src/shop", 0), &origin("a", None), 1);
+        assign(
+            &mut table,
+            key("a", "/src/shop/apps/api", 0),
+            &origin("a", Some("api")),
+            1,
+        );
+        assign(&mut table, key("b", "/src/shop", 0), &origin("b", None), 1);
 
         let gone = table.reclaim(|k| k.branch.as_deref() == Some("a"));
         assert_eq!(gone.len(), 2);
         assert_eq!(table.len(), 1);
     }
 
+    /// The processes holding a name are what a daemon starting again looks
+    /// the name up by (#135). They are recorded as each process appears,
+    /// forgotten as each stops, and they survive being written out and read
+    /// back, which is the whole point of keeping them in the row.
+    #[test]
+    fn a_name_is_found_again_by_any_process_that_holds_it() {
+        let reloader = Process {
+            pid: 8519,
+            started_at: 1_789_000_000_000_000,
+        };
+        let worker = Process {
+            pid: 8623,
+            started_at: 1_789_000_000_400_000,
+        };
+        let mut table = Table::new(DEFAULT_LIMIT);
+        let at = key("main", "/src/shop", 8100);
+        table.assign(at.clone(), &origin("main", None), Some(reloader), 1);
+        table.assign(at.clone(), &origin("main", None), Some(worker), 1);
+        table.assign(at.clone(), &origin("main", None), Some(worker), 2);
+
+        let read_back = Table::from_records(table.records(), DEFAULT_LIMIT);
+        assert_eq!(read_back.held_by(reloader, 8100), Some(&at));
+        assert_eq!(
+            read_back.held_by(worker, 8100),
+            Some(&at),
+            "recorded once, not twice"
+        );
+        assert_eq!(read_back.get(&at).unwrap().processes.len(), 2);
+
+        table.release(&at, worker);
+        assert_eq!(table.held_by(worker, 8100), None);
+        assert_eq!(table.held_by(reloader, 8100), Some(&at));
+    }
+
+    /// One process can listen on two ports, and two ports are two dev
+    /// servers with two names (ADR 0017). Finding a name by the process
+    /// alone would hand both of them the first name.
+    #[test]
+    fn one_process_on_two_ports_holds_two_names() {
+        let both = Process {
+            pid: 8519,
+            started_at: 1_789_000_000_000_000,
+        };
+        let mut table = Table::new(DEFAULT_LIMIT);
+        let web = key("main", "/src/shop", 5173);
+        let api = key("main", "/src/shop", 3000);
+        table.assign(web.clone(), &origin("main", None), Some(both), 1);
+        table.assign(api.clone(), &origin("main", None), Some(both), 1);
+
+        assert_eq!(table.held_by(both, 5173), Some(&web));
+        assert_eq!(table.held_by(both, 3000), Some(&api));
+        assert_eq!(table.held_by(both, 9999), None);
+    }
+
+    /// A process that ended while no daemon was watching holds nothing.
+    #[test]
+    fn processes_that_ended_are_forgotten() {
+        let alive = Process {
+            pid: 1,
+            started_at: 10,
+        };
+        let ended = Process {
+            pid: 2,
+            started_at: 20,
+        };
+        let mut table = Table::new(DEFAULT_LIMIT);
+        let at = key("main", "/src/shop", 8100);
+        table.assign(at.clone(), &origin("main", None), Some(alive), 1);
+        table.assign(at.clone(), &origin("main", None), Some(ended), 1);
+
+        table.forget_ended(|process| process == alive);
+        assert_eq!(table.get(&at).unwrap().processes, [alive]);
+    }
+
     #[test]
     fn records_round_trip() {
         let mut table = Table::new(DEFAULT_LIMIT);
-        table.assign(key("a", "/src/shop", 0), &origin("a", None), 1);
-        table.assign(key("b", "/src/shop", 0), &origin("b", None), 2);
+        assign(&mut table, key("a", "/src/shop", 0), &origin("a", None), 1);
+        assign(&mut table, key("b", "/src/shop", 0), &origin("b", None), 2);
         let restored = Table::from_records(table.records(), DEFAULT_LIMIT);
         assert_eq!(restored.records(), table.records());
     }

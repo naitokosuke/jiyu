@@ -17,6 +17,11 @@ pub struct Candidate {
     /// Addresses the server listens on, sorted.
     pub addrs: BTreeSet<IpAddr>,
     pub cwd: Option<PathBuf>,
+    /// When the listening process started, to the microsecond, which is
+    /// what tells it from a later process wearing the same pid; `None`
+    /// where the platform cannot say. The name a dev server is given is
+    /// recorded against this (#135).
+    pub started_at: Option<u64>,
 }
 
 impl Candidate {
@@ -170,6 +175,7 @@ pub fn sort(
                 executable: socket.executable.clone(),
                 addrs: BTreeSet::new(),
                 cwd: info.cwd.clone(),
+                started_at: info.started_at,
             })
             .addrs
             .insert(socket.addr.ip());
@@ -244,6 +250,7 @@ mod tests {
     fn in_dir(pid: u32, dir: &str) -> (u32, ProcessInfo) {
         let info = ProcessInfo {
             uid: Some(ME),
+            started_at: Some(1),
             cwd: Some(PathBuf::from(dir)),
         };
         (pid, info)
@@ -256,6 +263,7 @@ mod tests {
                     pid,
                     ProcessInfo {
                         uid: Some(uid),
+                        started_at: Some(1),
                         cwd: Some(PathBuf::from("/src/shop")),
                     },
                 )

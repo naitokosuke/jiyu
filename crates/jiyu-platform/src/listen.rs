@@ -831,11 +831,15 @@ mod macos {
     }
 }
 
-/// Owner and working directory of a process.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Owner, working directory, and start time of a process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub uid: Option<u32>,
     pub cwd: Option<PathBuf>,
+    /// When it started, as [`started_at`] reads it, so that this process
+    /// can be told from a later one wearing the same pid; `None` where the
+    /// platform cannot say.
+    pub started_at: Option<u64>,
 }
 
 /// The environment variable `jiyu run` sets, which its children inherit
@@ -917,6 +921,10 @@ impl Processes {
                 let info = ProcessInfo {
                     uid: process.user_id().map(|uid| **uid),
                     cwd: process.cwd().map(PathBuf::from),
+                    // The kernel's own microsecond, not the seconds
+                    // `sysinfo` reports: it is what names one process and
+                    // no other (#127, #135).
+                    started_at: started_at(pid.as_u32()),
                 };
                 Some((pid.as_u32(), info))
             })
