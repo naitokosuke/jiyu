@@ -60,13 +60,28 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
 括弧内は確かめた版である
 
 - Vite（Vite+ の `vp run dev`）：画面の表示、HMR の WebSocket、ファイルの変更の反映
+- Next.js（16.3.5、React 19.3.0、Turbopack）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+  開発時の名前の検査は `/_next` と `/__nextjs` への要求にだけかかり、既定の許可リストは `**.localhost` を含む（`next/dist/server/lib/router-utils/block-cross-site-dev.js`）
+  `**` は複数のラベルに当たるため、jiyu の名前はそのまま通る
+  この既定は `allowedDevOrigins` で置き換えられるものではなく後ろに足されるだけなので、設定で締め出されることもない
+  `request.url` と `request.nextUrl` は jiyu の名前を持たない（後述の「開発時の絶対 URL」）
+  `next dev` は待ち受ける側の子プロセスを作り、その子がプロセス名を `next-server (v16.3.5)` に書き換えるため、何を起動したかを自分では名乗らない
+  Rails の Puma と同じ形だが、祖先に登録済みのコマンドがあれば jiyu はそちらを見るので、`vp run dev` の下で起動するかぎり `jiyu run` は要らない
+  単体で `pnpm dev` のように起動すると `jiyu ls --all` に「名乗らない」プロセスとして出るので、そのときは `jiyu run` を付ける（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
+  ソケットを持つのは子だけなので、二重に出ることはない（#130）
 - Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
 - SvelteKit（2.70.3、Svelte 5.57.1、Vite 7.3.6）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
   素の Vite と同じく、既定の `allowedHosts` が jiyu の名前を通すため、設定を足す必要はない
-  ただし開発時に限り、アプリが見る `event.url` の scheme は `https` ではなく `http` になる
-  jiyu は `x-forwarded-proto: https` を送っているが、SvelteKit の開発サーバーはそれを読まず、Vite 自身に https を設定したかどうかだけで scheme を決めるためである
-  `event.url` から絶対 URL を組み立てるコードは、ブラウザが https で開いている画面に `http://` の URL を返すことになる
-  相対パスの `redirect` やリンクには影響しない
+  ただし開発時に限り、アプリが見る `event.url` の scheme は `https` ではなく `http` になる（後述の「開発時の絶対 URL」）
+- Astro（5.18.2、Vite 6.4.3）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+  Vite の上に乗るため既定の `allowedHosts` をそのまま受け継ぎ、設定を足す必要はない
+  `.astro` のページを書き換えたときに届くのは `full-reload` で、差分を当てるのではなく画面を読み込み直す
+  `Astro.url` の scheme も開発時に限り `http` になる（後述の「開発時の絶対 URL」）
+- Remix（React Router 7.18.4、Vite 7.3.6、React 19.3.0）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+  Remix は React Router 7 として続いているため、確かめたのはそちらである（`playground/node/apps/react-router`）
+  これも Vite の上に乗るため、設定を足す必要はない
+  書き換えると React Router 自身の `react-router:hmr` と Vite の `js-update` が続けて届く
+  `request.url` の scheme も開発時に限り `http` になる（後述の「開発時の絶対 URL」）
 - Rails（7.2.3）：画面の表示、Action Cable の WebSocket
   画面は既定のままではすべて拒否されるため、`config.hosts` を足す必要がある
   Action Cable は、同じ名前のページから開いたソケットなら `allow_same_origin_as_host` の既定と jiyu の `X-Forwarded-Proto: https` によって通るが、別の jiyu の名前から開いたソケットは `404 Page not found` で断られるため、`config.action_cable.allowed_request_origins` も足す（`playground/rails/server.rb` に理由つきで書いてある）
@@ -76,11 +91,29 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
 - 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し
 
+## 開発時の絶対 URL
+
+jiyu を通すと、ブラウザは `https://<名前>` で画面を開き、開発サーバーには Host にその名前が、`x-forwarded-proto` に `https` が届く
+それでも、アプリが「この要求の URL」として受け取る値が scheme も Host も正しかったフレームワークは、この四つにはなかった
+Nuxt の `useRequestURL` は測っていない（Nitro は `x-forwarded-proto` を読む）
+
+SvelteKit の `event.url`、Astro の `Astro.url`、React Router の `request.url` は、Host は名前のままだが scheme が `http` になる
+どれも Vite の上の開発サーバーで、scheme を決めるのに `x-forwarded-proto` ではなく、Vite 自身に https を設定したか（SvelteKit と Astro）、ソケットが暗号化されているか（React Router）を見るためである
+
+Next.js は逆で、`request.url` と `request.nextUrl` の scheme は `x-forwarded-proto` を読んで `https` になるが、authority は Host ではなく開発サーバー自身の `localhost:<port>` になる
+jiyu 越しに返るのは `https://localhost:3005/…` という、どこにも存在しない URL である
+
+影響を受けるのは、この値から絶対 URL を組み立てるコードだけである
+相対パスの `redirect` やリンクは、どのフレームワークでも変わらない
+名前が要るときは Host ヘッダーを読む（Next.js なら `headers()` の `host`、`playground/node/apps/nextjs/app/url/route.js` が両方を並べて返す）
+
+jiyu に直せることではない
+どれもプロジェクトのファイルを書き換えなければ変わらず、jiyu はプロジェクトのファイルを書き換えないからである
+
 ## 未検証のもの
 
 次のフレームワークは、まだ jiyu を通して確かめていない
 
-- Next.js、Astro、Remix
 - Phoenix、Django、Laravel
 
 未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
