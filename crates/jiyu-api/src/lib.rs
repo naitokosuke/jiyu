@@ -111,6 +111,12 @@ pub struct Status {
     /// A daemon from before this field reports nothing.
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// Which process the daemon is, so that a CLI can reach one launchd
+    /// does not hold: a daemon the user started with `jiyu daemon run` is
+    /// on this socket and nowhere else (#173). A daemon from before this
+    /// field reports nothing, and can then only be named.
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 /// What the daemon has used since it started. macOS does not let one

@@ -159,6 +159,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             api_version: API_VERSION,
             usage: Some(usage()),
+            pid: Some(std::process::id()),
         }),
         (&Method::GET, SERVERS_PATH) => json(&servers(api)),
         (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),

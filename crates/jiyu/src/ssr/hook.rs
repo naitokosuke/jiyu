@@ -17,6 +17,22 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 }
 
 /// The hook script for `shell`, which its startup file sources.
+///
+/// `_jiyu_ca_env` runs when the directory changes, which is the only thing
+/// that can change the answer while jiyu is installed. One thing changes it
+/// without the shell moving: jiyu going away. `jiyu uninstall` removes the
+/// bundle, and a shell sitting inside a repository then holds
+/// `CURL_CA_BUNDLE` and its two siblings on a file that is gone — which
+/// curl answers with `(77) error setting certificate verify locations` for
+/// *every* HTTPS request, jiyu's names or not (#173).
+///
+/// So `_jiyu_ca_stale` runs at each prompt and does the least that can
+/// notice: it looks at the three variables, and only when one of them still
+/// names the bundle does it ask the filesystem whether the bundle is there.
+/// Measured on this Mac with zsh, 5000 runs: 11µs at a prompt outside a
+/// repository, 19µs inside one, against 760µs for `_jiyu_ca_env` itself,
+/// which reads the list of repositories every time. That is why the guard
+/// is a separate function rather than the hook run at every prompt.
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root);
     let bundle = quote(&files.bundle);
@@ -50,8 +66,18 @@ _jiyu_ca_env() {{
     fi
   done
 }}
+_jiyu_ca_stale() {{
+  local bundle={bundle} v
+  for v in {replacing}; do
+    if [[ ${{(P)v-}} == $bundle ]]; then
+      [[ -r $bundle ]] || _jiyu_ca_env
+      return
+    fi
+  done
+}}
 autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _jiyu_ca_env
+add-zsh-hook precmd _jiyu_ca_stale
 _jiyu_ca_env
 "
         ),
@@ -82,7 +108,16 @@ _jiyu_ca_env() {{
   done
   _jiyu_ca_env_pwd=$PWD
 }}
-_jiyu_ca_env_prompt() {{ [[ $PWD == "${{_jiyu_ca_env_pwd-}}" ]] || _jiyu_ca_env; }}
+_jiyu_ca_env_prompt() {{
+  if [[ $PWD != "${{_jiyu_ca_env_pwd-}}" ]]; then _jiyu_ca_env; return; fi
+  local bundle={bundle} v
+  for v in {replacing}; do
+    if [[ ${{!v-}} == "$bundle" ]]; then
+      [[ -r $bundle ]] || _jiyu_ca_env
+      return
+    fi
+  done
+}}
 case ";${{PROMPT_COMMAND-}};" in
   *";_jiyu_ca_env_prompt;"*) ;;
   *) PROMPT_COMMAND="_jiyu_ca_env_prompt${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}" ;;
@@ -129,6 +164,17 @@ function _jiyu_ca_env --on-variable PWD
                 set -e $v
             end
             set -e $saved
+        end
+    end
+end
+function _jiyu_ca_stale --on-event fish_prompt
+    set -l bundle {bundle}
+    for v in {replacing}
+        if test "$$v" = "$bundle"
+            if not test -r $bundle
+                _jiyu_ca_env
+            end
+            return
         end
     end
 end
@@ -388,6 +434,67 @@ mod tests {
             )
             .unwrap();
             assert!(own.starts_with("/own.pem|"), "{}", shell.name());
+        }
+    }
+
+    /// A shell that was sitting in a repository when `jiyu uninstall`
+    /// removed the bundle never changes directory, so nothing would run the
+    /// hook again — and `CURL_CA_BUNDLE` on a file that is gone makes curl
+    /// refuse every HTTPS request, jiyu's names or not (#173). The prompt is
+    /// what the shell does next, so the prompt is where it is noticed.
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_prompt_puts_the_variables_back_when_the_bundle_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let files = files(&data);
+        let repo = tmp.path().join("shop");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            &files.repos,
+            format!("{}\n", repo.canonicalize().unwrap().display()),
+        )
+        .unwrap();
+        let bundle = files.bundle.display().to_string();
+        let root = files.root.display().to_string();
+
+        for shell in Shell::ALL {
+            let print = match shell {
+                Shell::Fish => r#"echo "$NODE_EXTRA_CA_CERTS|$SSL_CERT_FILE""#,
+                _ => r#"echo "$NODE_EXTRA_CA_CERTS|${SSL_CERT_FILE-unset}""#,
+            };
+            // Whatever the shell itself runs before a prompt, so that the
+            // test shows the hook is wired to it and not merely present.
+            // fish's own handler for the event writes the greeting and the
+            // terminal's working directory to stdout, which is not what is
+            // being read here, so it is replaced with nothing.
+            let prompt = match shell {
+                Shell::Zsh => "for f in $precmd_functions; do $f; done",
+                Shell::Bash => r#"eval "$PROMPT_COMMAND""#,
+                Shell::Fish => "function __fish_on_interactive; end; emit fish_prompt",
+            };
+            let mine = [("SSL_CERT_FILE", "/mine.pem")];
+
+            // The bundle is still there: the prompt changes nothing.
+            fs::write(&files.bundle, "BUNDLE\n").unwrap();
+            let script = format!("{prompt}; {print}");
+            let Some(kept) = run(shell, &files, &repo, &mine, &script) else {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            };
+            assert_eq!(kept.trim(), format!("{root}|{bundle}"), "{}", shell.name());
+
+            // The bundle goes while the shell stays put: the user's own
+            // value comes back rather than a path to nothing.
+            let script = format!("rm -f '{bundle}'; {prompt}; {print}");
+            let gone = run(shell, &files, &repo, &mine, &script).unwrap();
+            assert_eq!(gone.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
+
+            // A shell that had no value of its own is left with none.
+            fs::write(&files.bundle, "BUNDLE\n").unwrap();
+            let bare = run(shell, &files, &repo, &[], &script).unwrap();
+            let unset = if shell == Shell::Fish { "" } else { "unset" };
+            assert_eq!(bare.trim(), format!("{root}|{unset}"), "{}", shell.name());
         }
     }
 

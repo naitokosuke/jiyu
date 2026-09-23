@@ -190,7 +190,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Register { port } => commands::register(port).await,
         Command::Unregister { port, all } => commands::unregister(port, all).await,
         Command::Logs { follow, lines } => jiyu::logs::run(follow, lines).await,
-        Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes),
+        Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes).await,
         Command::Trust { renew } => commands::trust(renew).await,
         Command::CaCert => commands::ca_cert(),
         Command::CaEnv { shell } => commands::ca_env(shell),

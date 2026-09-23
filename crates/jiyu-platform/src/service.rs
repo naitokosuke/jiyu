@@ -239,6 +239,25 @@ pub fn reload_is_loaded() -> bool {
     loaded(RELOAD_LABEL)
 }
 
+/// Asks the daemon at `pid` to stop, for a daemon launchd does not hold:
+/// one the user started with `jiyu daemon run` (#173).
+///
+/// SIGTERM, because that is what the daemon already shuts down on
+/// (`jiyu::daemon::api::shutdown_signal`) and what launchd sends a job it
+/// boots out, so a daemon started by hand ends the same way as one
+/// launchd started — its listeners closed and its control socket removed.
+pub fn terminate(pid: u32) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{pid} is not a process id")))?;
+    // SAFETY: kill has no preconditions; a pid that is gone is reported as
+    // ESRCH rather than signalling anything.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn loaded(label: &str) -> bool {
     Command::new("/bin/launchctl")
         .arg("print")
@@ -275,6 +294,41 @@ mod tests {
             log: PathBuf::from("/Users/a/.local/state/jiyu/daemon.log"),
             environment: vec![("XDG_DATA_HOME".into(), "/Users/a/data".into())],
         }
+    }
+
+    /// `jiyu uninstall` reaches a daemon the user started by hand this way
+    /// (#173), so what matters is that the process really ends, and ends by
+    /// the signal it handles rather than by anything harsher.
+    #[test]
+    fn terminating_asks_a_process_of_this_users_to_stop() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("starting a process to stop");
+        terminate(child.id()).expect("sending SIGTERM");
+        let status = child.wait().expect("waiting for it to stop");
+        assert!(!status.success(), "{status}");
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(libc::SIGTERM)
+        );
+    }
+
+    /// A pid that has already gone is not an error worth reporting: the
+    /// daemon stopping between the status and the signal is the same
+    /// outcome as the signal stopping it.
+    #[test]
+    fn terminating_a_process_that_is_gone_says_so() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("starting a process");
+        let pid = child.id();
+        child.wait().unwrap();
+        // The pid is this process's own zombie child until it is reaped, so
+        // the signal lands nowhere once `wait` has taken it.
+        let err = terminate(pid).expect_err("a pid that is gone");
+        assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
     }
 
     #[test]
