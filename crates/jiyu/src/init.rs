@@ -188,7 +188,9 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
 }
 
 /// Adds the hook line to the startup files of the shells in use, so SSR
-/// runtimes started from them trust jiyu's CA (ADR 0009).
+/// runtimes started from them trust jiyu's CA (ADR 0009) and jiyu's names
+/// skip a configured proxy (ADR 0026). The question names both, because
+/// this is the one place the user is asked to let jiyu into a startup file.
 fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     let shells = ssr::shells_in_use(home);
     if shells.is_empty() {
@@ -213,12 +215,16 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         .collect();
     if ask.yes(&format!(
         "Add one line to {} so SSR in dev servers you start (Node.js, Bun, Deno, Python, Ruby, curl) \
-         trusts jiyu's CA? Nothing changes for other certificates.",
+         trusts jiyu's CA, and jiyu's own names skip a proxy configured in your environment? \
+         Nothing changes for other certificates or other names.",
         targets.join(", ")
     ))? {
         Choices::set(&[Item::ShellHook], false)?;
         if install_shell_hooks(home, &missing)? {
-            println!("✓ New shells set the CA variables; terminals already open need a restart.");
+            println!(
+                "✓ New shells set the CA variables and keep jiyu's names out of a proxy; \
+                 terminals already open need a restart."
+            );
         }
     } else {
         Choices::set(&[Item::ShellHook], true)?;

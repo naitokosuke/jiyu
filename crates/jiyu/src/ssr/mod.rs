@@ -45,6 +45,11 @@ pub const REPLACING: [&str; 3] = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_C
 const SAVED_PREFIX: &str = "_JIYU_SAVED_";
 
 /// Marks the line jiyu adds to a shell startup file.
+///
+/// The wording is how an installed line is recognised again, so it stays
+/// as it is even though the hook now carries the proxy bypass list too
+/// (ADR 0026): changing it would leave every line already in a startup
+/// file unrecognised, and `jiyu init` would add a second one.
 pub const MARKER: &str = "# added by jiyu init (SSR CA variables)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
