@@ -23,6 +23,8 @@ pub enum ResolverError {
     Spawn(&'static str, #[source] std::io::Error),
     #[error("`sudo {0}` did not succeed ({1})")]
     Refused(&'static str, std::process::ExitStatus),
+    #[error("{0:?} is not a domain name, so jiyu will not write a file named after it under /etc")]
+    NotADomain(String),
 }
 
 /// Where macOS looks for per-domain resolvers. The directory does not exist
@@ -44,6 +46,31 @@ pub fn is_supported() -> bool {
 
 pub fn path(domain: &str) -> PathBuf {
     Path::new(DIR).join(domain)
+}
+
+/// Whether `domain` is a domain name, and so safe to name a file after.
+///
+/// [`path`] joins it onto `/etc/resolver`, and what is written there is
+/// written as root. Today the only caller passes the TLD, which is a
+/// constant — but the requirements have it becoming a setting
+/// (割り当てる名前の TLD), and on the day it does, anything that reaches
+/// this from a file the user edits would otherwise choose a path for a
+/// root write: `../../..` and a name of its own is all it would take.
+///
+/// So the check is here, where the path is built, rather than at the
+/// caller that does not exist yet. Labels of letters, digits and hyphens,
+/// separated by dots, which is what a resolver file may be named after
+/// (resolver(5)) and which cannot contain a separator or a `..`.
+fn is_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// What jiyu writes for `domain`: one name server on loopback, and the
@@ -105,6 +132,9 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
     if !is_supported() {
         return Err(ResolverError::Unsupported);
     }
+    if !is_domain(domain) {
+        return Err(ResolverError::NotADomain(domain.to_owned()));
+    }
     if !Path::new(DIR).is_dir() {
         let status = mkdir_command()
             .status()
@@ -143,6 +173,9 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
 pub fn remove(domain: &str) -> Result<(), ResolverError> {
     if !is_supported() {
         return Err(ResolverError::Unsupported);
+    }
+    if !is_domain(domain) {
+        return Err(ResolverError::NotADomain(domain.to_owned()));
     }
     let status = remove_command(domain)
         .status()
@@ -223,5 +256,34 @@ mod tests {
         let remove = remove_command("localhost");
         assert_eq!(remove.get_program(), "/usr/bin/sudo");
         assert_eq!(args(&remove), ["/bin/rm", "-f", "/etc/resolver/localhost"]);
+    }
+
+    /// The name decides a path written as root. The only caller passes a
+    /// constant today, and the requirements have that constant becoming a
+    /// setting, so what is refused is refused here rather than there.
+    #[test]
+    fn only_a_domain_name_may_name_a_file_under_etc() {
+        for domain in ["localhost", "test", "jiyu-dev.localhost", "a.b.c"] {
+            assert!(is_domain(domain), "{domain}");
+        }
+        for domain in [
+            "../../../etc/sudoers",
+            "..",
+            ".",
+            "with/slash",
+            "",
+            "trailing.",
+            "-lead",
+            "trail-",
+            "with space",
+            "nul\0byte",
+        ] {
+            assert!(!is_domain(domain), "{domain}");
+        }
+
+        let refused = install("../../etc/sudoers", 8453).expect_err("a path is not a domain");
+        assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
+        let refused = remove("../../etc/sudoers").expect_err("a path is not a domain");
+        assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
     }
 }
