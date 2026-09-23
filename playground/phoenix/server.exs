@@ -14,9 +14,10 @@
 # Port 4000 is Phoenix's own default, and free here: the playground's only
 # neighbour in the 4000s is Ruby on 4567.
 #
-# Run it with `elixir server.exs`, after `jiyu register 4000` — jiyu leaves
-# `beam.smp` out of detection, and `jiyu run` does not help because the
-# exclusion comes first (#146, and playground/README.md says more).
+# Run it with `jiyu run -- elixir server.exs`. `mix phx.server` is not a
+# registered command yet, so the explicit start is what gives it a URL; the
+# mark lands on the process that listens, because `elixir` execs all the way
+# through to `beam.smp` (#146, and playground/README.md says more).
 #
 # The first run fetches the hex packages below. They are not in the
 # devShell because they are libraries rather than programs and nixpkgs does

@@ -121,7 +121,9 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   WebSocket の `check_origin` は既定が `true`、つまり「エンドポイント自身の `:url` のホスト」だけを意味するため、jiyu の名前はすべて 403 で断られる
   `check_origin: ["//*.localhost"]` を足すと通る。`//*.` の形は `String.ends_with?/2` で比べられるため、Rails の `".localhost"` と違ってラベルの数を問わず、別の jiyu の名前から開いたソケットも一度に通る
   `mix phx.new` が生成する `config/dev.exs` には `check_origin: false` が書かれているため、生成したままのアプリケーションは何も足さずに通る
-  ただし URL は自動では付かない。BEAM のプロセスはどれも `beam.smp` という名前で動き、jiyu はその名前を検知から外すため、`jiyu register <port>` でポートを結ぶ必要がある（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
+  起動は `jiyu run` で明示するか、`dev_commands` に登録する。`mix phx.server` はまだ preset ではないためである
+  確かめたのは `jiyu run -- elixir server.exs` で、`elixir` は `exec` で `beam.smp` になりきるため、`jiyu run` が残した印は待ち受けるプロセスそのものを指す
+  以前は `jiyu register <port>` しか効かなかった。BEAM のプロセスはどれも `beam.smp` という名前で動き、その名前が、登録したコマンドや `jiyu run` の印を見るより前に検知から外されていたためである（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
 - 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し

@@ -22,6 +22,9 @@ AI コーディングエージェントが `zsh -c` で実行した場合も、�
 一致した場合も、HTTP か HTTPS で応答するかを確かめてから割り当てる（PoC の判定をそのまま使う）
 自分自身、他のユーザー、Docker、無視リストに当たるものは、登録と一致しても除外する
 
+HTTP を話さない既知のサービス（名前とポート）も、実装では登録を読むより前に除外している
+その順のままでよいかは別に決める（[#151](https://github.com/naitokosuke/jiyu/issues/151)）
+
 ## 登録
 
 登録は、preset と利用者の登録からなる
@@ -53,8 +56,9 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 - パッケージマネージャーの開発用スクリプト（`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun run dev`、`deno task dev`）
 - フレームワークのコマンド（`bin/rails server`、`bin/dev`、`flask run`、`mix phx.server`、`php artisan serve`）
 
-`mix phx.server` は、載せても今は効かない
-BEAM のプロセスはどれも `beam.smp` という名前で動き、その名前は検知から外れる側にあるため、登録したコマンドを見るところまで届かない（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
+`mix phx.server` は、以前は載せても効かなかった
+BEAM のプロセスはどれも `beam.smp` という名前で動き、その名前が検知から外れる側にあったため、登録したコマンドを見るところまで届かなかった
+`beam.smp` を外したので（[#146](https://github.com/naitokosuke/jiyu/issues/146)）、実物で確かめれば載せられる
 
 `gunicorn` は載せない
 本番の WSGI サーバーとして使うのが標準で、開発サーバーを意味するとは言い切れないためである
