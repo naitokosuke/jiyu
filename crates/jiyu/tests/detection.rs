@@ -20,6 +20,14 @@ const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
 const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
 /// Seconds the helper waits before it binds.
 const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
+/// A title the helper writes over its own command line before it binds,
+/// the way Puma does (#127).
+///
+/// macOS only, and so are the tests that use it: the command line and the
+/// environment share one region there, which is what makes a rewrite take
+/// both, and reading around that is what the fix is about.
+#[cfg(target_os = "macos")]
+const SERVE_TITLE: &str = "JIYU_TEST_SERVE_TITLE";
 
 /// Not a test on its own: when the variable is set, this runs as a child
 /// process that answers HTTP until it is killed. The detector ignores its
@@ -36,6 +44,12 @@ fn helper_http_server() {
     // Stands in for the build a dev server does before it listens.
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
         std::thread::sleep(Duration::from_secs(wait));
+    }
+    // Every variable this helper reads is read above, because this takes
+    // the environment with it.
+    #[cfg(target_os = "macos")]
+    if let Ok(title) = std::env::var(SERVE_TITLE) {
+        rename_this_process(&title);
     }
     // A helper whose kill was lost — the test binary was itself killed, say
     // — would otherwise listen until the machine is restarted. When the
@@ -59,6 +73,69 @@ fn helper_http_server() {
         let mut buf = [0u8; 1024];
         let _ = stream.read(&mut buf);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    }
+}
+
+/// Writes `title` over this process's command line, as `setproctitle` does
+/// and as Puma does at startup (#127).
+///
+/// On macOS the command line and the environment sit one after another in
+/// one region at the top of the stack, and this is what a server renaming
+/// itself does to it: the whole region is cleared and the title written at
+/// the front. Nothing of the command line or the environment is left, for
+/// this process or for anyone reading it from outside — which is why the
+/// helper reads every variable it needs before calling this.
+#[cfg(target_os = "macos")]
+fn rename_this_process(title: &str) {
+    use std::ffi::{c_char, c_int};
+
+    // libSystem's own, from `crt_externs.h`: where this process's command
+    // line and environment actually live.
+    unsafe extern "C" {
+        fn _NSGetArgc() -> *mut c_int;
+        fn _NSGetArgv() -> *mut *mut *mut c_char;
+        fn _NSGetEnviron() -> *mut *mut *mut c_char;
+    }
+
+    /// One past the NUL of the string at `start`.
+    ///
+    /// # Safety
+    /// `start` points at a NUL-terminated string.
+    unsafe fn end_of(start: *mut c_char) -> *mut c_char {
+        let mut at = start;
+        // SAFETY: the string ends in a NUL, which stops this.
+        unsafe {
+            while *at != 0 {
+                at = at.add(1);
+            }
+            at.add(1)
+        }
+    }
+
+    // SAFETY: the pointers are libSystem's own, and the strings they point
+    // at are the ones the kernel laid out for this process at `exec`.
+    unsafe {
+        let argc = usize::try_from(*_NSGetArgc()).unwrap_or(0);
+        let argv = *_NSGetArgv();
+        let environ = *_NSGetEnviron();
+        let start = *argv;
+        assert!(!start.is_null() && argc > 0, "a process has a command line");
+        let mut end = start;
+        for i in 0..argc {
+            let word = *argv.add(i);
+            if !word.is_null() {
+                end = end.max(end_of(word));
+            }
+        }
+        let mut i = 0;
+        while !(*environ.add(i)).is_null() {
+            end = end.max(end_of(*environ.add(i)));
+            i += 1;
+        }
+        let size = usize::try_from(end.offset_from(start)).unwrap_or(0);
+        assert!(size > title.len(), "the title has to fit in the region");
+        std::ptr::write_bytes(start, 0, size);
+        std::ptr::copy_nonoverlapping(title.as_ptr().cast::<c_char>(), start, title.len());
     }
 }
 
@@ -121,6 +198,12 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
             .spawn()
             .unwrap(),
     )
+}
+
+/// A detector with no mark from `jiyu run` to find: a directory that does
+/// not exist stands for a machine where nothing was started that way.
+fn no_marks() -> jiyu::runmark::Marks {
+    jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
 /// A detector with nothing tied to a directory by hand.
@@ -190,7 +273,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let mut view = handles.view.clone();
     // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties()));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
@@ -236,7 +319,7 @@ fn started_in_a_worktree(
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
-    tokio::spawn(detector::run(handles.tx, config, ties));
+    tokio::spawn(detector::run(handles.tx, config, ties, no_marks()));
     let server = spawn_server_marked(root, false);
     (view, server)
 }
@@ -278,7 +361,14 @@ async fn binds_late_and_is_found_at_once(order: Order) {
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    let detector = || tokio::spawn(detector::run(handles.tx.clone(), config.clone(), no_ties()));
+    let detector = || {
+        tokio::spawn(detector::run(
+            handles.tx.clone(),
+            config.clone(),
+            no_ties(),
+            no_marks(),
+        ))
+    };
     if matches!(order, Order::DaemonFirst) {
         detector();
     }
@@ -353,7 +443,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, no_ties()));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
 
     // Started in the worktree root, so without the declaration it would
     // take the worktree's own name.
@@ -392,7 +482,12 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     let handles = state::spawn_with(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default(), tied);
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, handles.tied_ports.clone()));
+    tokio::spawn(detector::run(
+        handles.tx,
+        config,
+        handles.tied_ports.clone(),
+        no_marks(),
+    ));
 
     let _server = helper(
         Command::new(std::env::current_exe().unwrap()).env(SERVE_PORT, port.to_string()),
@@ -449,4 +544,99 @@ async fn a_command_registered_in_the_config_gets_a_url() {
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
         "https://main.registered.localhost"
     );
+}
+
+/// Puma renames itself at startup, which on macOS writes over the command
+/// line and the environment together — so a Rails dev server loses the
+/// command it was started by *and* the marker `jiyu run` set, and `jiyu run`
+/// could not help the one case it exists for (#127).
+///
+/// What is left to go on is the mark `jiyu run` leaves outside the process.
+///
+/// macOS only: elsewhere a rewrite does not take the environment with it,
+/// and the marker `jiyu run` sets is still there to be read.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("rails");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let marks = jiyu::runmark::Marks::in_dir(tmp.path().join("run-marks"));
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), marks.clone()));
+
+    let server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            // Set as `jiyu run` sets it, and gone by the time this server
+            // listens, because renaming takes the environment with it.
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORT, port.to_string())
+            .env(
+                SERVE_TITLE,
+                format!("puma 8.0.2 (tcp://127.0.0.1:{port}) [rails]"),
+            )
+            // `jiyu run` marks itself before it becomes the command, so the
+            // mark is always there before the server listens. Here the mark
+            // is left for a process that is already running, and this is
+            // what keeps it ahead of the server's first socket.
+            .env(SERVE_DELAY, "1"),
+        &root,
+    );
+    let pid = server.id();
+    marks.mark(pid, "ruby server.rb").unwrap();
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
+    assert_eq!(
+        servers.running.iter().find(|r| r.pid == pid).unwrap().url,
+        "https://main.rails.localhost"
+    );
+}
+
+/// The same server without the mark: it gets no URL, and what `jiyu ls
+/// --all` says of it is that it does not say what it ran — never the bytes
+/// lying where its command line was, which used to be read as though they
+/// were still a command line (#127).
+///
+/// macOS only, for the same reason as the test above.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("renamed");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
+
+    let server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_TITLE, "puma 8.0.2 (tcp://127.0.0.1:3003) [rails]"),
+        &root,
+    );
+    let pid = server.id();
+
+    let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
+    let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
+    assert_eq!(
+        excluded.reason,
+        "does not say what it ran; it renamed itself \
+         \"puma 8.0.2 (tcp://127.0.0.1:3003) [rails]\" \
+         → start it with `jiyu run`, or tie the port with `jiyu register`"
+    );
+    assert!(servers.running.iter().all(|r| r.pid != pid));
 }

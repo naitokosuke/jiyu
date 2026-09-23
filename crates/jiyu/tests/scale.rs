@@ -16,6 +16,12 @@ use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use jiyu_detect::candidate;
 use jiyu_platform::listen::{self, Processes};
 
+/// A detector with no mark from `jiyu run` to find: a directory that does
+/// not exist stands for a machine where nothing was started that way.
+fn no_marks() -> jiyu::runmark::Marks {
+    jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
+}
+
 /// A detector with nothing tied to a directory by hand.
 fn no_ties() -> tokio::sync::watch::Receiver<std::sync::Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(std::sync::Arc::new(jiyu::registered::Ports::default()));
@@ -241,7 +247,12 @@ async fn idle_detection_stays_under_the_processor_target() {
         jiyu_core::health::Health::default(),
     );
     let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(jiyu::daemon::detector::run(handles.tx.clone(), config, no_ties()));
+    tokio::spawn(jiyu::daemon::detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+    ));
 
     // Idle is what the requirement names: no proxy requests and no dev
     // server coming or going. A daemon that has just started is not there

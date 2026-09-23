@@ -163,7 +163,12 @@ pub async fn run() -> anyhow::Result<u8> {
     // core asks of every dev server it is told about: whether a URL handed
     // out now would reach anything (ADR 0006). Started before them, the
     // first servers found would be named while that is still unknown.
-    tokio::spawn(detector::run(tx.clone(), config.clone(), tied_ports));
+    tokio::spawn(detector::run(
+        tx.clone(),
+        config.clone(),
+        tied_ports,
+        crate::runmark::Marks::located()?,
+    ));
 
     let path = jiyu_platform::paths::control_socket()?;
     let server = ControlServer::bind(&path).await?;

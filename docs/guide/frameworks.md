@@ -45,6 +45,7 @@ jiyu はプロジェクトのファイルを書き換えない
 - Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
 - Rails（7.2.3）：画面の表示、Action Cable の WebSocket
   既定のままでは拒否されるため、`config.hosts` と `config.action_cable.allowed_request_origins` の二つを足す必要がある（`playground/rails/server.rb` に理由つきで書いてある）
+  Puma がプロセスのタイトルを書き換えるため、URL を得るには `jiyu run -- <command>` で起動する（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
 - FastAPI（0.141.1、uvicorn 0.51.0）：画面の表示、WebSocket の往復、Server-Sent Events が書かれたとおりの間隔で届くこと
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
