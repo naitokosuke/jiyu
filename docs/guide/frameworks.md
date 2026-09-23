@@ -81,7 +81,7 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
 次のフレームワークは、まだ jiyu を通して確かめていない
 
 - Next.js、Astro、Remix
-- Rails、Phoenix、Django、Laravel
+- Phoenix、Django、Laravel
 
 未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
 動かない場合は、`jiyu ls --all` と `jiyu doctor` の出力を添えて報告してほしい
