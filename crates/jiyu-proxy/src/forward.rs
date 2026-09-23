@@ -8,12 +8,12 @@
 //! protocols; one that never switches is noted rather than read, because
 //! its body reaches no one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -122,11 +122,27 @@ pub struct Proxy {
     /// What each project's requests present to their upstream. Replaced
     /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
-    /// Whether a request a rewrite changed is written to the log, with
-    /// what the browser sent beside what the upstream was given
-    /// (requirements: 設定と可視化). Off until the settings turn it on.
+    /// Whether *every* request a rewrite changed is written to the log,
+    /// rather than the first of each shape (requirements: 設定と可視化).
+    /// Off until the settings turn it on.
     log_rewrites: AtomicBool,
+    /// Whether every request the proxy carried is written to the log,
+    /// rather than only the ones that did not work (requirements: 観測性).
+    /// Off until the settings turn it on.
+    log_requests: AtomicBool,
+    /// The rewrites already written about, so that the line saying a
+    /// rewrite is in effect costs one line and not one per stylesheet.
+    announced: Mutex<HashSet<Shape>>,
 }
+
+/// How many shapes of rewrite are remembered as already written about.
+///
+/// The set holds one entry per name and pair of origins, so a project with
+/// a rewrite contributes one or two and a machine running fifty dev servers
+/// (requirements: 規模) cannot reach this. Past it the set is emptied
+/// rather than grown: a few lines written twice is a better answer than a
+/// set that keeps every name a browser ever asked for.
+const MAX_SHAPES: usize = 256;
 
 impl Proxy {
     pub fn new(routes: SharedRoutes) -> Self {
@@ -154,6 +170,8 @@ impl Proxy {
             refusals: Arc::new(compat::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
             log_rewrites: AtomicBool::new(false),
+            log_requests: AtomicBool::new(false),
+            announced: Mutex::new(HashSet::new()),
         }
     }
 
@@ -161,13 +179,26 @@ impl Proxy {
     /// settings. Called again whenever the settings change.
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
+        // What was written about the rewrites that stood before says
+        // nothing about these, so the new ones announce themselves on the
+        // first request each of them changes.
+        self.announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
-    /// Turns the log of rewritten requests on or off. Called again
-    /// whenever the settings change, so the user sees the next request
-    /// without restarting the daemon.
+    /// Turns the line-per-request log of rewritten requests on or off.
+    /// Called again whenever the settings change, so the user sees the next
+    /// request without restarting the daemon.
     pub fn set_log_rewrites(&self, on: bool) {
         self.log_rewrites.store(on, Ordering::Relaxed);
+    }
+
+    /// Turns the line-per-request log of everything the proxy carries on or
+    /// off, the same way.
+    pub fn set_log_requests(&self, on: bool) {
+        self.log_requests.store(on, Ordering::Relaxed);
     }
 
     /// What dev servers have turned away, for the control API to put beside
@@ -573,24 +604,62 @@ async fn serve_connection(
     }
 }
 
-async fn handle(
-    proxy: Arc<Proxy>,
+/// Carries one request and writes the line that says what became of it
+/// (requirements: 観測性).
+///
+/// The line is written here rather than at each of the dozen places a
+/// request can end, so that none of them can be the one that says nothing.
+/// What it costs every request, whether or not anything is written, is one
+/// `Instant::now`, the method, and the path: see
+/// `carrying_a_request_and_logging_it_stays_within_the_budget`.
+async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>, conn: Conn) -> Result<Response<Body>, Infallible> {
+    let started = Instant::now();
+    let asked = Asked::of(&req);
+    let Some(host) = request_host(&req) else {
+        // Written whatever the settings say, and with no name to file it
+        // under: a request that names no host is one nothing else in jiyu
+        // will ever mention.
+        let res = text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
+        tracing::info!(host = "(none)", ms = %Millis(started.elapsed()), "{asked} -> 400 from jiyu");
+        return Ok(res);
+    };
+    let mut carried = None;
+    let res = forward(&proxy, req, conn, &host, &mut carried).await;
+    let outcome = Outcome {
+        carried,
+        answered: res.status(),
+    };
+    if outcome.notable() || proxy.log_requests.load(Ordering::Relaxed) {
+        // An upgraded connection is timed to its `101` and not to the
+        // minutes of HMR traffic that follow it, and a streamed answer to
+        // its headers: what is measured is the same thing the requirement
+        // is about, the round trip the browser waited for (応答性).
+        tracing::info!(%host, ms = %Millis(started.elapsed()), "{asked} -> {outcome}");
+    }
+    Ok(res)
+}
+
+/// Answers one request, and reports through `carried` what the dev server
+/// itself answered, when the request reached one at all. Everything the
+/// caller needs for its line is that and the answer, so none of the ways
+/// out of here has to remember to say anything.
+async fn forward(
+    proxy: &Proxy,
     mut req: Request<Incoming>,
     conn: Conn,
-) -> Result<Response<Body>, Infallible> {
-    let Some(host) = request_host(&req) else {
-        return Ok(text(StatusCode::BAD_REQUEST, "The request has no Host header.\n"));
-    };
+    host: &str,
+    carried: &mut Option<Carried>,
+) -> Response<Body> {
     // A connection is for the name it was opened with. Browsers reuse HTTP/2
     // connections across names that share a certificate; jiyu's certificates
     // name exactly one host, so a mismatch means the client must reconnect.
     if let Some(sni) = &conn.sni
-        && **sni != host
+        && **sni != *host
     {
-        return Ok(text(
+        return text(
             StatusCode::MISDIRECTED_REQUEST,
             "This connection is for another name.\n",
-        ));
+        );
     }
 
     let hops = hops(req.headers());
@@ -599,31 +668,31 @@ async fn handle(
             "This request has passed through jiyu {hops} times.\n\
              A dev server is probably proxying requests back to jiyu without rewriting the Host header.\n"
         );
-        return Ok(text(StatusCode::LOOP_DETECTED, &body));
+        return text(StatusCode::LOOP_DETECTED, &body);
     }
 
     if req.uri().path().starts_with(guide::RESERVED_PREFIX) {
-        return Ok(reserved(&proxy, &req, host));
+        return reserved(proxy, &req, host.to_owned());
     }
 
     let navigation = guide::is_navigation(req.headers());
-    let Some((mut upstream, mut pid)) = proxy.current_server(&host) else {
-        let situation = match proxy.routes.load().get(&host) {
+    let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
+        let situation = match proxy.routes.load().get(host) {
             Some(Route::Stopped) => Situation::Stopped,
             _ => Situation::Unassigned,
         };
-        return Ok(proxy.unavailable(&host, situation, navigation));
+        return proxy.unavailable(host, situation, navigation);
     };
     // Just after a refusal, wait a moment rather than pile more requests on
     // an address that is not answering: a page asks for dozens of things at
     // once, and a dev server restarting after a save is back in a moment.
-    if proxy.is_suspect(&host, upstream.addr) {
-        match proxy.wait_for_server(&host, upstream.addr).await {
+    if proxy.is_suspect(host, upstream.addr) {
+        match proxy.wait_for_server(host, upstream.addr).await {
             Some((server, server_pid)) => {
                 upstream = server;
                 pid = server_pid;
             }
-            None => return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation)),
+            None => return proxy.unavailable(host, Situation::NotAnswering, navigation),
         }
     }
 
@@ -643,7 +712,7 @@ async fn handle(
     let rewrite = (!upgrade)
         .then(|| {
             let rewrites = proxy.rewrites.load();
-            let rewrite = rewrites.for_host(&host)?;
+            let rewrite = rewrites.for_host(host)?;
             let provenance = browser_origin
                 .as_ref()
                 .or_else(|| req.headers().get(header::REFERER))?;
@@ -663,20 +732,16 @@ async fn handle(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     if let Some(rewrite) = &rewrite {
-        // The switch is read before anything is copied. With the log off,
-        // a request a rewrite applies to costs one relaxed load and no
-        // more: nothing is cloned, nothing is formatted, and the event
-        // below is never reached, so `tracing` never evaluates its fields.
-        // Every request no rewrite applies to — which is most of them —
-        // does not even get that far.
-        let sent = proxy
-            .log_rewrites
-            .load(Ordering::Relaxed)
-            .then(|| Sent::of(&parts.headers));
+        // Two header values are cloned for every request a rewrite applies
+        // to, whatever the settings say, because what the browser sent is
+        // gone once the upstream's own origin is in its place and the
+        // decision below needs both halves. A `HeaderValue` is reference
+        // counted, so the clone is a count and not the bytes. Every
+        // request no rewrite applies to — which is most of them — does not
+        // get this far at all.
+        let sent = Sent::of(&parts.headers);
         present_origin(&mut parts.headers, rewrite);
-        if let Some(sent) = sent {
-            log_rewrite(&host, &sent, &parts.headers);
-        }
+        proxy.note_rewrite(host, &sent, &parts.headers);
     }
     let template = Template::new(parts, upgrade, &conn, hops);
 
@@ -685,8 +750,8 @@ async fn handle(
         // Most often the dev server is restarting after a file was saved.
         // It may come back where it was, with the same process, so the
         // same address is tried again rather than only another one.
-        proxy.mark_suspect(&host, upstream.addr);
-        if let Some((next, next_pid)) = proxy.wait_for_server(&host, upstream.addr).await {
+        proxy.mark_suspect(host, upstream.addr);
+        if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
             upstream = next;
             pid = next_pid;
 
@@ -696,21 +761,31 @@ async fn handle(
     let mut res = match result {
         Ok(res) => res,
         Err(err) => {
+            // Why it failed, beside the line `handle` writes for the
+            // request itself: that one says the request was not carried,
+            // this one says what hyper made of the attempt.
             tracing::debug!(%host, %err, "forwarding failed");
             if err.is_connect() {
-                proxy.mark_suspect(&host, upstream.addr);
+                proxy.mark_suspect(host, upstream.addr);
             }
-            return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
+            return proxy.unavailable(host, Situation::NotAnswering, navigation);
         }
     };
+    // What the dev server itself answered, which is what the request log
+    // reports even where jiyu replaces the answer below: the guide page a
+    // rejection becomes is jiyu's, the 403 behind it is the exchange.
+    *carried = Some(Carried {
+        port: upstream.addr.port(),
+        status: res.status(),
+    });
     // Whatever was thought of this address, it answers.
-    proxy.clear_suspect(&host);
+    proxy.clear_suspect(host);
     // And whatever it answers with, a status no host check rejects with is
     // proof that the name reaches it. That is the event a held rejection
     // ends on, and it arrives on the very next request the dev server
     // handles after the user adds the line the guide page shows (#104).
     if !might_be_rejection(&res) {
-        proxy.mark_accepted(&host);
+        proxy.mark_accepted(host);
     }
 
     // A WebSocket that is turned away leaves nothing behind: there is no
@@ -725,7 +800,7 @@ async fn handle(
     // neither says anything about jiyu's names.
     if upgrade {
         if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-            proxy.mark_upgrade_accepted(&host);
+            proxy.mark_upgrade_accepted(host);
         } else if compat::refuses_upgrade(res.status())
             && origin
                 .as_ref()
@@ -737,7 +812,7 @@ async fn handle(
                 status = res.status().as_u16(),
                 "the dev server refused a WebSocket handshake for this name"
             );
-            proxy.mark_upgrade_refused(&host, res.status(), pid);
+            proxy.mark_upgrade_refused(host, res.status(), pid);
         }
     }
 
@@ -756,7 +831,7 @@ async fn handle(
             }
         });
         let (parts, _) = res.into_parts();
-        return Ok(Response::from_parts(parts, empty()));
+        return Response::from_parts(parts, empty());
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
@@ -783,30 +858,121 @@ async fn handle(
             Ok(Read::Streaming { prefix, body }) => {
                 if let Some(rejection) = compat::detect(parts.status, &prefix) {
                     tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
-                    proxy.mark_rejected(&host, rejection, pid);
-                    return Ok(guide::rejected(&host, rejection));
+                    proxy.mark_rejected(host, rejection, pid);
+                    return guide::rejected(host, rejection);
                 }
-                return Ok(Response::from_parts(parts, body));
+                return Response::from_parts(parts, body);
             }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
-                return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
+                return proxy.unavailable(host, Situation::NotAnswering, navigation);
             }
         };
         if let Some(rejection) = compat::detect(parts.status, &bytes) {
             tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
-            proxy.mark_rejected(&host, rejection, pid);
-            return Ok(guide::rejected(&host, rejection));
+            proxy.mark_rejected(host, rejection, pid);
+            return guide::rejected(host, rejection);
         }
         // A 403 or 400 the app answered itself, which means the request
         // reached the app rather than the host check in front of it.
-        proxy.mark_accepted(&host);
-        return Ok(Response::from_parts(
-            parts,
-            Full::new(bytes).map_err(|never| match never {}).boxed(),
-        ));
+        proxy.mark_accepted(host);
+        return Response::from_parts(parts, Full::new(bytes).map_err(|never| match never {}).boxed());
     }
-    Ok(res.map(BodyExt::boxed))
+    res.map(BodyExt::boxed)
+}
+
+/// What a request asked for, as the log says it: the method and the path,
+/// and no more.
+///
+/// The query is left out. It is where a login sends its `code` and `state`
+/// back, where an API takes its key, and where a dev server puts a session
+/// it has no cookie for — and this line lands in a file on disk that stays
+/// there until it is rotated past. The path and the status are what say
+/// which request went wrong, which is what the log is read for; the
+/// browser's network panel still has the rest of the request that is on
+/// screen. That a query was there is said, because a path logged without
+/// one would otherwise read as the whole of what was asked for.
+struct Asked {
+    method: Method,
+    path: String,
+    query: bool,
+}
+
+impl Asked {
+    fn of<B>(req: &Request<B>) -> Self {
+        Self {
+            method: req.method().clone(),
+            path: req.uri().path().to_owned(),
+            query: req.uri().query().is_some(),
+        }
+    }
+}
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.method, self.path)?;
+        if self.query {
+            f.write_str("?…")?;
+        }
+        Ok(())
+    }
+}
+
+/// What a dev server answered, and where from.
+#[derive(Clone, Copy)]
+struct Carried {
+    port: u16,
+    status: StatusCode,
+}
+
+/// What became of a request: the dev server's own answer, or the one jiyu
+/// wrote in its place because the request reached no dev server.
+struct Outcome {
+    carried: Option<Carried>,
+    answered: StatusCode,
+}
+
+impl Outcome {
+    /// Whether this request is written whatever the settings say.
+    ///
+    /// The ones that did not work, which is every question the log is
+    /// opened with: an API call refused after its `Origin` was replaced, a
+    /// 404 the framework returned to jiyu's name, a request that reached no
+    /// dev server at all. They are also rare enough to leave the file's
+    /// size to the daemon's own lines — a page load that works writes
+    /// nothing here — which is what lets the log still answer for a
+    /// problem that started days ago (requirements: 観測性).
+    fn notable(&self) -> bool {
+        match self.carried {
+            Some(carried) => carried.status.is_client_error() || carried.status.is_server_error(),
+            None => true,
+        }
+    }
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.carried {
+            // The port, because the question behind a wrong answer is often
+            // which dev server gave it: two worktrees of one project answer
+            // for names that differ by a label, and `jiyu ls` says which
+            // port each of them is.
+            Some(carried) => write!(f, "{} from port {}", carried.status.as_u16(), carried.port),
+            None => write!(f, "{} from jiyu", self.answered.as_u16()),
+        }
+    }
+}
+
+/// How long a request took, in milliseconds to a tenth: the proxy is
+/// allowed 5 ms on top of the round trip (requirements: 応答性), so tenths
+/// are the scale a reader is judging against, and a float printed in full
+/// would bury the line's own numbers.
+struct Millis(Duration);
+
+impl std::fmt::Display for Millis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:.1}", self.0.as_secs_f64() * 1000.0)
+    }
 }
 
 /// Whether a response could be a host check rejection worth reading: a 403
@@ -936,45 +1102,95 @@ impl Sent {
     }
 }
 
-/// Writes the one line that says this request was changed, with what the
-/// browser sent beside what the upstream was given (requirements:
-/// 設定と可視化, 観測性).
-///
-/// `info`, because the daemon runs under launchd with the default filter
-/// and no shell environment of the user's: `RUST_LOG` is not something
-/// they can set for it, so a `debug` line would be unreachable without
-/// editing the `LaunchAgent` by hand. What keeps the log within the size
-/// the requirements give it (観測性; `jiyu::config::Logs`) is the setting
-/// being off until it is asked for, not the level.
-///
-/// Nothing is written when the rewrite left both headers as they were: a
-/// project may pin only the `Referer`, and then a request carrying only an
-/// `Origin` goes to the upstream exactly as the browser sent it. The line
-/// is about requests that were changed.
-///
-/// The `Referer` is written whole, unlike `Cookie` and `Authorization`,
-/// which the requirements say to hide: it is the page the request came
-/// from, which is the answer the reader is here for, and the rewrite only
-/// fires for a page jiyu itself serves, so it is one of the user's own
-/// names.
-fn log_rewrite(host: &str, sent: &Sent, presented: &HeaderMap) {
-    let origin = Change {
-        sent: sent.origin.as_ref(),
-        presented: presented.get(header::ORIGIN),
-    };
-    let referer = Change {
-        sent: sent.referer.as_ref(),
-        presented: presented.get(header::REFERER),
-    };
-    if !origin.changed() && !referer.changed() {
-        return;
+impl Proxy {
+    /// Writes the one line that says this request was changed, with what
+    /// the browser sent beside what the upstream was given (requirements:
+    /// 設定と可視化, 観測性).
+    ///
+    /// The first request of each shape is written whatever the settings
+    /// say, and `logs.rewrites` turns it into a line for every request.
+    /// 設定と可視化 asks that a feature which makes a dev server behave
+    /// unlike production be confirmable in `jiyu logs` 常に, and a setting
+    /// nobody has heard of does not meet that. What made the line a
+    /// setting was its volume — the rewrite fires for every stylesheet,
+    /// font, image and navigation of a project that has one, and a line
+    /// each fills the log in minutes — and a shape written once costs a
+    /// line or two for as long as the rewrite stands. The setting is then
+    /// for the other question: not whether the rewrite is in effect, but
+    /// whether it reached one particular request.
+    ///
+    /// `info`, because the daemon runs under launchd with the default
+    /// filter and no shell environment of the user's: `RUST_LOG` is not
+    /// something they can set for it, so a `debug` line would be
+    /// unreachable without editing the `LaunchAgent` by hand.
+    ///
+    /// Nothing is written when the rewrite left both headers as they were:
+    /// a project may pin only the `Referer`, and then a request carrying
+    /// only an `Origin` goes to the upstream exactly as the browser sent
+    /// it. The line is about requests that were changed.
+    ///
+    /// The `Referer` is written whole, unlike the headers the request log
+    /// never writes at all: it is the page the request came from, which is
+    /// the answer the reader is here for, and the rewrite only fires for a
+    /// page jiyu itself serves, so it is one of the user's own names.
+    fn note_rewrite(&self, host: &str, sent: &Sent, presented: &HeaderMap) {
+        let origin = Change {
+            sent: sent.origin.as_ref(),
+            presented: presented.get(header::ORIGIN),
+        };
+        let referer = Change {
+            sent: sent.referer.as_ref(),
+            presented: presented.get(header::REFERER),
+        };
+        if !origin.changed() && !referer.changed() {
+            return;
+        }
+        // The cheap question first: with the setting on there is no shape
+        // to work out, and with it off the work is a handful of short
+        // strings for a request that was already having its headers
+        // rewritten.
+        if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, &origin, &referer) {
+            return;
+        }
+        tracing::info!(
+            %host,
+            origin = %origin,
+            referer = %referer,
+            "a rewrite changed what this request shows the upstream"
+        );
     }
-    tracing::info!(
-        %host,
-        origin = %origin,
-        referer = %referer,
-        "a rewrite changed what this request shows the upstream"
-    );
+
+    /// Whether this is the first request of its shape since the rewrites
+    /// were last set, and records it as written about.
+    fn first_of_its_shape(&self, host: &str, origin: &Change<'_>, referer: &Change<'_>) -> bool {
+        let shape = Shape {
+            host: host.to_owned(),
+            origin: origin.origins(),
+            referer: referer.origins(),
+        };
+        let mut announced = self
+            .announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if announced.len() >= MAX_SHAPES {
+            announced.clear();
+        }
+        announced.insert(shape)
+    }
+}
+
+/// One kind of change a rewrite makes, so that the line saying it is in
+/// effect is written once rather than for every request of that kind.
+///
+/// The `Referer` counts by its origin and not by its whole value: it
+/// carries the page the request came from, so a whole one would be a
+/// different shape for every page of the site, and what differs between
+/// them is not the rewrite.
+#[derive(PartialEq, Eq, Hash)]
+struct Shape {
+    host: String,
+    origin: (Option<String>, Option<String>),
+    referer: (Option<String>, Option<String>),
 }
 
 /// One header before and after the rewrite, shown so that a request where
@@ -987,6 +1203,27 @@ struct Change<'a> {
 impl Change<'_> {
     fn changed(&self) -> bool {
         self.sent != self.presented
+    }
+
+    /// The two sides as origins, for [`Shape`].
+    fn origins(&self) -> (Option<String>, Option<String>) {
+        (
+            self.sent.map(|value| origin_of(shown(value))),
+            self.presented.map(|value| origin_of(shown(value))),
+        )
+    }
+}
+
+/// Everything in a URL before its path, which is the part a rewrite is
+/// about. What is not a URL — anything a browser would not have sent — is
+/// its own shape, as it stands.
+fn origin_of(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            format!("{scheme}://{authority}")
+        }
+        None => url.to_owned(),
     }
 }
 

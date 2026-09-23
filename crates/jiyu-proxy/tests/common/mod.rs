@@ -211,6 +211,13 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::BAD_REQUEST;
             Ok(res)
         }
+        // A path the dev server does not have, which is the commonest
+        // thing to go wrong behind a name jiyu gave out.
+        path if path.starts_with("/missing") => {
+            let mut res = Response::new(Full::new(Bytes::from_static(b"Not found")).boxed());
+            *res.status_mut() = StatusCode::NOT_FOUND;
+            Ok(res)
+        }
         _ => Ok(Response::new(Empty::new().boxed())),
     }
 }

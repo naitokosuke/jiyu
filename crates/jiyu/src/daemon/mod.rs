@@ -142,8 +142,8 @@ pub async fn run() -> anyhow::Result<u8> {
     }
 
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
-    apply_rewrites(&proxy, &rewrite_settings(&config.get()));
-    tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
+    apply_settings(&proxy, &proxy_settings(&config.get()));
+    tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
 
@@ -368,37 +368,47 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
     }
 }
 
-/// Keeps the proxy's rewrites, and whether the requests they change are
-/// logged, in step with the settings file.
+/// Keeps the proxy's rewrites, and what it writes about the requests it
+/// carries, in step with the settings file.
 ///
 /// The settings are read from disk, so the change is noticed by looking
 /// rather than by being told. Looking every few seconds costs one `stat`
 /// and keeps the daemon from having to be restarted after an edit — which
-/// matters most for the log: a user turns it on because something is wrong
-/// now, and the next request has to be in the log.
-async fn follow_rewrites(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::config::Live>) {
+/// matters most for the logs: a user turns one on because something is
+/// wrong now, and the next request has to be in the log.
+async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::config::Live>) {
     const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-    let mut current = rewrite_settings(&config.get());
+    let mut current = proxy_settings(&config.get());
     loop {
         tokio::time::sleep(EVERY).await;
-        let settings = rewrite_settings(&config.get());
+        let settings = proxy_settings(&config.get());
         if settings != current {
-            tracing::debug!("the origins presented to upstreams, or the log of them, changed");
-            apply_rewrites(&proxy, &settings);
+            tracing::debug!("the origins presented to upstreams, or what is logged of them, changed");
+            apply_settings(&proxy, &settings);
             current = settings;
         }
     }
 }
 
-/// The origins to present and whether to log the requests they change.
-type RewriteSettings = (jiyu_core::rewrite::Rewrites, bool);
-
-fn rewrite_settings(config: &crate::config::Config) -> RewriteSettings {
-    (config.rewrites(), config.logs.rewrites)
+/// What the settings file has to say to the proxy: the origins to present,
+/// and which of the two request logs are asked for.
+#[derive(PartialEq)]
+struct ProxySettings {
+    rewrites: jiyu_core::rewrite::Rewrites,
+    log_rewrites: bool,
+    log_requests: bool,
 }
 
-fn apply_rewrites(proxy: &jiyu_proxy::Proxy, settings: &RewriteSettings) {
-    let (rewrites, log) = settings;
-    proxy.set_rewrites(rewrites.clone());
-    proxy.set_log_rewrites(*log);
+fn proxy_settings(config: &crate::config::Config) -> ProxySettings {
+    ProxySettings {
+        rewrites: config.rewrites(),
+        log_rewrites: config.logs.rewrites,
+        log_requests: config.logs.requests,
+    }
+}
+
+fn apply_settings(proxy: &jiyu_proxy::Proxy, settings: &ProxySettings) {
+    proxy.set_rewrites(settings.rewrites.clone());
+    proxy.set_log_rewrites(settings.log_rewrites);
+    proxy.set_log_requests(settings.log_requests);
 }

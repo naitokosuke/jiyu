@@ -272,11 +272,12 @@ async fn the_log_tells_a_changed_referer_from_an_origin_that_was_never_sent() {
     );
 }
 
-/// The log costs nothing until it is asked for: a line for every
+/// A rewrite in effect is in the log without anyone having set anything
+/// (requirements: 設定と可視化), and it costs one line: a line for every
 /// stylesheet, font and image would fill the 1 MB the log is held to
 /// (requirements: 観測性) in minutes.
 #[tokio::test]
-async fn nothing_is_written_until_the_setting_asks_for_it() {
+async fn a_rewrite_says_once_that_it_is_in_effect_without_being_asked() {
     captured::start();
     let proxy = pinning(
         http(dev_server("127.0.0.1:0").await).unwrap(),
@@ -284,17 +285,155 @@ async fn nothing_is_written_until_the_setting_asks_for_it() {
         false,
     )
     .await;
-    let request = get("/api")
-        .header("origin", "https://main.shop.localhost")
+    // A page's worth of requests, differing as a page's do: one carries
+    // the origin, the rest are the sub-resources of two pages, each with
+    // its own `Referer`.
+    let request = || {
+        get("/api")
+            .header("origin", "https://main.shop.localhost")
+            .body(Empty::new())
+            .unwrap()
+    };
+    let from_page = |path: &str| {
+        get("/api")
+            .header("referer", format!("https://main.shop.localhost/{path}"))
+            .body(Empty::new())
+            .unwrap()
+    };
+    send(proxy, request()).await;
+    send(proxy, request()).await;
+    for path in ["cart", "checkout", "product/1"] {
+        send(proxy, from_page(path)).await;
+    }
+
+    let lines = captured::lines_about("http://localhost:5555");
+    assert_eq!(
+        lines.len(),
+        2,
+        "one line for the origin and one for the referer, whatever the traffic: {lines:?}"
+    );
+    assert!(
+        lines[0].contains("origin=https://main.shop.localhost -> http://localhost:5555"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("-> http://localhost:5555/"),
+        "the pages differ, and the change they get does not: {lines:?}"
+    );
+}
+
+/// Turning the setting on is for the other question: whether the rewrite
+/// reached one particular request.
+#[tokio::test]
+async fn the_setting_turns_it_into_a_line_for_every_request() {
+    captured::start();
+    let proxy = pinning(
+        http(dev_server("127.0.0.1:0").await).unwrap(),
+        "http://localhost:6666",
+        true,
+    )
+    .await;
+    for _ in 0..3 {
+        let request = get("/api")
+            .header("origin", "https://main.shop.localhost")
+            .body(Empty::new())
+            .unwrap();
+        send(proxy, request).await;
+    }
+
+    assert_eq!(captured::lines_about("http://localhost:6666").len(), 3);
+}
+
+/// One line for one request, readable at a glance: which request, what
+/// answered it and from where, and how long the browser waited
+/// (requirements: 観測性).
+#[tokio::test]
+async fn a_carried_request_is_one_line_saying_what_answered_it() {
+    captured::start();
+    let addr = dev_server("127.0.0.1:0").await;
+    let (proxy, handle) = proxy_and_handle(http(addr)).await;
+    handle.set_log_requests(true);
+
+    send(
+        proxy,
+        get("/assets/with-the-setting.css").body(Empty::new()).unwrap(),
+    )
+    .await;
+
+    let line = captured::line_about("/assets/with-the-setting.css");
+    assert!(line.contains("GET /assets/with-the-setting.css -> 200"), "{line}");
+    assert!(
+        line.contains(&format!("from port {}", addr.port())),
+        "which dev server answered, for a name that has two worktrees behind it: {line}"
+    );
+    assert!(line.contains(&format!("host={HOST_NAME}")), "{line}");
+    assert!(line.contains("ms="), "how long the browser waited: {line}");
+}
+
+/// A page load is a hundred requests and more. Writing them all by default
+/// would fill the megabyte the log is held to (requirements: 観測性) in an
+/// afternoon, and take the days of daemon events with it.
+#[tokio::test]
+async fn a_request_that_worked_says_nothing_until_the_setting_asks_for_it() {
+    captured::start();
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+
+    send(proxy, get("/assets/silent.css").body(Empty::new()).unwrap()).await;
+
+    assert_eq!(
+        captured::lines_about("/assets/silent.css"),
+        Vec::<String>::new(),
+        "a request that worked, on a machine nobody has configured"
+    );
+}
+
+/// The ones that did not work are written without anyone setting anything:
+/// they are what the log is opened for, and they are rare enough to leave
+/// its size alone.
+#[tokio::test]
+async fn a_request_that_did_not_work_is_written_without_being_asked_for() {
+    captured::start();
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    send(proxy, get("/missing/page.css").body(Empty::new()).unwrap()).await;
+
+    let line = captured::line_about("/missing/page.css");
+    assert!(line.contains("GET /missing/page.css -> 404 from port"), "{line}");
+
+    // And one that reached no dev server at all says so: the answer is
+    // jiyu's, and no port gave it.
+    let nowhere = proxy_to(None).await;
+    send(nowhere, get("/nobody/home.css").body(Empty::new()).unwrap()).await;
+
+    let line = captured::line_about("/nobody/home.css");
+    assert!(line.contains("GET /nobody/home.css -> 404 from jiyu"), "{line}");
+}
+
+/// The log lands in a file on disk, and a dev server's traffic carries
+/// cookies, tokens and bodies. None of it is written — the sensitive
+/// headers are not hidden, they are never read into the line — and neither
+/// is the query, which is where a login redirect carries its code
+/// (requirements: 観測性).
+#[tokio::test]
+async fn no_header_body_or_query_reaches_the_request_log() {
+    captured::start();
+    let (proxy, handle) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+    handle.set_log_requests(true);
+
+    let request = get("/auth/callback?code=s3cret-code&state=s3cret-state")
+        .header("cookie", "session=s3cret-session")
+        .header("authorization", "Bearer s3cret-token")
         .body(Empty::new())
         .unwrap();
     send(proxy, request).await;
 
-    assert_eq!(
-        captured::lines_about("http://localhost:5555"),
-        Vec::<String>::new(),
-        "the rewrite worked, and said nothing"
+    let line = captured::line_about("/auth/callback");
+    assert!(
+        line.contains("GET /auth/callback?… -> 200"),
+        "the query is not written: {line}"
     );
+    for secret in ["s3cret-code", "s3cret-state", "s3cret-session", "s3cret-token"] {
+        assert!(!line.contains(secret), "{secret} reached the log: {line}");
+    }
 }
 
 #[tokio::test]

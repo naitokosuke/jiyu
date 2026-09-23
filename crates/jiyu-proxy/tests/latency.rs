@@ -227,6 +227,41 @@ async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
     ));
 }
 
+/// What the request log costs, which is the other half of what #156 left
+/// open. Every request pays for it whether or not a line is written: the
+/// ones that did not work are written whatever the settings say, so the
+/// clock has to start and the request has to be remembered before the
+/// answer is known.
+///
+/// The daemon's subscriber is not here, so `tracing` never formats the
+/// line; what this measures is what every request pays. What a line costs
+/// once it is written is a size and not a delay, and
+/// `crates/jiyu/tests/log_volume.rs` measures it there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement; `cargo xtask ci` runs it"]
+async fn carrying_a_request_and_logging_it_stays_within_the_budget() {
+    let _turn = turn().await;
+    let dev = dev_server("127.0.0.1:0").await;
+    let proxy = logging_proxy_to(dev).await;
+    let mut straight = keepalive("straight", dev).await;
+    let mut proxied = keepalive("proxied", proxy).await;
+
+    for _ in 0..WARMUP {
+        straight.round_trip(echo()).await;
+        proxied.round_trip(echo()).await;
+    }
+    let (mut straights, mut proxies) = (Vec::new(), Vec::new());
+    for _ in 0..SAMPLES {
+        straights.push(straight.round_trip(echo()).await);
+        proxies.push(proxied.round_trip(echo()).await);
+    }
+    judge(&compare(
+        "plain HTTP, every request logged",
+        &mut straights,
+        &mut proxies,
+    ));
+}
+
 /// A streamed answer has to reach the browser as the dev server writes it,
 /// so what counts is when the first chunk arrives and not when the body
 /// ends. `streamed_responses_are_not_held_back` shows that as a behaviour;
@@ -426,6 +461,17 @@ async fn http_proxy_to(dev: SocketAddr) -> SocketAddr {
         listener,
         Arc::new(Proxy::new(shared(routes_to(dev)))),
     ));
+    addr
+}
+
+/// The same proxy, writing a line for every request it carries, as
+/// `requests = true` under `[logs]` asks it to.
+async fn logging_proxy_to(dev: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxy = Proxy::new(shared(routes_to(dev)));
+    proxy.set_log_requests(true);
+    tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
     addr
 }
 

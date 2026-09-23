@@ -410,8 +410,8 @@ fn rewrite_finding(dir: &std::path::Path) -> Option<Finding> {
             format!("on for {projects}; `jiyu logs` shows each request it changes")
         } else {
             format!(
-                "on for {projects}; `rewrites = true` under [logs] in the config puts each request \
-                 it changes in `jiyu logs`"
+                "on for {projects}; `jiyu logs` shows the first request of each change, and \
+                 `rewrites = true` under [logs] in the config shows every one"
             )
         },
         fix: None,
