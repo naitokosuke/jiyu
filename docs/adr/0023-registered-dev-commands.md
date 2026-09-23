@@ -59,6 +59,12 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 一つのプロセスが複数のポートで待ち受ける場合と、短命なサーバーの扱いは、別に決める
 登録したコマンドで起動したものに限ることで、ログインのコマンドが立てる認証の戻り先のような、利用者が開発サーバーとして起動していないものは対象から外れる
 
+登録を読むのは、HTTP を話さない既知のサービス（名前とポート）に当たらなかったものだけである（[#151](https://github.com/naitokosuke/jiyu/issues/151)）
+名前とポートで決まるこの除外はシステムコールを要さず、先に置くことで `postgres` や `sshd` の祖先のコマンドラインを読まずに済む
+その代わり、`jiyu run` も登録したコマンドも、この除外を覆せない
+覆せなくてよいのは、一つのサービスしか意味しない名前だけを一覧に載せるためであり、一覧が誤っていた場合の出口は結び付け（[ADR 0024](0024-registered-ports.md)）である
+順の根拠と、見直す条件は[開発サーバーの見分け方](../design/dev-server-identification.md)にある
+
 ## 参照
 
 [開発サーバーの見分け方](../design/dev-server-identification.md)、[ADR 0009](0009-ssr-ca-env.md)、[ADR 0014](0014-framework-compat.md)、[ADR 0016](0016-project-approval.md)、[ADR 0018](0018-first-assignment-notice.md)

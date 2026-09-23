@@ -847,6 +847,52 @@ mod tests {
         assert_eq!(shown, "ruby server.rb --port 4567");
     }
 
+    /// The one way past a name-based exclusion (ADR 0024, #151).
+    ///
+    /// `candidate::sort` decides the known-service lists before this file
+    /// reads anything, so neither the `jiyu run` mark nor a registered
+    /// command reaches a process called `redis-server`. A tie replaces what
+    /// detection made of the port whatever that was, which is why it is the
+    /// way out `Exclusion::KnownService` names.
+    #[test]
+    fn a_tie_gets_a_known_service_port_past_its_exclusion() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let socket = listen::ListeningSocket {
+            pid: 42,
+            process_name: "redis-server".to_owned(),
+            executable: "/opt/homebrew/bin/redis-server".to_owned(),
+            addr: "127.0.0.1:6379".parse().expect("an address"),
+        };
+        let id = ServerId { pid: 42, port: 6379 };
+        let candidate = Candidate {
+            id,
+            process_name: socket.process_name.clone(),
+            executable: socket.executable.clone(),
+            addrs: [socket.addr.ip()].into_iter().collect(),
+            cwd: None,
+            started_at: None,
+        };
+        let decision = Decision {
+            exclusion: Some(Exclusion::KnownService {
+                name: "redis".to_owned(),
+            }),
+            placement: None,
+            run: None,
+        };
+        let mut scanned: Scanned = HashMap::from([(id, (candidate, decision))]);
+
+        let mut ports = registered::Ports::default();
+        ports.add(6379, dir.path().to_path_buf());
+        take_registered(&mut scanned, std::slice::from_ref(&socket), &ports);
+
+        let (_, decided) = &scanned[&id];
+        assert!(decided.exclusion.is_none(), "{:?}", decided.exclusion);
+        assert!(
+            decided.placement.is_some(),
+            "a tie names the server after its directory"
+        );
+    }
+
     /// Taken from a real Mac: uvicorn's own path is longer than the whole
     /// line may be, so without folding the user is told to register `…`.
     #[test]
