@@ -14,6 +14,31 @@ pub struct Running {
     pub origin: Origin,
     pub upstream: Upstream,
     pub process_name: String,
+    /// When this process was first seen listening, in seconds since the
+    /// Unix epoch.
+    ///
+    /// Several processes can hold one port — a reloader and the worker it
+    /// forked — and this is what tells the supervisor from its workers:
+    /// the supervisor was there first and is still there after a reload
+    /// (#130).
+    pub since: u64,
+}
+
+/// What came of a dev server being seen listening.
+pub struct Up {
+    pub assigned: Assigned,
+    /// Another process of the same server was already listening on this
+    /// port, so its URL was serving before this one appeared and nothing
+    /// changed for the user.
+    pub joined: bool,
+}
+
+/// What came of a listening process going away.
+pub struct Stopped {
+    pub running: Running,
+    /// No other process of the same server is left listening, so the URL
+    /// has stopped serving and its name is kept as stopped.
+    pub last: bool,
 }
 
 #[derive(Debug)]
@@ -50,12 +75,15 @@ impl Registry {
         upstream: Upstream,
         process_name: String,
         now: u64,
-    ) -> Assigned {
+    ) -> Up {
         if let Some(running) = self.running.get(&id) {
-            return Assigned {
-                name: running.name.clone(),
-                first: false,
-                reclaimed: Vec::new(),
+            return Up {
+                assigned: Assigned {
+                    name: running.name.clone(),
+                    first: false,
+                    reclaimed: Vec::new(),
+                },
+                joined: true,
             };
         }
 
@@ -65,6 +93,10 @@ impl Registry {
             branch: placement.branch,
             dir: placement.dir,
         };
+        // A second process on the same port, in the same place, is the same
+        // server seen twice: a reloader and its worker share the socket, so
+        // they share the key and therefore the URL (#130).
+        let joined = self.holders(&key).next().is_some();
         // The same server on another port, or from before jiyu kept ports,
         // takes its old row with it rather than a new name.
         if self.table.get(&key).is_none()
@@ -79,16 +111,30 @@ impl Registry {
             origin: placement.origin,
             upstream,
             process_name,
+            since: now,
         };
         self.running.insert(id, running);
-        assigned
+        Up { assigned, joined }
     }
 
-    /// Records that `id` stopped. Its name is kept as stopped.
-    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Running> {
+    /// Records that `id` stopped. Once its last process is gone, its name is
+    /// kept as stopped.
+    ///
+    /// A dev server that reloads by forking loses a process at every reload
+    /// while its port never stops being held, so the name it answers on is
+    /// only stopped when nothing is left listening on it (#130).
+    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped> {
         let running = self.running.remove(&id)?;
-        self.table.stop(&running.key, now);
-        Some(running)
+        let last = self.holders(&running.key).next().is_none();
+        if last {
+            self.table.stop(&running.key, now);
+        }
+        Some(Stopped { running, last })
+    }
+
+    /// The processes listening for the server at `key`.
+    fn holders(&self, key: &Key) -> impl Iterator<Item = (&ServerId, &Running)> {
+        self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
     /// Reclaims the stopped names whose keys match `gone`. Names of running
@@ -157,7 +203,9 @@ mod tests {
     }
 
     fn up(registry: &mut Registry, id: ServerId, dir: &str, now: u64) -> Assigned {
-        registry.up(id, placement(dir), upstream(id.port), "node".into(), now)
+        registry
+            .up(id, placement(dir), upstream(id.port), "node".into(), now)
+            .assigned
     }
 
     fn host(name: &Name) -> String {
@@ -223,6 +271,53 @@ mod tests {
             1,
             "the old row moved, it was not left behind"
         );
+    }
+
+    /// A reloader and the worker it forked hold one port between them, so
+    /// they are one server: the second process to appear joins the first
+    /// rather than getting its own name, and the name is only stopped when
+    /// the last of them goes (#130).
+    #[test]
+    fn a_forking_dev_server_is_one_server_until_its_last_process_stops() {
+        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let reloader = registry.up(
+            id(1, 8100),
+            placement("/src/shop"),
+            upstream(8100),
+            "python".into(),
+            1,
+        );
+        assert!(reloader.assigned.first && !reloader.joined);
+        let worker = registry.up(
+            id(2, 8100),
+            placement("/src/shop"),
+            upstream(8100),
+            "python".into(),
+            1,
+        );
+        assert!(worker.joined, "the worker joins the server that is already there");
+        assert_eq!(worker.assigned.name, reloader.assigned.name);
+        assert_eq!(registry.table().len(), 1);
+
+        // A reload replaces the worker. The port never stops being held, so
+        // the name is not stopped in between.
+        let gone = registry.down(id(2, 8100), 2).expect("the worker was running");
+        assert!(!gone.last);
+        assert!(registry.table().iter().all(|(_, entry)| entry.running));
+
+        let again = registry.up(
+            id(3, 8100),
+            placement("/src/shop"),
+            upstream(8100),
+            "python".into(),
+            3,
+        );
+        assert!(again.joined && !again.assigned.first);
+
+        registry.down(id(3, 8100), 4);
+        let last = registry.down(id(1, 8100), 4).expect("the reloader was running");
+        assert!(last.last);
+        assert!(registry.table().iter().all(|(_, entry)| !entry.running));
     }
 
     #[test]

@@ -599,6 +599,7 @@ mod tests {
                     dir: dir.display().to_string(),
                 },
                 pid: 1,
+                pids: vec![1],
                 port: 5173,
                 process_name: "node".into(),
             }],

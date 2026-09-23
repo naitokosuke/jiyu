@@ -48,6 +48,9 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
                 server.port,
                 server.pid
             );
+            if let Some(more) = more_processes(server) {
+                let _ = write!(out, "  {more}");
+            }
             if let Some(from) = &server.renamed_from {
                 let _ = write!(out, "  (renamed from {from})");
             }
@@ -196,6 +199,21 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
     }
 }
 
+/// How many processes besides the one in the pid column hold this server's
+/// port, when there are any.
+///
+/// One dev server is one line, whatever it forked: the pid is the process
+/// that has held the port longest, and this says the others are there, so
+/// that a reader who finds two processes under that port in `ps` knows the
+/// line is not hiding a second server (#130). `--json` carries every pid.
+fn more_processes(server: &RunningServer) -> Option<String> {
+    match server.pids.len().saturating_sub(1) {
+        0 => None,
+        1 => Some("(+1 more process)".to_owned()),
+        more => Some(format!("(+{more} more processes)")),
+    }
+}
+
 /// What the worktree is on now, when the URL was named for another branch.
 ///
 /// The line already says which branch the URL stands for, so this says only
@@ -303,6 +321,7 @@ mod tests {
             rejected: None,
             place: place(dir),
             pid: 1,
+            pids: vec![1],
             port: 5173,
             process_name: "node".into(),
         }
@@ -484,6 +503,23 @@ mod tests {
         assert!(short.contains("(renamed from https://api.main.shop.localhost)"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    /// One dev server is one line even when it holds its port with several
+    /// processes, and the line says how many there are, so that the pid is
+    /// not read as the only process under that port (#130).
+    #[test]
+    fn ls_says_when_several_processes_hold_one_port() {
+        let mut servers = monorepo();
+        servers.running[0].pids = vec![8519, 8623];
+        servers.running[0].pid = 8519;
+        servers.running[1].pids = vec![1, 2, 3];
+
+        let out = ls(&servers, false);
+        assert!(out.contains("port 5173  pid 8519  (+1 more process)\n"), "{out}");
+        assert!(out.contains("(+2 more processes)\n"), "{out}");
+        // One process is the ordinary case and says nothing extra.
+        assert!(!ls(&monorepo(), false).contains("more process"));
     }
 
     /// A URL that is listed and does not work has to say so where it is

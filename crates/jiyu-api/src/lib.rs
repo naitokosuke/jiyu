@@ -194,7 +194,20 @@ pub struct RunningServer {
     #[serde(default)]
     pub rejected: Option<HostCheck>,
     pub place: Place,
+    /// The process that has held the port longest, which for a dev server
+    /// that reloads by forking is the reloader rather than the worker
+    /// (#130).
     pub pid: u32,
+    /// Every process listening on `port` for this server, `pid` among them,
+    /// in numerical order.
+    ///
+    /// One server is one entry here however many processes hold its port —
+    /// `uvicorn --reload` has two, gunicorn as many as it has workers — so
+    /// a person reading the list sees one line. A client that acts on the
+    /// processes themselves, rather than on the URL, reads them all from
+    /// here. A daemon from before this field reports none.
+    #[serde(default)]
+    pub pids: Vec<u32>,
     pub port: u16,
     pub process_name: String,
 }
