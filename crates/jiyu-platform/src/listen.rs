@@ -548,6 +548,7 @@ mod macos {
                     }
                     if !argv.is_empty() {
                         lineage.commands.push(argv);
+                        lineage.command_pids.push(current_u32);
                     }
                 }
                 Arguments::Renamed { title } => {
@@ -877,6 +878,10 @@ pub struct Lineage {
     /// The process itself first, then its ancestors. A process that does
     /// not say what it ran is left out.
     pub commands: Vec<Vec<String>>,
+    /// The pid each of `commands` was read from, in the same order, so that
+    /// the ancestor a registered command matched can be asked where it
+    /// runs — which is where the user started the server (#147).
+    pub command_pids: Vec<u32>,
     /// The process itself first, then its ancestors, whether or not each
     /// said what it ran. What a mark from `jiyu run` is looked up by.
     pub pids: Vec<u32>,
@@ -983,6 +988,7 @@ impl Processes {
                 .collect();
             if !command.is_empty() {
                 lineage.commands.push(command);
+                lineage.command_pids.push(current.as_u32());
             }
             next = process.parent().filter(|parent| parent.as_u32() > 1);
         }

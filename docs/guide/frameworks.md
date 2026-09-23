@@ -99,9 +99,11 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   `url()` と `route()` が `https://` を返すかどうかは `TrustProxies` 次第で、`trustProxies(at: '*')` を足せば返す
   足さないと、ブラウザが https で開いている画面に `http://` の絶対 URL を返す（SvelteKit と同じ結果だが、Laravel には設定がある）
   jiyu は `X-Forwarded-Port` を送らないため、ポートは scheme の既定になり、`url()` に開発サーバーのポートは出ない
-  `php artisan serve` は登録されたコマンドではなく、待ち受ける子プロセスを `public/` で動かすため、URL を得るには `jiyu run` で起動し、名前は `public.<branch>.<repo>` になる（#147）
+  起動は `php artisan serve` でよく、`php artisan serve` は preset である
+  待ち受けるのは `artisan serve` が `public/` で動かす PHP 組み込みサーバーだが、名前はそのディレクトリからではなく、`php artisan serve` を打ったプロジェクトのディレクトリから取る（[ADR 0017](../adr/0017-url-naming.md)、#147）
 - Laravel の Vite（同上）：一つのアプリが開発サーバー二つになる形
   Laravel では画面を配るのが PHP、資材と HMR を配るのが Vite で、jiyu はそれぞれに別の名前を割り当てる
+  二つともプロジェクトのディレクトリから名前を取るため、後から検知された方が連番のサフィックスを持つ（[ADR 0017](../adr/0017-url-naming.md)）
   画面の `@vite` は `public/hot` に書かれた origin をそのまま `src` にするため、既定では `http://[::1]:5174` を指し、https の画面では混在コンテンツとしてブラウザに止められる
   jiyu の名前を使わせるには、Vite 側に `server.origin` でその名前を教える（jiyu は自分が割り当てた名前を開発サーバーに伝えないため、書き下すことになる。#148）
   それだけでは足りず、`server.cors` も足す

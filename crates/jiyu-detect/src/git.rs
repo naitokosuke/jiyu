@@ -37,6 +37,79 @@ pub fn place(cwd: &Path) -> Placement {
     }
 }
 
+/// Directory names that say how files are served rather than which project
+/// they belong to. A server named after one of these says nothing about
+/// which application it is, and a monorepo holding two of them gets
+/// `public`, `public-2` (#147).
+///
+/// The list is short on purpose: a name here only starts the question, and
+/// [`skip_serving_dir`] answers it with where the command was run.
+const SERVING_DIRS: &[&str] = &["public", "dist", "build", "www"];
+
+/// Whether the directory this placement is named after is one a framework
+/// may have chosen, so that [`skip_serving_dir`] is worth the system call
+/// that reads another process's directory. Every other server is named by
+/// its own working directory, as it always was.
+pub fn in_serving_dir(place: &Placement) -> bool {
+    place.worktree.as_deref() != Some(place.dir.as_path())
+        && SERVING_DIRS.contains(&file_name(&place.dir).as_str())
+}
+
+/// Names the server after `command_dir`, where the user ran the command
+/// that started it, when a framework put the process that listens in a
+/// serving directory below it (#147).
+///
+/// `php artisan serve` runs in the project and starts the PHP built-in
+/// server as a child with its working directory set to `public_path()`, so
+/// the directory ADR 0017 names the server after is one the user never
+/// chose and never sees: every Laravel application, in every repository, is
+/// `public.<branch>.<repo>`.
+///
+/// Both halves of the rule are needed. The directory being below the one
+/// the command was run in is what says the framework chose it rather than
+/// the user — but on its own it would take the name away from every server
+/// a monorepo's single command starts in a package of its own, which is the
+/// case ADR 0017 exists for (`playground/node` starts seven from one
+/// `vp run dev`). The name being one that describes serving is what says
+/// there is nothing to lose by climbing — but on its own it would rename
+/// `apps/www`, which is a package like any other, and whose server is
+/// started there.
+pub fn skip_serving_dir(place: &mut Placement, command_dir: &Path) {
+    let command_dir = canonical(command_dir);
+    // Only a directory below the one the command runs in can have been
+    // chosen by anything but the user.
+    if !place.dir.starts_with(&command_dir) {
+        return;
+    }
+    // Where the climb ends: the directory the command runs in, and the
+    // worktree root in any case, because above the root the repository —
+    // and so the name — is another one's.
+    let mut dir = place.dir.as_path();
+    let top = |dir: &Path| dir == command_dir || Some(dir) == place.worktree.as_deref();
+    while !top(dir) && SERVING_DIRS.contains(&file_name(dir).as_str()) {
+        let Some(parent) = dir.parent() else { break };
+        dir = parent;
+    }
+    // The climb counts only when it went all the way. A directory on the
+    // way up that names no serving is one the user could have started the
+    // server in, and the server belongs to it: `apps/www` under a monorepo
+    // whose one command runs at the root stops at `apps`, and keeps `www`.
+    if dir == place.dir || !top(dir) {
+        return;
+    }
+    let dir = dir.to_owned();
+    // The worktree, the branch and the repository are the same all the way
+    // up to the root; only which directory inside it names the server
+    // changes.
+    match &mut place.origin {
+        Origin::Git { subdir, .. } => {
+            *subdir = (Some(dir.as_path()) != place.worktree.as_deref()).then(|| file_name(&dir));
+        }
+        Origin::Plain { dir: name } => *name = file_name(&dir),
+    }
+    place.dir = dir;
+}
+
 struct Found {
     root: PathBuf,
     repo: String,
@@ -310,6 +383,82 @@ mod tests {
         let placement = place(&root.join("apps/api"));
         assert_eq!(host(&placement), "api.main.shop.localhost");
         assert_eq!(placement.worktree.as_deref(), Some(root.as_path()));
+    }
+
+    /// Measured on a real Mac in `playground/laravel`: `php artisan serve
+    /// --port=8001` runs in the project, and the PHP built-in server it
+    /// starts listens from `public/` (#147).
+    #[test]
+    fn a_server_a_framework_moved_into_public_is_named_by_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let project = root.join("apps/laravel");
+        fs::create_dir_all(project.join("public")).unwrap();
+
+        let mut placement = place(&project.join("public"));
+        assert_eq!(host(&placement), "public.main.shop.localhost");
+        skip_serving_dir(&mut placement, &project);
+        assert_eq!(host(&placement), "laravel.main.shop.localhost");
+        assert_eq!(placement.dir, project);
+    }
+
+    /// The name of the directory alone does not decide: a package called
+    /// `www` is where its own server is started, and keeps its name.
+    #[test]
+    fn a_package_that_serves_is_only_renamed_when_it_was_not_chosen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let package = root.join("apps/www");
+        fs::create_dir_all(&package).unwrap();
+
+        // Started in the package itself, as a monorepo's own command is.
+        let mut own = place(&package);
+        skip_serving_dir(&mut own, &package);
+        assert_eq!(host(&own), "www.main.shop.localhost");
+
+        // And by one command at the root, which is the case ADR 0017 keeps
+        // a name per package for: the climb stops at the package, because
+        // the root is not its parent.
+        let mut from_root = place(&package);
+        skip_serving_dir(&mut from_root, &root);
+        assert_eq!(host(&from_root), "www.main.shop.localhost");
+    }
+
+    /// A directory the command was not run above at all says nothing about
+    /// the server, so nothing moves.
+    #[test]
+    fn the_climb_stays_inside_the_directory_the_command_ran_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        fs::create_dir_all(root.join("apps/api/public")).unwrap();
+
+        let mut elsewhere = place(&root.join("apps/api/public"));
+        skip_serving_dir(&mut elsewhere, &tmp.path().join("somewhere-else"));
+        assert_eq!(host(&elsewhere), "public.main.shop.localhost");
+
+        // Outside Git the rule is the same, on the one label there is.
+        let site = tmp.path().join("site");
+        fs::create_dir_all(site.join("public")).unwrap();
+        let mut plain = place(&site.join("public"));
+        assert_eq!(host(&plain), "public.localhost");
+        skip_serving_dir(&mut plain, &site);
+        assert_eq!(host(&plain), "site.localhost");
+    }
+
+    /// Two serving directories in a row, and a project that is the worktree
+    /// root: the first label goes away rather than becoming the root's own
+    /// directory name, which is what a server at the root gets.
+    #[test]
+    fn climbing_to_the_worktree_root_leaves_the_branch_and_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        fs::create_dir_all(root.join("public/build")).unwrap();
+
+        let mut placement = place(&root.join("public/build"));
+        assert_eq!(host(&placement), "build.main.shop.localhost");
+        skip_serving_dir(&mut placement, &root);
+        assert_eq!(host(&placement), "main.shop.localhost");
+        assert_eq!(placement.dir, root);
     }
 
     #[test]

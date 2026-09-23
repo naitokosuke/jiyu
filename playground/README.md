@@ -48,7 +48,7 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Ruby：`cd ruby && ruby server.rb`
 - Python：`cd python && python3 -m http.server 8000 --bind 127.0.0.1`
 - Rails：`cd rails && jiyu run -- ruby server.rb`
-- Laravel：`cd laravel && jiyu run -- php artisan serve --port=8001`
+- Laravel：`cd laravel && php artisan serve --port=8001`
   資材と HMR は二つめの開発サーバーが配る：`cd laravel && JIYU_VITE_ORIGIN=https://<Vite の名前> jiyu run -- pnpm dev`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
 - Django：`cd django && python manage.py runserver 8200`
@@ -75,10 +75,13 @@ Puma がプロセスのタイトルを書き換えるためである
 `jiyu run` はプロセスの外にも印を残すため、タイトルを書き換えても明示は失われない（[ADR 0025](../docs/adr/0025-run-marks-outside-the-process.md)）
 `jiyu run` を付けずに起動すると、`jiyu ls --all` に「何を起動したか名乗らない」プロセスとして出る
 
-Laravel の二つは、Rails とは別の理由で `jiyu run` を付ける
-`php artisan serve` も `pnpm dev`（Vite）も、登録されたコマンドではないためである
-プロセスのタイトルは書き換わらないので、`jiyu ls --all` には何を起動したかが出る（`ran: php -S 127.0.0.1:8001 …, under: php artisan serve --port=8001`）
-足りないのは登録だけで、`jiyu register "php artisan serve"` でも同じことになる（#147）
+Laravel も、Laravel 自身のドキュメントどおりの起動で URL が付く
+`php artisan serve` は preset である（#147）
+待ち受けるのは `artisan serve` が起動する PHP の組み込みサーバーで、こちらは `public/` で動くが、名前は `php artisan serve` を打ったディレクトリから取る（[ADR 0017](../docs/adr/0017-url-naming.md)）
+
+Vite のほうだけ `jiyu run` を付ける
+`pnpm dev` は登録されたコマンドではないためである
+プロセスのタイトルは書き換わらないので、`jiyu ls --all` には何を起動したかが出る
 
 Vite に `JIYU_VITE_ORIGIN` を渡すのは、画面が資材をどこから読むかを決めるのが Vite 側の設定だからである
 `public/hot` に書かれた origin がそのまま `<script src>` になり、既定ではそれが `http://[::1]:5174` になる
@@ -102,8 +105,8 @@ jiyu は開発サーバーに自分の名前を伝えないため、`jiyu ls` �
 - Astro：`https://astro.main.jiyu.localhost`
 - React Router：`https://react-router.main.jiyu.localhost`
 - Rails：`https://rails.main.jiyu.localhost`
-- Laravel の Vite：`https://laravel.main.jiyu.localhost`
-- Laravel の PHP：`https://public.main.jiyu.localhost`
+- Laravel の PHP：`https://laravel.main.jiyu.localhost`
+- Laravel の Vite：`https://laravel-2.main.jiyu.localhost`
 - FastAPI：`https://fastapi.main.jiyu.localhost`
 - Django：`https://django.main.jiyu.localhost`
 - Phoenix：`https://phoenix.main.jiyu.localhost`
@@ -111,6 +114,11 @@ jiyu は開発サーバーに自分の名前を伝えないため、`jiyu ls` �
 - Go：`https://go.main.jiyu.localhost`
 - Ruby：`https://ruby.main.jiyu.localhost`
 - Python：`https://python.main.jiyu.localhost`
+
+Laravel の二つだけ、同じディレクトリで二つの開発サーバーが動く
+画面を配る PHP は `public/` で待ち受けるが、名前は `php artisan serve` を打った `laravel` から取り、資材を配る Vite も同じ `laravel` で動くためである
+同じディレクトリの二つは連番のサフィックスで区別され、先に検知された方が素の名前を持つ（[ADR 0017](../docs/adr/0017-url-naming.md)）
+上の並びは、上に書いた順（PHP、Vite）で起動した場合の名前である
 
 各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、Laravel 8001、Laravel の Vite 5174、FastAPI 8100、Django 8200、Phoenix 4000、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
 

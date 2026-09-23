@@ -104,9 +104,20 @@ impl Marks {
     /// or one of its ancestors, so that the dev server a marked command
     /// goes on to start is marked too.
     pub fn any_of(&self, pids: &[u32]) -> bool {
-        self.read()
-            .into_iter()
-            .any(|mark| pids.contains(&mark.pid) && mark.still_running())
+        self.marked_in(pids).is_some()
+    }
+
+    /// Which of `pids` `jiyu run` started, taking the nearest to the
+    /// process that listens when a marked command is itself under one.
+    ///
+    /// That process is the command the user typed, and where it runs is
+    /// where they started the server, whatever directory the framework
+    /// moved the listening process into (#147).
+    pub fn marked_in(&self, pids: &[u32]) -> Option<u32> {
+        let marks = self.read();
+        pids.iter()
+            .copied()
+            .find(|pid| marks.iter().any(|mark| mark.pid == *pid && mark.still_running()))
     }
 
     fn read(&self) -> Vec<Mark> {
@@ -165,6 +176,13 @@ mod tests {
         assert!(marks.any_of(&[std::process::id()]));
         assert!(marks.any_of(&[1, std::process::id()]), "an ancestor counts too");
         assert!(!marks.any_of(&[1]));
+        // Which process it was is what says where the server was started
+        // from, so the answer names it and not merely that there is one.
+        assert_eq!(
+            marks.marked_in(&[1, std::process::id()]),
+            Some(std::process::id())
+        );
+        assert_eq!(marks.marked_in(&[1]), None);
     }
 
     /// The whole point of the start time: the pid alone would hand the URL
