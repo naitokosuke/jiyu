@@ -2,3 +2,6 @@ node_modules/
 target/
 .vp/
 result
+# SvelteKit writes its generated client and types here on every `vite dev`,
+# so there is nothing in it worth reading in a diff.
+.svelte-kit/

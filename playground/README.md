@@ -25,8 +25,8 @@ nix-vite-plus が対応するのは aarch64-darwin、aarch64-linux、x86_64-linu
 どれも `playground` で `nix develop` した後に実行する
 jiyu を動かしていれば、起動から数秒で URL が割り当たる（`jiyu ls` で確かめられる）
 
-- Vite と Bun と Nuxt（モノレポ）：`cd node && vp run dev`
-  フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）が同時に起動する
+- Vite と Bun と Nuxt と SvelteKit（モノレポ）：`cd node && vp run dev`
+  フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）と SvelteKit（`apps/sveltekit`）が同時に起動する
 - Rust：`cd rust && cargo run`
 - Go：`cd go && go run .`
 - Ruby：`cd ruby && ruby server.rb`
@@ -56,6 +56,7 @@ Puma がプロセスのタイトルを書き換えるためである
 - Vite：`https://web.main.jiyu.localhost`
 - Bun：`https://api.main.jiyu.localhost`
 - Nuxt：`https://nuxt.main.jiyu.localhost`
+- SvelteKit：`https://sveltekit.main.jiyu.localhost`
 - Rails：`https://rails.main.jiyu.localhost`
 - FastAPI：`https://fastapi.main.jiyu.localhost`
 - Rust：`https://rust.main.jiyu.localhost`
@@ -63,9 +64,10 @@ Puma がプロセスのタイトルを書き換えるためである
 - Ruby：`https://ruby.main.jiyu.localhost`
 - Python：`https://python.main.jiyu.localhost`
 
-各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、Rails 3003、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
+各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Rails 3003、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
 Nuxt が既定の 3000 ではないのは、Bun がそこにいるためである（`apps/nuxt/nuxt.config.ts`）
+SvelteKit が既定の 5173 ではないのは、Vite がそこにいるためである（`apps/sveltekit/vite.config.js`）
 
 HMR を確かめるには、Vite を開いたまま `node/apps/web/main.js` を書き換える
-Nuxt なら `node/apps/nuxt/app.vue` の段落を書き換える
+Nuxt なら `node/apps/nuxt/app.vue` の段落を、SvelteKit なら `node/apps/sveltekit/src/routes/+page.svelte` の段落を書き換える
 SSR が効いていることは、画面の「Server-rendered at」の時刻が、読み込み直すまで変わらないことで分かる

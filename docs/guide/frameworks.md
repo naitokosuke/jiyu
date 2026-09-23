@@ -43,6 +43,12 @@ jiyu はプロジェクトのファイルを書き換えない
 
 - Vite（Vite+ の `vp run dev`）：画面の表示、HMR の WebSocket、ファイルの変更の反映
 - Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+- SvelteKit（2.70.3、Svelte 5.57.1、Vite 7.3.6）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+  素の Vite と同じく、既定の `allowedHosts` が jiyu の名前を通すため、設定を足す必要はない
+  ただし開発時に限り、アプリが見る `event.url` の scheme は `https` ではなく `http` になる
+  jiyu は `x-forwarded-proto: https` を送っているが、SvelteKit の開発サーバーはそれを読まず、Vite 自身に https を設定したかどうかだけで scheme を決めるためである
+  `event.url` から絶対 URL を組み立てるコードは、ブラウザが https で開いている画面に `http://` の URL を返すことになる
+  相対パスの `redirect` やリンクには影響しない
 - Rails（7.2.3）：画面の表示、Action Cable の WebSocket
   既定のままでは拒否されるため、`config.hosts` と `config.action_cable.allowed_request_origins` の二つを足す必要がある（`playground/rails/server.rb` に理由つきで書いてある）
   Puma がプロセスのタイトルを書き換えるため、URL を得るには `jiyu run -- <command>` で起動する（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
@@ -55,7 +61,7 @@ jiyu はプロジェクトのファイルを書き換えない
 
 次のフレームワークは、まだ jiyu を通して確かめていない
 
-- Next.js、SvelteKit、Astro、Remix
+- Next.js、Astro、Remix
 - Rails、Phoenix、Django、Laravel
 
 未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
