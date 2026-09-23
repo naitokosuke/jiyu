@@ -185,8 +185,10 @@ fn servers(api: &Api) -> Servers {
             continue;
         };
         // A dev server started since is not the one that rejected, and has
-        // not been asked anything yet.
-        if turned.pid != server.pid {
+        // not been asked anything yet. A server that holds its port with
+        // several processes answers from any of them, so any of its pids
+        // is itself (#130).
+        if !server.pids.contains(&turned.pid) {
             continue;
         }
         server.rejected = Some(jiyu_api::HostCheck {

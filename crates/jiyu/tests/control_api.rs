@@ -340,6 +340,7 @@ fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
             dir: "/src/shop".into(),
         },
         pid,
+        pids: vec![pid],
         port: 5173,
         process_name: "node".into(),
     }

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use jiyu_api::{Event, ExcludedServer, HealthStatus, Place, RunningServer, Servers, StoppedName};
 use jiyu_core::health::{Check, Health, History, Item, Notice};
 use jiyu_core::name::{Name, Origin};
-use jiyu_core::registry::Registry;
+use jiyu_core::registry::{Registry, Running};
 use jiyu_core::routes::{Route, Routes};
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Key, Record};
@@ -298,8 +298,19 @@ impl State {
                 self.excluded.remove(&id);
                 self.withheld.remove(&id);
                 match self.registry.down(id, now) {
-                    Some(running) => {
-                        let url = url(&running.name);
+                    // Another process of the same server still holds the
+                    // port, so the URL never stopped answering and saying
+                    // it stopped would be false (#130).
+                    Some(stopped) if !stopped.last => {
+                        tracing::debug!(
+                            url = %url(&stopped.running.name),
+                            pid = id.pid,
+                            "one process of this server stopped; others still hold its port"
+                        );
+                        false
+                    }
+                    Some(stopped) => {
+                        let url = url(&stopped.running.name);
                         tracing::info!(%url, "server stopped");
                         self.events.push(Event::Stopped { url });
                         true
@@ -339,8 +350,17 @@ impl State {
         announce: bool,
         now: u64,
     ) -> bool {
-        let assigned = self.registry.up(id, placement, upstream, process_name, now);
+        let up = self.registry.up(id, placement, upstream, process_name, now);
+        let assigned = up.assigned;
         let url = url(&assigned.name);
+        // A process that joined a server already holding this port is the
+        // same server: its URL was already handed out and already serving,
+        // so there is nothing to announce and nothing happened to report
+        // (#130). The table still moved, so the row is saved.
+        if up.joined {
+            tracing::debug!(%url, pid = id.pid, port = id.port, "another process of this server is listening too");
+            return true;
+        }
         if assigned.first {
             tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
             if announce {
@@ -420,17 +440,48 @@ impl State {
         stopped.chain(running).collect()
     }
 
-    fn view(&self) -> Servers {
-        let running = self
-            .registry
-            .running()
-            .map(|(id, running)| {
+    /// One row per running dev server, however many processes hold its port.
+    ///
+    /// The registry keeps one record per listening process, and a dev server
+    /// that reloads by forking has several of them: `uvicorn --reload` runs
+    /// a reloader that holds the socket and a worker that inherited it,
+    /// gunicorn a master and its workers. They are one server — one key, one
+    /// URL, one upstream — and the list is a list of dev servers, which an
+    /// agent counts as much as a person reads (#130). Two dev servers in one
+    /// directory are still two, because they are on two ports and the port
+    /// is their key's slot (ADR 0017).
+    ///
+    /// The pid shown is the process that has held the port longest, which is
+    /// the supervisor: it was there before its workers and is still there
+    /// after a reload, so the number does not change under the reader, and
+    /// it is the one to act on — killing a worker only makes the supervisor
+    /// fork another. It is not the process that serves the requests, which
+    /// nothing here can tell from the outside anyway: both hold the
+    /// listening socket, and the kernel hands the connection to whichever
+    /// calls `accept`. The rest ride along in `pids` for a reader that wants
+    /// them all.
+    fn running_servers(&self) -> Vec<RunningServer> {
+        let mut by_server: BTreeMap<&Key, Vec<(&ServerId, &Running)>> = BTreeMap::new();
+        for (id, running) in self.registry.running() {
+            by_server.entry(&running.key).or_default().push((id, running));
+        }
+        by_server
+            .into_values()
+            .map(|mut processes| {
+                // Oldest first, and by pid where two were first seen in the
+                // same second, which is the usual case at startup: a
+                // supervisor forks its worker at once, and the worker's pid
+                // is the later one.
+                processes.sort_by_key(|(id, running)| (running.since, id.pid));
+                let (id, running) = processes[0];
                 let base = &self
                     .registry
                     .table()
                     .get(&running.key)
                     .expect("a running key is in the table")
                     .base;
+                let mut pids: Vec<u32> = processes.iter().map(|(id, _)| id.pid).collect();
+                pids.sort_unstable();
                 RunningServer {
                     url: url(&running.name),
                     renamed_from: (base != &running.name).then(|| url(base)),
@@ -442,11 +493,18 @@ impl State {
                     rejected: None,
                     place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
+                    pids,
+                    // Every process under one key holds the port in that
+                    // key's slot, so there is only one port to report.
                     port: id.port,
                     process_name: running.process_name.clone(),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn view(&self) -> Servers {
+        let running = self.running_servers();
         let stopped = self
             .registry
             .table()
@@ -766,6 +824,129 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+    }
+
+    /// `uvicorn --reload` holds its port with a reloader and the worker it
+    /// forked, and both are the user's processes listening on it. They are
+    /// one dev server under one URL, so the list says it once, with the pid
+    /// of the process that has held the port longest and the rest beside it
+    /// for a machine reader (#130).
+    #[test]
+    fn a_dev_server_whose_processes_share_one_port_is_listed_once() {
+        let mut state = state();
+        state.handle(up_on(8519, 8100, "main"), 1);
+        state.handle(up_on(8623, 8100, "main"), 1);
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 1, "{:?}", view.running);
+        let server = &view.running[0];
+        assert_eq!(server.url, "https://main.shop.localhost");
+        assert_eq!(server.pid, 8519, "the reloader, which outlives its workers");
+        assert_eq!(server.pids, [8519, 8623], "--json carries both");
+        assert_eq!(server.port, 8100);
+
+        // A reload replaces the worker. Nothing stopped, nothing is
+        // announced again, and the pid on the line does not move.
+        state.events.clear();
+        assert!(!state.handle(
+            Msg::Down {
+                id: ServerId {
+                    pid: 8623,
+                    port: 8100
+                }
+            },
+            2
+        ));
+        state.handle(up_on(8944, 8100, "main"), 3);
+        assert!(state.events.is_empty(), "{:?}", state.events);
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(view.running[0].pid, 8519);
+        assert_eq!(view.running[0].pids, [8519, 8944]);
+        assert!(view.stopped.is_empty(), "the URL never stopped serving");
+
+        // The last process goes and the name is kept as stopped, as for any
+        // other dev server.
+        state.handle(
+            Msg::Down {
+                id: ServerId {
+                    pid: 8944,
+                    port: 8100,
+                },
+            },
+            4,
+        );
+        assert!(state.handle(
+            Msg::Down {
+                id: ServerId {
+                    pid: 8519,
+                    port: 8100
+                }
+            },
+            4
+        ));
+        let view = state.view();
+        assert!(view.running.is_empty());
+        assert_eq!(view.stopped.len(), 1);
+    }
+
+    /// Two dev servers in one directory are two servers, told apart by their
+    /// ports (ADR 0017), and collapsing the processes of one server must not
+    /// collapse them (#130).
+    #[test]
+    fn two_dev_servers_on_two_ports_stay_two_rows() {
+        let mut state = state();
+        state.handle(up_on(1, 3000, "main"), 1);
+        state.handle(up_on(2, 3001, "main"), 1);
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 2);
+        assert_eq!(view.running[0].pids, [1]);
+        assert_eq!(view.running[1].pids, [2]);
+    }
+
+    /// A dev server that restarts for real is one row before and after, with
+    /// the pid that is there now.
+    #[test]
+    fn a_restarted_dev_server_is_one_row_with_the_pid_it_has_now() {
+        let mut state = state();
+        state.handle(up_on(1, 3000, "main"), 1);
+        state.handle(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3000 },
+            },
+            2,
+        );
+        state.handle(up_on(2, 3000, "main"), 3);
+
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(view.running[0].pid, 2);
+        assert_eq!(view.running[0].pids, [2]);
+        assert!(view.stopped.is_empty());
+    }
+
+    /// One dev server on `port`, held by `pid`.
+    fn up_on(pid: u32, port: u16, branch: &str) -> Msg {
+        let Msg::Up {
+            placement,
+            process_name,
+            announce,
+            ..
+        } = up(1, branch)
+        else {
+            unreachable!()
+        };
+        Msg::Up {
+            id: ServerId { pid, port },
+            placement,
+            upstream: Upstream {
+                addr: ([127, 0, 0, 1], port).into(),
+                scheme: Scheme::Http,
+            },
+            process_name,
+            announce,
+        }
     }
 
     /// A URL without a port number reaches nothing while jiyu is on the
