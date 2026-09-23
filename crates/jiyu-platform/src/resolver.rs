@@ -129,11 +129,14 @@ fn names_jiyu(text: &str, port: u16) -> bool {
 /// interpreted: the contents go over `tee`'s standard input, and the only
 /// argument is a path jiyu built itself.
 pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
-    if !is_supported() {
-        return Err(ResolverError::Unsupported);
-    }
+    // Before anything else, including the question of which OS this is: a
+    // name that is not a domain is refused everywhere, so that the refusal
+    // does not depend on where the code happens to be running.
     if !is_domain(domain) {
         return Err(ResolverError::NotADomain(domain.to_owned()));
+    }
+    if !is_supported() {
+        return Err(ResolverError::Unsupported);
     }
     if !Path::new(DIR).is_dir() {
         let status = mkdir_command()
@@ -171,11 +174,11 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
 /// A file that is not there is not a failure, so an uninstall after a
 /// half-finished install still gets to the end.
 pub fn remove(domain: &str) -> Result<(), ResolverError> {
-    if !is_supported() {
-        return Err(ResolverError::Unsupported);
-    }
     if !is_domain(domain) {
         return Err(ResolverError::NotADomain(domain.to_owned()));
+    }
+    if !is_supported() {
+        return Err(ResolverError::Unsupported);
     }
     let status = remove_command(domain)
         .status()
