@@ -220,6 +220,25 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
 /// ports on both loopbacks first, then IPv4 only, then none. Returns what
 /// worked.
 pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
+    // Setting jiyu up is the user asking for a daemon, so the crashes of
+    // whatever was here before are not held against the one about to start.
+    crate::daemon::starts::clear();
+    // The daemon runs as jiyu.app, so its notifications come from jiyu (ADR 0019).
+    let program = notifications::install_bundle()?;
+    load_agent(home, socket, &program).await
+}
+
+/// Writes the `LaunchAgent` for `program` and hands it to launchd, asking
+/// for the standard ports on both loopbacks first, then IPv4 only, then
+/// none, and waits for the daemon that comes up to answer.
+///
+/// Every route into this goes through launchd twice, because a plist is
+/// read when the job is loaded and never afterwards: the job jiyu already
+/// has is handed back before the new plist is asked for. That is what makes
+/// this a daemon restart however it is reached — by `jiyu init`, by `jiyu
+/// doctor --fix`, or by the daemon itself through the one-shot reloader
+/// (`jiyu::daemon::retake`).
+pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Result<Ports> {
     let plist = service::plist_path(home);
     std::fs::create_dir_all(plist.parent().expect("the plist has a directory"))?;
     let state = jiyu_platform::paths::state_dir()?;
@@ -229,15 +248,10 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
     if service::is_loaded() {
         stop_agent()?;
     }
-    // Setting jiyu up is the user asking for a daemon, so the crashes of
-    // whatever was here before are not held against the one about to start.
-    crate::daemon::starts::clear();
-    // The daemon runs as jiyu.app, so its notifications come from jiyu (ADR 0019).
-    let program = notifications::install_bundle()?;
     let mut last_error = String::new();
     for ports in [Ports::Loopback, Ports::Ipv4Only, Ports::None] {
         let agent = Agent {
-            program: program.clone(),
+            program: program.to_path_buf(),
             ports,
             log: log.clone(),
             environment: environment(),
@@ -267,6 +281,46 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
         }
     }
     anyhow::bail!("launchd refused to load {}: {last_error}", plist.display())
+}
+
+/// `jiyu daemon reload`: hands the daemon's plist to launchd again, so that
+/// launchd binds ports 80 and 443 and gives them to the daemon it starts
+/// (ADR 0006).
+///
+/// This is not for a person to run; it is what the one-shot job launchd
+/// runs for the daemon does (`jiyu::daemon::retake`). It stops the daemon
+/// that asked for it, which is the price of the plist being read only when
+/// the job is loaded, and it is careful about two things the user's own
+/// commands do differently.
+///
+/// It does not clear the record of starts. `jiyu init`, `jiyu daemon start`
+/// and `jiyu doctor --fix` clear it because a person asking for a daemon is
+/// a reason to try again; nothing here is a person, and a daemon that keeps
+/// dying has to stay stopped (`jiyu::daemon::starts`).
+///
+/// It does not build jiyu.app again either. The bundle is whatever the last
+/// `jiyu init` or handover left there, and the binary inside it is the one
+/// running this, so there is nothing to bring — while signing the bundle
+/// takes long enough to be felt, and this runs where nobody is waiting to
+/// be told why it is slow.
+pub async fn reload() -> anyhow::Result<ExitCode> {
+    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    if !service::plist_path(&home).exists() {
+        anyhow::bail!("jiyu is not set up to start at login; there is no LaunchAgent to load again");
+    }
+    let socket = jiyu_platform::paths::control_socket()?;
+    // The binary launchd must run is the one launchd is running here: the
+    // copy inside jiyu.app, which this job was given in its own plist.
+    let program = std::env::current_exe()?;
+    let ports = load_agent(&home, &socket, &program).await?;
+    match ports {
+        Ports::None => tracing::warn!(
+            reason = %crate::doctor::ports::explanation(),
+            "launchd would not open ports 80 and 443 after all; jiyu is serving on its fallback ports again"
+        ),
+        opened => tracing::info!(?opened, "jiyu has ports 80 and 443 again"),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 pub async fn start() -> anyhow::Result<ExitCode> {
@@ -368,7 +422,11 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
 
 /// Variables the daemon needs to see as this shell does. A `LaunchAgent` does
 /// not inherit the shell's environment (docs/design/README.md).
-fn environment() -> Vec<(String, String)> {
+///
+/// The daemon hands these on to the one-shot job that loads its
+/// `LaunchAgent` again (`crate::daemon::retake`), so that the plist written
+/// there says what the plist written here says.
+pub(crate) fn environment() -> Vec<(String, String)> {
     ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
         .into_iter()
         .filter_map(|key| {

@@ -50,6 +50,14 @@ fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     {
         println!("! Stopping the launchd job failed: {err}");
     }
+    // The one-shot job that loads the agent again for the daemon
+    // (`crate::daemon::retake`) has run and exited, and launchd holds it
+    // until the next login. Its plist goes with the rest of jiyu's files.
+    if service::reload_is_loaded()
+        && let Err(err) = service::bootout_reload()
+    {
+        println!("! Removing jiyu's reload job from launchd failed: {err}");
+    }
     if plist.exists() {
         fs::remove_file(&plist)?;
     }
