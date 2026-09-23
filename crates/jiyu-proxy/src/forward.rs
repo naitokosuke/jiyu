@@ -772,8 +772,22 @@ async fn handle(
         let (parts, body) = res.into_parts();
         let bytes = match read_capped(body, compat::MAX_BODY).await {
             Ok(Read::Whole(bytes)) => bytes,
-            // Longer than any of these rejections; send it on as it comes.
-            Ok(Read::Streaming(body)) => return Ok(Response::from_parts(parts, body)),
+            // Longer than the cap, so the body is sent on as it comes —
+            // but what was read of it is still looked at, because a
+            // rejection names itself near the top of a page that can be
+            // much longer than the message. Django's is the one that made
+            // this necessary: with `DEBUG` on, which is the only setting
+            // under which it mentions `ALLOWED_HOSTS` at all, the page it
+            // answers with is its technical error page, and that came to
+            // 74,501 bytes for the smallest project there is.
+            Ok(Read::Streaming { prefix, body }) => {
+                if let Some(rejection) = compat::detect(parts.status, &prefix) {
+                    tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
+                    proxy.mark_rejected(&host, rejection, pid);
+                    return Ok(guide::rejected(&host, rejection));
+                }
+                return Ok(Response::from_parts(parts, body));
+            }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
                 return Ok(proxy.unavailable(&host, Situation::NotAnswering, navigation));
@@ -801,16 +815,24 @@ async fn handle(
 enum Read {
     /// The whole body, which was within the cap.
     Whole(Bytes),
-    /// More than the cap: what was read, followed by the rest as it comes.
-    Streaming(Body),
+    /// More than the cap.
+    Streaming {
+        /// What was read before the cap was passed, so the caller can look
+        /// for a rejection in it without holding the rest.
+        prefix: Bytes,
+        /// The same bytes again, followed by the rest as it comes, so
+        /// nothing is lost if this turns out not to be a rejection.
+        body: Body,
+    },
 }
 
 /// Reads a body while it stays under `cap`, without holding a larger one
 /// in memory or losing what was already read.
 ///
-/// A rejection page is a few hundred bytes. Anything longer is not one, so
-/// it is handed on rather than buffered — the bytes already read go first,
-/// then the rest of the stream.
+/// A body longer than the cap is handed on rather than buffered — the bytes
+/// already read go first, then the rest of the stream — and the caller gets
+/// those bytes as well, because a framework that turns a name away says so
+/// at the top of a page whose length says nothing about the message.
 async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
     let mut stream = http_body_util::BodyStream::new(body);
     let mut frames: Vec<Frame<Bytes>> = Vec::new();
@@ -820,9 +842,18 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
         read += frame.data_ref().map_or(0, Bytes::len);
         frames.push(frame);
         if read > cap {
+            let mut prefix = Vec::with_capacity(read);
+            for frame in &frames {
+                if let Some(data) = frame.data_ref() {
+                    prefix.extend_from_slice(data);
+                }
+            }
             let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
             let body = StreamBody::new(buffered.chain(stream)).boxed();
-            return Ok(Read::Streaming(body));
+            return Ok(Read::Streaming {
+                prefix: Bytes::from(prefix),
+                body,
+            });
         }
     }
     let mut whole = Vec::with_capacity(read);
@@ -842,14 +873,14 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
 /// is how the frameworks this is for answer. Requiring one meant the guide
 /// page never appeared for them, while the tests — whose fake server always
 /// sets a length — stayed green.
+///
+/// Nor is a length a reason to pass an answer over. A long one used to be,
+/// which quietly ruled Django out: the page it turns a name away with is
+/// its technical error page, tens of kilobytes of stylesheet, traceback and
+/// settings around one line that names `ALLOWED_HOSTS`. Reading stops at
+/// the cap either way, so length costs nothing to allow.
 fn might_be_rejection<B>(res: &Response<B>) -> bool {
     matches!(res.status(), StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)
-        && res
-            .headers()
-            .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<usize>().ok())
-            .is_none_or(|len| len <= compat::MAX_BODY)
 }
 
 /// The host name the request was sent to, lowercased, without a port or a

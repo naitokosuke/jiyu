@@ -15,8 +15,13 @@ use std::sync::{Mutex, PoisonError};
 
 use hyper::StatusCode;
 
-/// The largest response jiyu reads to recognize a rejection. The messages
-/// it looks for are short; anything longer is passed through untouched.
+/// How much of a response jiyu reads to recognize a rejection.
+///
+/// A longer body is still handed on as it comes; what the cap bounds is
+/// how much is held in memory to look at. A framework names itself at the
+/// top of its answer, and the answer's length says nothing about the
+/// message: Django's rejection is one line inside its technical error
+/// page, which came to 74,501 bytes for the smallest project there is.
 pub const MAX_BODY: usize = 64 * 1024;
 
 /// A dev server's host check turned the request away.
@@ -64,6 +69,15 @@ const RAILS: Rejection = Rejection {
  end",
 };
 
+/// Django's leading dot is a suffix test — `is_same_domain` ends in
+/// `host.endswith(pattern)` — so `".localhost"` covers a jiyu name whatever
+/// its number of labels, which is the opposite of Rails above. Checked
+/// against Django 5.2.17: with `ALLOWED_HOSTS = ["127.0.0.1"]` the name was
+/// turned away, and adding this line let it through.
+///
+/// What Django says it in is its technical error page, which is why
+/// [`MAX_BODY`] is a cap on reading rather than a reason to pass an answer
+/// over: a real one came to 74,501 bytes.
 const DJANGO: Rejection = Rejection {
     framework: "Django",
     file: "settings.py",
@@ -101,8 +115,9 @@ pub struct RefusedUpgrade {
 /// Only `403` and `404`. An origin check that says no answers with one of
 /// those and nothing more specific: Action Cable's
 /// `respond_to_invalid_request` is a bare `404 Page not found` — measured
-/// against Rails 7.2.3 in `playground/rails` — while Django Channels,
-/// Phoenix and Tornado answer `403`.
+/// against Rails 7.2.3 in `playground/rails` — while Phoenix's
+/// `check_origin` answers `403`, measured against Phoenix 1.8.14 in
+/// `playground/phoenix`. Django Channels and Tornado answer `403` too.
 ///
 /// What is deliberately left out is everything that says the dev server is
 /// unwell rather than unwilling. One that is restarting does not answer at

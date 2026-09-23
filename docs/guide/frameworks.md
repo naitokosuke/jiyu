@@ -4,6 +4,7 @@ jiyu を通すと、開発サーバーが受け取る Host ヘッダーは `main
 多くのフレームワークは DNS リバインディング対策として Host ヘッダーを許可リストと照らし合わせ、載っていない名前を拒否する
 
 `.localhost` の名前は、Vite と Django の既定の許可リストを通る
+Django の場合、`DEBUG` が真で `ALLOWED_HOSTS` が空のときの既定は `[".localhost", "127.0.0.1", "[::1]"]` で、先頭のドットは「その名前で終わるものすべて」を意味するため、ラベルがいくつあっても通る（`django.utils.http.is_same_domain`）
 プロジェクトが許可リストを自分で設定している場合は、jiyu の名前が拒否されることがある
 
 Rails は例外で、既定のままでは jiyu の名前をすべて拒否する
@@ -24,6 +25,10 @@ jiyu はプロジェクトのファイルを書き換えない
 - Django の `ALLOWED_HOSTS`（`settings.py`）
 
 案内ページを返すのはページの読み込みに対してだけで、スクリプトや `fetch` には開発サーバーの応答をそのまま返す
+
+Django を見分けられるのは `DEBUG` が真のときだけである
+`ALLOWED_HOSTS` という設定の名前を応答に書くのがその場合だけで、`DEBUG` が偽なら本文は `Bad Request (400)` の一行になり、何が拒んだのかを示すものが残らないためである
+開発時の既定は `DEBUG = True` なので、これは実用上の制限ではない
 
 ## ブラウザを開かない場合
 
@@ -49,6 +54,8 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
 示すのは見たままであり、どのフレームワークが断ったかは言わない
 断り方に本文がない以上、フレームワークを見分ける手がかりがないからである
 どの名前のハンドシェイクが 101 にならず何が返ったかを示し、最初に見るべきものとして Origin の許可リストを挙げ、実機で確かめた例として Rails の `config.action_cable.allowed_request_origins` を添える
+
+実機で確かめたのは Rails の 404 と Phoenix の 403 で、どちらもこの表示になり、設定を足して起動し直すと消えた
 
 表示が消えるのは、同じ名前のハンドシェイクが次に 101 になったときである
 ページの要求が通っても消えない
@@ -102,6 +109,19 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   二つの名前は必ず別であり、画面は必ず cross-origin の呼び出し元になる
   両方を足した状態で、資材は jiyu を通って届き、HMR の更新もブラウザに届く（`playground/laravel/vite.config.js` に理由つきで書いてある）
 - FastAPI（0.141.1、uvicorn 0.51.0）：画面の表示、WebSocket の往復、Server-Sent Events が書かれたとおりの間隔で届くこと
+- Django（5.2.17、Python 3.14.7）：画面の表示、Server-Sent Events、POST、`ALLOWED_HOSTS` が拒んだときの案内ページ
+  既定のままで jiyu の名前が通るため、設定を足す必要はない
+  開発時の生きたソケットは持たない。HMR もライブリロードも Django にはなく、プロキシが引き上げるものがない
+  足すことになるのは別の設定で、`SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")` である
+  これがないと `request.is_secure()` が偽になり、`request.build_absolute_uri()` は https で開いている画面に `http://` の URL を返し、POST は `403 CSRF verification failed. Origin checking failed` で断られる
+  ブラウザが送る `Origin: https://<名前>` と、Django が `is_secure()` から組み立てる `http://<名前>` が食い違うためである（`playground/django/manage.py` に理由つきで書いてある）
+  起動は `python manage.py runserver` でよく、`manage.py runserver` は preset である
+- Phoenix（1.8.14、LiveView 1.2.12、Bandit 1.12.5、Elixir 1.18.5、Erlang/OTP 28）：LiveView の dead render、LiveView の WebSocket、`check_origin` が断ったときの `jiyu doctor` の表示
+  ホストの許可リストに当たるものは Phoenix にはなく、どの `Host` でもページは返る
+  WebSocket の `check_origin` は既定が `true`、つまり「エンドポイント自身の `:url` のホスト」だけを意味するため、jiyu の名前はすべて 403 で断られる
+  `check_origin: ["//*.localhost"]` を足すと通る。`//*.` の形は `String.ends_with?/2` で比べられるため、Rails の `".localhost"` と違ってラベルの数を問わず、別の jiyu の名前から開いたソケットも一度に通る
+  `mix phx.new` が生成する `config/dev.exs` には `check_origin: false` が書かれているため、生成したままのアプリケーションは何も足さずに通る
+  ただし URL は自動では付かない。BEAM のプロセスはどれも `beam.smp` という名前で動き、jiyu はその名前を検知から外すため、`jiyu register <port>` でポートを結ぶ必要がある（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
 - 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し
@@ -125,11 +145,8 @@ jiyu 越しに返るのは `https://localhost:3005/…` という、どこにも
 jiyu に直せることではない
 どれもプロジェクトのファイルを書き換えなければ変わらず、jiyu はプロジェクトのファイルを書き換えないからである
 
-## 未検証のもの
+## ここに出てこないフレームワーク
 
-次のフレームワークは、まだ jiyu を通して確かめていない
-
-- Phoenix、Django
-
-未検証のフレームワークでも、Host ヘッダーの検査を通れば動く見込みが高い
+`docs/requirements.md` が名前を挙げるフレームワークは、すべて jiyu を通して確かめた
+ここに出てこないものは確かめていないが、Host ヘッダーの検査を通れば動く見込みが高い
 動かない場合は、`jiyu ls --all` と `jiyu doctor` の出力を添えて報告してほしい

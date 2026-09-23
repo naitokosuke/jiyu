@@ -111,12 +111,12 @@ jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが�
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
-最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn` である
+最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn`、`manage.py runserver` である
 プロジェクト設定（リポジトリの直下の `jiyu.toml`）にも `dev_commands` を書ける
 
 別の実行系の上で動くコマンドは、実行系とスクリプトのパスを読み飛ばし、スクリプトの名前で比べる
 `pnpm dev` が `node /path/to/pnpm.cjs dev` として動くのと同じく、`uvicorn` や `gunicorn`、`flask` などの Python のコマンドは `python /path/to/bin/uvicorn main:app` として動くため、書くのは `uvicorn` や `flask run` でよい
-プロジェクトの中のスクリプトは拡張子を含む名前で比べるため、Django なら `manage.py runserver` と書く（`python manage.py runserver` と書いても同じものと一致する）
+プロジェクトの中のスクリプトは拡張子を含む名前で比べる。Django の `manage.py runserver` はこの形で preset に入っているため、書かなくてよい
 `python -m` と `python -c` の後ろはスクリプトではないため読み飛ばさない。`python -m uvicorn` で起動するなら、そのまま `python -m uvicorn` と書く
 
 デーモンは設定ファイルが変わると読み直すため、再起動は要らない

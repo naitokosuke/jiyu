@@ -12,19 +12,27 @@ nix develop
 (cd laravel && composer install && pnpm install)
 ```
 
-`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、PHP、Python と、Vite+ の `vp` を用意する
+`nix develop` は Node.js、pnpm、Bun、Rust、Go、Ruby、PHP、Python、Elixir と、Vite+ の `vp` を用意する
+Rails と Django は devShell に入っているため、playground の中に何も入れずに動く
 Vite+ は nixpkgs にまだないため、[nix-vite-plus](https://github.com/ryoppippi/nix-vite-plus) から入れる
+
+devShell に入れられないのは Phoenix と Laravel の二つである
+
+Phoenix はプログラムではなく hex のパッケージの集まりで、nixpkgs にも入っていない
+`playground/phoenix/server.exs` は必要なものを `Mix.install` で宣言し、初回の起動でだけ hex から取り寄せる
+取り寄せたものはユーザーのキャッシュディレクトリ（macOS なら `~/Library/Caches/mix`）に置かれ、hex 自身は `~/.mix/archives` に入る
+playground の中には何も残らない
+初回は 15 個のパッケージの取得とコンパイルで一分ほどかかり、二回目からはキャッシュから起動する
+
+Laravel も nixpkgs になく、Composer 以外の届き方を持たない
+devShell が用意するのは PHP と Composer までで、`playground/laravel/composer.json` が要求するのは `laravel/framework` 一つである
+`playground/node` が `pnpm install` を要るのと同じ扱いになる
 
 `vp` は起動のたびに自身の環境を整える
 devShell はその置き場所を `playground/.vp` に向け（`VP_HOME`）、シェルの設定ファイルを書き換えないようにしている（`VP_SELF_SETUP_NO_MODIFY_PATH=1`）
 初回の `vp` は `.vp` にシムを作るだけで、ホームディレクトリには何も書かない
 
 nix-vite-plus が対応するのは aarch64-darwin、aarch64-linux、x86_64-linux で、Intel の Mac は対象外である
-
-Rails や FastAPI と違って Laravel だけは devShell に入れられない
-nixpkgs にないうえ、Laravel は Composer 以外の届き方を持たないためである
-devShell が用意するのは PHP と Composer までで、`playground/laravel/composer.json` が要求するのは `laravel/framework` 一つである
-`playground/node` が `pnpm install` を要るのと同じ扱いになる
 
 ## 起動
 
@@ -43,6 +51,18 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
 - Laravel：`cd laravel && jiyu run -- php artisan serve --port=8001`
   資材と HMR は二つめの開発サーバーが配る：`cd laravel && JIYU_VITE_ORIGIN=https://<Vite の名前> jiyu run -- pnpm dev`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
+- Django：`cd django && python manage.py runserver 8200`
+- Phoenix：`cd phoenix && jiyu register 4000` してから `elixir server.exs`
+
+Django は、Django 自身のドキュメントどおりの起動で URL が付く
+`manage.py runserver` は preset で、`python manage.py runserver 8200` はコマンドの名前まで畳むと `manage.py runserver 8200` になるためである
+`--reload` の FastAPI と同じく、待ち受けるのはリローダーが作る子だが、親子とも同じコマンドラインを持つため一行にまとまる
+
+Phoenix だけ `jiyu register` でポートを結ぶ
+BEAM のプロセスはどれも `beam.smp` という名前で動き、jiyu はその名前を「HTTP を話さない既知のサービス」として検知から外すためである
+外すのは登録したコマンドや `jiyu run` の印を見るより前なので、Rails のように `jiyu run` を付けても URL は付かない（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
+`jiyu ls --all` には `known non-HTTP service (beam.smp)` として出る
+結んだポートは `jiyu unregister 4000` で外せる
 
 FastAPI は、FastAPI 自身のドキュメントどおりの起動で URL が付く
 `uvicorn` は preset で、シェバンが作るプロセス（`python /nix/store/…/bin/.uvicorn-wrapped main:app`）もコマンドの名前まで畳んで比べるためである
@@ -84,15 +104,18 @@ jiyu は開発サーバーに自分の名前を伝えないため、`jiyu ls` �
 - Laravel の Vite：`https://laravel.main.jiyu.localhost`
 - Laravel の PHP：`https://public.main.jiyu.localhost`
 - FastAPI：`https://fastapi.main.jiyu.localhost`
+- Django：`https://django.main.jiyu.localhost`
+- Phoenix：`https://phoenix.main.jiyu.localhost`
 - Rust：`https://rust.main.jiyu.localhost`
 - Go：`https://go.main.jiyu.localhost`
 - Ruby：`https://ruby.main.jiyu.localhost`
 - Python：`https://python.main.jiyu.localhost`
 
-各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、Laravel 8001、Laravel の Vite 5174、FastAPI 8100、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
+各サーバーの待ち受けポート（Vite 5173、Bun 3000、Nuxt 3002、SvelteKit 3004、Next.js 3005、Astro 4321、React Router 3007、Rails 3003、Laravel 8001、Laravel の Vite 5174、FastAPI 8100、Django 8200、Phoenix 4000、Rust 7878、Go 8081、Ruby 4567、Python 8000）は、jiyu を通さずに確かめるときにだけ使う
 
-既定のポートのままなのは Vite と Astro だけである
-Nuxt と Next.js の既定の 3000 には Bun がいて、SvelteKit と React Router の既定の 5173 には Vite がいる
+既定のポートのままなのは Vite、Astro、Phoenix である
+Nuxt と Next.js の既定の 3000 には Bun がいて、SvelteKit と React Router の既定の 5173 には Vite がいて、Django の既定の 8000 には Python の `http.server` がいる
+Django は FastAPI の 8100 の次を取って 8200 にし、Phoenix は 4000 番台の隣人が Ruby の 4567 だけなので既定のままにした
 理由はそれぞれの設定ファイル（`apps/nuxt/nuxt.config.ts`、`apps/sveltekit/vite.config.js`、`apps/astro/astro.config.mjs`、`apps/react-router/vite.config.js`）に書いてある
 Next.js だけ設定ファイルに開発時のポートを書く場所がないため、`apps/nextjs/package.json` の `dev` が `next dev -p 3005` になっている
 
@@ -116,3 +139,8 @@ Laravel なら `laravel/resources/js/app.js` の文言を書き換えると、�
 SSR が効いていることは、画面の「Server-rendered at」の時刻が、読み込み直すまで変わらないことで分かる
 どのページも、その時刻はサーバーで作った一つの値をハイドレーションにも渡している
 ブラウザが自分で読み直す値を表に出すと、ページ自身が作ったハイドレーションの食い違いが jiyu のせいに見えるためである
+
+Phoenix の LiveView が通っていることは、画面の「live ticks」が一秒ごとに増えることで分かる
+増えるのはソケットがつながってからなので、0 のまま止まっていればソケットが断られている
+Django に開発時のソケットはないため、代わりに確かめるのは画面の「events」が一秒ごとに進むことである
+`ALLOWED_HOSTS` が jiyu の名前を拒んだときの案内ページを見るには、`DJANGO_ALLOWED_HOSTS=127.0.0.1` を付けて起動する

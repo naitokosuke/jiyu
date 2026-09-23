@@ -192,6 +192,25 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::FORBIDDEN;
             Ok(res)
         }
+        // What Django answers, in the shape that matters: `DEBUG` is the
+        // only setting under which it names `ALLOWED_HOSTS` at all, and
+        // under `DEBUG` the answer is its technical error page — a real
+        // one came to 74,501 bytes for the smallest project there is, with
+        // the line that names the setting near the top.
+        "/django-blocked" => {
+            let host = header("host");
+            let body = format!(
+                "<!DOCTYPE html>\n<html><head><style>{padding}</style></head>\n\
+                 <body><h1>DisallowedHost at /</h1>\n\
+                 <pre>Invalid HTTP_HOST header: {host:?}. \
+                 You may need to add {host:?} to ALLOWED_HOSTS.</pre>\n\
+                 <p>{padding}</p></body></html>",
+                padding = "x".repeat(64 * 1024)
+            );
+            let mut res = Response::new(Full::new(Bytes::from(body)).boxed());
+            *res.status_mut() = StatusCode::BAD_REQUEST;
+            Ok(res)
+        }
         _ => Ok(Response::new(Empty::new().boxed())),
     }
 }
