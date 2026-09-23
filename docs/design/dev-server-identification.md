@@ -39,14 +39,22 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 - `go run`
 - `python -m http.server`
 - `uvicorn`、`python -m uvicorn`（FastAPI）
+- `manage.py runserver`（Django）
 
 `uvicorn` を二通り載せるのは、Python のコマンドに綴りが二つあるためである
 `bin` の中のコンソールスクリプトと、インタプリタが `-m` で動かすモジュールで、後者はスクリプトのパスを持たないため畳めない
 
+`manage.py runserver` は一通りでよい
+`manage.py` はプロジェクトの中のスクリプトで、`python manage.py runserver` も畳むと同じ形になるためである
+`runserver` を伴う `manage.py` は開発サーバー以外の意味を持たない
+
 続いて、次のコマンドを実物で確かめてから載せる
 
 - パッケージマネージャーの開発用スクリプト（`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun run dev`、`deno task dev`）
-- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`manage.py runserver`、`flask run`、`mix phx.server`、`php artisan serve`）
+- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`flask run`、`mix phx.server`、`php artisan serve`）
+
+`mix phx.server` は、載せても今は効かない
+BEAM のプロセスはどれも `beam.smp` という名前で動き、その名前は検知から外れる側にあるため、登録したコマンドを見るところまで届かない（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
 
 `gunicorn` は載せない
 本番の WSGI サーバーとして使うのが標準で、開発サーバーを意味するとは言い切れないためである

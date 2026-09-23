@@ -45,6 +45,11 @@
               # its README section.
               pkgs.php
               pkgs.php.packages.composer
+              # Elixir brings mix, which Phoenix is started through. Phoenix
+              # itself is not here: it is not a program but a set of hex
+              # packages, and the app fetches them with `Mix.install` on its
+              # first run. See playground/phoenix/server.exs.
+              pkgs.beamPackages.elixir
               (pkgs.python3.withPackages (
                 ps: with ps; [
                   fastapi
@@ -52,6 +57,10 @@
                   # uvicorn speaks WebSocket only when one of these is here,
                   # and answers 404 on an upgrade without saying why.
                   websockets
+                  # Django is here for the same reason Rails is: a check of
+                  # what a proxy meets should not start with installing a
+                  # framework into the playground.
+                  django
                 ]
               ))
             ];

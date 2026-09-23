@@ -556,6 +556,31 @@ async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
     assert!(body_text(fetch).await.starts_with("Blocked request."));
 }
 
+/// A rejection says which framework it is at the top of the answer, and the
+/// answer can be far longer than the message. Django is the one that proves
+/// it: measured against Django 5.2.17 in `playground/django`, the page it
+/// turns a jiyu name away with is 74,501 bytes, and jiyu used to hand every
+/// one of them straight through — so the fix it has for Django, which does
+/// work, was never shown to anyone.
+#[tokio::test]
+async fn a_rejection_is_recognized_in_a_page_longer_than_the_cap() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let page = send(
+        proxy,
+        get("/django-blocked")
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    // The guide page answers with its own status, as it does for Vite.
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    let html = body_text(page).await;
+    assert!(html.contains("Django turned this name away"), "{html}");
+    assert!(html.contains("settings.py"));
+    assert!(html.contains("ALLOWED_HOSTS = [..., "));
+}
+
 /// The guide page is seen only by someone who opened the URL in a browser,
 /// which is often nobody. So the proxy keeps the rejection for the daemon
 /// to hand to `jiyu doctor` and `jiyu ls` — and lets go of it the moment

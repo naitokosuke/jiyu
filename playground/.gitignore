@@ -42,3 +42,9 @@ laravel/bootstrap/cache/
 laravel/public/hot
 laravel/public/build/
 laravel/.vite/
+
+# Elixir's build output. `Mix.install` keeps the packages it fetches in the
+# user's cache directory rather than here, but anything mix is asked to
+# compile in place lands in these two.
+_build/
+deps/
