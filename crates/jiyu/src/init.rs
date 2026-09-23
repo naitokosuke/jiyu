@@ -38,10 +38,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     if trust::is_trusted(&root)? {
         println!("✓ jiyu's root CA is trusted.");
         Choices::set(&[Item::Trust], false)?;
-    } else if ask.yes(
-        "Trust jiyu's root CA in the System keychain? It can only vouch for names under \
-         .localhost and .local and for loopback addresses. sudo will ask for your password.",
-    )? {
+    } else if ask.yes(&trust_question())? {
         Choices::set(&[Item::Trust], false)?;
         trust::register(&root)?;
         if trust::is_trusted(&root)? {
@@ -110,6 +107,21 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     }
     println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// The question asked before the widest trust jiyu ever asks for.
+///
+/// The scope comes from the CA itself rather than from a sentence written
+/// out here, because this is the yes that the user cannot take back by
+/// reading further: `ca/permitted` is written before the prompt but nobody
+/// sees it until afterwards, so the prompt is the only account of the
+/// mitigation ADR 0015 relies on (requirements: 権限境界, 既知の制約とリスク).
+fn trust_question() -> String {
+    format!(
+        "Trust jiyu's root CA in the System keychain? It can only vouch for {}. \
+         sudo will ask for your password.",
+        jiyu_pki::ca::permitted_scope(&[crate::daemon::state::TLD])
+    )
 }
 
 /// Sets up name resolution, but only on a machine that needs it (ADR 0003).
@@ -568,5 +580,32 @@ mod tests {
         assert!(err.to_string().contains("No such process"), "{err}");
 
         assert!(booted_out(Ok(()), false).is_ok());
+    }
+
+    /// The prompt is what the user answers; `ca/permitted` is what the CA
+    /// they are being asked about can actually do, and it is written before
+    /// the prompt but read by nobody until afterwards. Every name the
+    /// prompt offers has to be in that file — the sentence that offered
+    /// `.local` until now fails here.
+    #[test]
+    fn the_trust_prompt_offers_nothing_the_ca_cannot_vouch_for() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate(dir.path(), &[crate::daemon::state::TLD]).unwrap();
+        let permitted = jiyu_pki::ca::permitted(dir.path()).expect("a new CA writes down its scope");
+
+        let question = trust_question();
+        let names: Vec<&str> = question
+            .split_whitespace()
+            .map(|word| word.trim_end_matches(['.', ',']))
+            .filter(|word| word.starts_with('.') && word.len() > 1)
+            .collect();
+        assert!(!names.is_empty(), "the prompt names no scope at all: {question}");
+        for name in names {
+            let entry = format!("dns:{}", name.trim_start_matches('.'));
+            assert!(
+                permitted.lines().any(|line| line == entry),
+                "the prompt offers {name}, which the CA cannot vouch for:\n{permitted}"
+            );
+        }
     }
 }

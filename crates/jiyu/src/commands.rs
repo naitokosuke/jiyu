@@ -309,7 +309,10 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     }
 
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
-    println!("It can only vouch for names under .localhost and for the loopback addresses.");
+    println!(
+        "It can only vouch for {}.",
+        jiyu_pki::ca::permitted_scope(&[crate::daemon::state::TLD])
+    );
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     trust::register(&root)?;
 
