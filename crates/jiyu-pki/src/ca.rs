@@ -49,7 +49,7 @@ pub enum CaError {
 }
 
 /// Creates the root and the intermediate in `dir`, permitting names under
-/// `tlds` and `local`, and loopback addresses.
+/// `tlds` and the loopback addresses, and nothing else (ADR 0015).
 ///
 /// Only the root certificate, the intermediate certificate, and the
 /// intermediate's key are written. The root's key never leaves this
@@ -95,6 +95,27 @@ pub fn permitted(dir: &Path) -> Option<String> {
 /// so it keeps working; `jiyu doctor` says it can be narrowed.
 pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
     permitted(dir).is_some_and(|written| written == permitted_list(tlds))
+}
+
+/// The same scope, said the way someone being asked to trust the root needs
+/// to hear it.
+///
+/// It is built from the `tlds` the constraints are built from, so that the
+/// sentence a user answers yes to cannot name a power the CA does not have.
+/// The hand-written sentence this replaces in `jiyu init` went on offering
+/// `.local` after ADR 0015 took that namespace out of the CA's reach, which
+/// is the one direction a consent prompt must never drift.
+pub fn permitted_scope(tlds: &[&str]) -> String {
+    let names: Vec<String> = tlds.iter().map(|tld| format!(".{tld}")).collect();
+    let Some((last, rest)) = names.split_last() else {
+        return "the loopback addresses".to_owned();
+    };
+    let names = if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    format!("names under {names} and for the loopback addresses")
 }
 
 fn permitted_list(tlds: &[&str]) -> String {
@@ -353,6 +374,51 @@ mod tests {
         // A CA from before jiyu wrote this down reads as wider.
         std::fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
         assert!(!permits_only(dir.path(), &["localhost"]));
+    }
+
+    /// Every name the consent prompts claim, and only those names, and the
+    /// CA is asked rather than the sentence re-read: a leaf under each
+    /// claimed name has to verify, and the list the CA writes down about
+    /// itself has to hold exactly the same names. A sentence that named
+    /// `.local` again would fail here on both counts.
+    #[test]
+    fn the_scope_the_prompts_name_is_the_scope_the_ca_was_issued_with() {
+        for tlds in [&["localhost"][..], &["localhost", "test"][..]] {
+            let dir = tempfile::tempdir().unwrap();
+            generate(dir.path(), tlds).unwrap();
+            let ca = Authority::load(dir.path()).unwrap();
+
+            let scope = permitted_scope(tlds);
+            let claimed: Vec<&str> = scope
+                .split_whitespace()
+                .map(|word| word.trim_end_matches(','))
+                .filter(|word| word.starts_with('.'))
+                .collect();
+            let written: Vec<String> = permitted_list(tlds)
+                .lines()
+                .filter_map(|line| line.strip_prefix("dns:"))
+                .map(|name| format!(".{name}"))
+                .collect();
+            assert_eq!(claimed, written, "the prompt and the CA name different scopes");
+
+            for name in &claimed {
+                let host = format!("main.shop{name}");
+                let leaf = ca.issue(&host).unwrap().key;
+                verify(&ca, &leaf, &host).unwrap_or_else(|err| {
+                    panic!("the prompt promises {name}, but a leaf under it fails: {err:?}")
+                });
+            }
+            // The rest of the sentence promises loopback and nothing wider.
+            for line in permitted_list(tlds).lines() {
+                if let Some(ip) = line.strip_prefix("ip:") {
+                    let addr = ip.split('/').next().unwrap();
+                    assert!(
+                        addr.parse::<std::net::IpAddr>().unwrap().is_loopback(),
+                        "the prompt calls {addr} a loopback address"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
