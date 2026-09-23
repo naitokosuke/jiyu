@@ -20,6 +20,10 @@ const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
 const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
 /// Seconds the helper waits before it binds.
 const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
+/// Seconds the helper holds the port with nothing behind it: it accepts
+/// every connection and closes it without answering, the way Nuxt's Nitro
+/// does for the nine seconds it builds (#144).
+const SERVE_DEAF: &str = "JIYU_TEST_SERVE_DEAF";
 /// A title the helper writes over its own command line before it binds,
 /// the way Puma does (#127).
 ///
@@ -40,6 +44,10 @@ fn helper_http_server() {
     let port: u16 = std::env::var(SERVE_PORT)
         .ok()
         .and_then(|port| port.parse().ok())
+        .unwrap_or(0);
+    let deaf: u64 = std::env::var(SERVE_DEAF)
+        .ok()
+        .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     // Stands in for the build a dev server does before it listens.
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
@@ -68,8 +76,14 @@ fn helper_http_server() {
     });
 
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let serves_from = Instant::now() + Duration::from_secs(deaf);
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
+        // The port is open and nothing is behind it yet.
+        if Instant::now() < serves_from {
+            drop(stream);
+            continue;
+        }
         let mut buf = [0u8; 1024];
         let _ = stream.read(&mut buf);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
@@ -438,6 +452,49 @@ async fn binds_late_and_is_found_at_once(order: Order) {
         "the URL took {:?} after the server was listening",
         listening.elapsed()
     );
+}
+
+/// A dev server that opens its port before its request handler is ready.
+///
+/// This is #144: Nuxt's Nitro logged `built in 9337ms` on the run it was
+/// found on, and every connection until then was accepted and dropped
+/// without a byte. That shape used to be classified `NotHttp` on the first
+/// probe and never revisited, so the server got no URL for the life of the
+/// process and `jiyu ls --all` said "answered, but not with HTTP" about a
+/// server that was serving HTTP.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("deaf");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // Five seconds is shorter than Nitro's nine and long enough that the
+    // first probe lands inside it: a scan and the settling window together
+    // are under two seconds.
+    let server = helper(
+        Command::new(std::env::current_exe().unwrap())
+            .env(jiyu_platform::listen::RUN_MARKER, "1")
+            .env(SERVE_PORT, port.to_string())
+            .env(SERVE_DEAF, "5"),
+        &root,
+    );
+    let pid = server.id();
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
+    let running = servers.running.iter().find(|r| r.pid == pid).unwrap();
+    assert_eq!(running.port, port, "the URL names another server's port");
 }
 
 /// A monorepo says which of its servers is which, instead of leaving the

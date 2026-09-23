@@ -20,11 +20,17 @@ pub enum Classification {
     Web(Scheme),
     /// The server sent data before receiving anything, as SSH and `MySQL` do.
     SpeaksFirst,
-    /// The server answered, but not with HTTP.
+    /// The server answered with bytes that are not an HTTP status line.
+    /// That is a protocol speaking, so the verdict is final.
     NotHttp,
     /// The server accepted the connection but did not answer in time.
     /// It may still be starting, so the caller should try again later.
     Unresponsive,
+    /// The server accepted the connection and closed it without answering.
+    /// Nothing was learned about the protocol: a dev server that opened its
+    /// listener before its request handler was ready looks exactly like
+    /// this, so the caller should try again later (#144).
+    Closed,
     /// Nothing is listening any more.
     Refused,
 }
@@ -62,7 +68,9 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
     let mut first = [0u8; 1];
     match timeout(timeouts.greeting, stream.read(&mut first)).await {
         Ok(Ok(n)) if n > 0 => return Classification::SpeaksFirst,
-        Ok(_) => return Classification::NotHttp,
+        // Gone before it was asked anything. This says nothing about what
+        // the port speaks, so it is not a verdict.
+        Ok(_) => return Classification::Closed,
         Err(_) => {}
     }
 
@@ -71,17 +79,31 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
         return Classification::Web(Scheme::Http);
     }
 
-    match https(addr, timeouts).await {
-        Answer::Http => Classification::Web(Scheme::Https),
-        Answer::Silent if plain == Answer::Silent => Classification::Unresponsive,
-        _ => Classification::NotHttp,
+    let tls = https(addr, timeouts).await;
+    match (plain, tls) {
+        (_, Answer::Http) => Classification::Web(Scheme::Https),
+        // One of the two exchanges got a real answer that is not an HTTP
+        // status line. Only a protocol can produce that, and the process
+        // will not start speaking HTTP on a port it already answers on.
+        (Answer::Other, _) | (_, Answer::Other) => Classification::NotHttp,
+        // Neither got a byte out of it: it held both connections open
+        // without answering, which is a server still working on its first
+        // request as much as one that will never answer.
+        (Answer::Silent, Answer::Silent) => Classification::Unresponsive,
+        // At least one connection was dropped and neither was answered.
+        _ => Classification::Closed,
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Http,
+    /// Bytes that are not an HTTP status line: another protocol's greeting,
+    /// an error frame, a TLS record that is not a handshake.
     Other,
+    /// The connection went away before a byte of the answer arrived.
+    Closed,
+    /// The connection stayed open and nothing arrived.
     Silent,
 }
 
@@ -95,7 +117,7 @@ async fn connect(addr: SocketAddr, timeouts: Timeouts) -> std::io::Result<TcpStr
 /// Sends the probe request and reads the start of the answer.
 async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: Timeouts) -> Answer {
     if stream.write_all(PROBE_REQUEST).await.is_err() {
-        return Answer::Other;
+        return Answer::Closed;
     }
     let mut head = [0u8; 5];
     let mut filled = 0;
@@ -108,7 +130,15 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: 
                     Answer::Other
                 };
             }
-            Ok(Ok(0) | Err(_)) => return Answer::Other,
+            // Bytes that arrived before the close are an answer; none at
+            // all is only a connection that did not survive.
+            Ok(Ok(0) | Err(_)) => {
+                return if filled == 0 {
+                    Answer::Closed
+                } else {
+                    Answer::Other
+                };
+            }
             Ok(Ok(n)) => filled += n,
         }
     }
@@ -121,7 +151,7 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: 
 
 async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     let Ok(stream) = connect(addr, timeouts).await else {
-        return Answer::Other;
+        return Answer::Closed;
     };
     // Any certificate is accepted: the probe only asks whether the server
     // speaks TLS, and sends no user data.
@@ -129,9 +159,28 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     let name = ServerName::IpAddress(addr.ip().into());
     match timeout(timeouts.answer, connector.connect(name, stream)).await {
         Ok(Ok(mut tls)) => exchange(&mut tls, timeouts).await,
-        Ok(Err(_)) => Answer::Other,
+        // A handshake fails either because the peer answered with something
+        // that is not TLS, or because it went away mid-handshake. Only the
+        // first is a protocol speaking.
+        Ok(Err(err)) => {
+            if went_away(&err) {
+                Answer::Closed
+            } else {
+                Answer::Other
+            }
+        }
         Err(_) => Answer::Silent,
     }
+}
+
+/// Whether an I/O error says the peer dropped the connection rather than
+/// refused what was on it.
+fn went_away(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(
+        err.kind(),
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+    )
 }
 
 #[cfg(test)]
@@ -221,6 +270,28 @@ mod tests {
         })
         .await;
         assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
+    }
+
+    /// Nuxt's Nitro holds its port for the nine seconds it builds and drops
+    /// every connection meanwhile (#144). The verdict has to stay open, or
+    /// the dev server gets no URL for the life of the process.
+    #[tokio::test]
+    async fn server_that_closes_before_it_is_asked_anything() {
+        let addr = serve(|s| async move { drop(s) }).await;
+        assert_eq!(classify(addr, FAST).await, Classification::Closed);
+    }
+
+    /// The same shape one step later: the connection survives long enough to
+    /// take the request, and goes away without a byte of an answer.
+    #[tokio::test]
+    async fn server_that_closes_after_reading_the_request() {
+        let addr = serve(|mut s| async move {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            drop(s);
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Closed);
     }
 
     #[tokio::test]

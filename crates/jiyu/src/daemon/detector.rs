@@ -231,8 +231,15 @@ impl Listing {
     }
 }
 
-/// Time between probes of a server that accepts connections but does not
-/// answer yet, and how many times to try before giving up.
+/// Time between probes of a server that accepts connections but has not
+/// answered one yet, and how many times to try before giving up.
+///
+/// A minute of retries, one connection a second, is what a dev server that
+/// holds its port while it builds needs: Nuxt's Nitro logged `built in
+/// 9337ms` on the run in #144, and answered nothing until then. Only the
+/// classifications that learned nothing about the protocol come back here,
+/// so a Postgres or a Redis — which answers the probe with its own error
+/// frame — is still excluded on the first one.
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PROBES: u32 = 60;
 
@@ -729,11 +736,18 @@ async fn handle_probe(
             }
             None => "working directory could not be read".to_owned(),
         },
-        Classification::Unresponsive | Classification::Refused if result.attempt < MAX_PROBES => {
+        // Nothing was answered, so nothing is known yet: the port may
+        // belong to a server that has not finished starting.
+        Classification::Unresponsive | Classification::Refused | Classification::Closed
+            if result.attempt < MAX_PROBES =>
+        {
             retries.insert(result.id, (Instant::now() + RETRY_INTERVAL, result.attempt + 1));
             return;
         }
         Classification::Unresponsive | Classification::Refused => "did not answer HTTP".to_owned(),
+        Classification::Closed => "closed the connections without answering".to_owned(),
+        // A greeting is a protocol answering, so it is as final as an
+        // answer that is not HTTP: no HTTP server writes before it reads.
         Classification::SpeaksFirst => "speaks first, so it is not HTTP".to_owned(),
         Classification::NotHttp => "answered, but not with HTTP".to_owned(),
     };
