@@ -3,8 +3,12 @@
 jiyu を通すと、開発サーバーが受け取る Host ヘッダーは `main.shop.localhost` のような jiyu の名前になる
 多くのフレームワークは DNS リバインディング対策として Host ヘッダーを許可リストと照らし合わせ、載っていない名前を拒否する
 
-`.localhost` の名前は、Vite、Rails、Django の既定の許可リストを通る
+`.localhost` の名前は、Vite と Django の既定の許可リストを通る
 プロジェクトが許可リストを自分で設定している場合は、jiyu の名前が拒否されることがある
+
+Rails は例外で、既定のままでは jiyu の名前をすべて拒否する
+開発時の既定に `".localhost"` は入っているが、先頭のドットは「ラベル一つ」の意味になり（`/\A(?:[a-z0-9-]+\.)?localhost\z/`）、jiyu の名前は必ず二つ以上のラベルを持つためである
+拒否されたときの案内ページと `jiyu doctor` は、そのための行を示す
 
 ## 拒否されたときの案内
 
@@ -39,6 +43,9 @@ jiyu はプロジェクトのファイルを書き換えない
 
 - Vite（Vite+ の `vp run dev`）：画面の表示、HMR の WebSocket、ファイルの変更の反映
 - Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
+- Rails（7.2.3）：画面の表示、Action Cable の WebSocket
+  既定のままでは拒否されるため、`config.hosts` と `config.action_cable.allowed_request_origins` の二つを足す必要がある（`playground/rails/server.rb` に理由つきで書いてある）
+- FastAPI（0.141.1、uvicorn 0.51.0）：画面の表示、WebSocket の往復、Server-Sent Events が書かれたとおりの間隔で届くこと
 - Bun の `Bun.serve`：応答の転送
 - Rust、Go、Ruby、Python の標準的な HTTP サーバー：応答の転送
 - 止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し

@@ -45,11 +45,18 @@ const WEBPACK: Rejection = Rejection {
  },",
 };
 
+/// Rails already holds `".localhost"` in its development default, so
+/// adding it again — which is what jiyu suggested until this was tried
+/// against a real Rails — changes nothing. A leading dot becomes
+/// `/\A(?:[a-z0-9-]+\.)?localhost\z/` (`HostAuthorization::Permissions`),
+/// which is one label and no more, while every jiyu name has at least two.
+/// A regexp is wrapped in `\A...\z` by the same code, so it must carry no
+/// anchors of its own. Checked against Rails 7.2.3.
 const RAILS: Rejection = Rejection {
     framework: "Rails",
     file: "config/environments/development.rb",
     diff: " Rails.application.configure do
-+  config.hosts << \".localhost\"
++  config.hosts << /.*\\.localhost/
  end",
 };
 
