@@ -153,10 +153,25 @@ async fn a_dev_server_that_stays_down_gets_the_guide_page_after_the_grace() {
     );
 }
 
+/// The proxy's half of the 3 seconds a restarted dev server has to put the
+/// original screen back (requirements: 応答性, 規模).
+///
+/// The requirement's clock starts when the dev server can answer again and
+/// this one starts later, when detection has published the route. What
+/// fills the gap is a scan and the settling of what it found, measured
+/// where a daemon can run (`urls_arrive_within_the_requirement_at_size`,
+/// `crates/jiyu/tests/detection.rs`); nothing in this crate can start one,
+/// so the 3 seconds are checked as two halves that add up to it, and this
+/// is the half that has to fit in what the other leaves — 500 ms, which
+/// the arrival measurement asserts it leaves.
+///
+/// Both snapshots hold the 500 names 規模 names, because what wakes the
+/// waiting browser is a snapshot being published and a snapshot is built
+/// whole: the sorted list of running names it carries for the guide page
+/// is the part that grows with them (#168).
 #[tokio::test]
 async fn the_guide_page_is_told_when_the_server_is_ready() {
-    let routes: Routes = [(HOST_NAME.to_owned(), Route::Stopped)].into_iter().collect();
-    let (proxy, hub) = proxy_with(routes, Duration::from_millis(200)).await;
+    let (proxy, hub) = proxy_with(kept_with(HOST_NAME, Route::Stopped), Duration::from_millis(200)).await;
 
     let res = send(proxy, fetch(HOST_NAME, "/__jiyu/events")).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -164,16 +179,40 @@ async fn the_guide_page_is_told_when_the_server_is_ready() {
 
     let started = Instant::now();
     let dev = dev_server("127.0.0.1:0").await;
-    hub.publish([(HOST_NAME.to_owned(), running(dev, 3))].into_iter().collect());
+    hub.publish(kept_with(HOST_NAME, running(dev, 3)));
 
     let mut body = res.into_body();
     let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(frame, "event: ready\ndata: \n\n");
     assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "{:?}",
+        started.elapsed() < GUIDE_BUDGET,
+        "the guide page was told {:?} after the route was published, of the {GUIDE_BUDGET:?} it \
+         has inside the 3 seconds a restart is allowed",
         started.elapsed()
     );
+}
+
+/// What the proxy's half of a restart is allowed, which is what is left of
+/// the requirement's 3 seconds after the arrival measurement's 95th
+/// percentile (`crates/jiyu/tests/detection.rs`).
+const GUIDE_BUDGET: Duration = Duration::from_millis(500);
+
+/// URLs kept, running and stopped (requirements: 規模).
+const KEPT: usize = 500;
+
+/// Dev servers running at once (requirements: 規模).
+const RUNNING: usize = 50;
+
+/// A routes table of the size 規模 names, with `host` in it as `route`.
+fn kept_with(host: &str, route: Route) -> Routes {
+    // Nothing in this test reaches the other names, so where they point is
+    // only what makes them running names rather than stopped ones.
+    let elsewhere: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    (0..KEPT - RUNNING)
+        .map(|i| (format!("stopped-{i}.shop.localhost"), Route::Stopped))
+        .chain((0..RUNNING - 1).map(|i| (format!("running-{i}.shop.localhost"), running(elsewhere, 9))))
+        .chain(std::iter::once((host.to_owned(), route)))
+        .collect()
 }
 
 #[tokio::test]
