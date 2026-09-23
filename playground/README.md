@@ -52,17 +52,18 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
   資材と HMR は二つめの開発サーバーが配る：`cd laravel && JIYU_VITE_ORIGIN=https://<Vite の名前> jiyu run -- pnpm dev`
 - FastAPI：`cd fastapi && uvicorn main:app --reload --host 127.0.0.1 --port 8100`
 - Django：`cd django && python manage.py runserver 8200`
-- Phoenix：`cd phoenix && jiyu register 4000` してから `elixir server.exs`
+- Phoenix：`cd phoenix && jiyu run -- elixir server.exs`
 
 Django は、Django 自身のドキュメントどおりの起動で URL が付く
 `manage.py runserver` は preset で、`python manage.py runserver 8200` はコマンドの名前まで畳むと `manage.py runserver 8200` になるためである
 `--reload` の FastAPI と同じく、待ち受けるのはリローダーが作る子だが、親子とも同じコマンドラインを持つため一行にまとまる
 
-Phoenix だけ `jiyu register` でポートを結ぶ
-BEAM のプロセスはどれも `beam.smp` という名前で動き、jiyu はその名前を「HTTP を話さない既知のサービス」として検知から外すためである
-外すのは登録したコマンドや `jiyu run` の印を見るより前なので、Rails のように `jiyu run` を付けても URL は付かない（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
-`jiyu ls --all` には `known non-HTTP service (beam.smp)` として出る
-結んだポートは `jiyu unregister 4000` で外せる
+Phoenix は `jiyu run` を付ける
+`elixir server.exs` も `mix phx.server` も、登録されたコマンドではないためである
+`elixir` は `exec` で `beam.smp` になりきるため、`jiyu run` が自分の pid に残した印は、そのまま待ち受けるプロセスを指す（この Mac で測ったところ、印の名前の pid と、4000 番を持つ `beam.smp` の pid は同じだった）
+`beam.smp` は 4000 番のほかに loopback のポートをもう一つ開く（測ったときは 50142 番）が、URL が付くのは HTTP で応えたポートだけである
+以前はここだけ `jiyu register 4000` が要った
+`beam.smp` が「HTTP を話さない既知のサービス」として、登録したコマンドや `jiyu run` の印を見るより前に外されていたためである（[#146](https://github.com/naitokosuke/jiyu/issues/146)）
 
 FastAPI は、FastAPI 自身のドキュメントどおりの起動で URL が付く
 `uvicorn` は preset で、シェバンが作るプロセス（`python /nix/store/…/bin/.uvicorn-wrapped main:app`）もコマンドの名前まで畳んで比べるためである

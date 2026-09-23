@@ -108,6 +108,12 @@ const DOCKER_PROCESSES: &[&str] = &[
 
 /// Process names of services that are not HTTP. Probing some of them logs
 /// warnings (Redis reports a possible attack), so they are never contacted.
+///
+/// Only names that mean one service belong here. `beam.smp` was on this
+/// list and is not one: it is the name every BEAM process runs under, so it
+/// ruled out Phoenix, Plug, Bandit and Livebook along with the broker, and it
+/// ruled them out here, before the registered command and the `jiyu run`
+/// mark are looked at (#146).
 const KNOWN_SERVICES: &[&str] = &[
     "postgres",
     "postmaster",
@@ -118,7 +124,6 @@ const KNOWN_SERVICES: &[&str] = &[
     "mongod",
     "memcached",
     "rabbitmq-server",
-    "beam.smp",
     "epmd",
     "rust-analyzer",
     "gopls",
@@ -127,6 +132,11 @@ const KNOWN_SERVICES: &[&str] = &[
 
 /// Default ports of the services above, for processes with other names
 /// (a database started through a wrapper, for example).
+///
+/// `rabbitmq-server` has three of them because the node it starts is a
+/// `beam.smp`, whose name says nothing: 5672 is AMQP, 25672 is distribution,
+/// 15672 is the management plugin, the one that matters — it answers HTTP,
+/// so nothing downstream would tell it from a dev server.
 const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
     (5432, "postgres"),
     (3306, "mysql"),
@@ -134,6 +144,8 @@ const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
     (27017, "mongodb"),
     (11211, "memcached"),
     (5672, "rabbitmq"),
+    (15672, "rabbitmq management"),
+    (25672, "rabbitmq distribution"),
     (4369, "epmd"),
 ];
 
@@ -227,6 +239,9 @@ fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32
     }
     // What the process was started by decides the rest (ADR 0023); the
     // command lines are read only for the candidates that get this far.
+    // Which also means an explicit start — `jiyu run`, or a registered
+    // command — cannot overrule anything decided above; whether it should
+    // is #151.
     let _ = cwd;
     None
 }
@@ -339,6 +354,46 @@ mod tests {
                     }
                 ),
                 (DAEMON, Exclusion::OwnProcess),
+            ]
+        );
+    }
+
+    /// `beam.smp` is the name of a runtime, not of a service, so what
+    /// started the process decides (ADR 0023) — as it does for `node` and
+    /// `ruby`. Phoenix listening on 4000 never reached that question while
+    /// the name was excluded here (#146).
+    #[test]
+    fn a_beam_process_is_left_to_what_started_it() {
+        let sockets = [socket(1, "beam.smp", "127.0.0.1:4000")];
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        assert_eq!(candidates.iter().map(|c| c.id.port).collect::<Vec<_>>(), [4000]);
+        assert!(excluded.is_empty());
+    }
+
+    /// What keeps the broker out once `beam.smp` means only "a BEAM
+    /// process": its own ports. The management plugin on 15672 is the one
+    /// that would otherwise pass a probe, because it does answer HTTP.
+    #[test]
+    fn rabbitmqs_own_ports_are_excluded_whatever_the_process_is_called() {
+        let sockets = [
+            socket(1, "beam.smp", "127.0.0.1:5672"),
+            socket(2, "beam.smp", "127.0.0.1:15672"),
+            socket(3, "beam.smp", "127.0.0.1:25672"),
+            socket(4, "beam.smp", "127.0.0.1:4369"),
+        ];
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1, 2, 3, 4]), DAEMON, ME);
+        assert!(candidates.is_empty());
+        let names: Vec<_> = excluded
+            .into_iter()
+            .map(|(_, reason)| reason.to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "known non-HTTP service (rabbitmq)",
+                "known non-HTTP service (rabbitmq management)",
+                "known non-HTTP service (rabbitmq distribution)",
+                "known non-HTTP service (epmd)",
             ]
         );
     }
