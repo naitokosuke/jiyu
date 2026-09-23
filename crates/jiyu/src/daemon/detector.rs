@@ -514,6 +514,31 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
+/// Gives a server the name of the directory the process `started_by` runs
+/// in, when a framework put the process that listens in a serving directory
+/// below it (ADR 0017, #147).
+///
+/// Reading another process's working directory is a system call, and the
+/// answer can only matter for a server whose own directory names no
+/// project, so that is asked first — every other dev server is named from
+/// what it was already read for.
+fn name_as_started(place: &mut Placement, started_by: Option<u32>, processes: &mut Processes) {
+    if !git::in_serving_dir(place) {
+        return;
+    }
+    let Some(pid) = started_by else {
+        // Nothing says which process the user started: the environment
+        // marker of `jiyu run` is inherited by everything below it and
+        // names no one ancestor. The listening process names the server, as
+        // it did before.
+        return;
+    };
+    let Some(dir) = processes.inspect(&[pid]).remove(&pid).and_then(|info| info.cwd) else {
+        return;
+    };
+    git::skip_serving_dir(place, &dir);
+}
+
 /// Gives a server the label its project declared for its port, in place of
 /// the one its working directory would give it (ADR 0017).
 ///
@@ -584,27 +609,33 @@ fn registration(
         .and_then(|place| place.worktree.as_deref())
         .map(crate::config::project_config)
         .unwrap_or_default();
-    if let Some(place) = &mut placement {
-        name_as_declared(place, &project, candidate.id.port);
-    }
     let lineage = processes.lineage(candidate.id.pid);
     // The marker `jiyu run` sets travels in the environment; the mark it
     // leaves beside it is for the servers that lose their environment, and
     // it is looked up by the process and its ancestors alike (#127).
-    if lineage.marked || marks.any_of(&lineage.pids) {
-        tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
-        return Decision {
-            exclusion: None,
-            placement,
-        };
-    }
+    let by_run = marks.marked_in(&lineage.pids);
     // A project registers its own commands for everyone working on it.
     let commands = if project.dev_commands.is_empty() {
         commands.clone()
     } else {
         commands.with(&project.dev_commands)
     };
-    if let Some(matched) = commands.find(&lineage.commands) {
+    let matched = commands.find_at(&lineage.commands);
+    // Which process the user started, before the project has its say: what
+    // `jiyu run` marked, or the ancestor whose command line is registered.
+    let started_by = by_run.or_else(|| matched.and_then(|(step, _)| lineage.command_pids.get(step).copied()));
+    if let Some(place) = &mut placement {
+        name_as_started(place, started_by, processes);
+        name_as_declared(place, &project, candidate.id.port);
+    }
+    if lineage.marked || by_run.is_some() {
+        tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
+        return Decision {
+            exclusion: None,
+            placement,
+        };
+    }
+    if let Some((_, matched)) = matched {
         tracing::debug!(
             pid = candidate.id.pid,
             command = matched,

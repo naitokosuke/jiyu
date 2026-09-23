@@ -111,7 +111,7 @@ jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが�
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
-最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn`、`manage.py runserver` である
+最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn`、`manage.py runserver`、`php artisan serve` である
 プロジェクト設定（リポジトリの直下の `jiyu.toml`）にも `dev_commands` を書ける
 
 別の実行系の上で動くコマンドは、実行系とスクリプトのパスを読み飛ばし、スクリプトの名前で比べる

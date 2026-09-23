@@ -43,6 +43,7 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 - `python -m http.server`
 - `uvicorn`、`python -m uvicorn`（FastAPI）
 - `manage.py runserver`（Django）
+- `php artisan serve`（Laravel）
 
 `uvicorn` を二通り載せるのは、Python のコマンドに綴りが二つあるためである
 `bin` の中のコンソールスクリプトと、インタプリタが `-m` で動かすモジュールで、後者はスクリプトのパスを持たないため畳めない
@@ -51,10 +52,14 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 `manage.py` はプロジェクトの中のスクリプトで、`python manage.py runserver` も畳むと同じ形になるためである
 `runserver` を伴う `manage.py` は開発サーバー以外の意味を持たない
 
+`php artisan serve` も一通りでよい
+`artisan` は Laravel がプロジェクトのルートに生成するコンソールスクリプトで、Laravel 自身のドキュメントが `php artisan <command>` と綴り、その中で待ち受けるのは `serve` だけである
+待ち受けるのは `artisan serve` が起動する PHP の組み込みサーバーだが、こちらは `public/` で動くため、名前は起動したコマンドのディレクトリから取る（[ADR 0017](../adr/0017-url-naming.md)、#147）
+
 続いて、次のコマンドを実物で確かめてから載せる
 
 - パッケージマネージャーの開発用スクリプト（`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun run dev`、`deno task dev`）
-- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`flask run`、`mix phx.server`、`php artisan serve`）
+- フレームワークのコマンド（`bin/rails server`、`bin/dev`、`flask run`、`mix phx.server`）
 
 `mix phx.server` は、以前は載せても効かなかった
 BEAM のプロセスはどれも `beam.smp` という名前で動き、その名前が検知から外れる側にあったため、登録したコマンドを見るところまで届かなかった

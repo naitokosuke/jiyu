@@ -24,6 +24,10 @@ const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
 /// every connection and closes it without answering, the way Nuxt's Nitro
 /// does for the nine seconds it builds (#144).
 const SERVE_DEAF: &str = "JIYU_TEST_SERVE_DEAF";
+/// A directory below this one to serve from: the helper starts another of
+/// itself there and only waits, the way `php artisan serve` runs the PHP
+/// built-in server with its working directory set to `public/` (#147).
+const SERVE_BELOW: &str = "JIYU_TEST_SERVE_BELOW";
 /// A title the helper writes over its own command line before it binds,
 /// the way Puma does (#127).
 ///
@@ -52,6 +56,20 @@ fn helper_http_server() {
     // Stands in for the build a dev server does before it listens.
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
         std::thread::sleep(Duration::from_secs(wait));
+    }
+    // Stands in for a framework that serves from a directory of its own:
+    // this process holds no socket, and the one that does runs below it.
+    if let Some(below) = std::env::var_os(SERVE_BELOW) {
+        let mut serving = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "helper_http_server", "--nocapture"])
+            .env_remove(SERVE_BELOW)
+            .current_dir(below)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = serving.wait();
+        return;
     }
     // Every variable this helper reads is read above, because this takes
     // the environment with it.
@@ -210,6 +228,28 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
             .unwrap(),
     )
 }
+
+/// Starts a helper in `cwd` that serves from `below`, so that the process
+/// holding the socket runs in a directory the user never chose (#147).
+///
+/// [`STARTS_THE_SERVER`] is what tells the two command lines apart: a
+/// registered command carrying it matches this process and not the one it
+/// starts, which is the shape `php artisan serve` has — the child's own
+/// command line is `php -S 127.0.0.1:8001 …/server.php` and matches
+/// nothing.
+fn spawn_server_serving_below(cwd: &Path, below: &Path, port: u16) -> Helper {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .env(SERVE_BELOW, below)
+        .env(SERVE_PORT, port.to_string())
+        .arg(STARTS_THE_SERVER);
+    helper(&mut command, cwd)
+}
+
+/// An argument libtest takes and the helper ignores, given only to the
+/// process that starts the server, and in front of the rest so that a
+/// registered command holding it is no prefix of the child's command line.
+const STARTS_THE_SERVER: &str = "--test-threads=1";
 
 /// A detector with no mark from `jiyu run` to find: a directory that does
 /// not exist stands for a machine where nothing was started that way.
@@ -621,6 +661,53 @@ async fn a_command_registered_in_the_config_gets_a_url() {
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
         "https://main.registered.localhost"
     );
+}
+
+/// A framework that serves from a directory of its own: the name comes
+/// from the project the command was started in, not from the directory the
+/// framework moved the listening process into (ADR 0017, #147).
+///
+/// Measured in `playground/laravel`: `php artisan serve --port=8001` runs
+/// in the project and the PHP built-in server it starts listens from
+/// `public/`, so every Laravel application used to be `public.<branch>.<repo>`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shop");
+    let project = root.join("apps/site");
+    std::fs::create_dir_all(project.join("public")).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir(&config_dir).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "dev_commands = [\"{} {STARTS_THE_SERVER} --exact helper_http_server --nocapture\"]\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+
+    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
+
+    // A port of this test's choosing: every other test's helper is
+    // listening on this machine too, and the detector sees them all.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _server = spawn_server_serving_below(&project, &project.join("public"), port);
+
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
+    let running = servers.running.iter().find(|r| r.port == port).unwrap();
+    assert_eq!(running.url, "https://site.main.shop.localhost");
 }
 
 /// Puma renames itself at startup, which on macOS writes over the command
