@@ -7,7 +7,31 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::escape_xml as escape;
+
 pub const LABEL: &str = "dev.jiyu.daemon";
+
+/// The status the daemon exits with when it is handing itself over to a
+/// new binary rather than stopping or failing (ADR 0019).
+///
+/// It has to be a failing status: `KeepAlive` below starts the daemon
+/// again after a failed exit and not after a clean one, so a handover that
+/// exited zero would leave nothing running — and zero is already spoken
+/// for, as what a daemon says when it has found itself in a crash loop and
+/// wants launchd to stop.
+///
+/// It is a status of its own rather than any failure because launchd
+/// cannot otherwise tell a handover from a panic, and reports it as `last
+/// exit code` for as long as the job is loaded. What keeps the handover
+/// out of jiyu's own count of crashes is not this, though — that count is
+/// of starts, not exits, and the daemon marks the start it is about to
+/// cause (`jiyu::daemon::starts::note_handover`). This is what anyone
+/// reading launchd rather than jiyu has to go on.
+///
+/// A handover cannot be the crash loop it might be mistaken for: it
+/// happens only after the bundle has been rebuilt from the binary that
+/// changed, so the daemon that comes back finds nothing to do.
+pub const HANDOVER_EXIT: u8 = 75;
 
 /// Which standard-port sockets launchd binds for the daemon (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +75,9 @@ impl Agent {
         }
         out.push_str("  </array>\n");
         out.push_str("  <key>RunAtLoad</key><true/>\n");
-        // Restart after a crash, not after a clean stop.
+        // Restart after a crash, not after a clean stop. A daemon handing
+        // itself over to a new binary exits with [`HANDOVER_EXIT`] to be
+        // started again by this rule.
         out.push_str("  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n");
         out.push_str("  <key>ThrottleInterval</key><integer>10</integer>\n");
         out.push_str("  <key>ProcessType</key><string>Interactive</string>\n");
@@ -91,12 +117,6 @@ fn socket(node: &str, port: &str, family: &str) -> String {
     format!(
         "      <dict><key>SockNodeName</key><string>{node}</string><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string><key>SockFamily</key><string>{family}</string></dict>\n"
     )
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 fn domain() -> String {

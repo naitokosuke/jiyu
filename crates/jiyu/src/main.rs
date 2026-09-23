@@ -148,7 +148,10 @@ fn main() -> anyhow::Result<ExitCode> {
     ) {
         std::thread::spawn(|| {
             let code = match runtime().block_on(jiyu::daemon::run()) {
-                Ok(()) => 0,
+                // Zero after a stop; a failing status when the daemon is
+                // handing over to a new binary, which is what makes
+                // launchd start the successor (ADR 0019).
+                Ok(code) => i32::from(code),
                 Err(err) => {
                     eprintln!("Error: {err:?}");
                     1
@@ -189,10 +192,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::CaEnv { shell } => commands::ca_env(shell),
         Command::Run { command } => jiyu::ssr::run(&command),
         Command::Daemon { command } => match command {
-            DaemonCommand::Run => {
-                jiyu::daemon::run().await?;
-                Ok(ExitCode::SUCCESS)
-            }
+            DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,
             DaemonCommand::Stop => jiyu::init::stop(),
         },
