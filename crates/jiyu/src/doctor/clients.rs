@@ -135,15 +135,35 @@ pub struct Asked {
 
 /// What jiyu already knows about this machine, for the half of the line
 /// that says why a client said no.
+///
+/// Everything here is read once, by the caller, and passed in as a value.
+/// The line it feeds is the one part of the report that describes the
+/// environment it is running in, so a version of it that reached for that
+/// environment itself would be a check nobody can pin down: the first
+/// attempt read `SSL_CERT_FILE` inside the formatting and passed on macOS
+/// while failing in CI, where Nix sets that variable for every job.
 pub struct Surroundings {
     /// Whether the System keychain trusts jiyu's root.
     pub trusted: bool,
     /// Whether the working directory is inside a repository jiyu has given
     /// a URL to, which is where the replacing variables apply (ADR 0009).
     pub in_repo: bool,
+    /// The CA variables that are set where the clients were asked, which
+    /// is the environment they inherited (`variables_set_here`).
+    pub variables_set: Vec<&'static str>,
     /// Whether Playwright's browsers are on this machine.
     pub browsers: bool,
     pub ca_root: PathBuf,
+}
+
+/// The CA variables set in this process, which every client asked from
+/// here inherits. The one place in this module that reads the environment.
+pub fn variables_set_here() -> Vec<&'static str> {
+    CLIENTS
+        .iter()
+        .map(|c| c.variable)
+        .filter(|v| std::env::var_os(v).is_some())
+        .collect()
 }
 
 /// Asks every client on `PATH` to fetch `url`, all at once, so the line
@@ -245,12 +265,23 @@ fn refusal(text: &str) -> Option<&str> {
 /// Whether Playwright's browsers are on this machine.
 ///
 /// They are not on `PATH` — Playwright keeps them in a cache of its own —
-/// so this is the only way to know they are worth a word.
+/// so this is the only way to know they are worth a word. The environment
+/// is read here and nowhere below, so `browsers_at` can be asked a
+/// question with one answer.
 pub fn browsers_installed(home: &Path) -> bool {
-    if let Some(dir) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH") {
-        return Path::new(&dir).is_dir();
+    let configured = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").map(PathBuf::from);
+    browsers_at(home, configured.as_deref())
+}
+
+/// `configured` is `PLAYWRIGHT_BROWSERS_PATH`, which Playwright honours in
+/// place of its caches rather than alongside them.
+fn browsers_at(home: &Path, configured: Option<&Path>) -> bool {
+    match configured {
+        Some(dir) => dir.is_dir(),
+        None => {
+            home.join("Library/Caches/ms-playwright").is_dir() || home.join(".cache/ms-playwright").is_dir()
+        }
     }
-    home.join("Library/Caches/ms-playwright").is_dir() || home.join(".cache/ms-playwright").is_dir()
 }
 
 /// Whether `dir` is inside a repository jiyu has given a URL to, which is
@@ -386,7 +417,7 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
         if !matches!(a.reach, Reach::Untrusted(_)) {
             continue;
         }
-        if std::env::var_os(a.variable).is_some() {
+        if s.variables_set.contains(&a.variable) {
             set_anyway.add(a);
         } else if ssr::REPLACING.contains(&a.variable) && !s.in_repo {
             outside.add(a);
@@ -453,10 +484,16 @@ mod tests {
         }
     }
 
+    /// A machine stated in full, so that none of these tests asks the
+    /// machine it is running on anything. `variables_set` empty is the
+    /// case a Mac happens to be in and a Nix-built CI runner is not:
+    /// reading it from the environment made this suite pass on one and
+    /// fail on the other.
     fn surroundings() -> Surroundings {
         Surroundings {
             trusted: true,
             in_repo: false,
+            variables_set: Vec::new(),
             browsers: false,
             ca_root: PathBuf::from("/d/ca/root.pem"),
         }
@@ -553,6 +590,22 @@ mod tests {
         );
         assert!(outside.detail.contains("ADR 0009"), "{}", outside.detail);
 
+        // Set and refused anyway is a different sentence: the rule is not
+        // what is keeping this client out, so naming the rule would send
+        // the reader somewhere with nothing in it. This is the state a
+        // Nix-built machine starts in, which is how it was found.
+        let set = finding(
+            "https://x.localhost",
+            &asked,
+            false,
+            &Surroundings {
+                variables_set: vec!["SSL_CERT_FILE"],
+                ..surroundings()
+            },
+        );
+        assert!(set.detail.contains("refused anyway"), "{}", set.detail);
+        assert!(!set.detail.contains("only inside a repository"), "{}", set.detail);
+
         let inside = finding(
             "https://x.localhost",
             &asked,
@@ -648,12 +701,21 @@ mod tests {
         assert!(finding.detail.contains("/d/ca/root.pem"), "{}", finding.detail);
     }
 
+    /// `PLAYWRIGHT_BROWSERS_PATH` is stated rather than read, so this says
+    /// the same thing on a machine that has it set as on one that does
+    /// not.
     #[test]
     fn browsers_are_found_where_playwright_keeps_them() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!browsers_installed(home.path()));
+        assert!(!browsers_at(home.path(), None));
         std::fs::create_dir_all(home.path().join("Library/Caches/ms-playwright")).unwrap();
-        assert!(browsers_installed(home.path()));
+        assert!(browsers_at(home.path(), None));
+
+        // Playwright puts them there instead of in its caches, so a
+        // directory that is not there means they are not installed.
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(browsers_at(home.path(), Some(elsewhere.path())));
+        assert!(!browsers_at(home.path(), Some(&elsewhere.path().join("missing"))));
     }
 
     /// The same list the shell hook reads, read the same way: a directory

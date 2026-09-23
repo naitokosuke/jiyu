@@ -256,6 +256,10 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
 /// Nothing is asked while the daemon is down, because then every client
 /// would fail for the reason already on the first line of the report, and
 /// six process starts would be spent saying so.
+///
+/// This is where the environment is read — the CA variables, the working
+/// directory, Playwright's cache — and everything below it is given what
+/// was found rather than looking again.
 async fn clients_finding(
     home: &std::path::Path,
     ca_root: &std::path::Path,
@@ -282,6 +286,9 @@ async fn clients_finding(
         &clients::Surroundings {
             trusted,
             in_repo,
+            // Read before the line is written, and from this process,
+            // which is the environment the clients above inherited.
+            variables_set: clients::variables_set_here(),
             browsers: clients::browsers_installed(home),
             ca_root: ca_root.to_owned(),
         },
