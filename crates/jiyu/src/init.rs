@@ -329,7 +329,26 @@ pub fn stop() -> anyhow::Result<ExitCode> {
 }
 
 fn stop_agent() -> anyhow::Result<()> {
-    if let Err(err) = service::bootout()? {
+    let refused = service::bootout()?;
+    booted_out(refused, service::is_loaded())
+}
+
+/// Whether the job is out of launchd's hands, which is all this asks for.
+///
+/// `launchctl bootout` fails when there is no job to boot out, and that is
+/// a race rather than a problem: `is_loaded` and the bootout are two
+/// commands, and launchd can finish tearing the job down between them.
+/// Seen on this Mac, where `jiyu daemon stop` followed at once by `jiyu
+/// daemon start` left the second refusing to start at all with
+/// `Boot-out failed: 3: No such process`.
+///
+/// So what decides is whether the job is still there afterwards, not what
+/// launchd said. A refusal that left it loaded is a real failure and is
+/// reported with launchd's own words.
+fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result<()> {
+    if let Err(err) = refused
+        && still_loaded
+    {
         anyhow::bail!("launchd refused to stop jiyu: {err}");
     }
     Ok(())
@@ -401,5 +420,27 @@ impl Asker {
             "n" | "no" => false,
             _ => default,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `jiyu daemon stop` followed at once by `jiyu daemon start` made the
+    /// second one bail with `Boot-out failed: 3: No such process`, leaving
+    /// the daemon stopped — the command that exists to bring it back was
+    /// the one that could not. What is asked for is that launchd no longer
+    /// holds the job, and it did not.
+    #[test]
+    fn a_job_launchd_no_longer_holds_is_stopped_however_it_says_so() {
+        let gone = Err("Boot-out failed: 3: No such process".to_owned());
+        assert!(booted_out(gone.clone(), false).is_ok());
+
+        // Still there afterwards: launchd meant it, and so does jiyu.
+        let err = booted_out(gone, true).expect_err("a refusal that left the job loaded");
+        assert!(err.to_string().contains("No such process"), "{err}");
+
+        assert!(booted_out(Ok(()), false).is_ok());
     }
 }
