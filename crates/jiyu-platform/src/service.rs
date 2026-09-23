@@ -11,6 +11,19 @@ use crate::escape_xml as escape;
 
 pub const LABEL: &str = "dev.jiyu.daemon";
 
+/// The label of the one-shot job that hands the daemon's plist to launchd
+/// again (ADR 0006), which is the only way back to ports 80 and 443 for a
+/// daemon running without them.
+///
+/// launchd binds the sockets of the `Sockets` entry while it loads a job
+/// and never again, and it refuses to bootstrap a job it already holds, so
+/// the way back runs through `bootout` and `bootstrap`. Whoever runs those
+/// two has to outlive the daemon between them, and the daemon cannot:
+/// booting its own job out is what stops it. So it asks launchd for a
+/// second job, which launchd runs in a life of its own, and that job loads
+/// the daemon again.
+pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
+
 /// The status the daemon exits with when it is handing itself over to a
 /// new binary rather than stopping or failing (ADR 0019).
 ///
@@ -56,61 +69,122 @@ pub struct Agent {
     pub environment: Vec<(String, String)>,
 }
 
+/// The one-shot job that loads the daemon's job again, so that launchd
+/// binds the standard-port sockets afresh ([`RELOAD_LABEL`]).
+///
+/// It is the daemon's own binary under `daemon reload`, because what it has
+/// to do — write the plist, ask launchd for the ports, fall back to none if
+/// they are gone again — is what `jiyu init` already does.
+#[derive(Clone, Debug)]
+pub struct Reload {
+    /// The jiyu binary launchd runs, which is the copy inside jiyu.app,
+    /// exactly as for the daemon itself (ADR 0019).
+    pub program: PathBuf,
+    /// Where its stdout and stderr go: the daemon's log, so that a reload
+    /// that failed is read where the daemon that asked for it is read.
+    pub log: PathBuf,
+    pub environment: Vec<(String, String)>,
+}
+
 pub fn plist_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents").join(format!("{LABEL}.plist"))
 }
 
 impl Agent {
     pub fn plist(&self) -> String {
-        let mut out = String::new();
-        out.push_str(concat!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
-            "<plist version=\"1.0\">\n<dict>\n",
-        ));
-        let _ = writeln!(out, "  <key>Label</key><string>{LABEL}</string>");
-        out.push_str("  <key>ProgramArguments</key>\n  <array>\n");
-        for arg in [self.program.to_string_lossy().as_ref(), "daemon", "run"] {
-            let _ = writeln!(out, "    <string>{}</string>", escape(arg));
-        }
-        out.push_str("  </array>\n");
-        out.push_str("  <key>RunAtLoad</key><true/>\n");
-        // Restart after a crash, not after a clean stop. A daemon handing
-        // itself over to a new binary exits with [`HANDOVER_EXIT`] to be
-        // started again by this rule.
+        job(&Job {
+            label: LABEL,
+            program: &self.program,
+            arguments: &["daemon", "run"],
+            log: &self.log,
+            environment: &self.environment,
+            // Restart after a crash, not after a clean stop. A daemon
+            // handing itself over to a new binary exits with
+            // [`HANDOVER_EXIT`] to be started again by this rule.
+            restart_after_a_failure: true,
+            ports: self.ports,
+        })
+    }
+}
+
+impl Reload {
+    pub fn plist(&self) -> String {
+        job(&Job {
+            label: RELOAD_LABEL,
+            program: &self.program,
+            arguments: &["daemon", "reload"],
+            log: &self.log,
+            environment: &self.environment,
+            // It does its one thing and ends. Starting it again after a
+            // failure would be launchd retrying the very thing jiyu keeps
+            // to a rate of its own (`jiyu::daemon::retake`).
+            restart_after_a_failure: false,
+            // The sockets belong to the daemon's job, and only the process
+            // launchd started for that job may take them.
+            ports: Ports::None,
+        })
+    }
+}
+
+/// What a job's plist says, for the two jiyu writes.
+struct Job<'a> {
+    label: &'a str,
+    program: &'a Path,
+    arguments: &'a [&'a str],
+    log: &'a Path,
+    environment: &'a [(String, String)],
+    restart_after_a_failure: bool,
+    ports: Ports,
+}
+
+fn job(job: &Job) -> String {
+    let mut out = String::new();
+    out.push_str(concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+        "<plist version=\"1.0\">\n<dict>\n",
+    ));
+    let _ = writeln!(out, "  <key>Label</key><string>{}</string>", job.label);
+    out.push_str("  <key>ProgramArguments</key>\n  <array>\n");
+    for arg in std::iter::once(job.program.to_string_lossy().as_ref()).chain(job.arguments.iter().copied()) {
+        let _ = writeln!(out, "    <string>{}</string>", escape(arg));
+    }
+    out.push_str("  </array>\n");
+    out.push_str("  <key>RunAtLoad</key><true/>\n");
+    if job.restart_after_a_failure {
         out.push_str("  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n");
         out.push_str("  <key>ThrottleInterval</key><integer>10</integer>\n");
-        out.push_str("  <key>ProcessType</key><string>Interactive</string>\n");
-        let log = escape(&self.log.to_string_lossy());
-        let _ = writeln!(out, "  <key>StandardOutPath</key><string>{log}</string>");
-        let _ = writeln!(out, "  <key>StandardErrorPath</key><string>{log}</string>");
-        if !self.environment.is_empty() {
-            out.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n");
-            for (key, value) in &self.environment {
-                let _ = writeln!(
-                    out,
-                    "    <key>{}</key><string>{}</string>",
-                    escape(key),
-                    escape(value)
-                );
-            }
-            out.push_str("  </dict>\n");
-        }
-        if self.ports != Ports::None {
-            out.push_str("  <key>Sockets</key>\n  <dict>\n");
-            for (name, port) in [("http", "80"), ("https", "443")] {
-                let _ = writeln!(out, "    <key>{name}</key>\n    <array>");
-                out.push_str(&socket("127.0.0.1", port, "IPv4"));
-                if self.ports == Ports::Loopback {
-                    out.push_str(&socket("::1", port, "IPv6"));
-                }
-                out.push_str("    </array>\n");
-            }
-            out.push_str("  </dict>\n");
-        }
-        out.push_str("</dict>\n</plist>\n");
-        out
     }
+    out.push_str("  <key>ProcessType</key><string>Interactive</string>\n");
+    let log = escape(&job.log.to_string_lossy());
+    let _ = writeln!(out, "  <key>StandardOutPath</key><string>{log}</string>");
+    let _ = writeln!(out, "  <key>StandardErrorPath</key><string>{log}</string>");
+    if !job.environment.is_empty() {
+        out.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n");
+        for (key, value) in job.environment {
+            let _ = writeln!(
+                out,
+                "    <key>{}</key><string>{}</string>",
+                escape(key),
+                escape(value)
+            );
+        }
+        out.push_str("  </dict>\n");
+    }
+    if job.ports != Ports::None {
+        out.push_str("  <key>Sockets</key>\n  <dict>\n");
+        for (name, port) in [("http", "80"), ("https", "443")] {
+            let _ = writeln!(out, "    <key>{name}</key>\n    <array>");
+            out.push_str(&socket("127.0.0.1", port, "IPv4"));
+            if job.ports == Ports::Loopback {
+                out.push_str(&socket("::1", port, "IPv6"));
+            }
+            out.push_str("    </array>\n");
+        }
+        out.push_str("  </dict>\n");
+    }
+    out.push_str("</dict>\n</plist>\n");
+    out
 }
 
 fn socket(node: &str, port: &str, family: &str) -> String {
@@ -123,11 +197,16 @@ fn domain() -> String {
     format!("gui/{}", crate::current_uid())
 }
 
-fn service() -> String {
-    format!("{}/{LABEL}", domain())
+fn service(label: &str) -> String {
+    format!("{}/{label}", domain())
 }
 
-/// Loads the agent's plist, which starts the daemon.
+/// Loads a plist, which starts the job it describes.
+///
+/// The path may be anywhere: launchd reads `~/Library/LaunchAgents` at
+/// login, and takes any path here. The one-shot reloader's plist is kept
+/// out of that directory for that reason — it is to run when jiyu asks and
+/// at no other time.
 pub fn bootstrap(plist: &Path) -> io::Result<Result<(), String>> {
     run(Command::new("/bin/launchctl")
         .arg("bootstrap")
@@ -138,13 +217,32 @@ pub fn bootstrap(plist: &Path) -> io::Result<Result<(), String>> {
 /// Unloads the agent, which stops the daemon. The plist stays, so it loads
 /// again at the next login.
 pub fn bootout() -> io::Result<Result<(), String>> {
-    run(Command::new("/bin/launchctl").arg("bootout").arg(service()))
+    bootout_label(LABEL)
+}
+
+/// Unloads the one-shot reloader, so that the next one can be loaded: a
+/// job that has run and exited is still a job launchd holds, and it would
+/// refuse to bootstrap a second one under the same label.
+pub fn bootout_reload() -> io::Result<Result<(), String>> {
+    bootout_label(RELOAD_LABEL)
+}
+
+fn bootout_label(label: &str) -> io::Result<Result<(), String>> {
+    run(Command::new("/bin/launchctl").arg("bootout").arg(service(label)))
 }
 
 pub fn is_loaded() -> bool {
+    loaded(LABEL)
+}
+
+pub fn reload_is_loaded() -> bool {
+    loaded(RELOAD_LABEL)
+}
+
+fn loaded(label: &str) -> bool {
     Command::new("/bin/launchctl")
         .arg("print")
-        .arg(service())
+        .arg(service(label))
         .output()
         .is_ok_and(|out| out.status.success())
 }
@@ -166,6 +264,14 @@ mod tests {
         Agent {
             program: PathBuf::from("/opt/homebrew/bin/jiyu"),
             ports,
+            log: PathBuf::from("/Users/a/.local/state/jiyu/daemon.log"),
+            environment: vec![("XDG_DATA_HOME".into(), "/Users/a/data".into())],
+        }
+    }
+
+    fn reload() -> Reload {
+        Reload {
+            program: PathBuf::from("/Users/a/.local/share/jiyu/jiyu.app/Contents/MacOS/jiyu"),
             log: PathBuf::from("/Users/a/.local/state/jiyu/daemon.log"),
             environment: vec![("XDG_DATA_HOME".into(), "/Users/a/data".into())],
         }
@@ -203,23 +309,43 @@ mod tests {
         assert!(!agent(Ports::None).plist().contains("<key>Sockets</key>"));
     }
 
+    /// The job that gets the daemon back onto the standard ports: it runs
+    /// once, asks for no sockets of its own, and is not started again.
     #[test]
-    fn the_plist_parses_as_a_property_list() {
+    fn the_reloader_runs_once_and_takes_no_sockets() {
+        let plist = reload().plist();
+        assert!(plist.contains(&format!("<key>Label</key><string>{RELOAD_LABEL}</string>")));
+        assert!(plist.contains("<string>daemon</string>\n    <string>reload</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+        assert!(
+            !plist.contains("<key>KeepAlive</key>"),
+            "a reloader launchd restarts would retry at launchd's pace, not jiyu's"
+        );
+        assert!(!plist.contains("<key>Sockets</key>"));
+    }
+
+    #[test]
+    fn the_plists_parse_as_property_lists() {
         let dir = std::env::temp_dir().join(format!("jiyu-plist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("agent.plist");
-        std::fs::write(&path, agent(Ports::Loopback).plist()).unwrap();
-        if cfg!(target_os = "macos") {
-            let status = Command::new("/usr/bin/plutil")
-                .arg("-lint")
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(
-                status.status.success(),
-                "{}",
-                String::from_utf8_lossy(&status.stdout)
-            );
+        for (name, contents) in [
+            ("agent.plist", agent(Ports::Loopback).plist()),
+            ("reload.plist", reload().plist()),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            if cfg!(target_os = "macos") {
+                let status = Command::new("/usr/bin/plutil")
+                    .arg("-lint")
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                assert!(
+                    status.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&status.stdout)
+                );
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -12,6 +12,7 @@
 //! - [`rotate`] keeps the daemon's own log from growing without bound
 //! - [`starts`] notices a daemon that cannot stay up and stops starting it
 //! - [`upgrade`] replaces the daemon when the binary behind it changes
+//! - [`retake`] takes the standard ports back once they are free again
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub mod health;
 pub mod listeners;
 pub mod notifier;
 pub mod records;
+pub mod retake;
 pub mod rotate;
 pub mod starts;
 pub mod state;
@@ -135,8 +137,19 @@ pub async fn run() -> anyhow::Result<u8> {
     let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     apply_rewrites(&proxy, &rewrite_settings(&config.get()));
     tokio::spawn(follow_rewrites(proxy.clone(), config.clone()));
-    serve_http(&tx, &proxy, ports, started_at_login).await;
+    let standard = serve_http(&tx, &proxy, ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, ports, &data_dir, ssr).await;
+
+    // Only a daemon that is missing the standard ports looks for them, and
+    // it looks until it can have them, at which point it asks launchd to
+    // load jiyu's job again and so stops itself ([`retake`]). A daemon that
+    // has them spends nothing on this: no task is started at all.
+    if retake::wanted(started_at_login, standard) {
+        tokio::spawn(retake::watch(
+            jiyu_platform::paths::state_dir()?.join("reload.plist"),
+            crate::logs::path()?,
+        ));
+    }
 
     // After the ports, because taking them is what answers the question the
     // core asks of every dev server it is told about: whether a URL handed
@@ -212,12 +225,15 @@ async fn start_notifications(core: &mpsc::Sender<state::Msg>) -> anyhow::Result<
     Ok(())
 }
 
+/// Answers whether the ports it took are the standard ones, which is what
+/// decides whether jiyu hands out URLs at all and whether it spends
+/// anything looking for the ports it is missing ([`retake`]).
 async fn serve_http(
     core: &mpsc::Sender<state::Msg>,
     proxy: &Arc<jiyu_proxy::Proxy>,
     ports: crate::config::Ports,
     started_at_login: bool,
-) {
+) -> bool {
     let (http, standard) = listeners::take("http", &listeners::fallback_addrs(ports.http)).await;
     let fallback = format!("{} and {}", ports.http, ports.https);
     health::report(
@@ -228,7 +244,8 @@ async fn serve_http(
         } else if started_at_login {
             health::failing(&format!(
                 "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs; \
-                 it serves on {fallback} meanwhile"
+                 it serves on {fallback} meanwhile, and takes the standard ports by itself \
+                 once they are free"
             ))
         } else {
             health::failing(&format!(
@@ -248,6 +265,7 @@ async fn serve_http(
             tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
         }
     }
+    standard
 }
 
 /// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and

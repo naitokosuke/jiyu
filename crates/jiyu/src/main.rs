@@ -128,6 +128,10 @@ enum DaemonCommand {
     Start,
     /// Stop the daemon; it still starts at the next login
     Stop,
+    /// Load the `LaunchAgent` again, so launchd opens ports 80 and 443 for
+    /// the daemon it starts; run by launchd for the daemon itself
+    #[command(hide = true)]
+    Reload,
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -195,6 +199,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,
             DaemonCommand::Stop => jiyu::init::stop(),
+            DaemonCommand::Reload => jiyu::init::reload().await,
         },
         Command::NotificationPermission { request } => jiyu::notifications::permission_command(request),
     }

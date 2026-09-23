@@ -30,33 +30,61 @@ use crate::store::{read_json_or_default, write_json};
 /// The ports jiyu asks launchd for (ADR 0006).
 const STANDARD: [u16; 2] = [80, 443];
 
-/// What launchd said the last time it was asked for the standard ports.
+/// What is known about the standard ports between one asking and the next.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Refusal {
     /// launchd's own words. Empty when it opened the ports, so that
     /// freeing a port and fixing it again leaves nothing stale behind.
     message: String,
+    /// When the daemon last loaded the `LaunchAgent` again by itself to ask
+    /// for the ports, in seconds since the Unix epoch, or zero for never.
+    ///
+    /// It is written here because it has to outlive the daemon that wrote
+    /// it: the asking is what stops that daemon, and the one that takes its
+    /// place is the one that must not ask again straight away
+    /// (`jiyu::daemon::retake`).
+    #[serde(default)]
+    asked_at: u64,
 }
 
 fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("ports.json"))
 }
 
+fn load() -> Refusal {
+    path().map(|path| read_json_or_default(&path)).unwrap_or_default()
+}
+
 /// Writes down what launchd said when it refused the standard ports, or
 /// clears it when it opened them. For whoever loaded the `LaunchAgent`.
 pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
-    write_json(
-        &path()?,
-        &Refusal {
-            message: refusal.unwrap_or_default().trim().to_owned(),
-        },
-    )?;
+    let mut kept = load();
+    refusal.unwrap_or_default().trim().clone_into(&mut kept.message);
+    write_json(&path()?, &kept)?;
     Ok(())
 }
 
+/// Writes down that jiyu is about to ask launchd for the ports by itself.
+///
+/// Written before the asking rather than after it, because what it guards
+/// against is asking over and over, and an attempt that ends in a daemon
+/// too broken to write anything down is exactly the attempt that must not
+/// be repeated at once.
+pub(crate) fn note_ask() -> anyhow::Result<()> {
+    let mut kept = load();
+    kept.asked_at = crate::daemon::starts::now();
+    write_json(&path()?, &kept)?;
+    Ok(())
+}
+
+/// When jiyu last asked by itself, or zero if it never has.
+pub(crate) fn asked_at() -> u64 {
+    load().asked_at
+}
+
 fn recorded() -> Option<String> {
-    let refusal: Refusal = read_json_or_default(&path().ok()?);
-    (!refusal.message.is_empty()).then_some(refusal.message)
+    let message = load().message;
+    (!message.is_empty()).then_some(message)
 }
 
 /// Why jiyu does not have the standard ports, as this machine will tell it.
