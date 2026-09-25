@@ -93,6 +93,15 @@ harness は帰納的である
 
 CI は harness を 3 つの組に分けて並べて回す
 
+### ソルバーとメモリ
+
+非公開リポジトリの標準の runner は 2 コア 7 GB で、Kani の既定のソルバー cadical はこの証明に 7.2 GB を使い、runner に切られた
+`assign_keeps_the_invariant` を開発機で三つのソルバーで測った結果は次のとおりで、名前表の harness には `#[kani::solver(minisat)]` を付けた
+
+- minisat：310 秒、最大 5.4 GB
+- cadical：282 秒、最大 7.2 GB
+- kissat：843 秒、最大 5.9 GB
+
 ### 終わらなかった形
 
 最初の形は、8 個のプロセスを記録する行で 10 分、2 個にしても 30 分たっても最初の harness が終わらなかった

@@ -328,9 +328,12 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     /// the rest.
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
         let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
-        if records.len() > N {
+        let excess = records.len().saturating_sub(N);
+        if excess > 0 {
+            // Stopped before running, the least recently used first: the
+            // order in which rows are given up. The rest keep their order.
             records.sort_by_key(|record| (record.entry.running, record.entry.last_used));
-            records.drain(..records.len() - N);
+            records.drain(..excess);
         }
         let mut table = Self::new();
         for (slot, record) in table.rows.iter_mut().zip(records) {
@@ -722,6 +725,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn assign_keeps_the_invariant() {
         let mut table = any_table();
         let before = table.clone();
@@ -762,6 +766,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn reserve_keeps_the_invariant() {
         let mut table = any_table();
         let before = table.clone();
@@ -788,6 +793,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn rekey_keeps_the_invariant_and_the_name() {
         let mut table = any_table();
         let before = table.clone();
@@ -808,6 +814,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn stop_release_and_forget_keep_the_invariant() {
         let mut table = any_table();
         let before = table.clone();
@@ -830,6 +837,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn reclaim_keeps_the_invariant_and_takes_only_what_matches() {
         let mut table = any_table();
         let before = table.clone();
@@ -890,8 +898,10 @@ mod tests {
     #[test]
     fn first_assignment_is_reported_once() {
         let mut table: Table = Table::new();
+        assert!(table.is_empty());
         let first = assign(&mut table, key("main", "/src/shop", 0), &base("main", None), 1);
         assert!(first.first);
+        assert!(!table.is_empty());
 
         table.stop(&key("main", "/src/shop", 0), 2);
         let again = assign(&mut table, key("main", "/src/shop", 0), &base("main", None), 3);
