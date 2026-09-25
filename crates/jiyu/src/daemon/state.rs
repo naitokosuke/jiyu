@@ -542,12 +542,12 @@ impl State {
                 RunningServer {
                     url: url(&running.name),
                     collides_with: (base != &running.name && taken.contains(base)).then(|| url(base)),
-                    // Whoever prints the list reads the worktree for this,
-                    // so that the daemon never polls for it (#95).
+                    // The branch a worktree is on now is not something the
+                    // core can be told — no process starts or stops when it
+                    // changes — and the proxy is what saw the host check and
+                    // the refused handshake. So the control API fills all
+                    // three in as it answers (#95, #104, #129, #185).
                     branch_now: None,
-                    // The proxy is what saw the host check and the refused
-                    // handshake, so the control API fills these in as it
-                    // answers (#104, #129).
                     rejected: None,
                     refused_upgrade: None,
                     place: place(&running.key, Some(&running.origin), base),

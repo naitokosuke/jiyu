@@ -174,16 +174,19 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
     }
 }
 
-/// The core's view of the servers, with what the proxy saw added to it.
+/// The core's view of the servers, with what the proxy saw and what the
+/// worktrees have checked out added to it.
 ///
 /// Neither a host check rejection nor a refused WebSocket handshake is in
 /// the view the core publishes, because the core never learns of them: the
 /// proxy sees both the refusal and the request that ends it, so it keeps
 /// them, and this reads them as the answer is written. That also makes the
 /// answer as fresh as the last request rather than as fresh as the last
-/// message the core handled.
+/// message the core handled. [`note_branch_switches`] is here for the same
+/// reason.
 fn servers(api: &Api) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
+    note_branch_switches(&mut servers);
     for server in &mut servers.running {
         let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
         let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
@@ -210,6 +213,65 @@ fn servers(api: &Api) -> Servers {
         }
     }
     servers
+}
+
+/// Says, for each running dev server, which branch its worktree has checked
+/// out when that is no longer the branch its URL was named for
+/// (requirements: URL の割り当て).
+///
+/// Nothing is polled. A branch switched under a running dev server is not
+/// something jiyu can see happening — no process starts or stops, no port
+/// changes, and the server keeps serving because HMR handles the files — so
+/// the core cannot hold this and the daemon does not try to. The reading
+/// happens here instead, when someone asks for the list, which is the same
+/// one `HEAD` per running server at the same freshness the CLI got by doing
+/// it itself. What UI の分離 and 常駐時の資源 together rule out is a
+/// background poll, and answering on request is not one (#185).
+///
+/// It is here rather than in the CLI so that every client of the control API
+/// gets the warning #95 exists for. A UI that read `branch_now: null` could
+/// not tell "the branches agree" from "nobody looked", so the warning simply
+/// was not there for anyone but `jiyu ls`.
+///
+/// What it costs one answer, at the size 規模 names: 2.35 ms to read all 50
+/// worktrees, against the 3.4 ms round trip the caller has already paid by
+/// the time this runs — two thirds of a cost it cannot avoid, and none new,
+/// because the CLI made these very reads on the other side of the socket
+/// until now (`scale::the_branch_of_every_worktree_costs_little_of_one_answer`).
+///
+/// So no cache. One keyed on the worktree would have to be invalidated by
+/// the branch switch, which is the one thing the daemon cannot see happening
+/// — so it would either answer with a branch the user left, or re-read the
+/// same `HEAD` to find out, and save nothing.
+///
+/// It does mean two answers a second apart can disagree, because between
+/// them the user switched. That is the point — the answer is about the
+/// worktree now, not about the URL, which has not changed and will not
+/// (ADR 0017).
+///
+/// Nothing is read for the stopped names: a URL that serves nothing cannot
+/// be trusted wrongly, and there can be ten times as many of them.
+pub fn note_branch_switches(servers: &mut Servers) {
+    use jiyu_api::BranchNow;
+    use jiyu_detect::git::CheckedOut;
+
+    for server in &mut servers.running {
+        // Outside Git, or named after the worktree's directory because HEAD
+        // was detached when it started: there is no branch in the URL for a
+        // branch to differ from.
+        let (Some(worktree), Some(named)) = (&server.place.worktree, &server.place.branch) else {
+            continue;
+        };
+        server.branch_now = match jiyu_detect::git::checked_out(Path::new(worktree)) {
+            CheckedOut::Branch(branch) if &branch != named => Some(BranchNow::Branch { name: branch }),
+            CheckedOut::Detached => Some(BranchNow::Detached),
+            // The worktree still agrees with the URL, or it is gone and
+            // there is nothing to compare. A gone worktree reads as itself:
+            // the daemon reclaims its URL, and calling it a branch switch
+            // here would be saying something false in the meantime.
+            CheckedOut::Branch(_) | CheckedOut::Unknown => None,
+        };
+    }
 }
 
 /// Ties a port to a directory, or unties one, and answers with the ties
@@ -384,4 +446,124 @@ pub async fn shutdown_signal() {
         _ = terminate.recv() => {}
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use jiyu_api::{BranchNow, Place, RunningServer};
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository at `<tmp>/shop`, on `main`, with one commit.
+    fn repo(tmp: &Path) -> PathBuf {
+        let root = tmp.join("shop");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join("README"), "x").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        std::fs::canonicalize(&root).unwrap()
+    }
+
+    /// One running dev server, named while `branch` was checked out in
+    /// `worktree`.
+    fn running(worktree: Option<&Path>, branch: Option<&str>) -> Servers {
+        let dir = worktree.map_or_else(|| PathBuf::from("/src/scratch"), Path::to_path_buf);
+        Servers {
+            running: vec![RunningServer {
+                url: "https://fix-cart.shop.localhost".into(),
+                collides_with: None,
+                branch_now: None,
+                rejected: None,
+                refused_upgrade: None,
+                place: Place {
+                    worktree: worktree.map(|w| w.display().to_string()),
+                    repo: Some("shop".into()),
+                    branch: branch.map(str::to_owned),
+                    dir: dir.display().to_string(),
+                },
+                pid: 1,
+                pids: vec![1],
+                port: 5173,
+                process_name: "node".into(),
+            }],
+            ..Servers::default()
+        }
+    }
+
+    fn branch_now(servers: &Servers) -> Option<BranchNow> {
+        let mut servers = servers.clone();
+        note_branch_switches(&mut servers);
+        servers.running[0].branch_now.clone()
+    }
+
+    /// The URL keeps the branch it was named for, so the worktree can move
+    /// out from under it; that is what the answer has to show (#95).
+    #[test]
+    fn the_answer_says_which_branch_the_worktree_is_on_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+
+        // Started on fix/cart; the user has since switched back to main.
+        let mut servers = running(Some(&root), Some("fix/cart"));
+        note_branch_switches(&mut servers);
+        assert_eq!(
+            servers.running[0].branch_now,
+            Some(BranchNow::Branch { name: "main".into() })
+        );
+        let line = crate::cli::ls(&servers, false);
+        assert!(
+            line.contains("shop  fix/cart  port 5173  pid 1  (now on main)"),
+            "{line}"
+        );
+
+        // Back on the branch the URL was named for: nothing to say.
+        git(&root, &["checkout", "-q", "-b", "fix/cart"]);
+        assert_eq!(branch_now(&servers), None);
+        assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
+    }
+
+    /// A detached HEAD, a worktree that is gone, and a server outside Git
+    /// each have no branch to differ, and none of them is a branch switch.
+    #[test]
+    fn nothing_is_said_when_there_is_no_branch_to_compare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+
+        git(&root, &["checkout", "-q", "--detach"]);
+        assert_eq!(
+            branch_now(&running(Some(&root), Some("main"))),
+            Some(BranchNow::Detached)
+        );
+        // The URL of a server started on a detached HEAD is named after the
+        // directory, so a branch checked out later contradicts nothing.
+        assert_eq!(branch_now(&running(Some(&root), None)), None);
+
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(branch_now(&running(Some(&root), Some("main"))), None);
+
+        assert_eq!(branch_now(&running(None, None)), None);
+    }
 }

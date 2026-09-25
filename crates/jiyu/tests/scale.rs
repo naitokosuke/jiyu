@@ -209,6 +209,159 @@ fn upstream() -> Upstream {
     }
 }
 
+/// What reading the branch of every worktree costs the answer it now rides
+/// on, at the size 規模 names (#185).
+///
+/// It moved out of the CLI and into the daemon's `/v1/servers` handler, which
+/// is on the response path of `jiyu ls` — something a person waits for, and
+/// something agents run in a loop. The reason the doc comment gave for not
+/// doing it was the cost, so the cost is measured against the one the caller
+/// cannot avoid: the connection and round trip over the control socket it has
+/// already paid for by the time the handler runs.
+///
+/// Both shapes of `.git` a user of jiyu has: a repository's own directory,
+/// and the file `git worktree add` leaves behind, which is what 想定する利用者
+/// works in when they let agents loose in several worktrees at once. The
+/// worktrees are this test's own, written by hand rather than by `git`, so
+/// what comes back cannot depend on the machine — that is what broke #162 on
+/// Linux.
+///
+/// On the Mac this was written on, best of three of each: 2.35 ms to read all
+/// [`SERVERS`] worktrees, against a 3.4 ms round trip — two thirds of a cost
+/// the caller cannot avoid, and not one byte of it new, because the CLI made
+/// these very reads on the other side of the socket until #185.
+///
+/// The bound below is absolute and loose, in the way the rest of this file's
+/// are: the round trip is the machine's, so failing against it would make this
+/// test about the machine. The ratio is printed instead, because it is what
+/// says whether a cache is worth having.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
+    let tmp = tempfile::tempdir().expect("a temporary directory");
+    let servers = jiyu_api::Servers {
+        running: (0..SERVERS)
+            .map(|i| running_in(&worktree(tmp.path(), i)))
+            .collect(),
+        ..jiyu_api::Servers::default()
+    };
+
+    let reads = best_of_three(|| {
+        let mut asked = servers.clone();
+        jiyu::daemon::api::note_branch_switches(&mut asked);
+        assert!(
+            asked.running.iter().all(|s| s.branch_now.is_some()),
+            "every worktree was read"
+        );
+    });
+
+    // The same answer, over the socket, from a daemon that holds exactly
+    // this view: what a caller pays before the reads above can even start.
+    let socket = tmp.path().join("run").join("jiyu.sock");
+    let (_tx, view) = tokio::sync::watch::channel(std::sync::Arc::new(servers));
+    let control = jiyu::daemon::ControlServer::bind(&socket)
+        .await
+        .expect("the socket");
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let daemon = tokio::spawn(control.serve(
+        jiyu::daemon::Api {
+            servers: view,
+            ..jiyu::daemon::Api::empty()
+        },
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    // Warm: the first request of a process pays for TLS-free connection setup
+    // and the JSON machinery, which every later one does not.
+    let listed = jiyu::client::servers(&socket).await.expect("the list");
+    assert_eq!(listed.running.len(), SERVERS);
+    let mut round_trip = Duration::MAX;
+    for _ in 0..3 {
+        let started = Instant::now();
+        jiyu::client::servers(&socket).await.expect("the list");
+        round_trip = round_trip.min(started.elapsed());
+    }
+    stop.send(()).expect("the daemon is listening");
+    daemon.await.expect("the daemon task").expect("a clean shutdown");
+
+    println!(
+        "branch_now: {SERVERS} worktrees read in {reads:?}, of a {round_trip:?} round trip \
+         the caller has already paid ({:.0}%)",
+        reads.as_secs_f64() / round_trip.as_secs_f64() * 100.0,
+    );
+    // An order of magnitude over the 2.35 ms measured, which is what catches
+    // a change that starts asking Git rather than reading `HEAD`.
+    assert!(
+        reads < Duration::from_millis(100),
+        "reading {SERVERS} branches took {reads:?}"
+    );
+}
+
+/// A worktree at `<root>/shop-<i>` on `branch-<i>`, so that every row the
+/// measurement builds has a branch to read and none of them matches.
+///
+/// Every other one is a linked worktree, whose `.git` is a file pointing at a
+/// directory under the main repository's — one more read than a repository of
+/// its own, which is the shape that costs more.
+fn worktree(root: &std::path::Path, i: usize) -> std::path::PathBuf {
+    let dir = root.join(format!("shop-{i}"));
+    let head = format!("ref: refs/heads/branch-{i}\n");
+    if i.is_multiple_of(2) {
+        let git = dir.join(".git");
+        std::fs::create_dir_all(&git).expect("a worktree");
+        std::fs::write(git.join("HEAD"), head).expect("a HEAD");
+    } else {
+        let git = root
+            .join("shop")
+            .join(".git")
+            .join("worktrees")
+            .join(format!("wt-{i}"));
+        std::fs::create_dir_all(&git).expect("a linked worktree");
+        std::fs::create_dir_all(&dir).expect("a worktree");
+        std::fs::write(git.join("HEAD"), head).expect("a HEAD");
+        std::fs::write(dir.join(".git"), format!("gitdir: {}\n", git.display())).expect("a pointer");
+    }
+    dir
+}
+
+/// A running dev server in `worktree`, named for a branch it is no longer on,
+/// which is the row the reading has something to say about.
+fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
+    jiyu_api::RunningServer {
+        url: format!(
+            "https://{}.shop.localhost",
+            worktree.file_name().unwrap().display()
+        ),
+        collides_with: None,
+        branch_now: None,
+        rejected: None,
+        refused_upgrade: None,
+        place: jiyu_api::Place {
+            worktree: Some(worktree.display().to_string()),
+            repo: Some("shop".to_owned()),
+            branch: Some("the-branch-it-was-named-for".to_owned()),
+            dir: worktree.display().to_string(),
+        },
+        pid: 1,
+        pids: vec![1],
+        port: 3000,
+        process_name: "node".to_owned(),
+    }
+}
+
+/// The quickest of three runs, so that another process getting the processor
+/// mid-measurement does not decide the number.
+fn best_of_three(mut work: impl FnMut()) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            work();
+            started.elapsed()
+        })
+        .min()
+        .expect("three runs")
+}
+
 /// Where a round spends its time, to aim any work at the right part.
 #[test]
 fn where_a_round_spends_its_time() {

@@ -432,6 +432,70 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     daemon.stop().await;
 }
 
+/// The branch a worktree is on now reaches every client of the control API,
+/// because the daemon reads it as it answers (#185). Asked over the socket,
+/// not through `jiyu ls`: whoever writes the second UI gets the warning #95
+/// exists for, and `null` from the daemon meant they could not tell "the
+/// branches agree" from "nobody looked".
+///
+/// The worktree is this test's own, so what comes back cannot depend on the
+/// machine — that is what broke #162 on Linux.
+#[tokio::test]
+async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let worktree = dir.path().join("shop");
+    std::fs::create_dir_all(worktree.join(".git")).unwrap();
+    std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    // A URL named for fix/cart, serving a worktree that is now on main: the
+    // row looks right and is not (#95).
+    let mut server = running_server("fix-cart.shop.localhost", 7);
+    server.place.worktree = Some(worktree.display().to_string());
+    server.place.branch = Some("fix/cart".into());
+    let (tx, servers) = watch::channel(Arc::new(Servers {
+        running: vec![server.clone()],
+        ..Servers::default()
+    }));
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers,
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let listed = client::servers(&path).await.unwrap();
+    assert_eq!(
+        listed.running[0].branch_now,
+        Some(jiyu_api::BranchNow::Branch { name: "main".into() }),
+        "the daemon read the worktree as it answered"
+    );
+
+    // Switched back to the branch the URL was named for: nothing to show.
+    std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/fix/cart\n").unwrap();
+    let listed = client::servers(&path).await.unwrap();
+    assert_eq!(
+        listed.running[0].branch_now, None,
+        "the answer is as fresh as the request, not as the last view the core published"
+    );
+
+    // A server outside Git has no branch in its URL for a branch to differ
+    // from, and nothing is read for it.
+    let mut outside = running_server("scratch.localhost", 8);
+    outside.place.worktree = None;
+    outside.place.repo = None;
+    outside.place.branch = None;
+    tx.send_replace(Arc::new(Servers {
+        running: vec![outside],
+        ..Servers::default()
+    }));
+    assert_eq!(client::servers(&path).await.unwrap().running[0].branch_now, None);
+
+    daemon.stop().await;
+}
+
 fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
     jiyu_api::RunningServer {
         url: format!("https://{host}"),

@@ -246,11 +246,15 @@ pub struct RunningServer {
     /// branch in `place` the URL was named for (requirements: URL の割り
     /// 当て).
     ///
-    /// The daemon never fills this in and always reports nothing: knowing
-    /// would mean polling every running server's worktree, and nothing acts
-    /// on a mismatch — it only has to be shown. The CLI reads it from the
-    /// worktree as it prints the list, so a client of the control API that
-    /// wants it reads `HEAD` itself, the way `jiyu ls` does.
+    /// The daemon fills it in as it answers, by reading `HEAD` in each
+    /// running server's worktree, so every client of the control API gets
+    /// the warning and not only `jiyu ls` (#185). Nothing is polled: the
+    /// daemon reads on request, at the same freshness the CLI had when it
+    /// did the reading itself.
+    ///
+    /// Nothing when the branches agree — which a client cannot tell from a
+    /// daemon too old to have read them, and does not need to: both mean
+    /// there is nothing to show on the row.
     #[serde(default)]
     pub branch_now: Option<BranchNow>,
     /// This dev server's host check turned jiyu's name away, and nothing
