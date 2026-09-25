@@ -138,6 +138,38 @@ Kani が、「予約は既存の名前を奪わない」の harness を反証し
 どちらも検査が「真である」ことしか確かめていなかったためで、上限を超えた読み込みと、偽になる表を作る単体テストを足した
 残る見逃しは `is_empty` のようなアクセサ、`Full` の表示、`health.rs` の `declined` の周りで、名前表の約束には関わらない
 
+## miri
+
+### 入れ方
+
+miri は nightly にしか付かない
+固定した 1.98.1 を覆い隠さないよう、開発シェルとは別に `nix develop .#miri` を足した（`flake.nix`）
+rust-overlay の最新の nightly（1.100.0-nightly、2026-09-19）に `miri` と `rust-src` を足したものである
+`cargo miri setup` が sysroot を 21 秒で作り、`~/Library/Caches/org.rust-lang.miri` に置く
+
+`unsafe` があるのは `jiyu-platform` だけで、ほかは `crates/jiyu/tests/detection.rs` のテストの側に一つあるだけである
+
+### 隔離と外部関数
+
+`nix develop .#miri -c cargo miri test -p jiyu-platform` は、隔離が有効なままだと `tempfile` の `mkdir` で止まる
+記事の言うとおり `MIRIFLAGS=-Zmiri-disable-isolation` が要る
+
+それを付けても、最初に外部関数を踏んだテストで打ち切りになる
+テストを一つずつ走らせて数えると、51 本のうち 35 本が通り、16 本が「呼べない外部関数」で止まった
+内訳は `posix_spawnattr_init` が 5 本、`proc_pidinfo` が 3 本、`proc_listpids` と `mach_host_self` と `fclonefileat` が 2 本ずつ、`sysctl` と `launch_activate_socket` が 1 本ずつである
+未定義動作の報告は一件も無かった
+
+### 今は検査するものが無い
+
+通った 35 本は、どれも `unsafe` を通らない
+`listen.rs` で miri が実際に解釈したのは `parse_proc_args` のような、カーネルの答えを `&[u8]` として読む安全なコードだけである
+`unsafe` を持つ側（`sysctl` と `proc_pidinfo` の呼び出し、`mach_host_self`、objc のメッセージ送信、`mmap` した領域への書き込み）は、どれも外部関数の手前で止まる
+
+つまり [設計の外枠](../design/README.md#道具の順序) が miri の対象と書いた「`unsafe` を持つ純粋な部分」が、この木にはまだ一つも無い
+CI の job を置かないのはそのためで、置いても native の実行と同じことしか言わない
+OS を呼ばずに生ポインタを触るコード（バッファの上の解析を `unsafe` で速くする、といった変更）が入った日に、上のコマンドを CI に足す
+それまでは、`unsafe` を足したときに手で一度回すための道具として置く
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）
