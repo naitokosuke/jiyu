@@ -329,7 +329,7 @@ mod tests {
                     "{} can degrade and nothing in the daemon ever reports it, so `jiyu ls` \
                      cannot put it at its head however broken it is, and no notice can carry \
                      it (#171)",
-                    state::item_name(item),
+                    item.name(),
                 )
             });
             assert!(!part.is_empty());

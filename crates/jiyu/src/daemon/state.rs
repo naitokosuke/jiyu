@@ -317,7 +317,7 @@ impl State {
                     );
                     self.notices.push(notice);
                 }
-                let name = item_name(item).to_owned();
+                let name = item.name().to_owned();
                 match (was_ok, failing_cause) {
                     (Some(false), None) => self.events.push(Event::Recovered { item: name }),
                     (None | Some(true), Some(cause)) => {
@@ -600,7 +600,7 @@ impl State {
             .statuses()
             .into_iter()
             .map(|s| HealthStatus {
-                item: item_name(s.item).to_owned(),
+                item: s.item.name().to_owned(),
                 ok: s.ok,
                 cause: s.cause,
                 fix: s.fix,
@@ -641,18 +641,6 @@ pub(crate) fn tied(ports: &crate::registered::Ports) -> Vec<jiyu_api::TiedPort> 
             dir: entry.dir.clone(),
         })
         .collect()
-}
-
-/// How an item is named to the user.
-pub fn item_name(item: Item) -> &'static str {
-    match item {
-        Item::Trust => "trust",
-        Item::StandardPorts => "standard ports",
-        Item::Autostart => "start at login",
-        Item::Notifications => "notifications",
-        Item::ShellHook => "shell hook",
-        Item::NameResolution => "name resolution",
-    }
 }
 
 pub fn url(name: &Name) -> String {

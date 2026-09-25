@@ -97,7 +97,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         servers
             .health
             .iter()
-            .find(|h| h.item == "standard ports")
+            .find(|h| h.item == Item::StandardPorts.name())
             .cloned()
     });
     findings.push(match ports {
