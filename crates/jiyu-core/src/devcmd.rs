@@ -119,6 +119,96 @@ fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
 
+/// What of a command line says *which* dev server it is: the program, and
+/// the words before the first option, less any word that is only a number.
+///
+/// [`crate::table::Entry::run`] records the command a name was given to,
+/// and one run of a dev server is matched against the next by this rather
+/// than by the line itself. A line compared whole makes the same server a
+/// different server the first time anything in it changes: one changed
+/// character in the argv took a new name, opened a tab and posted a
+/// notification, while the URL the user had sat in the stopped list
+/// (#191).
+///
+/// The words before the first option are what the user chose the server
+/// with — `pnpm dev`, `php artisan serve`, `ruby server.rb` — and the
+/// options are what they change while it runs: a port, a host, `--open`.
+/// The program is read the way a registered command is read ([`normalize`]),
+/// so an interpreter's path and a script's wrapper do not make two servers
+/// out of one. `-m` and `-c` keep the word after them: that word is what is
+/// being run, which is why `python -m http.server` and `python -m uvicorn`
+/// are two of the presets above and not one.
+///
+/// A word that is only digits is dropped, wherever it sits. A port does not
+/// have to arrive as an option: two of the presets above take it as a plain
+/// argument, in the spelling their own documentation uses —
+/// `python -m http.server 8000` and `manage.py runserver 8200` — so keeping
+/// every word before the first option left #191 exactly as it was for them,
+/// with `8000` to `8001` earning a new URL. Nothing else in a dev server's
+/// command line is a bare number.
+///
+/// This is read from the stored line and never written, so a row a daemon
+/// before this one recorded is matched by the same rule as a row recorded
+/// now, and the stored shape does not move (`jiyu::store`).
+///
+/// **What it wrongly calls the same.** Two dev servers in one directory
+/// whose commands differ only inside an option, or only in a number:
+/// `pnpm --filter web dev` and `pnpm --filter api dev` are the web app and
+/// the API of one monorepo and both read as `pnpm`; so do `cargo run -p web`
+/// and `cargo run -p api`; and so do two `python -m http.server`s on two
+/// ports, or two shards started as `node app.js 1` and `node app.js 2`. The
+/// second of them is told the first's name before it listens. The port tells
+/// them apart from the moment either does ([`crate::table::Slot`]), so what
+/// is wrong is one run's `JIYU_URL` until its own port turns up, and it is
+/// right from the run after.
+///
+/// **What it wrongly calls different.** A change to the program or to a
+/// non-numeric word before the first option, even where the dev server is
+/// the same one: `uvicorn main:app` to `uvicorn app.main:app` when the
+/// module moves, `ruby serve.rb` to `ruby server.rb` when the entry script
+/// is renamed, `pnpm dev` to `pnpm start` when the project renames its
+/// script, `npm run dev` to `pnpm dev`, or `rails s` to
+/// `bundle exec rails s`. Each of those is a first assignment: a new URL,
+/// announced, with the old one kept as stopped.
+///
+/// The two are not the same size of wrong, which is why the rule leans this
+/// way. Calling two servers one hands a URL in a bookmark to the other
+/// application, with the cookies that go with it, and says nothing
+/// (ADR 0017); calling one server two costs a URL the user can see change
+/// and can read the reason for in `jiyu ls`. And only a run reaches this at
+/// all — a dev server started without `jiyu run` keeps its URL through any
+/// of the renames above, because the row is found by its place and its name
+/// (`Registry::free_row_here`). Going the other way, and letting a run take
+/// a row whose command it cannot account for, is #148: the two dev servers
+/// of one Laravel application, swapping URLs.
+pub fn identity(command: &str) -> Vec<String> {
+    let words = normalize(&split(command));
+    let Some((program, rest)) = words.split_first() else {
+        return Vec::new();
+    };
+    let mut id = vec![program.clone()];
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        if NOT_FOLLOWED_BY_A_SCRIPT.contains(&word.as_str()) {
+            // What is being run, so it is which server this is, whatever it
+            // looks like.
+            id.push(word.clone());
+            id.extend(rest.next().cloned());
+        } else if word.starts_with('-') {
+            break;
+        } else if !is_a_number(word) {
+            id.push(word.clone());
+        }
+    }
+    id
+}
+
+/// A word that is nothing but digits, which in a dev server's command line
+/// is a port.
+fn is_a_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// The command line as compared: the program by name only, and a script
 /// run by a runtime by the script's name.
 fn normalize(argv: &[String]) -> Vec<String> {
@@ -464,6 +554,128 @@ mod tests {
             None
         );
         assert_eq!(presets().find(&[argv("/usr/bin/python3 /src/shop/app.py")]), None);
+    }
+
+    /// What #191 was: the user adds a flag to the command they have been
+    /// starting a dev server with, and it stops being that dev server.
+    #[test]
+    fn a_command_with_a_flag_added_is_the_same_command() {
+        for (before, after) in [
+            ("php artisan serve", "php artisan serve --port=8001"),
+            ("php artisan serve --port=8001", "php artisan serve --port 8002"),
+            ("pnpm dev", "pnpm dev --host"),
+            ("ruby server.rb", "ruby server.rb --port 3001"),
+            (
+                "python -m uvicorn main:app",
+                "python -m uvicorn main:app --reload",
+            ),
+            // The program is read the way a registered command is read, so
+            // where it was found on `PATH` is not part of which server it is.
+            ("/opt/homebrew/bin/php artisan serve", "php artisan serve"),
+            ("node /src/shop/node_modules/.bin/vite --port 5174", "vite"),
+        ] {
+            assert_eq!(identity(before), identity(after), "{before} / {after}");
+        }
+    }
+
+    /// A port does not have to arrive as an option, and two of [`PRESETS`]
+    /// take it as a plain argument in the spelling their own documentation
+    /// uses. Reading every word before the first option left #191 untouched
+    /// for them: `python -m http.server 8000` to `8001` earned a new URL, as
+    /// did `manage.py runserver 8200` to `8300`. Both are presets, so both
+    /// belong here rather than in a comment.
+    #[test]
+    fn a_port_given_as_a_plain_argument_is_not_part_of_which_server_it_is() {
+        for (before, after) in [
+            ("python -m http.server 8000", "python -m http.server 8001"),
+            ("manage.py runserver 8200", "manage.py runserver 8300"),
+            // As the processes themselves read, which is the form the mark of
+            // a `jiyu run` and a stored row both carry.
+            (
+                "/usr/bin/python3 -m http.server 8000 --bind 127.0.0.1",
+                "/opt/homebrew/bin/python3.12 -m http.server 8001 --bind 127.0.0.1",
+            ),
+            (
+                "/usr/bin/python3 /src/shop/manage.py runserver 8200",
+                "python /src/shop/manage.py runserver 8300 --noreload",
+            ),
+            // And the shape the coordinator reproduced by hand: a port as a
+            // plain argument, with flags added around it.
+            ("ruby serve.rb 4599", "ruby serve.rb 4601 --quiet --other"),
+            ("go run ./cmd/api 9000", "go run ./cmd/api 9001"),
+        ] {
+            assert_eq!(identity(before), identity(after), "{before} / {after}");
+        }
+        // Dropping the number does not drop what it was an argument to.
+        assert_eq!(
+            identity("python -m http.server 8000"),
+            ["python", "-m", "http.server"]
+        );
+    }
+
+    /// And the commands that must stay two commands, because they are the
+    /// two dev servers of one project and the name is settled between them
+    /// before either has a port ([`crate::table::Entry::run`]).
+    #[test]
+    fn the_commands_of_two_dev_servers_stay_two_commands() {
+        for (one, other) in [
+            ("pnpm dev", "php artisan serve"),
+            ("pnpm dev", "pnpm start"),
+            ("npm run dev", "npm run api"),
+            ("ruby server.rb", "ruby worker.rb"),
+            // `-m` names what is being run, which is why two of the presets
+            // differ in nothing else.
+            ("python -m http.server", "python -m uvicorn"),
+        ] {
+            assert_ne!(identity(one), identity(other), "{one} / {other}");
+        }
+    }
+
+    /// What the rule wrongly calls the same, written down because there is
+    /// no rule that calls nothing wrongly the same: two dev servers whose
+    /// commands differ only inside an option, or only in a number. The port
+    /// tells them apart from the moment either listens (ADR 0017), so the
+    /// cost is one run's `JIYU_URL` before it does.
+    #[test]
+    fn two_servers_that_differ_only_in_an_option_or_a_number_are_one_command() {
+        assert_eq!(
+            identity("pnpm --filter web dev"),
+            identity("pnpm --filter api dev")
+        );
+        assert_eq!(identity("cargo run -p web"), identity("cargo run -p api"));
+        // Two shards, told apart by a number that is not a port. This is what
+        // dropping every bare number costs, and it is the cheaper of the two
+        // mistakes: the port separates them once they listen, while counting
+        // the number would have cost the presets above their URL at every
+        // port change.
+        assert_eq!(identity("node app.js 1"), identity("node app.js 2"));
+    }
+
+    /// And the other side, which the review of the first attempt could not
+    /// see because it was not written down: the commands this rule wrongly
+    /// calls *different*, so that the same dev server gets a second URL.
+    ///
+    /// Each of these is a first assignment — a new URL, announced, with the
+    /// old one kept as stopped — and each is something a user really does.
+    /// It is the cheaper mistake, and it only reaches a dev server started
+    /// under `jiyu run`: one started without it keeps its URL through any of
+    /// these, because its row is found by its place and its name.
+    #[test]
+    fn a_command_respelled_for_the_same_server_is_a_different_command() {
+        for (before, after) in [
+            // The module moved inside the project.
+            ("uvicorn main:app", "uvicorn app.main:app"),
+            // The entry script was renamed.
+            ("ruby serve.rb", "ruby server.rb"),
+            // The project renamed the script that starts it.
+            ("pnpm dev", "pnpm start"),
+            // The package manager changed.
+            ("npm run dev", "pnpm dev"),
+            // The command was put behind bundler.
+            ("rails s", "bundle exec rails s"),
+        ] {
+            assert_ne!(identity(before), identity(after), "{before} / {after}");
+        }
     }
 
     #[test]

@@ -277,6 +277,30 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
     }
 }
 
+/// The same question about a row of the assignment table: whether the place
+/// that row was assigned to is still there.
+///
+/// Two things ask it. The sweep, which reclaims the names of places that
+/// are gone, every five minutes (`jiyu::daemon::records`); and the choosing
+/// of a name, for the one row that would otherwise make this name a
+/// suffixed one, so that a worktree that moved carries its URLs with it
+/// instead of earning a `-2` against the rows it left behind
+/// (`jiyu_core::registry::Registry::asking`, #190).
+///
+/// A place that is only unreachable answers the same as one that was
+/// deleted, because [`is_gone`] looks at whether the directory is there and
+/// not at why: an unmounted external drive, or a network volume that
+/// dropped, reads as gone, and a place of the same name takes its URLs over
+/// until it comes back — after which the original is the one with the `-2`.
+/// The sweep has answered that way since it was written, so the exposure
+/// was already five minutes wide; this only widens it to the moment a dev
+/// server starts. Telling the two apart means asking whether the path is on
+/// a mounted file system at all, which is a different question from this
+/// one, so it is left to an issue of its own rather than guessed at here.
+pub fn place_is_gone(key: &jiyu_core::table::Key) -> bool {
+    is_gone(key.worktree.as_deref(), key.branch.as_deref(), &key.dir)
+}
+
 /// The Git directory holding refs shared by all worktrees.
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_dir(worktree)?;

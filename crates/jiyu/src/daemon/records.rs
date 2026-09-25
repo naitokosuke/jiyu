@@ -96,9 +96,7 @@ pub async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Rec
             .collect();
         let gone = tokio::task::spawn_blocking(move || {
             keys.into_iter()
-                .filter(|key| {
-                    jiyu_detect::git::is_gone(key.worktree.as_deref(), key.branch.as_deref(), &key.dir)
-                })
+                .filter(jiyu_detect::git::place_is_gone)
                 .collect::<Vec<_>>()
         })
         .await
