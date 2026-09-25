@@ -1,0 +1,50 @@
+node_modules/
+target/
+.vp/
+result
+# SvelteKit writes its generated client and types here on every `vite dev`,
+# so there is nothing in it worth reading in a diff.
+.svelte-kit/
+
+# Nuxt's is the same: generated on every `nuxt dev`, and it went into the
+# repository by accident in #125.
+.nuxt/
+
+# Next.js, Astro and React Router each keep their own version of the same
+# thing — a directory rebuilt on every `dev`, large, and of no use to anyone
+# reading a diff. Listed before the first run rather than after, because
+# .next alone is tens of thousands of files.
+.next/
+.astro/
+.react-router/
+
+# Nothing here is ever built for production, but the two frameworks that
+# would write these do it into the app's own directory, and a stray build
+# output is worse to find in a diff than to list here.
+node/apps/astro/dist/
+node/apps/react-router/build/
+
+# `react-router dev` adds a missing dependency to package.json by running
+# npm, which leaves an npm lockfile in a pnpm workspace. The dependency it
+# wanted (isbot) is declared now, so this should not come back — but it came
+# back once already.
+node/apps/react-router/package-lock.json
+
+# What `composer install` and the two dev servers leave in laravel/.
+# `vendor/` is the packages themselves; `storage/` and `bootstrap/cache` are
+# Laravel's scratch space, which it fills the first time anything logs or
+# boots; `public/hot` is written by Vite while it runs and deleted when it
+# stops; `public/build` is what `vite build` would leave, and `.vite/` is
+# Vite's dependency cache.
+laravel/vendor/
+laravel/storage/
+laravel/bootstrap/cache/
+laravel/public/hot
+laravel/public/build/
+laravel/.vite/
+
+# Elixir's build output. `Mix.install` keeps the packages it fetches in the
+# user's cache directory rather than here, but anything mix is asked to
+# compile in place lands in these two.
+_build/
+deps/

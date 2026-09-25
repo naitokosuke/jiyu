@@ -1,0 +1,20 @@
+[package]
+name = "jiyu-detect"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiyu-core.workspace = true
+jiyu-pki.workspace = true
+jiyu-platform.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true

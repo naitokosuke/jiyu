@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    # Linux only; macOS runners cost too much. On a Mac, run
+    # `nix develop -c cargo xtask ci`, which uses the same pinned Rust.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the Rust in rust-toolchain.toml, and caches the build.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ""
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo xtask ci
+
+  check-macos:
+    # macOS is the only platform jiyu hands out URLs on, and the job above
+    # compiles none of it. Everything behind `cfg(target_os = "macos")`
+    # reached main unbuilt, so a rename or a changed signature that only the
+    # macOS arm broke was found by whoever next ran `cargo xtask ci` on a
+    # Mac — on a change that was not theirs.
+    #
+    # This compiles those arms and runs nothing, which is the gap exactly:
+    # what needs a Mac is the behaviour, not the types.
+    #
+    # Still Linux, because a macOS runner is billed at ten times the rate on
+    # a private repository, and this project pushes too often to pay that.
+    # Only jiyu-platform can come along: the rest of the workspace reaches
+    # ring, which builds C for the target and so wants an Apple SDK that a
+    # Linux runner has not got. The macOS arms in crates/jiyu, and every
+    # test, are therefore still first built on a Mac by `cargo xtask ci`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ""
+          target: aarch64-apple-darwin
+      - run: cargo clippy -p jiyu-platform --all-targets --target aarch64-apple-darwin -- -D warnings

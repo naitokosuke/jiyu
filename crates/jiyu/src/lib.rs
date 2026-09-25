@@ -1,0 +1,19 @@
+//! The jiyu daemon and CLI.
+
+pub mod ca;
+pub mod choices;
+pub mod cli;
+pub mod client;
+pub mod commands;
+pub mod config;
+pub mod daemon;
+pub mod doctor;
+pub mod init;
+pub mod logs;
+pub mod notifications;
+pub mod registered;
+pub mod runmark;
+pub mod silence;
+pub mod ssr;
+pub mod store;
+pub mod uninstall;

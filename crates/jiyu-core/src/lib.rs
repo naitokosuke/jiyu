@@ -1,0 +1,15 @@
+//! Naming rules, the assignment table, degradation records, and approval checks.
+//!
+//! This crate holds the rules and performs no I/O.
+
+pub mod compat;
+pub mod devcmd;
+pub mod health;
+pub mod label;
+pub mod name;
+pub mod registry;
+pub mod rewrite;
+pub mod routes;
+pub mod server;
+pub mod table;
+pub mod unknown;

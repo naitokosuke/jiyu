@@ -1,0 +1,318 @@
+//! Whether there is a page for a person behind a URL, as opposed to an API
+//! or another service with no screen. Only the ones with a page are opened
+//! in the browser (ADR 0018).
+//!
+//! The question is what a browser that opened the URL would find, which is
+//! not the same as what `GET /` returns. A root that redirects is the shape
+//! of every app with a login, and a host check that turns jiyu's name away
+//! is the shape jiyu answers with a page of its own; asking only for a
+//! `2xx` with HTML missed both, and the second one hid the very page that
+//! explains the refusal (#189).
+//!
+//! This runs after the URL is assigned, never before: a first `GET /` can
+//! make a dev server compile its page (Next.js does), which may take longer
+//! than the 3 seconds a URL has to arrive in (docs/design/README.md).
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use jiyu_core::compat;
+use jiyu_core::server::Scheme;
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+/// Long enough for a first compile.
+pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How much of the head is read before giving up on finding its end.
+const MAX_HEAD: usize = 64 * 1024;
+
+/// What a browser that opened the URL would find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// A page: something a person can look at, so the URL is worth opening.
+    Page,
+    /// The dev server answered, and no page is there. Carries the status,
+    /// which is what says which kind of answer it was.
+    NoPage { status: u16 },
+    /// Nothing that looks like an HTTP answer arrived in time.
+    Silent,
+}
+
+/// Sends `GET /` with `host` as the Host and reports what a browser would
+/// find there. `GET /` is idempotent (ADR 0018).
+pub async fn shows_a_page(addr: SocketAddr, scheme: Scheme, host: &str, limit: Duration) -> Answer {
+    timeout(limit, check(addr, scheme, host))
+        .await
+        .unwrap_or(Answer::Silent)
+}
+
+async fn check(addr: SocketAddr, scheme: Scheme, host: &str) -> Answer {
+    let Ok(stream) = TcpStream::connect(addr).await else {
+        return Answer::Silent;
+    };
+    match scheme {
+        Scheme::Http => ask(stream, host).await,
+        Scheme::Https => {
+            let connector = TlsConnector::from(jiyu_pki::loopback::client_config());
+            match connector
+                .connect(ServerName::IpAddress(addr.ip().into()), stream)
+                .await
+            {
+                Ok(tls) => ask(tls, host).await,
+                Err(_) => Answer::Silent,
+            }
+        }
+    }
+}
+
+async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, host: &str) -> Answer {
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {host}\r\nAccept: text/html\r\nUser-Agent: jiyu\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        return Answer::Silent;
+    }
+    let mut read = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut limit = MAX_HEAD;
+    let mut head: Option<(usize, String, u16)> = None;
+    loop {
+        if head.is_none()
+            && let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let text = String::from_utf8_lossy(&read[..end]).into_owned();
+            let Some(status) = status_of(&text) else {
+                return Answer::Silent;
+            };
+            // The body is read only for a status a host check answers with.
+            // Every other answer is decided by the head, so a page of any
+            // size costs one read of its first few kilobytes and no more.
+            if !compat::could_be_a_rejection(status) {
+                return verdict(status, &text, &[]);
+            }
+            limit = end + 4 + compat::MAX_BODY;
+            head = Some((end + 4, text, status));
+        }
+        if read.len() >= limit {
+            break;
+        }
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => read.extend_from_slice(&buf[..n]),
+        }
+    }
+    match head {
+        Some((body, text, status)) => verdict(status, &text, &read[body..]),
+        None => Answer::Silent,
+    }
+}
+
+fn verdict(status: u16, head: &str, body: &[u8]) -> Answer {
+    if is_a_page(status, head, body) {
+        Answer::Page
+    } else {
+        Answer::NoPage { status }
+    }
+}
+
+/// Whether a browser sent to this answer would end up somewhere a person
+/// can read.
+///
+/// A redirect counts, and is not followed. The `Location` already says the
+/// browser lands somewhere, which is the whole question; following it would
+/// cost a second request against a dev server that may still be compiling,
+/// and `/` → `/login` → `/` is a loop a dev server can answer forever. What
+/// it redirects to is the project's own choice — another path, or another
+/// host it wants the browser at — and neither is jiyu's to second-guess.
+///
+/// A host check rejection counts too, and for a different reason: jiyu does
+/// not pass it on. The proxy answers that name with the page naming the
+/// setting and the diff (`jiyu_proxy::guide::rejected`), so a page is there
+/// whatever the dev server thinks of jiyu's name — and it is the one moment
+/// the user is looking, because they just started the dev server (#189).
+///
+/// Otherwise HTML is a page whatever the status says. A `401` is a login
+/// asking, and a `500` is the framework's error page, which names the file
+/// and the line and is the screen most worth having open. A dev server
+/// mid-compile that answers one and recovers has its page at that URL by
+/// the time the tab is looked at.
+///
+/// The exceptions are `404` and a `403` that is not a recognized rejection:
+/// there the status says nothing is at `/`, which is what an API without a
+/// page answers — Express's default for a route it has not got is a
+/// `text/html` `Cannot GET /`, and that is the case ADR 0018 keeps tabs
+/// from opening for.
+fn is_a_page(status: u16, head: &str, body: &[u8]) -> bool {
+    if (300..400).contains(&status) && header(head, "location").is_some_and(|to| !to.is_empty()) {
+        return true;
+    }
+    if compat::detect(status, body).is_some() {
+        return true;
+    }
+    is_html(head) && !matches!(status, 403 | 404)
+}
+
+fn status_of(head: &str) -> Option<u16> {
+    head.lines().next()?.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (field, value) = line.split_once(':')?;
+        field.trim().eq_ignore_ascii_case(name).then_some(value.trim())
+    })
+}
+
+fn is_html(head: &str) -> bool {
+    header(head, "content-type").is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Vite 6's answer for a name outside `server.allowedHosts`, as the
+    /// proxy reads it (#189).
+    const VITE_403: &str = "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\n\
+                            To allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js.";
+
+    fn verdict_of(head: &str, body: &str) -> Answer {
+        let status = status_of(head).expect("a status line");
+        verdict(status, head, body.as_bytes())
+    }
+
+    #[test]
+    fn a_page_is_whatever_a_browser_would_land_on() {
+        // HTML, at any status but the ones saying nothing is at `/`.
+        for status in ["200 OK", "401 Unauthorized", "500 Internal Server Error"] {
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8");
+            assert_eq!(verdict_of(&head, ""), Answer::Page, "{status}");
+        }
+        assert_eq!(
+            verdict_of("HTTP/1.1 200 OK\r\ncontent-type:TEXT/HTML", ""),
+            Answer::Page
+        );
+
+        // An API, which is what the check is for.
+        assert_eq!(
+            verdict_of("HTTP/1.1 200 OK\r\nContent-Type: application/json", "{}"),
+            Answer::NoPage { status: 200 }
+        );
+        // Express answers a route it has not got with HTML, so a `404` is
+        // no page however it is dressed.
+        assert_eq!(
+            verdict_of(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: text/html",
+                "<pre>Cannot GET /</pre>"
+            ),
+            Answer::NoPage { status: 404 }
+        );
+
+        // A root that sends the browser to a login page.
+        assert_eq!(
+            verdict_of("HTTP/1.1 302 Found\r\nLocation: /login", ""),
+            Answer::Page
+        );
+        assert_eq!(
+            verdict_of(
+                "HTTP/1.1 301 Moved Permanently\r\nlocation: https://app.example.test/",
+                ""
+            ),
+            Answer::Page
+        );
+        // A redirect naming nowhere is no page: nothing says where the
+        // browser would go.
+        assert_eq!(
+            verdict_of("HTTP/1.1 302 Found\r\nContent-Length: 0", ""),
+            Answer::NoPage { status: 302 }
+        );
+
+        // A host check that turned jiyu's name away: jiyu answers this one
+        // with its own page, so it is a reason to open rather than not to.
+        assert_eq!(
+            verdict_of("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain", VITE_403),
+            Answer::Page
+        );
+        // A `403` the app answered itself says nothing is there for this
+        // request, and jiyu has no page for it.
+        assert_eq!(
+            verdict_of(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html",
+                "<h1>Forbidden</h1>"
+            ),
+            Answer::NoPage { status: 403 }
+        );
+
+        // Not HTTP at all.
+        assert_eq!(status_of(""), None);
+        assert_eq!(status_of("gibberish"), None);
+    }
+
+    async fn server(answer: &'static str) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_page_is_recognized_and_an_api_is_not() {
+        let page = server("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi").await;
+        let api =
+            server("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(page, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Page
+        );
+        assert_eq!(
+            shows_a_page(api, Scheme::Http, "api.main.shop.localhost", limit).await,
+            Answer::NoPage { status: 200 }
+        );
+    }
+
+    /// The two dev servers that showed a screen and were never opened: one
+    /// behind a login, one with an `allowedHosts` list of its own (#189).
+    #[tokio::test]
+    async fn a_root_that_redirects_and_a_name_turned_away_are_both_opened() {
+        let login = server("HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n").await;
+        let turned = server(concat!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n",
+            "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\n",
+            "To allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js."
+        ))
+        .await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(login, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Page
+        );
+        assert_eq!(
+            shows_a_page(turned, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Page
+        );
+    }
+
+    /// Nothing at the address, and something that is not HTTP, are both
+    /// silence rather than a judgement about a page.
+    #[tokio::test]
+    async fn a_service_that_does_not_speak_http_is_silence() {
+        let babble = server("+PONG\r\n").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(babble, Scheme::Http, "cache.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+}

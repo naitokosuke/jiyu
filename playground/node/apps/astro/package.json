@@ -1,0 +1,11 @@
+{
+  "name": "astro-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev"
+  },
+  "dependencies": {
+    "astro": "^5.0.0"
+  }
+}

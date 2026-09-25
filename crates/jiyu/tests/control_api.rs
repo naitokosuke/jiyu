@@ -1,0 +1,687 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use std::sync::Arc;
+
+use jiyu::client;
+use jiyu::daemon::{Api, ControlServer};
+use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers};
+use jiyu_core::registry::Registry;
+use jiyu_core::table::{DEFAULT_LIMIT, Table};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+
+struct Running {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Running {
+    async fn start(path: &Path) -> Self {
+        Self::start_with(path, Api::empty()).await
+    }
+
+    async fn start_with(path: &Path, api: Api) -> Self {
+        let server = ControlServer::bind(path).await.unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(server.serve(api, async {
+            let _ = stopped.await;
+        }));
+        Self { stop, task }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("run").join("jiyu.sock")
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn answers_status_with_its_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let status = client::status(&path).await.unwrap();
+    assert_eq!(status.api_version, API_VERSION);
+    assert_eq!(status.daemon_version, env!("CARGO_PKG_VERSION"));
+
+    daemon.stop().await;
+}
+
+/// The CLI and the daemon are versioned together, but a CLI from another
+/// version may ask for a path this daemon does not serve, or ask the wrong
+/// way. Both get an answer rather than a hung connection.
+#[tokio::test]
+async fn answers_an_unknown_path_and_a_wrong_method() {
+    use http_body_util::Empty;
+    use hyper::body::Bytes;
+    use hyper::{Method, Request, StatusCode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let send = async |method: Method, target: &str| {
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("http://localhost{target}"))
+            .header("host", "localhost")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        sender.send_request(request).await.unwrap().status()
+    };
+
+    assert_eq!(send(Method::GET, "/v1/status").await, StatusCode::OK);
+    assert_eq!(send(Method::GET, "/v1/nope").await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(Method::POST, "/v1/status").await,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+
+    daemon.stop().await;
+}
+
+/// Ties go through the daemon, so that two `jiyu register` commands at
+/// once cannot each write over what the other wrote (ADR 0024).
+#[tokio::test]
+async fn ties_are_made_and_undone_through_the_daemon() {
+    use jiyu_api::PortChange;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    assert!(client::ports(&path).await.unwrap().is_empty());
+
+    let tied = client::tie_ports(
+        &path,
+        &PortChange::Tie {
+            port: 5173,
+            dir: "/src/shop".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(tied.len(), 1);
+    assert_eq!(tied[0].port, 5173);
+    // The core's own copy changed, which is what detection reads.
+    assert_eq!(handles.tied_ports.borrow().ports.len(), 1);
+
+    let left = client::tie_ports(&path, &PortChange::Untie { port: 5173 })
+        .await
+        .unwrap();
+    assert!(left.is_empty());
+    assert!(client::ports(&path).await.unwrap().is_empty());
+
+    daemon.stop().await;
+}
+
+/// `jiyu run` cannot work the name out for itself — it is settled when a
+/// port is seen, and nothing has opened one yet — so it asks the daemon to
+/// hold one against the mark it is about to leave (#148).
+#[tokio::test]
+async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    let project = dir.path().join("laravel");
+    std::fs::create_dir_all(&project).unwrap();
+    let asked = jiyu_api::Reserve {
+        process: jiyu_core::table::Process {
+            pid: 8100,
+            started_at: 1_789_000_000_000_000,
+        },
+        dir: project,
+        command: "pnpm dev".to_owned(),
+    };
+    let reserved = client::reserve(&path, &asked).await.unwrap();
+    assert_eq!(reserved.host, "laravel.localhost");
+    assert_eq!(reserved.url, "https://laravel.localhost");
+
+    // The URL the run was given exists before anything listens on it, and
+    // the list says so: it leads to the guide page rather than to nothing,
+    // and a name `jiyu ls --all` denied would be one the user is holding.
+    let servers = client::servers(&path).await.unwrap();
+    assert!(servers.running.is_empty());
+    let stopped: Vec<&str> = servers.stopped.iter().map(|name| name.url.as_str()).collect();
+    assert_eq!(stopped, [reserved.url]);
+
+    // It is this daemon's promise to one process, so it is not among the
+    // rows kept on disk for the next one.
+    assert!(handles.records.borrow().is_empty());
+
+    daemon.stop().await;
+}
+
+/// A part the user turns down stops being announced at once, rather than
+/// at the next restart.
+#[tokio::test]
+async fn a_part_turned_down_is_told_to_the_running_daemon() {
+    use jiyu_core::health::Item;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let mut choices = handles.choices.clone();
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    client::set_choices(
+        &path,
+        &jiyu_api::ChoiceChange {
+            items: vec![Item::Notifications],
+            declined: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    choices.changed().await.unwrap();
+    assert!(choices.borrow().contains(&Item::Notifications));
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn keeps_the_socket_private_to_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    assert_eq!(mode(&path), 0o600);
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn removes_the_socket_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    Running::start(&path).await.stop().await;
+
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn replaces_a_socket_left_by_a_dead_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(path.exists());
+
+    let daemon = Running::start(&path).await;
+    assert!(client::status(&path).await.is_ok());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn refuses_to_start_while_another_daemon_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let err = ControlServer::bind(&path)
+        .await
+        .err()
+        .expect("second bind must fail");
+    assert!(err.to_string().contains("already running"), "{err}");
+    assert!(client::status(&path).await.is_ok());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn serves_the_latest_view_of_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let (tx, servers) = watch::channel(Arc::new(Servers::default()));
+    let events = Api::empty().events;
+    let (_ports_tx, ports) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers,
+            events,
+            ports,
+            core: None,
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    assert_eq!(client::servers(&path).await.unwrap(), Servers::default());
+
+    let view = Servers {
+        excluded: vec![ExcludedServer {
+            pid: 9,
+            port: 5432,
+            process_name: "postgres".into(),
+            reason: "known non-HTTP service (postgres)".into(),
+        }],
+        ..Servers::default()
+    };
+    tx.send_replace(Arc::new(view.clone()));
+    assert_eq!(client::servers(&path).await.unwrap(), view);
+
+    daemon.stop().await;
+}
+
+/// A dev server that turns jiyu's name away is shown wherever a server is
+/// shown, not only on the guide page in a browser, so the control API puts
+/// what the proxy saw beside the server it belongs to (#104).
+#[tokio::test]
+async fn a_host_check_rejection_rides_along_with_its_dev_server() {
+    use jiyu_proxy::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let rejection = compat::detect(
+        403,
+        b"Blocked request. This host is not allowed. Add it to `server.allowedHosts`.",
+    )
+    .expect("a Vite rejection");
+    let rejections = Arc::new(compat::Rejections::default());
+    let host = "main.shop.localhost".to_owned();
+    rejections.note(
+        &host,
+        compat::Turned { rejection, pid: 7 },
+        std::slice::from_ref(&host),
+    );
+
+    let view = Servers {
+        running: vec![running_server(&host, 7)],
+        ..Servers::default()
+    };
+    let (tx, servers) = watch::channel(Arc::new(view));
+    let api = Api {
+        servers,
+        rejections: Some(Arc::clone(&rejections)),
+        ..Api::empty()
+    };
+    let daemon = Running::start_with(&path, api).await;
+
+    let listed = client::servers(&path).await.unwrap();
+    let check = listed.running[0]
+        .rejected
+        .as_ref()
+        .expect("the rejection is beside the server");
+    assert_eq!(check.framework, "Vite");
+    assert!(check.file.starts_with("vite.config.ts"));
+    assert!(check.diff.contains("allowedHosts"));
+
+    // The dev server was started again, so the process that rejected is
+    // gone and nothing it answered is held against the new one.
+    tx.send_replace(Arc::new(Servers {
+        running: vec![running_server(&host, 8)],
+        ..Servers::default()
+    }));
+    let listed = client::servers(&path).await.unwrap();
+    assert!(listed.running[0].rejected.is_none());
+
+    daemon.stop().await;
+}
+
+/// A refused WebSocket handshake has no guide page behind it at all, so
+/// the control API is the only route it has to anyone (#129).
+#[tokio::test]
+async fn a_refused_websocket_rides_along_with_its_dev_server() {
+    use jiyu_proxy::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let refusals = Arc::new(compat::Refusals::default());
+    let host = "rails.main.shop.localhost".to_owned();
+    refusals.note(
+        &host,
+        // What Action Cable answers, measured against Rails 7.2.3.
+        compat::RefusedUpgrade { status: 404, pid: 7 },
+        std::slice::from_ref(&host),
+    );
+
+    let view = Servers {
+        running: vec![running_server(&host, 7)],
+        ..Servers::default()
+    };
+    let (tx, servers) = watch::channel(Arc::new(view));
+    let api = Api {
+        servers,
+        refusals: Some(Arc::clone(&refusals)),
+        ..Api::empty()
+    };
+    let daemon = Running::start_with(&path, api).await;
+
+    let listed = client::servers(&path).await.unwrap();
+    let refused = listed.running[0]
+        .refused_upgrade
+        .expect("the refusal is beside the server");
+    assert_eq!(refused.status, 404);
+    // The host check is a separate setting and says nothing about this one.
+    assert!(listed.running[0].rejected.is_none());
+
+    // The dev server was started again, so the process that refused is
+    // gone and nothing it answered is held against the new one.
+    tx.send_replace(Arc::new(Servers {
+        running: vec![running_server(&host, 8)],
+        ..Servers::default()
+    }));
+    let listed = client::servers(&path).await.unwrap();
+    assert!(listed.running[0].refused_upgrade.is_none());
+
+    daemon.stop().await;
+}
+
+/// The branch a worktree is on now reaches every client of the control API,
+/// because the daemon reads it as it answers (#185). Asked over the socket,
+/// not through `jiyu ls`: whoever writes the second UI gets the warning #95
+/// exists for, and `null` from the daemon meant they could not tell "the
+/// branches agree" from "nobody looked".
+///
+/// The worktree is this test's own, so what comes back cannot depend on the
+/// machine — that is what broke #162 on Linux.
+#[tokio::test]
+async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let worktree = dir.path().join("shop");
+    std::fs::create_dir_all(worktree.join(".git")).unwrap();
+    std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    // A URL named for fix/cart, serving a worktree that is now on main: the
+    // row looks right and is not (#95).
+    let mut server = running_server("fix-cart.shop.localhost", 7);
+    server.place.worktree = Some(worktree.display().to_string());
+    server.place.branch = Some("fix/cart".into());
+    let (tx, servers) = watch::channel(Arc::new(Servers {
+        running: vec![server.clone()],
+        ..Servers::default()
+    }));
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers,
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let listed = client::servers(&path).await.unwrap();
+    assert_eq!(
+        listed.running[0].branch_now,
+        Some(jiyu_api::BranchNow::Branch { name: "main".into() }),
+        "the daemon read the worktree as it answered"
+    );
+
+    // Switched back to the branch the URL was named for: nothing to show.
+    std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/fix/cart\n").unwrap();
+    let listed = client::servers(&path).await.unwrap();
+    assert_eq!(
+        listed.running[0].branch_now, None,
+        "the answer is as fresh as the request, not as the last view the core published"
+    );
+
+    // A server outside Git has no branch in its URL for a branch to differ
+    // from, and nothing is read for it.
+    let mut outside = running_server("scratch.localhost", 8);
+    outside.place.worktree = None;
+    outside.place.repo = None;
+    outside.place.branch = None;
+    tx.send_replace(Arc::new(Servers {
+        running: vec![outside],
+        ..Servers::default()
+    }));
+    assert_eq!(client::servers(&path).await.unwrap().running[0].branch_now, None);
+
+    daemon.stop().await;
+}
+
+fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
+    jiyu_api::RunningServer {
+        url: format!("https://{host}"),
+        collides_with: None,
+        branch_now: None,
+        rejected: None,
+        refused_upgrade: None,
+        place: jiyu_api::Place {
+            worktree: Some("/src/shop".into()),
+            repo: Some("shop".into()),
+            branch: Some("main".into()),
+            dir: "/src/shop".into(),
+        },
+        pid,
+        pids: vec![pid],
+        port: 5173,
+        process_name: "node".into(),
+    }
+}
+
+#[tokio::test]
+async fn streams_events_as_they_happen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let api = Api::empty();
+    let sender = api.events.clone();
+    let daemon = Running::start_with(&path, api).await;
+
+    let reader = tokio::spawn({
+        let path = path.clone();
+        async move {
+            let mut received = Vec::new();
+            client::events(&path, |event| {
+                received.push(event);
+                received.len() < 2
+            })
+            .await
+            .unwrap();
+            received
+        }
+    });
+    // Send only once the reader is subscribed.
+    while sender.receiver_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let first = Event::Assigned {
+        url: "https://main.shop.localhost".into(),
+        first: true,
+    };
+    let second = Event::Stopped {
+        url: "https://main.shop.localhost".into(),
+    };
+    sender.send(first.clone()).unwrap();
+    sender.send(second.clone()).unwrap();
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, [first, second]);
+    daemon.stop().await;
+}
+
+/// The whole way from the watcher to what `jiyu ls` prints.
+///
+/// Name resolution had a name in the table's enum and a fix, and nothing
+/// in the daemon ever reported it, so the row could not exist however
+/// broken the machine was (#171). The unit tests say what the check
+/// decides; this says that what it decides arrives where the user reads
+/// it.
+///
+/// It asserts that the row is there, not what it says: this Mac resolves
+/// `*.localhost` natively and the CI's Linux answers for itself again, and
+/// neither can be made to lose a name (#162).
+#[tokio::test]
+async fn name_resolution_reaches_the_table_the_cli_reads() {
+    use jiyu_core::health::Item;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    // No error from `dns::start`: on this machine nothing points at jiyu's
+    // DNS, so no socket was ever asked for.
+    let watcher = tokio::spawn(jiyu::daemon::health::watch_name_resolution(
+        None,
+        handles.tx.clone(),
+    ));
+    let named = Item::NameResolution.name();
+    let row = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let health = client::servers(&path).await.unwrap().health;
+            if let Some(row) = health.into_iter().find(|row| row.item == named) {
+                return row;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first tick is immediate, so the row is there without waiting out an interval");
+    // Whatever the machine answered, a row the user can act on: a failing
+    // one carries its cause and the command that fixes it.
+    assert_eq!(row.ok, row.cause.is_none());
+    assert_eq!(row.ok, row.fix.is_none());
+
+    watcher.abort();
+    daemon.stop().await;
+}
+
+/// A machine whose names have stopped resolving, from the daemon's table
+/// through the control API to what the CLI decides: `jiyu url` gets the
+/// reason and a failure rather than a URL and a zero exit (#193).
+///
+/// The failure is reported to the core rather than asked of the machine.
+/// This Mac resolves `*.localhost` natively and could only be stopped by
+/// writing `/etc/resolver`, and the CI's Linux answers for itself again —
+/// which is how #162 broke there.
+#[tokio::test]
+async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
+    use jiyu_core::health::{Check, Item, Reach};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    let cause = "*.localhost does not resolve to loopback; Safari, curl, and SSR reach no URL of \
+                 jiyu's";
+    jiyu::daemon::health::report(
+        &handles.tx,
+        Item::NameResolution,
+        Check::Failing {
+            cause: cause.to_owned(),
+        },
+    )
+    .await;
+
+    let servers = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let servers = client::servers(&path).await.unwrap();
+            if servers.health.iter().any(|row| !row.ok) {
+                return servers;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the core publishes the row it was just told about");
+
+    let blocked = jiyu::cli::unreachable(&servers)
+        .expect("`jiyu url` must not hand an agent a URL that reaches nothing");
+    assert_eq!(blocked.reach, Reach::OwnResolverBrowsers);
+    assert!(blocked.with_cause.contains(cause), "{blocked:?}");
+    assert!(
+        jiyu::cli::ls(&servers, false).contains("Only Chrome, Firefox, and Edge reach these URLs"),
+        "the list says who reaches the names it prints"
+    );
+
+    daemon.stop().await;
+}

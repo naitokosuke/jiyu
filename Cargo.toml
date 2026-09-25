@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Lints every crate inherits with `[lints] workspace = true`. The set follows
+# what uv, ruff, and oxc share: pedantic minus the lints meant for published
+# library APIs, and a few restriction lints picked one by one.
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Manners for published library APIs; jiyu's crates are not published.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+# Noise more often than help.
+similar_names = "allow"
+too_many_lines = "allow"
+# Restriction lints, picked one by one.
+dbg_macro = "warn"
+todo = "warn"
+# Output goes through tracing; the CLI's own output is allowed where it is written.
+print_stdout = "warn"
+print_stderr = "warn"
+exit = "warn"
+get_unwrap = "warn"
+undocumented_unsafe_blocks = "warn"
+empty_drop = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+# Nursery, the one worth having.
+redundant_clone = "warn"
+
+[workspace.dependencies]
+jiyu-api = { path = "crates/jiyu-api" }
+jiyu-core = { path = "crates/jiyu-core" }
+jiyu-detect = { path = "crates/jiyu-detect" }
+jiyu-pki = { path = "crates/jiyu-pki" }
+jiyu-platform = { path = "crates/jiyu-platform" }
+jiyu-proxy = { path = "crates/jiyu-proxy" }
+
+anyhow = "1"
+arc-swap = "1"
+clap = { version = "4", features = ["derive"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+listeners = "0.6"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# ring is the only crypto provider (see docs/design/README.md); default features would pull in aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
