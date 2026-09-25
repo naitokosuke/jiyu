@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use jiyu_core::table::{DEFAULT_LIMIT, Record, Table};
+use jiyu_core::table::{Record, Table};
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u32 = 2;
@@ -25,7 +25,7 @@ struct AssignmentsFile {
 mod v1 {
     use std::path::PathBuf;
 
-    use jiyu_core::table::{Entry, Key, Record, Slot};
+    use jiyu_core::table::{Entry, Key, Place, Record, Slot};
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -51,9 +51,11 @@ mod v1 {
         fn from(row: Row) -> Self {
             Record {
                 key: Key {
-                    worktree: row.key.worktree,
-                    branch: row.key.branch,
-                    dir: row.key.dir,
+                    place: Place {
+                        worktree: row.key.worktree,
+                        branch: row.key.branch,
+                        dir: row.key.dir,
+                    },
                     slot: Slot::Nth(row.key.ordinal),
                 },
                 entry: row.entry,
@@ -78,7 +80,7 @@ impl Store {
     pub fn load(&self) -> anyhow::Result<Table> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new(DEFAULT_LIMIT)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
             Err(err) => return Err(err).with_context(|| format!("reading {}", self.path.display())),
         };
         // An older schema is migrated rather than set aside: these rows are
@@ -92,12 +94,10 @@ impl Store {
                 names = records.len(),
                 "read the assignments written by an older jiyu"
             );
-            return Ok(Table::from_records(records, DEFAULT_LIMIT));
+            return Ok(Table::from_records(records));
         }
         match serde_json::from_slice::<AssignmentsFile>(&bytes) {
-            Ok(file) if file.version == SCHEMA_VERSION => {
-                Ok(Table::from_records(file.records, DEFAULT_LIMIT))
-            }
+            Ok(file) if file.version == SCHEMA_VERSION => Ok(Table::from_records(file.records)),
             outcome => {
                 let aside = self.path.with_extension("json.unreadable");
                 fs::rename(&self.path, &aside)?;
@@ -106,7 +106,7 @@ impl Store {
                     Err(err) => err.to_string(),
                 };
                 tracing::warn!(moved_to = %aside.display(), %reason, "could not read the assignments; starting empty");
-                Ok(Table::new(DEFAULT_LIMIT))
+                Ok(Table::new())
             }
         }
     }
@@ -152,7 +152,7 @@ mod tests {
     use std::path::PathBuf;
 
     use jiyu_core::name::Origin;
-    use jiyu_core::table::Key;
+    use jiyu_core::table::{Key, Place};
 
     use super::*;
 
@@ -161,14 +161,18 @@ mod tests {
     }
 
     fn table_with_one_name() -> Table {
-        let mut table = Table::new(DEFAULT_LIMIT);
+        let mut table = Table::new();
         let key = Key {
-            worktree: None,
-            branch: None,
-            dir: PathBuf::from("/tmp/site"),
+            place: Place {
+                worktree: None,
+                branch: None,
+                dir: PathBuf::from("/tmp/site"),
+            },
             slot: jiyu_core::table::Slot::Port(0),
         };
-        table.assign(key, &Origin::Plain { dir: "site".into() }, None, 7);
+        table
+            .assign(key, &Origin::Plain { dir: "site".into() }.base_name(), None, 7)
+            .unwrap();
         table
     }
 
@@ -248,7 +252,7 @@ mod tests {
         let store = store(&dir);
         let mut table = table_with_one_name();
         let key = table.iter().next().map(|(key, _)| key.clone()).unwrap();
-        table.remember_run(&key, "pnpm dev");
+        table.remember_run(&key, "pnpm dev".to_owned());
         store.save(table.records()).unwrap();
 
         let written = fs::read_to_string(dir.path().join("jiyu/assignments.json")).unwrap();

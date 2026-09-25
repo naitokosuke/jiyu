@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::devcmd;
 use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
-use crate::table::{Assigned, Entry, Key, Process, Record, Slot, Table};
+use crate::table::{Assigned, Entry, Full, Key, Place, Process, Record, Slot, Table};
 
 /// A dev server that is running and has a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,25 +159,28 @@ impl Registry {
         upstream: Upstream,
         process_name: String,
         now: u64,
-    ) -> Up {
+    ) -> Result<Up, Full> {
         let Behind { process, run } = behind;
         if let Some(running) = self.running.get(&id) {
-            return Up {
+            return Ok(Up {
                 assigned: Assigned {
                     name: running.name.clone(),
                     first: false,
                     reclaimed: Vec::new(),
                 },
                 joined: true,
-            };
+            });
         }
 
         let here = Key {
+            place: Place {
+                worktree: placement.worktree,
+                branch: placement.branch,
+                dir: placement.dir,
+            },
             slot: Slot::Port(id.port),
-            worktree: placement.worktree,
-            branch: placement.branch,
-            dir: placement.dir,
         };
+        let base = placement.origin.base_name();
         // A dev server that was already listening when this daemon started
         // is not a dev server that started. The branch above is the one its
         // worktree is on at this moment, which is not the one it was on when
@@ -218,11 +221,11 @@ impl Registry {
         if self.table.get(&key).is_none()
             && let Some(old) = promised
                 .map(|held| held.key.clone())
-                .or_else(|| self.free_row_here(&key, &placement.origin.base_name()))
+                .or_else(|| self.free_row_here(&key, &base))
         {
             self.table.rekey(&old, key.clone());
         }
-        let mut assigned = self.table.assign(key.clone(), &placement.origin, process, now);
+        let mut assigned = self.table.assign(key.clone(), &base, process, now)?;
         // A promised row is already in the table, so assigning finds it and
         // calls the name old. It is new if the promise made it, and this is
         // the moment ADR 0018 announces — the promise itself was not, with
@@ -233,7 +236,7 @@ impl Registry {
             // command answers on, which is how the next run of it is
             // recognised — including the run whose promise this port's own
             // row has just overridden, so that it is right from now on.
-            self.table.remember_run(&key, &held.command);
+            self.table.remember_run(&key, held.command.clone());
             self.drop_unused(&held.key, &key);
         }
         let running = Running {
@@ -246,7 +249,7 @@ impl Registry {
             since: now,
         };
         self.running.insert(id, running);
-        Up { assigned, joined }
+        Ok(Up { assigned, joined })
     }
 
     /// Holds a name for the process `jiyu run` is about to become, so that
@@ -262,12 +265,20 @@ impl Registry {
     /// `mark` is what the run left outside its process (ADR 0025), and it is
     /// what the dev server is recognised by when it finally listens, however
     /// far below the run it turns out to be.
-    pub fn reserve(&mut self, mark: Process, command: String, placement: Placement, now: u64) -> Reserved {
+    pub fn reserve(
+        &mut self,
+        mark: Process,
+        command: String,
+        placement: Placement,
+        now: u64,
+    ) -> Result<Reserved, Full> {
         let here = Key {
+            place: Place {
+                worktree: placement.worktree,
+                branch: placement.branch,
+                dir: placement.dir,
+            },
             slot: Slot::Run(mark),
-            worktree: placement.worktree,
-            branch: placement.branch,
-            dir: placement.dir,
         };
         let base = placement.origin.base_name();
         if let Some(old) = self.row_for_run(&here, &base, &command) {
@@ -285,12 +296,12 @@ impl Registry {
                     command,
                 },
             );
-            return Reserved {
+            return Ok(Reserved {
                 name,
                 reclaimed: Vec::new(),
-            };
+            });
         }
-        let assigned = self.table.reserve(&here, &placement.origin, &command, now);
+        let assigned = self.table.reserve(&here, &base, command.clone(), now)?;
         self.reserved.insert(
             mark,
             Reservation {
@@ -299,10 +310,10 @@ impl Registry {
                 command,
             },
         );
-        Reserved {
+        Ok(Reserved {
             name: assigned.name,
             reclaimed: assigned.reclaimed,
-        }
+        })
     }
 
     /// Removes a row made to hold a name that was not used after all.
@@ -460,7 +471,7 @@ impl Registry {
             if &entry.base != base || running.contains(&old) || promised.contains(&old) {
                 continue;
             }
-            if old.worktree == key.worktree && old.branch == key.branch && old.dir == key.dir {
+            if old.place == key.place {
                 free.here.push((old, entry));
             } else {
                 free.elsewhere.push((old, entry));
@@ -525,7 +536,6 @@ mod tests {
 
     use super::*;
     use crate::server::Scheme;
-    use crate::table::DEFAULT_LIMIT;
 
     fn placement(dir: &str) -> Placement {
         on_branch(dir, "main")
@@ -556,7 +566,7 @@ mod tests {
     /// real environment is what broke #162 on Linux — and a `fn` so that it
     /// fits where the daemon's own answer fits.
     fn the_old_place_is_gone(key: &Key) -> bool {
-        key.worktree.as_deref() == Some(Path::new("/src/shop"))
+        key.place.worktree.as_deref() == Some(Path::new("/src/shop"))
     }
 
     /// Where a server runs, as the detector reads it: `branch` is whatever
@@ -616,6 +626,7 @@ mod tests {
                 "node".into(),
                 now,
             )
+            .unwrap()
             .assigned
     }
 
@@ -631,26 +642,31 @@ mod tests {
                 "node".into(),
                 now,
             )
+            .unwrap()
             .assigned
     }
 
     /// `jiyu run -- <command>` in `dir`, asking for the name of the dev
     /// server it is about to start.
     fn reserve(registry: &mut Registry, mark: Process, command: &str, dir: &str, now: u64) -> Reserved {
-        registry.reserve(mark, command.to_owned(), placement(dir), now)
+        registry
+            .reserve(mark, command.to_owned(), placement(dir), now)
+            .unwrap()
     }
 
     /// A dev server that a `jiyu run` wearing `mark` started, however far
     /// below that run it turns out to be.
     fn up_under(registry: &mut Registry, id: ServerId, mark: Process, dir: &str, now: u64) -> Up {
-        registry.up(
-            id,
-            under(mark, process(id.pid, u64::from(id.pid))),
-            placement(dir),
-            upstream(id.port),
-            "node".into(),
-            now,
-        )
+        registry
+            .up(
+                id,
+                under(mark, process(id.pid, u64::from(id.pid))),
+                placement(dir),
+                upstream(id.port),
+                "node".into(),
+                now,
+            )
+            .unwrap()
     }
 
     fn host(name: &Name) -> String {
@@ -659,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_restarted_server_gets_its_name_back_quietly() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = up(&mut registry, id(1, 5173), "/src/shop", 1);
         assert!(first.first);
 
@@ -671,7 +687,7 @@ mod tests {
 
     #[test]
     fn two_servers_in_one_directory_get_two_names() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let a = up(&mut registry, id(1, 3000), "/src/shop/apps/api", 1);
         let b = up(&mut registry, id(2, 3001), "/src/shop/apps/api", 1);
         assert_eq!(host(&a.name), "api.main.shop.localhost");
@@ -684,7 +700,7 @@ mod tests {
     /// with it, and no notice because neither name was new.
     #[test]
     fn two_servers_in_one_directory_keep_their_own_names_whatever_the_order() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let web = up(&mut registry, id(1, 5173), "/src/shop", 1);
         let api = up(&mut registry, id(2, 3000), "/src/shop", 1);
         assert_ne!(web.name, api.name);
@@ -704,7 +720,7 @@ mod tests {
     /// same server in the same place, so it keeps its URL.
     #[test]
     fn a_server_that_comes_back_on_another_port_keeps_its_name() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = up(&mut registry, id(1, 5173), "/src/shop", 1);
         registry.down(id(1, 5173), 2);
 
@@ -724,24 +740,28 @@ mod tests {
     /// the last of them goes (#130).
     #[test]
     fn a_forking_dev_server_is_one_server_until_its_last_process_stops() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
-        let reloader = registry.up(
-            id(1, 8100),
-            alone(Some(process(1, 1))),
-            placement("/src/shop"),
-            upstream(8100),
-            "python".into(),
-            1,
-        );
+        let mut registry = Registry::new(Table::new());
+        let reloader = registry
+            .up(
+                id(1, 8100),
+                alone(Some(process(1, 1))),
+                placement("/src/shop"),
+                upstream(8100),
+                "python".into(),
+                1,
+            )
+            .unwrap();
         assert!(reloader.assigned.first && !reloader.joined);
-        let worker = registry.up(
-            id(2, 8100),
-            alone(Some(process(2, 2))),
-            placement("/src/shop"),
-            upstream(8100),
-            "python".into(),
-            1,
-        );
+        let worker = registry
+            .up(
+                id(2, 8100),
+                alone(Some(process(2, 2))),
+                placement("/src/shop"),
+                upstream(8100),
+                "python".into(),
+                1,
+            )
+            .unwrap();
         assert!(worker.joined, "the worker joins the server that is already there");
         assert_eq!(worker.assigned.name, reloader.assigned.name);
         assert_eq!(registry.table().len(), 1);
@@ -752,14 +772,16 @@ mod tests {
         assert!(!gone.last);
         assert!(registry.table().iter().all(|(_, entry)| entry.running));
 
-        let again = registry.up(
-            id(3, 8100),
-            alone(Some(process(3, 3))),
-            placement("/src/shop"),
-            upstream(8100),
-            "python".into(),
-            3,
-        );
+        let again = registry
+            .up(
+                id(3, 8100),
+                alone(Some(process(3, 3))),
+                placement("/src/shop"),
+                upstream(8100),
+                "python".into(),
+                3,
+            )
+            .unwrap();
         assert!(again.joined && !again.assigned.first);
 
         registry.down(id(3, 8100), 4);
@@ -774,7 +796,7 @@ mod tests {
     /// what gave one Python server three names in a morning (#135).
     #[test]
     fn a_server_that_never_stopped_keeps_its_url_across_a_daemon_restart() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = registry
             .up(
                 id(87372, 8932),
@@ -784,13 +806,14 @@ mod tests {
                 "python".into(),
                 1,
             )
+            .unwrap()
             .assigned;
         assert_eq!(host(&first.name), "main.shop.localhost");
 
         // The daemon is replaced — an upgrade does this by itself (ADR 0019)
         // — and the worktree has moved to another branch meanwhile. The
         // server did not stop: the same process is still listening.
-        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let mut next = Registry::new(Table::from_records(registry.table().records()));
         let again = next
             .up(
                 id(87372, 8932),
@@ -800,6 +823,7 @@ mod tests {
                 "python".into(),
                 2,
             )
+            .unwrap()
             .assigned;
         assert_eq!(host(&again.name), "main.shop.localhost", "the URL is the promise");
         assert!(!again.first, "nothing was assigned, so nothing is announced");
@@ -812,20 +836,22 @@ mod tests {
     /// round again here, which is why the start time is recorded with it.
     #[test]
     fn a_server_started_again_on_another_branch_gets_that_branch() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
-        registry.up(
-            id(87372, 8932),
-            alone(Some(process(87372, 1_789_000_000_000_000))),
-            on_branch("/src/shop", "main"),
-            upstream(8932),
-            "python".into(),
-            1,
-        );
+        let mut registry = Registry::new(Table::new());
+        registry
+            .up(
+                id(87372, 8932),
+                alone(Some(process(87372, 1_789_000_000_000_000))),
+                on_branch("/src/shop", "main"),
+                upstream(8932),
+                "python".into(),
+                1,
+            )
+            .unwrap();
         registry.down(id(87372, 8932), 2);
 
         // The user switches branch and starts it again. The new process
         // happens to wear the pid the old one had.
-        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let mut next = Registry::new(Table::from_records(registry.table().records()));
         let started = next
             .up(
                 id(87372, 8932),
@@ -835,6 +861,7 @@ mod tests {
                 "python".into(),
                 3,
             )
+            .unwrap()
             .assigned;
         assert_eq!(host(&started.name), "fix-title-rewrite.shop.localhost");
         assert!(started.first, "a name of its own, so it is announced");
@@ -847,31 +874,35 @@ mod tests {
     /// second name for the same port (#130, #135).
     #[test]
     fn a_forking_server_keeps_one_url_across_a_daemon_restart_whichever_process_is_seen_first() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         for (pid, started_at) in [(1, 10), (2, 20)] {
-            registry.up(
-                id(pid, 8100),
-                alone(Some(process(pid, started_at))),
-                on_branch("/src/shop", "main"),
-                upstream(8100),
-                "python".into(),
-                1,
-            );
+            registry
+                .up(
+                    id(pid, 8100),
+                    alone(Some(process(pid, started_at))),
+                    on_branch("/src/shop", "main"),
+                    upstream(8100),
+                    "python".into(),
+                    1,
+                )
+                .unwrap();
         }
 
         // The worker, not the reloader, is the first one the new daemon
         // hears about.
-        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let mut next = Registry::new(Table::from_records(registry.table().records()));
         let mut names = Vec::new();
         for (pid, started_at) in [(2, 20), (1, 10)] {
-            let up = next.up(
-                id(pid, 8100),
-                alone(Some(process(pid, started_at))),
-                on_branch("/src/shop", "fix/cart"),
-                upstream(8100),
-                "python".into(),
-                2,
-            );
+            let up = next
+                .up(
+                    id(pid, 8100),
+                    alone(Some(process(pid, started_at))),
+                    on_branch("/src/shop", "fix/cart"),
+                    upstream(8100),
+                    "python".into(),
+                    2,
+                )
+                .unwrap();
             names.push(host(&up.assigned.name));
         }
         assert_eq!(names, ["main.shop.localhost", "main.shop.localhost"]);
@@ -884,27 +915,31 @@ mod tests {
     /// holds it and not by the port it holds.
     #[test]
     fn a_stopped_servers_name_is_not_handed_to_the_next_server_on_its_port() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
-        registry.up(
-            id(1, 3000),
-            alone(Some(process(1, 10))),
-            on_branch("/src/shop", "main"),
-            upstream(3000),
-            "node".into(),
-            1,
-        );
+        let mut registry = Registry::new(Table::new());
+        registry
+            .up(
+                id(1, 3000),
+                alone(Some(process(1, 10))),
+                on_branch("/src/shop", "main"),
+                upstream(3000),
+                "node".into(),
+                1,
+            )
+            .unwrap();
         registry.down(id(1, 3000), 2);
-        registry.up(
-            id(2, 3000),
-            alone(Some(process(2, 20))),
-            on_branch("/src/shop", "fix/cart"),
-            upstream(3000),
-            "node".into(),
-            3,
-        );
+        registry
+            .up(
+                id(2, 3000),
+                alone(Some(process(2, 20))),
+                on_branch("/src/shop", "fix/cart"),
+                upstream(3000),
+                "node".into(),
+                3,
+            )
+            .unwrap();
 
         // The daemon is replaced while the second server is still running.
-        let mut next = Registry::new(Table::from_records(registry.table().records(), DEFAULT_LIMIT));
+        let mut next = Registry::new(Table::from_records(registry.table().records()));
         let again = next
             .up(
                 id(2, 3000),
@@ -914,6 +949,7 @@ mod tests {
                 "node".into(),
                 4,
             )
+            .unwrap()
             .assigned;
         assert_eq!(
             host(&again.name),
@@ -927,15 +963,17 @@ mod tests {
     /// server, as it did before.
     #[test]
     fn without_a_start_time_nothing_is_recorded_beside_the_name() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
-        registry.up(
-            id(1, 3000),
-            alone(None),
-            on_branch("/src/shop", "main"),
-            upstream(3000),
-            "node".into(),
-            1,
-        );
+        let mut registry = Registry::new(Table::new());
+        registry
+            .up(
+                id(1, 3000),
+                alone(None),
+                on_branch("/src/shop", "main"),
+                upstream(3000),
+                "node".into(),
+                1,
+            )
+            .unwrap();
         assert!(
             registry
                 .table()
@@ -947,7 +985,7 @@ mod tests {
 
     #[test]
     fn repeated_up_is_ignored() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         up(&mut registry, id(1, 3000), "/src/shop", 1);
         let again = up(&mut registry, id(1, 3000), "/src/shop", 2);
         assert!(!again.first);
@@ -956,22 +994,22 @@ mod tests {
 
     #[test]
     fn a_loaded_table_starts_with_nothing_running() {
-        let mut before = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut before = Registry::new(Table::new());
         up(&mut before, id(1, 3000), "/src/shop", 1);
-        let loaded = Registry::new(Table::from_records(before.table().records(), DEFAULT_LIMIT));
+        let loaded = Registry::new(Table::from_records(before.table().records()));
         assert!(loaded.table().iter().all(|(_, entry)| !entry.running));
     }
 
     #[test]
     fn running_names_survive_a_reclaim() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         up(&mut registry, id(1, 3000), "/src/shop", 1);
         up(&mut registry, id(2, 3001), "/src/shop/apps/api", 1);
         registry.down(id(2, 3001), 2);
 
         let reclaimed = registry.reclaim(|_| true);
         assert_eq!(reclaimed.len(), 1);
-        assert_eq!(reclaimed[0].key.dir, PathBuf::from("/src/shop/apps/api"));
+        assert_eq!(reclaimed[0].key.place.dir, PathBuf::from("/src/shop/apps/api"));
         assert_eq!(registry.table().len(), 1);
     }
 
@@ -981,7 +1019,7 @@ mod tests {
     /// has it from the start, and the notification still arrives.
     #[test]
     fn the_name_a_run_is_told_is_the_one_its_dev_server_gets() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let mark = process(8100, 1_789_000_000_000_000);
         let told = reserve(&mut registry, mark, "pnpm dev", "/src/shop/laravel", 1);
         assert_eq!(host(&told.name), "laravel.main.shop.localhost");
@@ -1000,7 +1038,7 @@ mod tests {
     /// two runs started before either listens cannot be told the same URL.
     #[test]
     fn two_runs_in_one_directory_are_told_two_names() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = process(1, 10);
         let second = process(2, 20);
         let one = reserve(&mut registry, first, "pnpm dev", "/src/shop/laravel", 1);
@@ -1027,7 +1065,7 @@ mod tests {
     /// rather than being handed a URL another server already answers on.
     #[test]
     fn a_run_that_starts_two_servers_gives_its_name_to_the_first() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let mark = process(1, 10);
         let told = reserve(&mut registry, mark, "composer dev", "/src/shop", 1);
 
@@ -1044,7 +1082,7 @@ mod tests {
     /// not a numbered one.
     #[test]
     fn the_next_run_of_a_command_is_told_the_name_the_last_one_answered_on() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = process(1, 10);
         let before = reserve(&mut registry, first, "pnpm dev", "/src/shop/laravel", 1);
         up_under(&mut registry, id(2, 5174), first, "/src/shop/laravel", 2);
@@ -1071,7 +1109,7 @@ mod tests {
     /// happen.
     #[test]
     fn a_held_name_leaves_the_url_another_port_answers_on_where_it_is() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let kept = up(&mut registry, id(1, 8001), "/src/shop/laravel", 1);
         registry.down(id(1, 8001), 2);
         assert_eq!(host(&kept.name), "laravel.main.shop.localhost");
@@ -1128,7 +1166,7 @@ mod tests {
     /// it was, because that one is the user's from before.
     #[test]
     fn a_name_held_for_a_run_that_never_listened_goes_with_the_run() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let started = process(1, 10);
         let kept = reserve(&mut registry, started, "ruby server.rb", "/src/shop", 1);
         up_under(&mut registry, id(2, 8001), started, "/src/shop", 1);
@@ -1145,7 +1183,7 @@ mod tests {
 
         let dropped = registry.sweep_reserved(|_| false);
         assert_eq!(dropped.len(), 1, "only the row the promise made");
-        assert_eq!(dropped[0].key.dir, PathBuf::from("/src/shop/laravel"));
+        assert_eq!(dropped[0].key.place.dir, PathBuf::from("/src/shop/laravel"));
         assert_eq!(registry.table().len(), 1);
         assert_eq!(
             registry.table().iter().next().unwrap().1.name,
@@ -1158,7 +1196,7 @@ mod tests {
     /// run is carrying in its environment, even from the same directory.
     #[test]
     fn a_server_started_outside_a_run_does_not_take_a_held_name() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let started = process(1, 10);
         let kept = reserve(&mut registry, started, "ruby server.rb", "/src/shop", 1);
         up_under(&mut registry, id(2, 8001), started, "/src/shop", 1);
@@ -1184,7 +1222,7 @@ mod tests {
     /// started that server takes a number instead.
     #[test]
     fn a_held_name_is_never_one_a_kept_row_already_has() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let kept = up(&mut registry, id(1, 8001), "/src/shop", 1);
         registry.down(id(1, 8001), 2);
 
@@ -1205,7 +1243,7 @@ mod tests {
     /// URL in the bookmark sat in the stopped list.
     #[test]
     fn a_flag_added_to_a_command_does_not_make_it_another_dev_server() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let first = process(1, 10);
         let before = reserve(&mut registry, first, "php artisan serve", "/src/shop/laravel", 1);
         up_under(&mut registry, id(2, 8000), first, "/src/shop/laravel", 2);
@@ -1243,7 +1281,7 @@ mod tests {
             ("python -m http.server 8000", "python -m http.server 8001"),
             ("manage.py runserver 8200", "manage.py runserver 8300"),
         ] {
-            let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+            let mut registry = Registry::new(Table::new());
             let first = process(1, 10);
             let had = reserve(&mut registry, first, before, "/src/shop", 1);
             up_under(&mut registry, id(2, 4599), first, "/src/shop", 2);
@@ -1267,7 +1305,7 @@ mod tests {
     /// restart in which both commands gained a flag.
     #[test]
     fn two_dev_servers_in_one_directory_each_keep_their_own_name_when_their_flags_change() {
-        let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+        let mut registry = Registry::new(Table::new());
         let php = process(1, 10);
         let vite = process(2, 20);
         let one = reserve(
@@ -1310,7 +1348,7 @@ mod tests {
     /// five minutes later with nothing left to explain it.
     #[test]
     fn a_worktree_that_moved_keeps_the_url_it_had() {
-        let mut registry = Registry::asking(Table::new(DEFAULT_LIMIT), the_old_place_is_gone);
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let before = up(&mut registry, id(1, 5173), "/src/shop", 1);
         assert_eq!(host(&before.name), "main.shop.localhost");
         registry.down(id(1, 5173), 2);
@@ -1333,7 +1371,7 @@ mod tests {
     /// a move does not change it.
     #[test]
     fn rows_a_move_left_behind_do_not_make_a_name_a_suffixed_one() {
-        let mut registry = Registry::asking(Table::new(DEFAULT_LIMIT), the_old_place_is_gone);
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let web = up(&mut registry, id(1, 5173), "/src/shop", 1);
         let api = up(&mut registry, id(2, 3000), "/src/shop", 2);
         assert_eq!(host(&web.name), "main.shop.localhost");
@@ -1355,7 +1393,7 @@ mod tests {
     /// run is told a `-2` and then keeps it.
     #[test]
     fn a_run_in_a_worktree_that_moved_is_told_the_url_it_had() {
-        let mut registry = Registry::asking(Table::new(DEFAULT_LIMIT), the_old_place_is_gone);
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let first = process(1, 10);
         let before = reserve(&mut registry, first, "pnpm dev", "/src/shop", 1);
         up_under(&mut registry, id(2, 5173), first, "/src/shop", 2);
@@ -1363,17 +1401,21 @@ mod tests {
         assert_eq!(host(&before.name), "main.shop.localhost");
 
         let again = process(4, 40);
-        let told = registry.reserve(again, "pnpm dev".to_owned(), moved("/work/shop"), 4);
+        let told = registry
+            .reserve(again, "pnpm dev".to_owned(), moved("/work/shop"), 4)
+            .unwrap();
         assert_eq!(told.name, before.name);
 
-        let up = registry.up(
-            id(5, 5174),
-            under(again, process(5, 50)),
-            moved("/work/shop"),
-            upstream(5174),
-            "node".into(),
-            5,
-        );
+        let up = registry
+            .up(
+                id(5, 5174),
+                under(again, process(5, 50)),
+                moved("/work/shop"),
+                upstream(5174),
+                "node".into(),
+                5,
+            )
+            .unwrap();
         assert_eq!(up.assigned.name, before.name);
         assert!(!up.assigned.first);
         assert_eq!(registry.table().len(), 1);
@@ -1385,11 +1427,13 @@ mod tests {
     /// this is not the kept row #148 is about.
     #[test]
     fn a_run_takes_a_row_left_behind_even_where_no_command_was_recorded() {
-        let mut registry = Registry::asking(Table::new(DEFAULT_LIMIT), the_old_place_is_gone);
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let bare = up(&mut registry, id(1, 5173), "/src/shop", 1);
         registry.down(id(1, 5173), 2);
 
-        let told = registry.reserve(process(3, 30), "pnpm dev".to_owned(), moved("/work/shop"), 3);
+        let told = registry
+            .reserve(process(3, 30), "pnpm dev".to_owned(), moved("/work/shop"), 3)
+            .unwrap();
         assert_eq!(told.name, bare.name);
         assert_eq!(registry.table().len(), 1, "the row was borrowed, not made beside");
     }
@@ -1400,20 +1444,24 @@ mod tests {
     /// gone is taken over.
     #[test]
     fn a_kept_row_in_a_place_that_is_still_there_is_not_taken_by_another_command() {
-        let mut registry = Registry::asking(Table::new(DEFAULT_LIMIT), the_old_place_is_gone);
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let kept = at(&mut registry, id(1, 8001), moved("/work/shop"), 1);
         registry.down(id(1, 8001), 2);
 
-        let told = registry.reserve(process(2, 20), "pnpm dev".to_owned(), moved("/work/shop"), 3);
+        let told = registry
+            .reserve(process(2, 20), "pnpm dev".to_owned(), moved("/work/shop"), 3)
+            .unwrap();
         assert_eq!(host(&kept.name), "main.shop.localhost");
         assert_eq!(host(&told.name), "main-2.shop.localhost");
     }
 
     fn key_at(port: u16) -> Key {
         Key {
-            worktree: Some(PathBuf::from("/src/shop")),
-            branch: Some("main".into()),
-            dir: PathBuf::from("/src/shop"),
+            place: Place {
+                worktree: Some(PathBuf::from("/src/shop")),
+                branch: Some("main".into()),
+                dir: PathBuf::from("/src/shop"),
+            },
             slot: Slot::Port(port),
         }
     }

@@ -261,7 +261,13 @@ impl Files {
 pub fn repo_roots(records: &[Record]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = records
         .iter()
-        .map(|r| r.key.worktree.clone().unwrap_or_else(|| r.key.dir.clone()))
+        .map(|r| {
+            r.key
+                .place
+                .worktree
+                .clone()
+                .unwrap_or_else(|| r.key.place.dir.clone())
+        })
         .filter(|root| root.parent().is_some())
         .collect();
     roots.sort();
@@ -546,16 +552,18 @@ fn warn(message: &str) {
 #[cfg(test)]
 mod tests {
     use jiyu_core::name::Origin;
-    use jiyu_core::table::{Entry, Key};
+    use jiyu_core::table::{Entry, Holders, Key, Place};
 
     use super::*;
     fn record(worktree: Option<&str>, dir: &str) -> Record {
         let name = Origin::Plain { dir: "x".into() }.base_name();
         Record {
             key: Key {
-                worktree: worktree.map(PathBuf::from),
-                branch: None,
-                dir: dir.into(),
+                place: Place {
+                    worktree: worktree.map(PathBuf::from),
+                    branch: None,
+                    dir: dir.into(),
+                },
                 slot: jiyu_core::table::Slot::Port(0),
             },
             entry: Entry {
@@ -563,7 +571,7 @@ mod tests {
                 name,
                 running: false,
                 last_used: 0,
-                processes: Vec::new(),
+                processes: Holders::default(),
                 run: None,
             },
         }

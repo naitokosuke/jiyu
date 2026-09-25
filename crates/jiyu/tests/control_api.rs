@@ -7,7 +7,7 @@ use jiyu::client;
 use jiyu::daemon::{Api, ControlServer};
 use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers};
 use jiyu_core::registry::Registry;
-use jiyu_core::table::{DEFAULT_LIMIT, Table};
+use jiyu_core::table::Table;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -103,10 +103,8 @@ async fn ties_are_made_and_undone_through_the_daemon() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let daemon = Running::start_with(
         &path,
         Api {
@@ -152,10 +150,8 @@ async fn ties_are_made_and_undone_through_the_daemon() {
 async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let daemon = Running::start_with(
         &path,
         Api {
@@ -206,10 +202,8 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let mut choices = handles.choices.clone();
     let daemon = Running::start_with(
         &path,
@@ -576,10 +570,8 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let daemon = Running::start_with(
         &path,
         Api {
@@ -634,10 +626,8 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let daemon = Running::start_with(
         &path,
         Api {

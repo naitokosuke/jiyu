@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use jiyu_core::name::Origin;
 use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
-use jiyu_core::table::{DEFAULT_LIMIT, Process, Table};
+use jiyu_core::table::{Process, Table};
 use jiyu_detect::candidate;
 use jiyu_platform::listen::{self, Processes};
 
@@ -83,7 +83,7 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
 
 #[test]
 fn keeping_five_hundred_urls_stays_quick() {
-    let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+    let mut registry = Registry::new(Table::new());
     let started = Instant::now();
     fill(&mut registry);
     let filled = started.elapsed();
@@ -113,20 +113,22 @@ fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since
             pid: u32::try_from(i).expect("fits") + pids_from,
             port: 3000,
         };
-        registry.up(
-            id,
-            jiyu_core::registry::Behind {
-                process: Some(Process {
-                    pid: id.pid,
-                    started_at: u64::from(id.pid),
-                }),
-                run: None,
-            },
-            placement(root, i),
-            upstream(),
-            "node".to_owned(),
-            since + i as u64,
-        );
+        registry
+            .up(
+                id,
+                jiyu_core::registry::Behind {
+                    process: Some(Process {
+                        pid: id.pid,
+                        started_at: u64::from(id.pid),
+                    }),
+                    run: None,
+                },
+                placement(root, i),
+                upstream(),
+                "node".to_owned(),
+                since + i as u64,
+            )
+            .expect("room");
     }
 }
 
@@ -157,13 +159,13 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
         std::fs::create_dir_all(src.join(format!("shop-{i}"))).expect("a worktree");
     }
 
-    let mut before = Registry::new(Table::new(DEFAULT_LIMIT));
+    let mut before = Registry::new(Table::new());
     report(&mut before, &src, 1000, 0);
 
     // The daemon after the move: nothing is running, and the rows it loaded
     // all name places the rename took away.
     let mut registry = Registry::asking(
-        Table::from_records(before.table().records(), DEFAULT_LIMIT),
+        Table::from_records(before.table().records()),
         jiyu_detect::git::place_is_gone,
     );
     std::fs::rename(&src, &work).expect("the root moves");
@@ -479,10 +481,8 @@ async fn idle_detection_stays_under_the_processor_target() {
     let floor_before = floor(own_pid).await;
 
     let tmp = tempfile::tempdir().expect("a temporary directory");
-    let handles = jiyu::daemon::state::spawn(
-        Registry::new(Table::new(DEFAULT_LIMIT)),
-        jiyu_core::health::Health::default(),
-    );
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     let detector = tokio::spawn(jiyu::daemon::detector::run(
         handles.tx.clone(),
@@ -787,7 +787,7 @@ async fn the_state_at_size_stays_within_the_memory_target() {
 
     // 500 URLs kept, the core holding them, and the snapshot it publishes
     // for the proxy.
-    let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+    let mut registry = Registry::new(Table::new());
     fill(&mut registry);
     let handles = jiyu::daemon::state::spawn(registry, jiyu_core::health::Health::default());
     let routes = handles.routes.load();

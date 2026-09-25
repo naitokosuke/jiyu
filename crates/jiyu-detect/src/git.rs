@@ -298,7 +298,8 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
 /// a mounted file system at all, which is a different question from this
 /// one, so it is left to an issue of its own rather than guessed at here.
 pub fn place_is_gone(key: &jiyu_core::table::Key) -> bool {
-    is_gone(key.worktree.as_deref(), key.branch.as_deref(), &key.dir)
+    let place = &key.place;
+    is_gone(place.worktree.as_deref(), place.branch.as_deref(), &place.dir)
 }
 
 /// The Git directory holding refs shared by all worktrees.

@@ -364,7 +364,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
@@ -451,7 +451,7 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     git(&from, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
     let handles = state::spawn(
-        Registry::asking(Table::new(DEFAULT_LIMIT), jiyu_detect::git::place_is_gone),
+        Registry::asking(Table::new(), jiyu_detect::git::place_is_gone),
         Health::default(),
     );
     let mut view = handles.view.clone();
@@ -497,7 +497,7 @@ fn started_in_a_worktree(
 ) -> (watch::Receiver<Arc<Servers>>, Helper) {
     git(root, &["init", "-q"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
     tokio::spawn(detector::run(handles.tx, config, ties, no_marks()));
@@ -539,7 +539,7 @@ async fn binds_late_and_is_found_at_once(order: Order) {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     let detector = || {
@@ -622,7 +622,7 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
@@ -669,7 +669,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
@@ -708,7 +708,7 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     let mut tied = jiyu::registered::Ports::default();
     tied.add(port, std::fs::canonicalize(&root).unwrap());
     // The ties as the core holds them; `jiyu register` goes through it.
-    let handles = state::spawn_with(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default(), tied);
+    let handles = state::spawn_with(Registry::new(Table::new()), Health::default(), tied);
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(
@@ -795,7 +795,7 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
@@ -866,7 +866,7 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     )
     .unwrap();
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
@@ -909,7 +909,7 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
         .unwrap()
         .port();
     let marks = jiyu::runmark::Marks::in_dir(tmp.path().join("run-marks"));
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), marks.clone()));
@@ -956,7 +956,7 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let handles = state::spawn(Registry::new(Table::new(DEFAULT_LIMIT)), Health::default());
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
@@ -1023,7 +1023,7 @@ async fn urls_arrive_within_the_requirement_at_size() {
     // 500 URLs kept, which is the table at the limit 規模 names: every
     // assignment below has to reclaim the least recently used stopped name
     // before it can take one.
-    let mut registry = Registry::new(Table::new(DEFAULT_LIMIT));
+    let mut registry = Registry::new(Table::new());
     stopped_urls(&mut registry, DEFAULT_LIMIT);
     assert_eq!(registry.table().records().len(), DEFAULT_LIMIT);
 
@@ -1213,30 +1213,32 @@ fn stopped_urls(registry: &mut Registry, count: usize) {
             port: 3000,
         };
         let root = std::path::PathBuf::from(format!("/src/shop-{i}"));
-        registry.up(
-            id,
-            jiyu_core::registry::Behind {
-                process: None,
-                run: None,
-            },
-            jiyu_core::server::Placement {
-                worktree: Some(root.clone()),
-                branch: Some(format!("branch-{i}")),
-                dir: root,
-                origin: jiyu_core::name::Origin::Git {
-                    repo: "shop".to_owned(),
-                    branch: Some(format!("branch-{i}")),
-                    worktree_dir: format!("shop-{i}"),
-                    subdir: None,
+        registry
+            .up(
+                id,
+                jiyu_core::registry::Behind {
+                    process: None,
+                    run: None,
                 },
-            },
-            jiyu_core::server::Upstream {
-                addr: "127.0.0.1:3000".parse().unwrap(),
-                scheme: jiyu_core::server::Scheme::Http,
-            },
-            "node".to_owned(),
-            i as u64,
-        );
+                jiyu_core::server::Placement {
+                    worktree: Some(root.clone()),
+                    branch: Some(format!("branch-{i}")),
+                    dir: root,
+                    origin: jiyu_core::name::Origin::Git {
+                        repo: "shop".to_owned(),
+                        branch: Some(format!("branch-{i}")),
+                        worktree_dir: format!("shop-{i}"),
+                        subdir: None,
+                    },
+                },
+                jiyu_core::server::Upstream {
+                    addr: "127.0.0.1:3000".parse().unwrap(),
+                    scheme: jiyu_core::server::Scheme::Http,
+                },
+                "node".to_owned(),
+                i as u64,
+            )
+            .expect("room");
         registry.down(id, i as u64);
     }
 }
