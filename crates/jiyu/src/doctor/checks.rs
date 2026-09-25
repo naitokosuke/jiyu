@@ -131,19 +131,13 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     // in 127.0.0.0/8, which is far more than jiyu hands out. It keeps
     // working, so this is said rather than fixed under the user's feet.
     let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
-    findings.push(Finding {
-        title: "Trust",
-        state: state_for(trusted, Item::Trust),
-        detail: match (trusted, narrow) {
-            (true, true) => "the System keychain trusts jiyu's root CA".to_owned(),
-            (true, false) => "the System keychain trusts jiyu's root CA, which was made by an older \
-                              jiyu and can vouch for .local names as well; `jiyu trust --renew` \
-                              makes one that cannot"
-                .to_owned(),
-            (false, _) => "browsers and curl warn about jiyu's certificates".to_owned(),
-        },
-        fix: (!trusted).then_some(Fix::Trust),
-    });
+    findings.push(trust_finding(
+        trusted,
+        narrow,
+        trust::is_supported(),
+        &root,
+        state_for(trusted, Item::Trust),
+    ));
 
     findings.push(clients_finding(&home, &root, daemon.is_some(), trusted, &declined).await);
     findings.push(shell_hook_finding(&home, &state_for));
@@ -243,6 +237,52 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
         detail,
         fix: Some(Fix::RestartDaemon),
     })
+}
+
+/// The `Trust` row: whether the OS trusts jiyu's root CA, and what is left
+/// for the user to do when it does not.
+///
+/// An untrusted root carries the steps to trust it by hand, the way the
+/// `Clients` row carries its `certutil` line: `jiyu doctor --fix` can ask
+/// the OS again, but on the machines where the asking is what fails —
+/// a Mac whose MDM profile decides what the System keychain holds — the
+/// command it would run is the only thing left to hand over (requirements:
+/// 縮退からの復帰は `jiyu doctor --fix` に集め、手で直す手順もあわせて示す).
+///
+/// An OS with no trust store to register with says that instead, and offers
+/// no fix: `--fix` there would ask `security` for something this OS has
+/// never had (requirements: 動作環境). The machine's answers come in rather
+/// than being read here, so the rows for a Mac that refuses and for a Linux
+/// that cannot are both reachable from a test on either (#162, #186).
+fn trust_finding(
+    trusted: bool,
+    narrow: bool,
+    supported: bool,
+    root: &std::path::Path,
+    state: State,
+) -> Finding {
+    let detail = match (trusted, narrow) {
+        (true, true) => "the System keychain trusts jiyu's root CA".to_owned(),
+        (true, false) => "the System keychain trusts jiyu's root CA, which was made by an older \
+                          jiyu and can vouch for .local names as well; `jiyu trust --renew` \
+                          makes one that cannot"
+            .to_owned(),
+        (false, _) if !supported => format!(
+            "this OS has no trust store jiyu can register with; browsers and curl warn about \
+             jiyu's certificates, and {} is the root to take to the clients that need it",
+            root.display()
+        ),
+        (false, _) => format!(
+            "browsers and curl warn about jiyu's certificates\n{}",
+            crate::ca::manual_steps(root)
+        ),
+    };
+    Finding {
+        title: "Trust",
+        state,
+        detail,
+        fix: (!trusted && supported).then_some(Fix::Trust),
+    }
 }
 
 /// What the clients an agent uses say when they are asked to fetch a jiyu
@@ -723,6 +763,41 @@ mod tests {
             usage: None,
             pid: None,
         }
+    }
+
+    /// An untrusted root sent the user to `jiyu doctor --fix` and nowhere
+    /// else, which on the machines where the asking itself fails is the
+    /// command that just failed. The row carries the steps by hand as well,
+    /// with the path to the certificate in them (#186, requirements:
+    /// 手で直す手順もあわせて示す).
+    #[test]
+    fn an_untrusted_root_says_how_to_trust_it_by_hand() {
+        let root = std::path::Path::new("/data/ca/root.pem");
+        let finding = trust_finding(false, true, true, root, State::Failing);
+        assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
+        assert!(finding.detail.contains("add-trusted-cert"), "{}", finding.detail);
+        assert!(finding.detail.contains("Keychain Access"), "{}", finding.detail);
+        assert_eq!(finding.fix, Some(Fix::Trust));
+
+        // A root the OS trusts has nothing to hand over.
+        let ok = trust_finding(true, true, true, root, State::Ok);
+        assert_eq!(ok.detail, "the System keychain trusts jiyu's root CA");
+        assert_eq!(ok.fix, None);
+    }
+
+    /// Linux: no trust store to register with, so no `security` command to
+    /// offer and no fix to offer either — `jiyu doctor --fix` there would
+    /// ask for something this OS has never had (requirements: 動作環境).
+    /// Said from a test on either OS, because reading the machine is what
+    /// broke this suite on the CI's Linux once (#162).
+    #[test]
+    fn an_os_without_a_trust_store_is_offered_no_fix() {
+        let root = std::path::Path::new("/data/ca/root.pem");
+        let finding = trust_finding(false, true, false, root, State::Failing);
+        assert_eq!(finding.fix, None);
+        assert!(!finding.detail.contains("sudo"), "{}", finding.detail);
+        assert!(finding.detail.contains("no trust store"), "{}", finding.detail);
+        assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
     }
 
     /// Upgrading replaces the binary, but launchd keeps running the daemon

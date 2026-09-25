@@ -24,6 +24,15 @@ pub enum TrustError {
 /// every app on the machine.
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
 
+/// Whether this OS has a trust store jiyu knows how to register with.
+///
+/// Only macOS does. On Linux that is the documented state of the platform
+/// rather than a fault, so the answer is asked for before the question is
+/// put to the user (requirements: 動作環境).
+pub fn is_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// What jiyu's root is trusted for, and the only thing it is asked about.
 ///
 /// Registering and checking have to name the same policy. They did not
@@ -46,7 +55,7 @@ const POLICY: &str = "ssl";
 /// `CSSMERR_TP_NOT_TRUSTED` for a root that browsers accept perfectly
 /// well.
 pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
-    if !cfg!(target_os = "macos") {
+    if !is_supported() {
         return Ok(false);
     }
     // `-q` does not cover everything `security` has to say under a policy:
@@ -64,7 +73,7 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
 /// root. `sudo` asks for the password on the terminal, so the command
 /// inherits it; macOS may also show its own confirmation dialog.
 pub fn register(root: &Path) -> Result<(), TrustError> {
-    if !cfg!(target_os = "macos") {
+    if !is_supported() {
         return Err(TrustError::Unsupported(root.display().to_string()));
     }
     let status = register_command(root).status()?;
@@ -72,6 +81,33 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
         Ok(())
     } else {
         Err(TrustError::Refused(status))
+    }
+}
+
+/// The registration as a line the user can run themselves, for when jiyu's
+/// own attempt was refused (requirements: 失敗した場合は手で登録する手順を示す).
+///
+/// Built from the command jiyu runs rather than written out beside it: the
+/// two have to stay the same command, and the policy in it has already
+/// moved once — a hand-written copy would have gone on telling users to
+/// grant a trust no jiyu had asked for since.
+pub fn register_command_line(root: &Path) -> String {
+    let command = register_command(root);
+    let mut line = quoted(&command.get_program().to_string_lossy());
+    for arg in command.get_args() {
+        line.push(' ');
+        line.push_str(&quoted(&arg.to_string_lossy()));
+    }
+    line
+}
+
+/// A word the user can paste. The certificate lives under the data
+/// directory, which on a Mac whose user name has a space in it has one too.
+fn quoted(word: &str) -> String {
+    if word.contains(' ') {
+        format!("'{word}'")
+    } else {
+        word.to_owned()
     }
 }
 
@@ -83,7 +119,7 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
 /// Both steps succeed when there is nothing to remove, so an uninstall after
 /// a partial install still finishes.
 pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustError> {
-    if !cfg!(target_os = "macos") {
+    if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
     // With the certificate to hand, the trust setting goes first: it is
@@ -108,7 +144,7 @@ pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustErr
 /// Removing by fingerprint takes exactly the certificates that are there,
 /// rather than trusting a name to mean one thing.
 pub fn installed(common_name: &str) -> Vec<String> {
-    if !cfg!(target_os = "macos") {
+    if !is_supported() {
         return Vec::new();
     }
     let Ok(output) = find_command(common_name).output() else {
@@ -349,6 +385,27 @@ mod tests {
                 "/Library/Keychains/System.keychain",
                 "/data/ca/root.pem"
             ]
+        );
+    }
+
+    /// The line handed to a user whose keychain refused jiyu has to be the
+    /// command jiyu ran, or it asks them for a different trust than the one
+    /// jiyu wanted — and nothing would notice, because the line is only
+    /// ever read by a person.
+    #[test]
+    fn the_line_offered_by_hand_is_the_command_jiyu_runs() {
+        let root = Path::new("/data/ca/root.pem");
+        let mut expected = vec!["/usr/bin/sudo".to_owned()];
+        expected.extend(args(&register_command(root)));
+        assert_eq!(register_command_line(root), expected.join(" "));
+
+        // `~/Library/Application Support` is the data directory on a Mac,
+        // and a user name with a space in it puts another one in the path.
+        let spaced = Path::new("/Users/ada byron/Library/Application Support/jiyu/ca/root.pem");
+        let line = register_command_line(spaced);
+        assert!(
+            line.ends_with("'/Users/ada byron/Library/Application Support/jiyu/ca/root.pem'"),
+            "{line}"
         );
     }
 
