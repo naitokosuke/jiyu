@@ -13,6 +13,7 @@ pub mod logs;
 pub mod notifications;
 pub mod registered;
 pub mod runmark;
+pub mod silence;
 pub mod ssr;
 pub mod store;
 pub mod uninstall;

@@ -12,9 +12,21 @@ use crate::cli::{self, UrlChoice};
 use crate::client;
 use crate::ssr::{self, Shell};
 
+/// The dev servers as the daemon has them, and why there is no daemon when
+/// there is none (#188).
+///
+/// The three commands the requirements call 日常的に使う go through here,
+/// because they are where a user or an agent meets a daemon that is down.
+/// The loops in `jiyu daemon start` and `jiyu uninstall` do not: they ask
+/// this socket every 200 milliseconds while they wait for a daemon to come
+/// up or go down, and they know what a refusal means already.
+async fn servers_of(socket: &std::path::Path) -> anyhow::Result<jiyu_api::Servers> {
+    client::servers(socket).await.map_err(crate::silence::explained)
+}
+
 /// `jiyu ls`: the degradation table and the running dev servers.
 pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
-    let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&servers)?);
     } else {
@@ -190,7 +202,7 @@ async fn wait_for_url(port: u16) -> Option<String> {
 
 /// `jiyu url`: the URL of the dev server in the current worktree.
 pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
-    let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     // An agent that reads this URL would hold one that reaches nothing, so
     // it gets the reason and a failure instead (#106).
     //
@@ -211,7 +223,15 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         UrlChoice::StoppedOnly(urls) => {
-            eprintln!("No dev server is running here. Its URL is kept while it is stopped:");
+            // One of them is this directory's own whenever anything is
+            // (`cli::url`), and then it is the only one printed, so the line
+            // above it says one URL rather than a list (#192).
+            let kept = if urls.len() == 1 {
+                "Its URL is kept while it is stopped:"
+            } else {
+                "These URLs are kept while they are stopped:"
+            };
+            eprintln!("No dev server is running here. {kept}");
             print_urls(&urls);
             Ok(ExitCode::FAILURE)
         }
@@ -388,7 +408,7 @@ async fn daemon_takes_up_the_new_ca() -> String {
 
 /// `jiyu open`: the URL for the current directory, or one chosen from a list.
 pub async fn open() -> anyhow::Result<ExitCode> {
-    let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
+    let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     // Opening a browser at a name that resolves to nothing tells the user
     // less than saying why there is nothing to open (#106).
     if let Some(blocked) = cli::unreachable(&servers) {
@@ -405,19 +425,16 @@ pub async fn open() -> anyhow::Result<ExitCode> {
         }
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
-    let url = match cli::url(&servers, &here, false) {
-        UrlChoice::Urls(urls) => urls.into_iter().next(),
-        UrlChoice::Ambiguous(urls) => choose(&urls)?,
-        // Nothing runs here: offer every running URL (requirements: jiyu open).
-        UrlChoice::StoppedOnly(_) | UrlChoice::Nothing => {
-            let all: Vec<String> = servers.running.iter().map(|s| s.url.clone()).collect();
-            if all.is_empty() {
-                eprintln!("No dev servers are running.");
-                return Ok(ExitCode::FAILURE);
-            }
-            eprintln!("No dev server is running here.");
-            choose(&all)?
-        }
+    let Opening { said, what } = opening(cli::url(&servers, &here, false));
+    // Before the browser: the user finds out what they are about to be
+    // looking at while the tab is still opening.
+    if let Some(said) = said {
+        eprintln!("{said}");
+    }
+    let url = match what {
+        Open::Url(url) => Some(url),
+        Open::OneOf(urls) => choose(&urls)?,
+        Open::Nothing => return Ok(ExitCode::FAILURE),
     };
     let Some(url) = url else {
         return Ok(ExitCode::FAILURE);
@@ -425,6 +442,81 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     jiyu_platform::desktop::open(&url)?;
     println!("{url}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `jiyu open` is about to open, and what it says before it does.
+#[derive(Debug, PartialEq, Eq)]
+struct Opening {
+    /// What the user reads before the tab appears, when there is anything to
+    /// say.
+    said: Option<String>,
+    what: Open,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Open {
+    /// This URL, with nothing to ask.
+    Url(String),
+    /// One of these, whichever the user picks.
+    OneOf(Vec<String>),
+    /// Nothing here to open.
+    Nothing,
+}
+
+/// What to open for the place the user is standing in.
+///
+/// A stopped URL is opened, which is the decision #192 asks for. 利用体験
+/// says `jiyu open` opens いまいる Worktree の URL, and 案内ページ says what
+/// is behind a stopped one: jiyu's own page, which lists what is running and
+/// reloads itself the moment the dev server answers — 0.03 s to the stream,
+/// and the `ready` frame on that same held `EventSource` when the server came
+/// back, as #192 measured it. So the tab a user gets here is the app they
+/// wanted, a dev server's startup away, and the round trip of starting the
+/// server first and running `jiyu open` after is what refusing cost them.
+///
+/// It does not contradict ADR 0018, which #199 has just sharpened. There the
+/// daemon opens a tab nobody asked for, so it asks whether the dev server
+/// shows a page and leaves the screenless ones alone; here the user asked for
+/// this worktree by standing in it. Both open what a browser would land on
+/// something readable at, which is why a name a dev server turned away is
+/// opened there too: the page for it is jiyu's (`jiyu_detect::page`).
+///
+/// What is not offered any more is every running URL on the machine. That
+/// list is as long as the user has repositories open — other projects, other
+/// agents' worktrees — and none of its entries is the one they asked about;
+/// 「複数ある場合は…対応するものがなければ一覧から選ばせる」 is about the
+/// servers of この Worktree, which is [`UrlChoice::Ambiguous`].
+fn opening(choice: UrlChoice) -> Opening {
+    let said = |text: &str| Some(text.to_owned());
+    match choice {
+        UrlChoice::Urls(urls) => Opening {
+            said: None,
+            // `cli::url` answers `Urls` with at least one URL; an empty one
+            // is nothing to open and nothing to say about it either.
+            what: urls.into_iter().next().map_or(Open::Nothing, Open::Url),
+        },
+        UrlChoice::Ambiguous(urls) => Opening {
+            said: None,
+            what: Open::OneOf(urls),
+        },
+        UrlChoice::StoppedOnly(urls) => Opening {
+            said: said(
+                "No dev server is running here. Its URL is kept, and opening it gives jiyu's \
+                 page, which turns into the app by itself when the dev server answers.",
+            ),
+            what: match urls.as_slice() {
+                [only] => Open::Url(only.clone()),
+                _ => Open::OneOf(urls),
+            },
+        },
+        UrlChoice::Nothing => Opening {
+            said: said(
+                "No dev server is running here, and no URL is kept for this directory.\n\
+                 Start a dev server here, or run `jiyu ls` to see what runs elsewhere.",
+            ),
+            what: Open::Nothing,
+        },
+    }
 }
 
 /// Asks the user to pick one of `urls` by number.
@@ -462,7 +554,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     // is a stream of events, and a branch switched under a running server is
     // not one: the daemon never learns of it, so there would be nothing to
     // raise the event from but a poll. `l` is how the user asks again.
-    let servers = client::servers(&socket).await?;
+    let servers = servers_of(&socket).await?;
     print!("{}", cli::watch_list(&servers, &mut picks));
 
     let (line_tx, mut lines) = tokio::sync::mpsc::unbounded_channel();
@@ -543,10 +635,91 @@ async fn pick(
             }
         }
         WatchCommand::List => {
-            let servers = client::servers(socket).await?;
+            let servers = servers_of(socket).await?;
             print!("{}", cli::watch_list(&servers, picks));
         }
         WatchCommand::Help => println!("{}", cli::WATCH_HELP),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+
+    use jiyu_api::{Place, RunningServer, Servers};
+
+    use super::*;
+
+    fn running(worktree: Option<&Path>, branch: Option<&str>) -> Servers {
+        let dir = worktree.map_or_else(|| PathBuf::from("/src/scratch"), Path::to_path_buf);
+        Servers {
+            running: vec![RunningServer {
+                url: "https://fix-cart.shop.localhost".into(),
+                collides_with: None,
+                branch_now: None,
+                rejected: None,
+                refused_upgrade: None,
+                place: Place {
+                    worktree: worktree.map(|w| w.display().to_string()),
+                    repo: Some("shop".into()),
+                    branch: branch.map(str::to_owned),
+                    dir: dir.display().to_string(),
+                },
+                pid: 1,
+                pids: vec![1],
+                port: 5173,
+                process_name: "node".into(),
+            }],
+            ..Servers::default()
+        }
+    }
+
+    /// A worktree whose dev server is stopped: the name is kept, and jiyu
+    /// answers it with the guide page, so `jiyu open` opens it instead of
+    /// saying nothing runs (#192).
+    #[test]
+    fn open_reaches_the_url_this_worktree_keeps_while_it_is_stopped() {
+        let url = "https://ruby.worktree-shop.localhost";
+        let kept = opening(UrlChoice::StoppedOnly(vec![url.into()]));
+        assert_eq!(kept.what, Open::Url(url.into()));
+        // What the tab holds, said before it opens: a page, not the app yet.
+        let said = kept.said.expect("the user is told what they will see");
+        assert!(said.contains("No dev server is running here."), "{said}");
+        assert!(said.contains("jiyu's page"), "{said}");
+
+        // Several kept names and none of them this directory's own: the user
+        // picks, and still nothing opens unasked.
+        let several = vec!["https://web.shop.localhost".to_owned(), url.to_owned()];
+        assert_eq!(
+            opening(UrlChoice::StoppedOnly(several.clone())).what,
+            Open::OneOf(several)
+        );
+    }
+
+    /// With nothing kept here, `jiyu open` used to offer every running URL
+    /// on the machine — other repositories, other agents' worktrees — none
+    /// of which is what the user asked about (#192).
+    #[test]
+    fn open_offers_no_other_worktrees_url() {
+        // Built here rather than read from the machine this runs on: a test
+        // that asked Git about a directory would answer differently on the
+        // CI's Linux, which is how #162 broke there.
+        let shop = jiyu_core::server::Placement {
+            worktree: Some(PathBuf::from("/src/shop")),
+            branch: Some("main".into()),
+            dir: PathBuf::from("/src/shop"),
+            origin: jiyu_core::name::Origin::Plain { dir: String::new() },
+        };
+        let elsewhere = running(Some(Path::new("/src/other")), Some("main"));
+        let here = crate::cli::url(&elsewhere, &shop, false);
+        assert_eq!(here, UrlChoice::Nothing, "nothing of this worktree's is running");
+
+        let nothing = opening(here);
+        assert_eq!(nothing.what, Open::Nothing);
+        let said = nothing.said.expect("why there is nothing to open");
+        assert!(!said.contains("https://"), "no other worktree's URL: {said}");
+        assert!(said.contains("`jiyu ls`"), "where the others are: {said}");
+    }
 }

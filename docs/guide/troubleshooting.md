@@ -153,7 +153,25 @@ OS 自身のプロキシ設定（システム設定のプロキシ）は jiyu �
 
 ## デーモンにつながらない
 
-CLI がデーモンに接続できない場合は、自動起動の故障を含めて原因を示し、`jiyu doctor --fix` へ案内する
+デーモンにつながらないことは、`jiyu doctor` ではなく `jiyu ls`、`jiyu url`、`jiyu watch` で知ることになる
+そのため、この三つがつながらなかったときは、つながらない理由と `jiyu doctor --fix` をその場で示す
+
+```
+$ jiyu url
+Error: The daemon started 3 times in 20 seconds and launchd has stopped restarting it; `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.
+
+Caused by:
+    0: connecting to the jiyu daemon at /Users/you/.local/state/jiyu/run/jiyu.sock
+    1: No such file or directory (os error 2)
+```
+
+示す状態は三つあり、直し方が違う
+繰り返し落ちて launchd が起動をやめた状態、`jiyu init` をまだ済ませておらず自動起動を登録していない状態、登録はあるのに launchd がその job を持っていない状態である
+どれでもない場合（job はあってソケットが答えないなど）は、そのことを示したうえで `jiyu doctor --fix` に案内する
+
+この判定は、起動時刻の記録を読み、自動起動の plist を確かめ、それでも決まらなければ `launchctl` に尋ねる
+デーモンが答えた場合は何も読まない
+
 デーモンが異常終了した場合は自動で再起動し、割り当てた URL と承認の記録は失われない
 再起動までは 10 秒ほど空く
 

@@ -342,6 +342,13 @@ pub enum UrlChoice {
 /// Without `all`, the server whose working directory is `here.dir` wins.
 /// Failing that, the server at the worktree root; failing that, the only
 /// server.
+///
+/// The names kept for a stopped dev server are picked the same way, by the
+/// same [`nearest`]. They were picked by the worktree alone, so `jiyu url`
+/// in `apps/api` of a monorepo whose servers are all stopped answered with
+/// all seven packages' URLs and left an agent no way to tell which was its
+/// own — while the same command one dev server later answers with one
+/// (#192, requirements: jiyu url).
 pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     let belongs = |place: &Place| match &here.worktree {
         Some(worktree) => place.worktree.as_deref() == Some(path_str(worktree).as_str()),
@@ -350,33 +357,39 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     let running: Vec<&RunningServer> = servers.running.iter().filter(|s| belongs(&s.place)).collect();
 
     if running.is_empty() {
-        let stopped: Vec<String> = servers
-            .stopped
-            .iter()
-            .filter(|n| belongs(&n.place))
-            .map(|n| n.url.clone())
-            .collect();
-        return if stopped.is_empty() {
-            UrlChoice::Nothing
-        } else {
-            UrlChoice::StoppedOnly(stopped)
-        };
+        let stopped: Vec<&jiyu_api::StoppedName> =
+            servers.stopped.iter().filter(|n| belongs(&n.place)).collect();
+        if stopped.is_empty() {
+            return UrlChoice::Nothing;
+        }
+        return UrlChoice::StoppedOnly(match nearest(&stopped, here, |n| &n.place) {
+            Some(name) if !all => vec![name.url.clone()],
+            // Nothing here is this directory's own, so all of them are said,
+            // as the running branch says all of an ambiguous worktree's.
+            _ => stopped.iter().map(|n| n.url.clone()).collect(),
+        });
     }
     if all {
         return UrlChoice::Urls(running.iter().map(|s| s.url.clone()).collect());
     }
-
-    let here_dir = path_str(&here.dir);
-    let root = here.worktree.as_deref().map(path_str);
-    let pick = running
-        .iter()
-        .find(|s| s.place.dir == here_dir)
-        .or_else(|| running.iter().find(|s| Some(&s.place.dir) == root.as_ref()))
-        .or_else(|| (running.len() == 1).then(|| &running[0]));
-    match pick {
+    match nearest(&running, here, |s| &s.place) {
         Some(server) => UrlChoice::Urls(vec![server.url.clone()]),
         None => UrlChoice::Ambiguous(running.iter().map(|s| s.url.clone()).collect()),
     }
+}
+
+/// The one of `items` that belongs to where the user is standing: the one
+/// placed in the working directory, failing that the one at the worktree
+/// root, failing that the only one there is.
+fn nearest<'a, T>(items: &[&'a T], here: &Placement, place: impl Fn(&T) -> &Place) -> Option<&'a T> {
+    let here_dir = path_str(&here.dir);
+    let root = here.worktree.as_deref().map(path_str);
+    items
+        .iter()
+        .find(|item| place(item).dir == here_dir)
+        .or_else(|| items.iter().find(|item| Some(&place(item).dir) == root.as_ref()))
+        .or_else(|| (items.len() == 1).then(|| &items[0]))
+        .copied()
 }
 
 fn path_str(path: &Path) -> String {
@@ -473,14 +486,69 @@ mod tests {
         ));
     }
 
+    fn stopped(url: &str, dir: &str) -> StoppedName {
+        StoppedName {
+            url: url.into(),
+            place: place(dir),
+            last_used: 1,
+        }
+    }
+
+    /// The monorepo of the test above with every dev server stopped, which
+    /// is the shape of a worktree the user was in yesterday.
+    fn monorepo_stopped() -> Servers {
+        Servers {
+            stopped: vec![
+                stopped("https://main.shop.localhost", "/src/shop"),
+                stopped("https://api.main.shop.localhost", "/src/shop/apps/api"),
+            ],
+            ..Servers::default()
+        }
+    }
+
+    /// An agent in `apps/api` used to be handed every package's stopped URL
+    /// and no way to tell which was its own, while the same command one dev
+    /// server later answered with one (#192).
+    #[test]
+    fn url_prefers_the_stopped_name_of_the_working_directory() {
+        assert_eq!(
+            url(&monorepo_stopped(), &here("/src/shop/apps/api"), false),
+            UrlChoice::StoppedOnly(vec!["https://api.main.shop.localhost".into()])
+        );
+        // The same steps as the running branch: the worktree root for a
+        // directory that has no name of its own…
+        assert_eq!(
+            url(&monorepo_stopped(), &here("/src/shop/docs"), false),
+            UrlChoice::StoppedOnly(vec!["https://main.shop.localhost".into()])
+        );
+        // …and all of them for `--all`.
+        let UrlChoice::StoppedOnly(all) = url(&monorepo_stopped(), &here("/src/shop"), true) else {
+            panic!("the names of the worktree")
+        };
+        assert_eq!(all.len(), 2);
+    }
+
+    /// Nothing to prefer is still worth saying in full: the user asked what
+    /// this worktree keeps, and these are the names it keeps.
+    #[test]
+    fn url_names_every_stopped_url_when_none_is_this_directorys() {
+        let servers = Servers {
+            stopped: vec![
+                stopped("https://web.main.shop.localhost", "/src/shop/apps/web"),
+                stopped("https://api.main.shop.localhost", "/src/shop/apps/api"),
+            ],
+            ..Servers::default()
+        };
+        let UrlChoice::StoppedOnly(urls) = url(&servers, &here("/src/shop"), false) else {
+            panic!("the names of the worktree")
+        };
+        assert_eq!(urls.len(), 2);
+    }
+
     #[test]
     fn url_reports_stopped_names_when_nothing_runs() {
         let servers = Servers {
-            stopped: vec![StoppedName {
-                url: "https://main.shop.localhost".into(),
-                place: place("/src/shop"),
-                last_used: 1,
-            }],
+            stopped: vec![stopped("https://main.shop.localhost", "/src/shop")],
             ..Servers::default()
         };
         assert_eq!(

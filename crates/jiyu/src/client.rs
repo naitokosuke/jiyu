@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use http_body_util::{BodyExt, Empty};
 use hyper::Request;
 use hyper::body::{Bytes, Incoming};
@@ -77,21 +77,64 @@ fn parse_sse_block(block: &str) -> Vec<Event> {
         .collect()
 }
 
+/// The control socket did not answer.
+///
+/// Its own type, so that a caller can tell it from a daemon that answered
+/// something unwelcome, and say why there is no daemon
+/// ([`crate::silence::explained`]). Working that out here would put launchd
+/// in the crate's plumbing, and would spend a `launchctl print` on every
+/// refusal — including the ones `jiyu daemon start` and `jiyu uninstall`
+/// collect while they poll this socket every 200 milliseconds waiting for a
+/// daemon to come up or go down.
+#[derive(Debug)]
+pub struct NoAnswer {
+    socket: PathBuf,
+    source: std::io::Error,
+}
+
+impl NoAnswer {
+    pub(crate) fn new(socket: &Path, source: std::io::Error) -> Self {
+        Self {
+            socket: socket.to_path_buf(),
+            source,
+        }
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "connecting to the jiyu daemon at {}", self.socket.display())
+    }
+}
+
+impl std::error::Error for NoAnswer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// A connection to the daemon, ready to carry one request.
+async fn connect<B>(socket: &Path) -> anyhow::Result<hyper::client::conn::http1::SendRequest<B>>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let stream = UnixStream::connect(socket)
+        .await
+        .map_err(|source| NoAnswer::new(socket, source))?;
+    let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(conn);
+    Ok(sender)
+}
+
 /// Sends a request that carries a body and returns the answer whatever its
 /// status; the caller decides what a refusal means.
 async fn send(
     socket: &Path,
     req: Request<http_body_util::Full<Bytes>>,
 ) -> anyhow::Result<hyper::Response<Incoming>> {
-    let stream = UnixStream::connect(socket).await.with_context(|| {
-        format!(
-            "connecting to the jiyu daemon at {} (is it running? `jiyu doctor` tells)",
-            socket.display()
-        )
-    })?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
-    tokio::spawn(conn);
-    Ok(sender.send_request(req).await?)
+    Ok(connect(socket).await?.send_request(req).await?)
 }
 
 fn post(path: &str, value: &impl serde::Serialize) -> anyhow::Result<Request<http_body_util::Full<Bytes>>> {
@@ -126,15 +169,7 @@ async fn get_json<T: DeserializeOwned>(socket: &Path, path: &str) -> anyhow::Res
 }
 
 async fn request(socket: &Path, path: &str) -> anyhow::Result<hyper::Response<Incoming>> {
-    let stream = UnixStream::connect(socket).await.with_context(|| {
-        format!(
-            "connecting to the jiyu daemon at {} (is it running? `jiyu doctor` tells)",
-            socket.display()
-        )
-    })?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
-    tokio::spawn(conn);
-
+    let mut sender = connect(socket).await?;
     let req = Request::get(path)
         .header("host", "jiyu")
         .body(Empty::<Bytes>::new())?;

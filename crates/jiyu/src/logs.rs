@@ -25,7 +25,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
     let path = path()?;
     if !path.exists() {
         eprintln!("No log yet at {}.", path.display());
-        eprintln!("The daemon writes it as it runs; `jiyu doctor` says whether it is running.");
+        eprintln!("{}", why_there_is_none().await);
         return Ok(ExitCode::FAILURE);
     }
     let asked = lines.unwrap_or(LAST_LINES);
@@ -37,6 +37,28 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         follow_from(&path, from).await?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Why the file is not there, which is a question about the daemon: it is
+/// launchd that opens this file, and only for a daemon it is starting.
+///
+/// The daemon is asked first, because a daemon that answers has written
+/// nothing yet and nothing is wrong with it — while a silent one is one of
+/// the states [`crate::silence`] names, and this command said `jiyu doctor`
+/// where the others said it too (#188).
+async fn why_there_is_none() -> String {
+    let answering = match jiyu_platform::paths::control_socket() {
+        Ok(socket) => crate::client::status(&socket).await.is_ok(),
+        Err(_) => false,
+    };
+    if answering {
+        return "The daemon writes it as it runs, and the one running now has written nothing yet."
+            .to_owned();
+    }
+    format!(
+        "The daemon writes it as it runs, and none is running.\n{}",
+        crate::silence::Cause::read().say()
+    )
 }
 
 /// Where the daemon's output goes.
