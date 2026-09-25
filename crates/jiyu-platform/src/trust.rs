@@ -160,12 +160,44 @@ pub fn installed(common_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The certificates the OS trusts, as PEM, for runtimes whose CA variable
-/// replaces their default store (ADR 0009).
+/// Apple's own store of TLS roots, the one `Security` treats as trusted
+/// without any setting having to say so.
+const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
+
+/// The certificates the OS trusts as a TLS root, as PEM, for runtimes whose
+/// CA variable replaces their default store (ADR 0009).
 ///
-/// On macOS, `/etc/ssl/cert.pem` misses CAs the user added, so the
-/// keychains are read instead: the search list (login and System) and the
-/// system roots. On Linux, the distribution's bundle.
+/// On Linux, the distribution's bundle. On macOS there are two sources and
+/// they are not asked the same question.
+///
+/// Apple's root store is taken as it stands. The alternative,
+/// `/etc/ssl/cert.pem`, is a narrower file but a stale one: measured on
+/// macOS 27 it held 128 certificates against the store's 158, and the 30 it
+/// lacked were not only Apple's code-signing and S/MIME roots but current
+/// TLS roots — GTS Root R1 to R4, ISRG Root X2, `GlobalSign` Root R46 and
+/// E46, `DigiCert` TLS RSA4096 Root G5, Sectigo Public Server
+/// Authentication Root R46 and E46. A runtime given that file would fail to
+/// verify much of the public web, so jiyu would have broken calls that have
+/// nothing to do with it.
+///
+/// The keychain search list — the login keychain and the System keychain —
+/// is where CAs the user added live, which is why ADR 0009 reads it at all.
+/// But `find-certificate` prints certificates, not trust decisions, and the
+/// search list holds whatever anyone ever imported. Measured on this Mac,
+/// its three entries were jiyu's own root and two `System Identity`
+/// certificates, `com.apple.systemdefault` and `com.apple.kerberos.kdc`,
+/// which carry no basic constraints and are not CAs at all — yet every one
+/// of them became a trust anchor for every tool reading `SSL_CERT_FILE`.
+/// So each of them is put to the OS's own question instead
+/// ([`is_trusted`]), and only what the OS will vouch for as a TLS root is
+/// kept. That answer honours a Never Trust set in Keychain Access, which no
+/// PEM file can carry.
+///
+/// Asking it of Apple's store as well would be both wrong and slow: a root
+/// there is trusted by being there rather than by a setting, so
+/// `verify-cert` refuses all 158 of them, ISRG Root X1 included, and the
+/// 162 questions took 4.7s on this Mac against 0.17s for the search list's
+/// three.
 pub fn system_certificates() -> std::io::Result<String> {
     const BUNDLES: [&str; 3] = [
         "/etc/ssl/certs/ca-certificates.crt",
@@ -173,24 +205,17 @@ pub fn system_certificates() -> std::io::Result<String> {
         "/etc/ssl/ca-bundle.pem",
     ];
     if cfg!(target_os = "macos") {
-        let mut pem = String::new();
-        for keychains in [
-            &[][..],
-            &["/System/Library/Keychains/SystemRootCertificates.keychain"][..],
-        ] {
-            let output = Command::new("/usr/bin/security")
-                .args(["find-certificate", "-a", "-p"])
-                .args(keychains)
-                .output()?;
-            if !output.status.success() {
-                return Err(std::io::Error::other(format!(
-                    "`security find-certificate` exited with {}",
-                    output.status
-                )));
+        let mut anchors = Anchors::default();
+        anchors.extend(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?);
+        // A certificate already in Apple's store is trusted for being
+        // there, so the keychain the user writes to is only asked about
+        // what it adds.
+        for candidate in certificates(&find_certificates(&[])?) {
+            if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
+                anchors.add(candidate);
             }
-            pem.push_str(&String::from_utf8_lossy(&output.stdout));
         }
-        return Ok(pem);
+        return Ok(anchors.pem);
     }
     for bundle in BUNDLES {
         if let Ok(pem) = std::fs::read_to_string(bundle) {
@@ -201,6 +226,100 @@ pub fn system_certificates() -> std::io::Result<String> {
         std::io::ErrorKind::NotFound,
         "no system CA bundle found",
     ))
+}
+
+/// The certificates of `anchors` followed by those of `extra`, each of them
+/// once, for the bundle the replacing CA variables point at (ADR 0009).
+///
+/// jiyu's own root goes through here, and it is why this is not a
+/// concatenation: `jiyu trust` registers it in the System keychain, so the
+/// OS hands it back among the anchors, and appending it as well put it in
+/// the bundle twice — a second anchor to find on the day trust has to go
+/// (#187).
+pub fn bundle(anchors: &str, extra: &str) -> String {
+    let mut bundle = Anchors::default();
+    bundle.extend(anchors);
+    bundle.extend(extra);
+    bundle.pem
+}
+
+/// Every certificate `security` prints for `keychains`, or the search list
+/// when there are none.
+fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
+    let output = Command::new("/usr/bin/security")
+        .args(["find-certificate", "-a", "-p"])
+        .args(keychains)
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "`security find-certificate` exited with {}",
+            output.status
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The PEM blocks in `text`, each with its own delimiters.
+fn certificates(text: &str) -> impl Iterator<Item = &str> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    text.split_inclusive(END)
+        .filter_map(|block| Some(&block[block.find(BEGIN)?..]))
+        .map(str::trim)
+}
+
+/// A bundle being built, with what is in it already.
+///
+/// jiyu's root was in the bundle twice — once from the System keychain
+/// `jiyu trust` registered it in, once appended by the caller — and a
+/// duplicate trust anchor is a second thing to remove when it is time to
+/// stop trusting one.
+#[derive(Default)]
+struct Anchors {
+    pem: String,
+    /// The base64 of each certificate, with the line breaks taken out, so
+    /// that the same certificate wrapped differently counts once.
+    seen: std::collections::HashSet<String>,
+}
+
+impl Anchors {
+    fn key(certificate: &str) -> String {
+        certificate.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    fn holds(&self, certificate: &str) -> bool {
+        self.seen.contains(&Self::key(certificate))
+    }
+
+    fn add(&mut self, certificate: &str) {
+        if self.seen.insert(Self::key(certificate)) {
+            self.pem.push_str(certificate);
+            self.pem.push('\n');
+        }
+    }
+
+    fn extend(&mut self, text: &str) {
+        for certificate in certificates(text) {
+            self.add(certificate);
+        }
+    }
+}
+
+/// Whether the OS will vouch for `certificate` as a TLS root.
+///
+/// `security verify-cert` reads a file rather than standard input, so the
+/// candidate is written to one. It goes in this user's own temporary
+/// directory, which on macOS is private to them, and the same path is
+/// reused for every candidate: it holds a public certificate for the length
+/// of one `security` call.
+fn trusted_as_tls_root(certificate: &str) -> bool {
+    let path = std::env::temp_dir().join(format!("jiyu-candidate-{}.pem", std::process::id()));
+    if std::fs::write(&path, certificate).is_err() {
+        return false;
+    }
+    let trusted = is_trusted(&path).unwrap_or(false);
+    let _ = std::fs::remove_file(&path);
+    trusted
 }
 
 fn verify_command(root: &Path) -> Command {
@@ -426,10 +545,87 @@ mod tests {
         let path = dir.path().join("isrg.pem");
         let output = Command::new("/usr/bin/security")
             .args(["find-certificate", "-c", "ISRG Root X1", "-p"])
-            .arg("/System/Library/Keychains/SystemRootCertificates.keychain")
+            .arg(SYSTEM_ROOTS_KEYCHAIN)
             .output()
             .unwrap();
         std::fs::write(&path, output.stdout).unwrap();
         assert!(!is_trusted(&path).unwrap());
+    }
+
+    const ONE: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    const TWO: &str = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----";
+
+    /// `security find-certificate` prints a label line before some
+    /// certificates and none before others, so the blocks are taken by
+    /// their own delimiters rather than by splitting on blank lines.
+    #[test]
+    fn the_blocks_are_read_whatever_surrounds_them() {
+        let text = format!("label \"x\"\n{ONE}\n\n{TWO}\ntrailing noise\n");
+        assert_eq!(certificates(&text).collect::<Vec<_>>(), [ONE, TWO]);
+        assert_eq!(certificates("").count(), 0);
+        assert_eq!(certificates("nothing here\n").count(), 0);
+    }
+
+    /// jiyu's root reached the bundle twice, once from the System keychain
+    /// `jiyu trust` registered it in and once appended by the caller, and a
+    /// duplicated anchor is a second thing to find when trust has to go.
+    #[test]
+    fn the_same_certificate_counts_once_however_it_is_wrapped() {
+        let mut anchors = Anchors::default();
+        anchors.extend(&format!("{ONE}\n{TWO}\n"));
+        assert!(anchors.holds(ONE));
+        // The same bytes, rewrapped: `security` and jiyu's own PEM writer
+        // do not have to agree on line length for this to be one anchor.
+        anchors.add("-----BEGIN CERTIFICATE-----\nAA\nAA\n-----END CERTIFICATE-----");
+        assert_eq!(anchors.pem.matches("BEGIN CERTIFICATE").count(), 2);
+        assert_eq!(anchors.pem, format!("{ONE}\n{TWO}\n"));
+        assert!(!anchors.holds("-----BEGIN CERTIFICATE-----\nCCCC\n-----END CERTIFICATE-----"));
+    }
+
+    /// jiyu's root is named separately from the OS's anchors because SSR has
+    /// to work before `jiyu trust` runs, and is not concatenated because
+    /// after it runs the OS hands the same root back.
+    #[test]
+    fn jiyus_root_is_in_the_bundle_once_whether_the_os_knows_it_or_not() {
+        assert_eq!(bundle(TWO, ONE), format!("{TWO}\n{ONE}\n"));
+        assert_eq!(bundle(&format!("{TWO}\n{ONE}\n"), ONE), format!("{TWO}\n{ONE}\n"));
+        assert_eq!(bundle("", ONE), format!("{ONE}\n"));
+    }
+
+    /// The bundle every tool reading `SSL_CERT_FILE` follows must hold
+    /// trust anchors and nothing else. On this Mac the keychain search list
+    /// offered two `System Identity` certificates that are not CAs —
+    /// `com.apple.systemdefault` and `com.apple.kerberos.kdc` — and the
+    /// bundle took them, 162 certificates where the OS trusts 158 as roots.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "reads this machine's keychains"]
+    #[allow(clippy::print_stdout, reason = "the counts are what the test is for")]
+    fn nothing_the_os_refuses_as_a_tls_root_reaches_the_bundle() {
+        let store = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN]).unwrap();
+        let search = find_certificates(&[]).unwrap();
+        let bundle = system_certificates().unwrap();
+        let count = |pem: &str| certificates(pem).count();
+        println!(
+            "Apple's store {}, search list {}, bundle {}",
+            count(&store),
+            count(&search),
+            count(&bundle)
+        );
+        // Every anchor is in the bundle once.
+        let mut anchors = Anchors::default();
+        anchors.extend(&bundle);
+        assert_eq!(count(&anchors.pem), count(&bundle), "the bundle has duplicates");
+        // And nothing the user's own keychains offered got in unless the OS
+        // vouches for it as a TLS root itself.
+        let mut store_anchors = Anchors::default();
+        store_anchors.extend(&store);
+        for candidate in certificates(&search).filter(|c| !store_anchors.holds(c)) {
+            assert_eq!(
+                anchors.holds(candidate),
+                trusted_as_tls_root(candidate),
+                "the bundle and the OS disagree about a certificate in the search list"
+            );
+        }
     }
 }

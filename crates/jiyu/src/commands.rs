@@ -290,15 +290,38 @@ pub fn ca_cert() -> anyhow::Result<ExitCode> {
 /// This is the shape a user opts into for their own shell, so it is also
 /// the answer for the clients jiyu did not start: `eval` it and curl
 /// reaches jiyu's names from that shell without a startup file changing.
+///
+/// `export` is for the whole shell and outlives the directory it was run
+/// in, so the variables that replace the CA list are fenced to the
+/// directories they are meant for, as the hook fences them (ADR 0009).
+/// Outside those, what was left out is said on stderr rather than in the
+/// output: the output is `eval`ed, and a user who ran the command
+/// deliberately in a repository jiyu has not named yet would otherwise be
+/// left to work out why Python still refuses the certificate (#187).
 pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     let name = shell.or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
     let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
-    // The environment read here is the shell's own, inherited through this
-    // process, which is the list the output is about to replace.
+    // The directory and the environment read here are the shell's own,
+    // inherited through this process: this is the shell's child, so what it
+    // sees is what the output is about to change.
+    let here = std::env::current_dir().unwrap_or_default();
+    let assigned = files.assigned_url_in(&here);
+    let changes = files.changes(assigned, |name| std::env::var(name).ok());
     let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
-    print!("{}", ssr::ca_env(&files, shell, bypass.as_deref()));
+    print!("{}", ssr::ca_env(&changes, shell, bypass.as_deref()));
+    if !assigned {
+        let left_out = ssr::REPLACING.join(", ");
+        eprintln!(
+            "jiyu: no URL has been assigned in this directory, so {left_out} are left as they are: \
+             they replace the CA list for every command in this shell, not just jiyu's names."
+        );
+        eprintln!(
+            "jiyu: Node, Bun and Deno already trust jiyu here. Start a dev server in this \
+             directory once, and Python, Ruby and curl follow from then on."
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
