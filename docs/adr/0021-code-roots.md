@@ -11,7 +11,7 @@ portless、Caddy、sptth、slim はいずれも、URL を付ける対象を利�
 
 PoC では、推測を除外の規則の積み重ねで作った
 常駐のアプリに URL を付けたため `.app` の中の実行ファイルを除外すると、macOS 付属の `python3`（`Python3.framework` の中の `Python.app`）まで除外した
-規則を足すたびに、誤りの形が変わるだけで終わらなかった（[PoC で分かったこと](../design/poc-findings.md)）
+規則を足すたびに、誤りの形が変わるだけで終わらなかった
 
 プロジェクトや起動コマンドを一つずつ登録させる方式は、プロジェクトごとの準備を要さないという要件と両立しない
 `jiyu init` は最初に一度しか実行しないため、あとから clone するリポジトリや作る Worktree を登録しておけない
@@ -67,4 +67,4 @@ Worktree を置き場の外に作る場合を拾うため、候補ごとにリ�
 
 ## 参照
 
-[PoC で分かったこと](../design/poc-findings.md)、[競合の実装](../tech-notes/competitor-implementations.md)、[ADR 0007](0007-polling-detection.md)、[ADR 0017](0017-url-naming.md)
+[競合の実装](../tech-notes/competitor-implementations.md)、[ADR 0007](0007-polling-detection.md)、[ADR 0017](0017-url-naming.md)

@@ -10,44 +10,54 @@ jiyu はこの先行実装の作り直しにあたる
 
 ## 取り込むもの
 
-### 1. デバッガのポートを既定で除く
+### デバッガのポートを既定で除く
 
 Node の `--inspect` は 9229、`--inspect-brk` は 9230、worker は 6499 で待ち受ける
-これらは HTTP と WebSocket を話すため、jiyu の応答確認（`HEAD /`）を通ってしまう
+これらは HTTP と WebSocket を話すため、応答確認を通ってしまう
 `pnpm dev --inspect` のように一つのプロセスが二つのポートで待ち受けると、開発サーバーと並んでデバッガにも URL が付く
 potonashi は既定の無視ポートとしてこの三つを持つ（`DEFAULT_IGNORED_PORTS`）
-jiyu にはデータベースなどの既知サービスを除く仕組みがすでにあるので、そこに加える
+jiyu は、データベースなどの既知サービスを除く一覧にこの三つを加える
 
-### 2. `jiyu uninstall`
+### `jiyu uninstall`
 
 jiyu は `jiyu init` で LaunchAgent、アプリケーションバンドル、CA、システムキーチェーンの信頼を置く
-それを取り除く手段がない
-potonashi は `uninstall` を持ち、置いたものを逆順に外す
-入れたものを外せないツールを常駐させるのは、試してもらう相手に対して不誠実である
+potonashi の `uninstall` と同じく、`jiyu uninstall` で置いたものを逆順に外す
+ファイルだけでなく、動いているデーモンと、フックを読み込んだシェルにも届かせる（[CLI](../requirements.md#cli)）
 
-### 3. `jiyu register` と `jiyu unregister`
+### `jiyu register` と `jiyu unregister`
 
-jiyu はプロセスを見つけることでしか URL を割り当てられない
-コンテナの中、リモートのマシン、CI のように、待ち受けているプロセスがこのマシンから見えない場合は打つ手がない
+コンテナの中、リモートのマシン、CI のように、待ち受けているプロセスがこのマシンから見えない場合、プロセスを見つける経路では URL を割り当てられない
 potonashi は `register <port>` でその worktree を指定のポートに手で結び、`unregister` で外す
-ADR 0023 は「どこかで登録させる」という決定であり、手で登録する経路はその素直な延長である
+jiyu も同じ二つのコマンドで、ポートと作業場所を手で結び付ける（[ADR 0024](../adr/0024-registered-ports.md)）
+[ADR 0023](../adr/0023-registered-dev-commands.md) の「どこかで登録させる」という決定の、手で登録する経路である
 
-### 4. Origin と Referer の書き換え
+### Origin と Referer の書き換え
 
 開発用の API が特定のオリジンしか受け付けない場合、`https://<branch>.<project>.localhost` から呼ぶと弾かれる
 potonashi はプロジェクトごとに、上流へ渡す `Origin` と `Referer` を固定の値に差し替え、上流が返した `Access-Control-Allow-Origin` を本物のブラウザのオリジンへ戻す（`Vary: Origin` を足し、`Access-Control-Allow-Credentials` は保つ）
 `Origin` を持たない要求（curl やサーバー間の通信）と WebSocket の昇格は素通しである
-jiyu がポート番号のない URL を配る以上、オリジンが変わることで壊れる相手は必ず出る
 
-### 5. プロジェクトのサービス宣言
+jiyu は同じ差し替えを、グローバル設定の `[projects.<名前>.rewrite]` で行う（[設定](../guide/configuration.md)）
+自分の設定ファイルに自分で書く値であるため、承認の対象にしない
+承認を要する側（プロジェクト設定によるパスごとの転送先と CORS の許可ヘッダーの付与）は拡張機能に属し、コア機能の後に置く
+
+### プロジェクトのサービス宣言
 
 monorepo で複数のサーバーが動くとき、どれがどの名前になるかを宣言で決めたい
 potonashi は worktree に置く `.potonashi.toml` の `[expose]` で `web = 5173`、`api = 3000` のように書き、`web` は worktree の名前そのもの、ほかは `<サービス名>.<worktree の名前>` になる
-jiyu は作業ディレクトリが worktree の下位ディレクトリなら、その名前を先頭のラベルにする規則をすでに持つ（[ADR 0017](../adr/0017-url-naming.md)）
-宣言はこれを上書きする形で足す
 
+jiyu は作業ディレクトリが worktree の下位ディレクトリなら、その名前を先頭のラベルにする規則を持つ（[ADR 0017](../adr/0017-url-naming.md)）
+宣言はこれを上書きする形で、プロジェクト設定 `jiyu.toml` の `[services]` に置く（[プロジェクト設定](../guide/project-config.md)）
 potonashi 側では、この宣言がないときの命名が「分かりにくく予測できない」という不満が未解決で残っている（potonashi #257）
 jiyu の下位ディレクトリ規則は宣言なしでも予測できるので、宣言は補助であって前提ではない
+
+### TLD の変更と内蔵の DNS
+
+potonashi は `.test` などの TLD を Safari と curl のために持ち、内蔵の DNS サーバーで解決する
+jiyu の既定は `.localhost` で、macOS 26 以降の Safari と curl はこれを自力で解決するため、そこでは何も置かない（[ADR 0003](../adr/0003-name-resolution.md)）
+自力で解決できない環境に限り、jiyu は非特権ポートで DNS に答え、`/etc/resolver/<tld>` をその TLD だけについて置いて内蔵 DNS へ向ける
+デーモンはこのファイルが自分を指しているときだけ DNS を上げる
+ファイルの設置だけが `sudo` を要し、利用者が打ったコマンド（`jiyu init`、`jiyu doctor --fix`、`jiyu uninstall`）の直後にだけ行う
 
 ## 取り込まないもの
 
@@ -60,21 +70,19 @@ potonashi 側の記録はこの判断を裏付けている
 
 **pf と sudo による標準ポートの取得**は取り込まない
 potonashi は `sudo potonashi setup` で pf のアンカーを置き、:443 を非特権ポートへ転送する
-jiyu は [ADR 0006](../adr/0006-standard-ports.md) で launchd のソケット渡しを第一候補に置き、sudo も pf も使わずに 80 と 443 を受け取れている
+jiyu は [ADR 0006](../adr/0006-standard-ports.md) で launchd のソケット渡しを第一候補に置き、sudo も pf も使わずに 80 と 443 を受け取る
 こちらのほうが、置くものが少なく、外すものも少ない
 
-**`.test` などの TLD と内蔵の DNS サーバー**は今は取り込まない
-potonashi はこれを Safari と curl のために持つが、jiyu の `*.localhost` はこのマシンの Safari と curl から解決できている（`jiyu doctor` の名前解決の項目）
-解決できない環境が実際に見つかってから作る
-
-**API ドメインの乗っ取り**は今は取り込まない
+**API ドメインの乗っ取り**は、ふだんのブラウザに対しては取り込まない
 デプロイ済みの API ドメインを絶対 URL で呼ぶ画面のために、potonashi はそのドメインをローカルで終端して本物へ中継する
-`/etc/resolver` への書き込みと CA の名前制約の作り直しが要り、sudo を避けるという jiyu の立ち位置と衝突する
-Origin の書き換えを入れたうえで、それでも足りない場面が出てから考える
+OS とふだんのブラウザの信頼ストアに、jiyu の名前の外に効く証明書を加えることになり、[ADR 0015](../adr/0015-ca-name-constraints.md) の名前制約と両立しない
+jiyu は [ADR 0013](../adr/0013-browser-scoped-proxy-intercept.md) で、`jiyu browser` が起動する専用のブラウザの中だけで行う形に決めた
+拡張機能に属し、コア機能の後に置く
 
 ## あとで
 
-配布（`jiyu upgrade` による自己入れ替え、cargo-dist、インストーラ、署名、SBOM）は、PoC を抜けてから行う
+配布（`jiyu self-update` による自己入れ替え、インストーラ、署名、SBOM）は、[実装の順番](README.md#実装の順番)の配布と撤去の段階で行う
+
 CA の秘密鍵の保護（利用者から読めない場所への移動、Secure Enclave）は、potonashi が別プロセスの署名役で解いている
-jiyu は sudo を使わないので、同じ形は取れない
+jiyu は常駐に sudo を使わないので、同じ形は取れない
 鍵をキーチェーンに預ける経路を含めて、独立した課題として扱う

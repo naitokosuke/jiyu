@@ -102,4 +102,4 @@ macOS 27 で、Laravel の画面の資材のタグは画面自身とは別の ji
 
 ## 参照
 
-[開発サーバーの見分け方](../design/dev-server-identification.md)、[ADR 0014](0014-framework-compat.md)、[ADR 0017](0017-url-naming.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0025](0025-run-marks-outside-the-process.md)、[ADR 0026](0026-proxy-bypass-for-jiyus-tld.md)
+[ADR 0014](0014-framework-compat.md)、[ADR 0017](0017-url-naming.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0025](0025-run-marks-outside-the-process.md)、[ADR 0026](0026-proxy-bypass-for-jiyus-tld.md)

@@ -88,4 +88,4 @@ HTTP を話さない既知のサービスの名前とポートに当たるもの
 
 ## 参照
 
-[開発サーバーの見分け方](../design/dev-server-identification.md)、[ADR 0022](0022-dev-server-identification.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0024](0024-registered-ports.md)
+[ADR 0022](0022-dev-server-identification.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0024](0024-registered-ports.md)

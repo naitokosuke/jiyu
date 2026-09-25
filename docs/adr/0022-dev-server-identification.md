@@ -7,7 +7,7 @@
 ## 文脈
 
 jiyu は起動済みのプロセスを外側から観測するため、待ち受けているプロセスのうちどれが開発サーバーかを見分ける必要がある
-PoC は除外の規則を積み重ねて推測し、規則を足すたびに別の誤りが出た（[PoC で分かったこと](../design/poc-findings.md)）
+PoC は除外の規則を積み重ねて推測し、規則を足すたびに別の誤りが出た
 
 ADR 0021 は、候補を `jiyu init` で決めたコードの置き場の中に限った
 開発に使っている Mac で確かめると、常駐のアプリは除外できたが、置き場の中で `cargo test` が立てたテスト用のサーバーに URL が割り当たり、通知が出た
@@ -30,8 +30,6 @@ portless などの競合は、URL を付ける対象を利用者が宣言する�
 
 Git の Worktree の中で、どれにも当たらないものには、URL を割り当てるが知らせない
 それ以外には割り当てない
-
-判定の順番、各手がかりの詳細、この Mac での見込みは [開発サーバーの見分け方](../design/dev-server-identification.md) に置く
 
 `jiyu run` は、子プロセスに目印の環境変数を渡し、デーモンは待ち受けているプロセスの環境変数で明示を見分ける
 コードの置き場は尋ねない
@@ -71,4 +69,4 @@ Git の管理外のディレクトリで動く手書きのサーバーは、組�
 
 ## 参照
 
-[開発サーバーの見分け方](../design/dev-server-identification.md)、[PoC で分かったこと](../design/poc-findings.md)、[ADR 0007](0007-polling-detection.md)、[ADR 0009](0009-ssr-ca-env.md)、[ADR 0018](0018-first-assignment-notice.md)
+[ADR 0007](0007-polling-detection.md)、[ADR 0009](0009-ssr-ca-env.md)、[ADR 0018](0018-first-assignment-notice.md)

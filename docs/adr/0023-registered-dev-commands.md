@@ -63,8 +63,7 @@ preset には、実物で起動して一致を確かめたコマンドだけを�
 名前とポートで決まるこの除外はシステムコールを要さず、先に置くことで `postgres` や `sshd` の祖先のコマンドラインを読まずに済む
 その代わり、`jiyu run` も登録したコマンドも、この除外を覆せない
 覆せなくてよいのは、一つのサービスしか意味しない名前だけを一覧に載せるためであり、一覧が誤っていた場合の出口は結び付け（[ADR 0024](0024-registered-ports.md)）である
-順の根拠と、見直す条件は[開発サーバーの見分け方](../design/dev-server-identification.md)にある
 
 ## 参照
 
-[開発サーバーの見分け方](../design/dev-server-identification.md)、[ADR 0009](0009-ssr-ca-env.md)、[ADR 0014](0014-framework-compat.md)、[ADR 0016](0016-project-approval.md)、[ADR 0018](0018-first-assignment-notice.md)
+[ADR 0009](0009-ssr-ca-env.md)、[ADR 0014](0014-framework-compat.md)、[ADR 0016](0016-project-approval.md)、[ADR 0018](0018-first-assignment-notice.md)
