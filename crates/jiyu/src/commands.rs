@@ -647,7 +647,6 @@ async fn pick(
 mod tests {
     use std::path::{Path, PathBuf};
 
-
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;

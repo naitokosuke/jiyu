@@ -219,8 +219,14 @@ mod tests {
     #[test]
     fn a_daemon_that_answered_something_unwelcome_is_left_as_it_is() {
         let answered = anyhow::anyhow!("the jiyu daemon answered 404 to /v1/servers");
+        // Read as a prefix, not compared whole: anyhow puts a backtrace after
+        // it wherever `RUST_BACKTRACE` is set, as it is on the CI.
         let said = format!("{:?}", explained_by(answered, || unreachable!()));
-        assert_eq!(said, "the jiyu daemon answered 404 to /v1/servers");
+        assert!(
+            said.starts_with("the jiyu daemon answered 404 to /v1/servers"),
+            "{said}"
+        );
+        assert!(!said.contains("jiyu doctor --fix"), "{said}");
     }
 
     /// The order the questions are asked in is the whole of what keeps this
