@@ -102,9 +102,15 @@ fn keeping_five_hundred_urls_stays_quick() {
 /// Reports [`URLS`] dev servers up, each in a worktree of its own, which is
 /// the table at the size 規模 names.
 fn fill(registry: &mut Registry) {
+    report(registry, std::path::Path::new("/src"), 1000, 0);
+}
+
+/// The same, under `root`, with pids from `pids_from` and one second per
+/// server from `since`.
+fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since: u64) {
     for i in 0..URLS {
         let id = ServerId {
-            pid: u32::try_from(i).expect("fits") + 1000,
+            pid: u32::try_from(i).expect("fits") + pids_from,
             port: 3000,
         };
         registry.up(
@@ -116,20 +122,77 @@ fn fill(registry: &mut Registry) {
                 }),
                 run: None,
             },
-            placement(i),
+            placement(root, i),
             upstream(),
             "node".to_owned(),
-            i as u64,
+            since + i as u64,
         );
     }
 }
 
-fn placement(i: usize) -> Placement {
-    let root = std::path::PathBuf::from(format!("/src/shop-{i}"));
+/// What a root that moved costs, at the size 規模 names.
+///
+/// A name is chosen against the rows already in the table, and a row under
+/// this very name in a place that is no longer there is this place from
+/// before it moved, so the row moves here rather than leaving behind a
+/// suffix that never comes off (#190). Finding it asks Git about that row,
+/// on the path 応答性 holds to three seconds, so it is asked only for a row
+/// wearing the name this place wants. Here every one of the [`URLS`] rows is
+/// such a row, because one rename of a `ghq` root moves every repository on
+/// the machine at once — which is the worst this can be.
+///
+/// Git's real answer is measured, syscall included, and the places it is
+/// asked about are directories this test made and then moved: what comes
+/// back cannot depend on the machine, which is what broke #162 on Linux.
+///
+/// On the Mac this was written on, best of three: 67.3 ms to take over all
+/// [`URLS`] of them, against 53.9 ms for the same [`URLS`] first
+/// assignments above.
+#[test]
+fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
+    let tmp = tempfile::tempdir().expect("a temporary directory");
+    let src = tmp.path().join("src");
+    let work = tmp.path().join("work");
+    for i in 0..URLS {
+        std::fs::create_dir_all(src.join(format!("shop-{i}"))).expect("a worktree");
+    }
+
+    let mut before = Registry::new(Table::new(DEFAULT_LIMIT));
+    report(&mut before, &src, 1000, 0);
+
+    // The daemon after the move: nothing is running, and the rows it loaded
+    // all name places the rename took away.
+    let mut registry = Registry::asking(
+        Table::from_records(before.table().records(), DEFAULT_LIMIT),
+        jiyu_detect::git::place_is_gone,
+    );
+    std::fs::rename(&src, &work).expect("the root moves");
+
+    let started = Instant::now();
+    report(&mut registry, &work, 20_000, URLS as u64);
+    let moved = started.elapsed();
+    println!("table: {URLS} URLs taken over after the root moved, in {moved:?}");
+
+    assert_eq!(
+        registry.table().records().len(),
+        URLS,
+        "every row moved; none was left behind and none was added"
+    );
+    assert!(
+        registry.table().iter().all(|(_, entry)| entry.name == entry.base),
+        "a URL earned a suffix against a row jiyu already knew was dead"
+    );
+    // The same bound as the first assignments above: what the move adds is
+    // one `exists()` for the one row wearing each name.
+    assert!(moved < Duration::from_secs(1), "after the root moved: {moved:?}");
+}
+
+fn placement(root: &std::path::Path, i: usize) -> Placement {
+    let worktree = root.join(format!("shop-{i}"));
     Placement {
-        worktree: Some(root.clone()),
+        worktree: Some(worktree.clone()),
         branch: Some(format!("branch-{i}")),
-        dir: root,
+        dir: worktree,
         origin: Origin::Git {
             repo: "shop".to_owned(),
             branch: Some(format!("branch-{i}")),

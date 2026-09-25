@@ -426,6 +426,69 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     );
 }
 
+/// A real repository moved underneath a real dev server, which is what
+/// `git worktree move`, an `mv ~/src/shop ~/work/shop`, and one rename of a
+/// `ghq` root all are: the URL is the one it had, and not that URL with a
+/// `-2` it would then keep for good (#190).
+///
+/// The daemon is given Git's own answer about the places its rows name,
+/// because that is what it runs with. The only places it is asked about are
+/// this test's own temporary directories: its table starts empty.
+///
+/// The repository is named for this test and not `shop`, because the
+/// detector looks at the whole machine: the tests in this file run beside
+/// each other, so two of them in a repository of the same name on the same
+/// branch would each see the other's dev server and one would be told it is
+/// the second in that name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let from = tmp.path().join("src").join("moved-shop");
+    let to = tmp.path().join("work").join("moved-shop");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    git(&from, &["init", "-q"]);
+    git(&from, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let handles = state::spawn(
+        Registry::asking(Table::new(DEFAULT_LIMIT), jiyu_detect::git::place_is_gone),
+        Health::default(),
+    );
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+
+    let mut server = spawn_server_marked(&from, true);
+    let pid = server.id();
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
+    let url = servers.running.iter().find(|r| r.pid == pid).unwrap().url.clone();
+    assert_eq!(url, "https://main.moved-shop.localhost");
+    server.stop();
+    wait_for(&mut view, |s| s.running.iter().all(|r| r.pid != pid)).await;
+
+    // The repository, moved. It is the same repository on the same branch,
+    // so the name it asks for is the name it already has.
+    std::fs::rename(&from, &to).unwrap();
+
+    let mut again = spawn_server_marked(&to, true);
+    let moved_pid = again.id();
+    let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == moved_pid)).await;
+    let moved = servers.running.iter().find(|r| r.pid == moved_pid).unwrap();
+    assert_eq!(
+        moved.url, url,
+        "the URL moved with the worktree; a suffix here is one that never comes off"
+    );
+    assert!(
+        servers
+            .stopped
+            .iter()
+            .all(|stopped| !stopped.url.ends_with(".moved-shop.localhost")),
+        "the row was taken over, not left behind beside a numbered one: {:#?}",
+        servers.stopped
+    );
+    again.stop();
+}
+
 /// A repository where nothing registers the command that starts the server.
 fn started_in_a_worktree(
     config_dir: &Path,
