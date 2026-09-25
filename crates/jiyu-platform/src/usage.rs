@@ -34,14 +34,23 @@ pub struct Usage {
 }
 
 /// What this process has used since it started.
+///
+/// The resident set is read first and the peak second, because `jiyu doctor`
+/// prints the two on one line in whole megabytes and the other way round a
+/// growing process runs ahead of the peak it just recorded: measured at
+/// 49 152–81 920 bytes in this crate's own test binary, which at a megabyte
+/// boundary prints a peak below the resident set beside it. It narrows that
+/// line; it does not make the pair one snapshot, which is why the tests below
+/// hold each reading to its own question rather than to the other (#196).
 pub fn of_this_process() -> Usage {
+    let resident_memory = resident_memory();
     // SAFETY: getrusage fills the struct it is given and has no other effect.
     let usage = unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
         if libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) != 0 {
             return Usage {
                 cpu: Duration::ZERO,
-                resident_memory: resident_memory(),
+                resident_memory,
                 peak_memory: 0,
             };
         }
@@ -49,7 +58,7 @@ pub fn of_this_process() -> Usage {
     };
     Usage {
         cpu: time(usage.ru_utime) + time(usage.ru_stime),
-        resident_memory: resident_memory(),
+        resident_memory,
         // macOS reports bytes, Linux kilobytes.
         peak_memory: peak_memory(usage.ru_maxrss),
     }
@@ -135,18 +144,126 @@ mod tests {
         assert!(after.peak_memory > 0);
     }
 
-    /// The resident set is a reading of its own and not the peak repeated:
-    /// it is answered on both platforms this runs on, and it is never more
-    /// than the high-water mark the same process reports.
+    /// How far past its own high-water mark the process is pushed: enough
+    /// that both readings move well clear of the tens of kilobytes a test
+    /// binary drifts by while it warms up.
+    const GROWTH: u64 = 8 * 1024 * 1024;
+
+    /// How much of that a reading has to show. Half, so a page the kernel
+    /// accounts for on its own schedule cannot fail the test.
+    const GROWTH_SEEN: u64 = GROWTH / 2;
+
+    /// A ceiling on what the test will map, so that a peak left behind by
+    /// something else in this binary becomes a readable failure rather than
+    /// a mapping of that size.
+    const MOST: u64 = 512 * 1024 * 1024;
+
+    /// Each reading is held to its own question, not to the other one. They
+    /// are taken at two instants from two kernel counters, so
+    /// `resident <= peak` is not a fact about one snapshot: reading the peak
+    /// second only made a growing process's 49–80 KB disagreement rarer, and
+    /// a test resting on that came back as the flake that teaches people to
+    /// re-run rather than to read (#196).
+    ///
+    /// What is true of the pair is what this module claims of it: both are
+    /// answered here, the resident set is what the process holds now, and
+    /// the peak keeps the busiest moment after the pages have gone back to
+    /// the machine. So this fails if `resident_memory` were the peak
+    /// repeated, or `peak_memory` the resident set under another name.
+    ///
+    /// Every claim it makes is about one reading or about two readings of
+    /// the same counter, never one counter against the other.
     #[test]
-    fn the_resident_set_is_read_and_is_within_the_peak() {
-        let usage = of_this_process();
-        assert!(usage.resident_memory > 0, "no resident set was read");
+    fn each_memory_reading_answers_its_own_question() {
+        let idle = of_this_process();
+        assert!(idle.resident_memory > 0, "no resident set was read");
+        assert!(idle.peak_memory > 0, "no peak was read");
+
+        // A high-water mark only moves when the process is busier than it
+        // has ever been, so the mapping has to clear the peak rather than
+        // merely be large. How far there is to go is startup's business and
+        // differs by an order of magnitude — nothing at all on the Mac this
+        // was written on, 57 MB on GitHub Actions' Linux runner, where 8 MB
+        // of pages moved the resident set and left the peak exactly where it
+        // was — so it is measured rather than assumed.
+        let past_the_peak = idle.peak_memory.saturating_sub(idle.resident_memory) + GROWTH;
         assert!(
-            usage.resident_memory <= usage.peak_memory,
-            "resident {} is over the peak {}",
-            usage.resident_memory,
-            usage.peak_memory
+            past_the_peak <= MOST,
+            "the peak is {} bytes above the resident set, so this would map {past_the_peak} bytes \
+             to get past it: something else in this binary has been far busier than this test",
+            idle.peak_memory.saturating_sub(idle.resident_memory)
         );
+        let pages = MappedPages::touched(usize::try_from(past_the_peak).expect("fits in a mapping"));
+        let busy = of_this_process();
+        assert!(
+            busy.resident_memory >= idle.resident_memory + GROWTH_SEEN,
+            "the resident set did not follow {past_the_peak} bytes of touched pages: {} then {}",
+            idle.resident_memory,
+            busy.resident_memory
+        );
+        assert!(
+            busy.peak_memory >= idle.peak_memory + GROWTH_SEEN,
+            "the peak did not take in the busiest moment: {} then {}",
+            idle.peak_memory,
+            busy.peak_memory
+        );
+
+        drop(pages);
+        let after = of_this_process();
+        assert!(
+            after.resident_memory + GROWTH_SEEN <= busy.resident_memory,
+            "the resident set did not come down once the pages were given back: {} then {}",
+            busy.resident_memory,
+            after.resident_memory
+        );
+        assert!(
+            after.peak_memory >= busy.peak_memory,
+            "the peak came back down, so it is not a high-water mark: {} then {}",
+            busy.peak_memory,
+            after.peak_memory
+        );
+    }
+
+    /// Pages the kernel really hands out and really takes back, so that a
+    /// test can watch the resident set come down again. A `Vec` will not do:
+    /// whether the allocator returns freed pages to the machine is its own
+    /// business, and it usually keeps them.
+    struct MappedPages {
+        base: *mut libc::c_void,
+        len: usize,
+    }
+
+    impl MappedPages {
+        /// `len` bytes, every page written to so the kernel has to back it.
+        fn touched(len: usize) -> Self {
+            // SAFETY: a private anonymous mapping at an address the kernel
+            // picks, so it overlaps nothing this process already holds.
+            let base = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            assert_ne!(base, libc::MAP_FAILED, "{len} bytes could not be mapped");
+            // 4 KB is the smallest page either platform uses, so stepping by
+            // it touches every page on both.
+            for offset in (0..len).step_by(4096) {
+                // SAFETY: offset is inside the mapping, which is writable.
+                unsafe { base.cast::<u8>().add(offset).write(1) };
+            }
+            Self { base, len }
+        }
+    }
+
+    impl Drop for MappedPages {
+        fn drop(&mut self) {
+            // SAFETY: this unmaps the mapping this type made, once.
+            let unmapped = unsafe { libc::munmap(self.base, self.len) };
+            assert_eq!(unmapped, 0, "the mapping could not be given back");
+        }
     }
 }
