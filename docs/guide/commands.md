@@ -145,7 +145,7 @@ jiyu は、登録したコマンド（`vp run dev` などの定番のコマン�
 これらは起動したコマンドラインを消してしまい、登録できるコマンドが残らない
 `jiyu run` は目印をプロセスの外にも残すため、書き換えられても明示は失われない（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
 
-あわせて、これから起動する開発サーバーに付く名前を、環境変数で子プロセスに渡す（[#148](https://github.com/naitokosuke/jiyu/issues/148)）
+あわせて、これから起動する開発サーバーに付く名前を、環境変数で子プロセスに渡す（[ADR 0027](../adr/0027-run-tells-the-assigned-name.md)、[#148](https://github.com/naitokosuke/jiyu/issues/148)）
 
 - `JIYU_URL`：origin ごと（`https://laravel.main.jiyu.localhost`）
 - `JIYU_NAME`：ホストだけ（`laravel.main.jiyu.localhost`）
