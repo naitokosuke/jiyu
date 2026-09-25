@@ -99,6 +99,10 @@ brew upgrade jiyu
 jiyu が外部のサーバーと通信するのは `jiyu self-update` を実行したときだけになる予定で、いまは通信しない
 利用状況の送信や、更新の自動確認はしない
 
+`jiyu doctor` がクライアントに開かせる `https://jiyu-doctor.<tld>` も、環境変数にプロキシが設定されていてもそのプロキシへは出ない
+起動するクライアントに jiyu の TLD を除外リストに入れて渡すためである（[ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md)）
+外に出うるのは名前解決の問い合わせだけで、TLD を置き換えていて resolver ファイルも無い場合、`jiyu-doctor.<tld>` の問い合わせは OS が設定している DNS サーバーへ届く
+
 ## 使うのをやめる
 
 ```sh
