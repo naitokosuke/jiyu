@@ -1,0 +1,38 @@
+name: Kani
+
+# The bounded proofs in jiyu-core (docs/design/README.md, 検証の方針). Kani
+# takes minutes where the tests take seconds, and this repository is
+# private and billed by the minute, so the proofs run in a job of their
+# own: on changes that can reach jiyu-core, and once a day so that a
+# toolchain moving under them is noticed before a change is blamed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/jiyu-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/kani.yml"
+  pull_request:
+    paths:
+      - "crates/jiyu-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/kani.yml"
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Kani brings its own Rust; rust-toolchain.toml does not apply here.
+      - uses: model-checking/kani-github-action@v1.1
+        with:
+          command: cargo-kani
+          args: -p jiyu-core

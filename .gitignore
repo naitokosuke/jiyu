@@ -1,5 +1,7 @@
 /target
 /.cargo-home
+/.kani-home
+/mutants.out
 /.direnv
 # Python writes these beside the source it imports; the playground's
 # FastAPI app makes them as soon as it is run.

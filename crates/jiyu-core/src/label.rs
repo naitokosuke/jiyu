@@ -1,4 +1,10 @@
 //! Normalization of a single DNS label.
+//!
+//! The work is done on bytes in a buffer of the label's maximum size, with
+//! no heap, so that the bounded proofs below can explore every input
+//! (docs/design/README.md, 検証の方針). A label is ASCII, so bytes are
+//! characters; a non-ASCII character's bytes all become hyphens, and the
+//! run collapses into one, which is what the character would have become.
 
 /// Longest DNS label, in bytes.
 pub const MAX_LABEL_LEN: usize = 63;
@@ -14,40 +20,188 @@ pub const FALLBACK_LABEL: &str = "unnamed";
 /// one, leading and trailing hyphens are dropped, and the result is cut to
 /// 63 bytes.
 pub fn normalize(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_LABEL_LEN));
-    for ch in raw.chars() {
-        let ch = ch.to_ascii_lowercase();
-        let ch = if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            ch
-        } else {
-            '-'
-        };
-        if ch == '-' && (out.is_empty() || out.ends_with('-')) {
-            continue;
-        }
-        out.push(ch);
-    }
-    let out = truncate(&out, MAX_LABEL_LEN);
-    if out.is_empty() {
+    let mut out = [0u8; MAX_LABEL_LEN];
+    let len = normalize_into(raw.as_bytes(), &mut out);
+    if len == 0 {
         FALLBACK_LABEL.to_owned()
     } else {
-        out
+        ascii_string(&out[..len])
     }
 }
 
 /// Appends `-{n}` to `label`, cutting the label first so that the result
 /// stays within 63 bytes.
 pub fn with_suffix(label: &str, n: u32) -> String {
-    let suffix = format!("-{n}");
-    let head = truncate(label, MAX_LABEL_LEN - suffix.len());
-    format!("{head}{suffix}")
+    let mut out = [0u8; MAX_LABEL_LEN];
+    let len = with_suffix_into(label.as_bytes(), n, &mut out);
+    ascii_string(&out[..len])
 }
 
-/// Cuts `label` to at most `max` bytes and drops hyphens left at the end.
-/// Labels contain only ASCII, so any byte offset is a character boundary.
-fn truncate(label: &str, max: usize) -> String {
-    let cut = &label[..label.len().min(max)];
-    cut.trim_end_matches('-').to_owned()
+/// Writes the normalized form of `raw` into `out` and returns its length.
+/// The result never ends with a hyphen; it may be empty.
+fn normalize_into(raw: &[u8], out: &mut [u8; MAX_LABEL_LEN]) -> usize {
+    let mut len = 0;
+    for &b in raw {
+        if len == MAX_LABEL_LEN {
+            break;
+        }
+        let b = b.to_ascii_lowercase();
+        let b = if b.is_ascii_lowercase() || b.is_ascii_digit() {
+            b
+        } else {
+            b'-'
+        };
+        if b == b'-' && (len == 0 || out[len - 1] == b'-') {
+            continue;
+        }
+        out[len] = b;
+        len += 1;
+    }
+    trim_hyphens(out, len)
+}
+
+/// Writes `label` cut to leave room for `-{n}`, then `-{n}`, into `out`,
+/// and returns the length.
+fn with_suffix_into(label: &[u8], n: u32, out: &mut [u8; MAX_LABEL_LEN]) -> usize {
+    let mut digits = [0u8; 10];
+    let digits = decimal(n, &mut digits);
+    let room = MAX_LABEL_LEN - 1 - digits.len();
+
+    let head = label.len().min(room);
+    out[..head].copy_from_slice(&label[..head]);
+    let mut len = trim_hyphens(out, head);
+
+    out[len] = b'-';
+    len += 1;
+    out[len..len + digits.len()].copy_from_slice(digits);
+    len + digits.len()
+}
+
+/// Drops the hyphens at the end of `out[..len]` and returns the new length.
+fn trim_hyphens(out: &[u8; MAX_LABEL_LEN], mut len: usize) -> usize {
+    while len > 0 && out[len - 1] == b'-' {
+        len -= 1;
+    }
+    len
+}
+
+/// The decimal digits of `n`, most significant first.
+fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + u8::try_from(n % 10).expect("a digit fits a byte");
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    &buf[start..]
+}
+
+/// A `String` from bytes this module wrote, which are all ASCII.
+fn ascii_string(bytes: &[u8]) -> String {
+    debug_assert!(bytes.is_ascii());
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Bounded proofs, run by `cargo kani -p jiyu-core` (docs/design/README.md,
+/// 検証の方針). Each harness names the bounds it holds under; nothing here
+/// claims anything past them.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn is_label(out: &[u8]) -> bool {
+        !out.is_empty()
+            && out.len() <= MAX_LABEL_LEN
+            && out
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            && out[0] != b'-'
+            && out[out.len() - 1] != b'-'
+            && out.windows(2).all(|pair| pair != b"--")
+    }
+
+    /// Longest input `normalize_yields_a_label` covers, in bytes. Every
+    /// byte sequence up to this length is explored, valid UTF-8 or not.
+    /// The 63-byte cut is out of reach at this size;
+    /// `normalize_cuts_at_the_limit` covers the cut.
+    const RAW: usize = 8;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn normalize_yields_a_label() {
+        let bytes: [u8; RAW] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= RAW);
+
+        let mut out = [0u8; MAX_LABEL_LEN];
+        let n = normalize_into(&bytes[..len], &mut out);
+
+        assert!(n == 0 || is_label(&out[..n]));
+    }
+
+    /// How many bytes at the end of an input are left free around the
+    /// cut. What comes before them is a fixed run of `a`, so that the
+    /// symbolic part stays small while the cut itself is reached.
+    const TAIL: usize = 4;
+
+    /// Inputs of `MAX_LABEL_LEN - 1` bytes of `a` followed by any `TAIL`
+    /// bytes, so that every way of crossing the cut with the last bytes is
+    /// explored.
+    #[kani::proof]
+    #[kani::unwind(68)]
+    fn normalize_cuts_at_the_limit() {
+        let mut bytes = [b'a'; MAX_LABEL_LEN - 1 + TAIL];
+        let tail: [u8; TAIL] = kani::any();
+        bytes[MAX_LABEL_LEN - 1..].copy_from_slice(&tail);
+        let len: usize = kani::any();
+        kani::assume(len >= MAX_LABEL_LEN - 1 && len <= bytes.len());
+
+        let mut out = [0u8; MAX_LABEL_LEN];
+        let n = normalize_into(&bytes[..len], &mut out);
+
+        assert!(n <= MAX_LABEL_LEN);
+        assert!(is_label(&out[..n]));
+    }
+
+    /// Largest suffix `with_suffix_fits_and_keeps_the_suffix` covers,
+    /// exclusive: every suffix of up to three digits. Ten digits held too
+    /// (any `u32`), at eleven minutes on the development machine against
+    /// well under one for this, and the cut only needs the suffix's
+    /// length to vary.
+    const SUFFIX: u32 = 1000;
+
+    /// Labels of `MAX_LABEL_LEN - TAIL` bytes of `a` followed by up to
+    /// `TAIL` bytes of `a` or `-`, with any suffix under `SUFFIX`, so that
+    /// the cut falls inside the free bytes for every suffix length.
+    #[kani::proof]
+    #[kani::unwind(66)]
+    fn with_suffix_fits_and_keeps_the_suffix() {
+        let mut bytes = [b'a'; MAX_LABEL_LEN];
+        let tail: [u8; TAIL] = kani::any();
+        for b in &tail {
+            kani::assume(*b == b'a' || *b == b'-');
+        }
+        bytes[MAX_LABEL_LEN - TAIL..].copy_from_slice(&tail);
+        let len: usize = kani::any();
+        kani::assume(len >= MAX_LABEL_LEN - TAIL && len <= MAX_LABEL_LEN);
+        let n: u32 = kani::any();
+        kani::assume(n < SUFFIX);
+
+        let mut out = [0u8; MAX_LABEL_LEN];
+        let total = with_suffix_into(&bytes[..len], n, &mut out);
+
+        let mut digits = [0u8; 10];
+        let digits = decimal(n, &mut digits);
+        assert!(total <= MAX_LABEL_LEN);
+        assert!(total > digits.len());
+        let head = total - digits.len() - 1;
+        assert!(out[head] == b'-');
+        assert!(&out[head + 1..total] == digits);
+        assert!(head == 0 || out[head - 1] != b'-');
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +239,7 @@ mod tests {
     fn replaces_non_ascii_with_hyphens() {
         assert_eq!(normalize("修正/cart"), "cart");
         assert_eq!(normalize("café"), "caf");
+        assert_eq!(normalize("a修正b"), "a-b");
     }
 
     #[test]
@@ -106,6 +261,8 @@ mod tests {
     #[test]
     fn suffix_fits_within_63_bytes() {
         assert_eq!(with_suffix("main", 2), "main-2");
+        assert_eq!(with_suffix("main", 0), "main-0");
+        assert_eq!(with_suffix("main", 4_294_967_295), "main-4294967295");
         let long = "a".repeat(63);
         let suffixed = with_suffix(&long, 12);
         assert_eq!(suffixed.len(), 63);

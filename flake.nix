@@ -36,12 +36,27 @@
           packages = [
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             pkgs.cargo-deny
+            # Mutation testing: `cargo mutants -p jiyu-core` says which
+            # rewrites of the code the tests fail to notice
+            # (docs/design/README.md, 検証の方針).
+            pkgs.cargo-mutants
+            # CBMC, which Kani runs the proofs through, preprocesses its C
+            # runtime with a tool it insists on calling `gcc`. The shell's C
+            # compiler is clang, so this answers to that name with it.
+            (pkgs.writeShellScriptBin "gcc" ''exec ${pkgs.stdenv.cc}/bin/cc "$@"'')
           ];
           # Cargo looks for subcommands in $CARGO_HOME/bin before PATH, so a
           # rustup install in ~/.cargo/bin would run its own clippy and rustfmt.
           # A cargo home of the shell's own keeps the pinned ones in use.
+          #
+          # Kani is not in nixpkgs. `cargo install --locked kani-verifier`
+          # puts `cargo-kani` in that cargo home, and `cargo kani setup`
+          # fetches Kani's own Rust and CBMC into $KANI_HOME, which this
+          # keeps inside the checkout beside it. Then `cargo kani -p
+          # jiyu-core` runs the proofs (docs/design/README.md, 検証の方針).
           shellHook = ''
             export CARGO_HOME="$PWD/.cargo-home"
+            export KANI_HOME="$PWD/.kani-home"
           '';
         };
       });
