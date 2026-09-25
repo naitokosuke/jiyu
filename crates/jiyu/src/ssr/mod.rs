@@ -20,6 +20,12 @@
 //! list, so that a proxy configured in the environment does not take
 //! jiyu's names somewhere that has never heard of them (`proxy`,
 //! ADR 0026).
+//!
+//! `jiyu run` alone carries two more, and they are a different kind of
+//! thing: `JIYU_URL` and `JIYU_NAME` tell the process jiyu started the name
+//! jiyu is giving it, which changes nothing for a process that does not
+//! read them (ADR 0027). What the whole of that environment may be is
+//! [`admitted`], held against [`child_env`] by a test (#184).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -350,21 +356,11 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     ensure(&files)?;
     let mut child = std::process::Command::new(program);
     child.args(args);
-    // jiyu's own child, so this is not an interposition: the command the
-    // user typed is unchanged, and the only thing said to it is that
-    // jiyu's own names are not the proxy's business (ADR 0026). Read from
-    // this process, which is the environment the child would otherwise
-    // inherit, so the user's own exceptions survive.
-    if let Some(list) = proxy::bypass_here(crate::daemon::state::TLD) {
-        for name in proxy::BYPASS {
-            child.env(name, &list);
-        }
-    }
-    // Inherited by everything the command starts, so the daemon knows the
-    // server it ends up listening on was meant as one (ADR 0023).
-    child.env(jiyu_platform::listen::RUN_MARKER, "1");
+    // Read from this process, which is the environment the child would
+    // otherwise inherit, so the user's own exceptions survive (ADR 0026).
+    let bypass = proxy::bypass_here(crate::daemon::state::TLD);
     // A dev server that renames itself writes over the region holding both
-    // its command line and its environment, and the marker above goes with
+    // its command line and its environment, and the marker below goes with
     // it — which is every Rails application, because Puma does this (#127).
     // So the same thing is said once more outside the process, for the pid
     // this one is about to become.
@@ -372,7 +368,7 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     // mark records it, and the name is held against it (#148).
     let line = command.join(" ");
     if let Err(err) = mark_this_run(&line) {
-        // The marker above still covers most of what `jiyu run` starts, so
+        // The marker below still covers most of what `jiyu run` starts, so
         // this is worth a line on the way past rather than a refusal to run
         // the command the user asked for.
         #[allow(clippy::print_stderr, reason = "the CLI talks to the user on the terminal")]
@@ -384,26 +380,102 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     }
     // After the mark, because the name is held against it: the daemon gives
     // the name to whichever port later turns up wearing that mark (#148).
-    let named = name_this_run(&mut child, line).await;
-    // The CA variables last, because whether the replacing kind belongs here
-    // is a question the daemon has just answered: a name held for this run is
-    // jiyu assigning a URL to this directory, which is the fence's own
-    // criterion (ADR 0009), and it is a better answer than the list of
+    let named = name_this_run(line).await;
+    // The CA variables are asked for last, because whether the replacing kind
+    // belongs here is a question the daemon has just answered: a name held for
+    // this run is jiyu assigning a URL to this directory, which is the fence's
+    // own criterion (ADR 0009), and it is a better answer than the list of
     // repositories, which cannot yet know about a first run. Where no name
     // came back there is no jiyu URL for an SSR call to reach either, so the
     // adding variables and the bypass list are the whole of what is useful
     // (#187).
     let here = std::env::current_dir().unwrap_or_default();
-    let assigned = named || files.assigned_url_in(&here);
-    for change in files.changes(assigned, |name| std::env::var(name).ok()) {
-        match change.value {
+    let assigned = named.is_some() || files.assigned_url_in(&here);
+    let ca = files.changes(assigned, |name| std::env::var(name).ok());
+    apply(&mut child, &child_env(bypass.as_deref(), named.as_ref(), ca));
+    // Replaces this process, so signals and the exit status are the command's own.
+    let err = child.exec();
+    Err(err).with_context(|| format!("running {program}"))
+}
+
+/// The whole of what `jiyu run` puts in the child's environment.
+///
+/// 起動への非介在 states this as a closed list, so it is assembled in one
+/// function rather than along the way: `run` applies what this returns and
+/// changes nothing else, and [`admitted`] is the list itself, held against
+/// this function by a test (ADR 0027).
+///
+/// Two kinds, and the requirement counts kinds rather than names:
+///
+/// - What corrects an outside default for jiyu's names alone — the bypass
+///   list here (`bypass`, ADR 0026) and the CA variables (`ca`, ADR 0009).
+///   These change how a client behaves, so each one is argued for
+///   separately.
+/// - What jiyu says about jiyu to a process it started itself — the marker
+///   the daemon reads back (ADR 0023) and the name this run is being given,
+///   which the process itself may read (ADR 0027). Neither changes anything
+///   for a process that does not read it.
+fn child_env(bypass: Option<&str>, named: Option<&jiyu_api::Reserved>, ca: Vec<Change>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    // jiyu's own child, so this is not an interposition: the command the
+    // user typed is unchanged, and the only thing said to it is that jiyu's
+    // own names are not the proxy's business (ADR 0026).
+    if let Some(list) = bypass {
+        changes.extend(proxy::BYPASS.map(|name| Change::set(name, list)));
+    }
+    // Inherited by everything the command starts, so the daemon knows the
+    // server it ends up listening on was meant as one (ADR 0023).
+    changes.push(Change::set(jiyu_platform::listen::RUN_MARKER, "1"));
+    // Set or taken out, never left as it came: a `jiyu run` inside a
+    // `jiyu run` would otherwise leave the outer server's name in the inner
+    // one's environment, which is the silent kind of wrong this is here to
+    // end (ADR 0027).
+    changes.push(match named {
+        Some(reserved) => Change::set(URL_VAR, &reserved.url),
+        None => Change::remove(URL_VAR),
+    });
+    changes.push(match named {
+        Some(reserved) => Change::set(NAME_VAR, &reserved.host),
+        None => Change::remove(NAME_VAR),
+    });
+    changes.extend(ca);
+    changes
+}
+
+/// Whether 起動への非介在's list admits `name` in the child's environment.
+///
+/// The list is the requirement's, written out: a variable it does not name
+/// has to go through the door ADR 0026 and ADR 0027 went through before it
+/// can appear here (#184).
+fn admitted(name: &str) -> bool {
+    proxy::BYPASS.contains(&name)
+        || ADDING.contains(&name)
+        || REPLACING.contains(&name)
+        || name
+            .strip_prefix(SAVED_PREFIX)
+            .is_some_and(|replaced| REPLACING.contains(&replaced))
+        || name == jiyu_platform::listen::RUN_MARKER
+        || name == URL_VAR
+        || name == NAME_VAR
+}
+
+/// Puts `changes` in the environment the child will be started with.
+///
+/// The single door into that environment, so that [`admitted`] is a
+/// question asked of all of it and not of whatever a reader remembers to
+/// check (#184).
+fn apply(child: &mut std::process::Command, changes: &[Change]) {
+    for change in changes {
+        debug_assert!(
+            admitted(&change.name),
+            "{} is not in 起動への非介在's list",
+            change.name
+        );
+        match &change.value {
             Some(value) => child.env(&change.name, value),
             None => child.env_remove(&change.name),
         };
     }
-    // Replaces this process, so signals and the exit status are the command's own.
-    let err = child.exec();
-    Err(err).with_context(|| format!("running {program}"))
 }
 
 /// Leaves the mark `jiyu run` is recognised by when the command it starts
@@ -413,7 +485,8 @@ fn mark_this_run(command: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Tells the child the name jiyu gives the dev server it is about to be.
+/// Asks the daemon for the name jiyu gives the dev server this run is about
+/// to be, for [`child_env`] to tell the child.
 ///
 /// The name cannot be worked out here: it is settled when a port is seen,
 /// and two servers in one directory differ by nothing else. So the daemon
@@ -424,29 +497,19 @@ fn mark_this_run(command: &str) -> anyhow::Result<()> {
 /// tell this run from the other dev server in the same directory before
 /// either has a port (`jiyu_core::table::Entry::run`).
 ///
-/// Where no name comes back, the variables are cleared rather than guessed
-/// at. The command still runs — it is the user's, not jiyu's — and a
-/// `process.env.JIYU_URL` that is unset is a value a config can test,
-/// while a URL that reaches nothing is one it cannot. Clearing matters as
-/// much as setting: a `jiyu run` inside a `jiyu run` would otherwise leave
-/// the outer server's name in the inner one's environment, which is the
-/// silent kind of wrong this is here to end.
+/// Where no name comes back, `None` is the answer rather than a guessed
+/// one, and `child_env` takes the variables out. The command still runs —
+/// it is the user's, not jiyu's — and a `process.env.JIYU_URL` that is
+/// unset is a value a config can test, while a URL that reaches nothing is
+/// one it cannot.
 ///
 /// Whether a name came back answers a second question too: a name held for
 /// this run is jiyu assigning a URL where it runs, which is what the
 /// replacing CA variables are fenced to (`Files::changes`).
-async fn name_this_run(child: &mut std::process::Command, command: String) -> bool {
-    child.env_remove(URL_VAR);
-    child.env_remove(NAME_VAR);
-    let Some(mark) = crate::runmark::Marks::of_this_process() else {
-        return false; // No mark was left, so nothing can be held against one.
-    };
-    let Ok(dir) = std::env::current_dir() else {
-        return false;
-    };
-    let Ok(socket) = jiyu_platform::paths::control_socket() else {
-        return false;
-    };
+async fn name_this_run(command: String) -> Option<jiyu_api::Reserved> {
+    let mark = crate::runmark::Marks::of_this_process()?; // No mark was left, so nothing can be held against one.
+    let dir = std::env::current_dir().ok()?;
+    let socket = jiyu_platform::paths::control_socket().ok()?;
     let asked = jiyu_api::Reserve {
         process: mark,
         dir,
@@ -454,11 +517,7 @@ async fn name_this_run(child: &mut std::process::Command, command: String) -> bo
     };
     let named = tokio::time::timeout(NAMING_TIMEOUT, crate::client::reserve(&socket, &asked)).await;
     match named {
-        Ok(Ok(reserved)) => {
-            child.env(URL_VAR, &reserved.url);
-            child.env(NAME_VAR, &reserved.host);
-            true
-        }
+        Ok(Ok(reserved)) => Some(reserved),
         // The daemon is the only thing that can name a dev server, so
         // without one there is no name to give. Said once, because a
         // config that reads the variable will otherwise fail further on
@@ -467,14 +526,14 @@ async fn name_this_run(child: &mut std::process::Command, command: String) -> bo
             warn(&format!(
                 "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
             ));
-            false
+            None
         }
         Err(_) => {
             warn(&format!(
                 "no {URL_VAR} for this run: the daemon did not answer within {}s",
                 NAMING_TIMEOUT.as_secs()
             ));
-            false
+            None
         }
     }
 }
@@ -686,5 +745,101 @@ mod tests {
         let fish = ca_env(&changes, Shell::Fish, Some(".localhost"));
         assert!(fish.contains("set -gx NO_PROXY '.localhost'\n"), "{fish}");
         assert!(fish.contains("set -gx no_proxy '.localhost'\n"), "{fish}");
+    }
+
+    fn reserved() -> jiyu_api::Reserved {
+        jiyu_api::Reserved {
+            url: "https://laravel.main.shop.localhost".to_owned(),
+            host: "laravel.main.shop.localhost".to_owned(),
+        }
+    }
+
+    /// The environments a `jiyu run` can find itself in: nothing of the
+    /// user's, a corporate root and bundle, and jiyu's own bundle inherited
+    /// from a parent. Each answers `Files::changes` differently.
+    const FOUND: [&[(&str, &str)]; 3] = [
+        &[],
+        &[
+            ("NODE_EXTRA_CA_CERTS", "/corp.pem"),
+            ("SSL_CERT_FILE", "/corp.pem"),
+        ],
+        &[
+            ("SSL_CERT_FILE", "/d/ssr/bundle.pem"),
+            ("_JIYU_SAVED_SSL_CERT_FILE", "/corp.pem"),
+        ],
+    ];
+
+    /// Every variable `jiyu run` may put in the child's environment, over
+    /// every combination of answers it can get.
+    fn every_name() -> std::collections::BTreeSet<String> {
+        let files = Files::new(Path::new("/d"));
+        let mut names = std::collections::BTreeSet::new();
+        let mut every_ca = Vec::new();
+        for found in FOUND {
+            for assigned in [true, false] {
+                every_ca.push(files.changes(assigned, env(found)));
+            }
+        }
+        for ca in every_ca {
+            for bypass in [None, Some(".localhost")] {
+                for named in [None, Some(reserved())] {
+                    // Through a real `Command`, so the assertion is about
+                    // the environment the child would be started with.
+                    let mut child = std::process::Command::new("true");
+                    apply(&mut child, &child_env(bypass, named.as_ref(), ca.clone()));
+                    let set = child.get_envs();
+                    names.extend(set.map(|(name, _)| name.to_string_lossy().into_owned()));
+                }
+            }
+        }
+        names
+    }
+
+    /// 起動への非介在 states what `jiyu run` may put in the child's
+    /// environment as a closed list, and the list is the only thing that
+    /// decides the next variable. So it is held here rather than by whoever
+    /// reads the diff: a name that is not in it has to go through the door
+    /// ADR 0026 and ADR 0027 went through first (#184).
+    #[test]
+    fn run_puts_only_the_variables_the_requirements_name_in_the_child() {
+        let names = every_name();
+        for name in &names {
+            assert!(admitted(name), "{name} is not in 起動への非介在's list");
+        }
+        let listed: std::collections::BTreeSet<String> = proxy::BYPASS
+            .into_iter()
+            .chain(ADDING)
+            .chain(REPLACING)
+            .map(str::to_owned)
+            .chain(REPLACING.map(|name| format!("{SAVED_PREFIX}{name}")))
+            .chain([
+                jiyu_platform::listen::RUN_MARKER.to_owned(),
+                URL_VAR.to_owned(),
+                NAME_VAR.to_owned(),
+            ])
+            .collect();
+        assert_eq!(names, listed);
+        // The list is closed, not a function that says yes: a variable of
+        // the same family that nothing has argued for is refused.
+        assert!(!admitted("JIYU_PORT"));
+        assert!(!admitted("VITE_JIYU_URL"));
+        assert!(!admitted("_JIYU_SAVED_NODE_EXTRA_CA_CERTS"));
+    }
+
+    /// The name is set from the daemon's answer and taken out when there is
+    /// none, never left as it came: a `jiyu run` inside a `jiyu run` would
+    /// otherwise hand the inner server the outer one's name, and a config
+    /// reading it cannot tell a stale name from its own (ADR 0027).
+    #[test]
+    fn the_name_is_either_this_runs_own_or_taken_out() {
+        let with = child_env(None, Some(&reserved()), Vec::new());
+        assert_eq!(value(&with, URL_VAR), Some("https://laravel.main.shop.localhost"));
+        assert_eq!(value(&with, NAME_VAR), Some("laravel.main.shop.localhost"));
+        let without = child_env(None, None, Vec::new());
+        assert_eq!(value(&without, URL_VAR), None);
+        assert_eq!(value(&without, NAME_VAR), None);
+        // The marker is not conditional on a name: what it is read for is
+        // the port that turns up, which a run without a name still has.
+        assert_eq!(value(&without, jiyu_platform::listen::RUN_MARKER), Some("1"));
     }
 }

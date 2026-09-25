@@ -106,7 +106,10 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   二つともプロジェクトのディレクトリから名前を取るため、後から検知された方が連番のサフィックスを持つ（[ADR 0017](../adr/0017-url-naming.md)）
   画面の `@vite` は `public/hot` に書かれた origin をそのまま `src` にするため、既定では `http://[::1]:5174` を指し、https の画面では混在コンテンツとしてブラウザに止められる
   jiyu の名前を使わせるには、Vite 側に `server.origin` でその名前を教える
-  名前は `jiyu run` が `JIYU_URL` で渡すため、`origin: process.env.JIYU_URL` と書けば、ブランチを変えても worktree を変えても正しい（#148）
+  二つの名前の割り当てと到達はこの設定によらず、この設定が変えるのは画面が別の名前の資材を読めるかどうかである
+  Rails の `config.hosts` と同じく、フレームワークがプロキシ経由で動くために足す設定であり、jiyu がこのファイルを書くことはない
+  名前は `jiyu run` が `JIYU_URL` で渡すため、`origin: process.env.JIYU_URL` と書けば、ブランチを変えても worktree を変えても正しい（[ADR 0027](../adr/0027-run-tells-the-assigned-name.md)、#148）
+  jiyu を使わない環境では未定義になり、Vite は自分の既定の origin に戻る
   それだけでは足りず、`server.cors` も足す
   laravel-vite-plugin は `server.origin` をアプリ側の origin と読んで `server.cors.origin` をそこから作るため、`server.origin` を設定すると Vite が許すのは自分自身の名前だけになり、画面の名前からの読み込みが CORS で断られる
   二つの名前は必ず別であり、画面は必ず cross-origin の呼び出し元になる
