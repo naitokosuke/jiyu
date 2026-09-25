@@ -277,10 +277,15 @@ async fn clients_finding(
         (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
         _ => false,
     };
-    // Read before the clients are asked, and from this process, which is
-    // the environment they inherit: a proxy here is a proxy for them.
+    // Both read before any client starts, and from this process, which is
+    // the environment they would otherwise inherit: `proxy` is what a
+    // client started from here would do with jiyu's names, and `bypass` is
+    // what keeps the clients jiyu starts below from doing it (ADR 0026).
+    // Asking through the proxy would put jiyu's own name on the wire to
+    // learn what these two variables already say (#183).
     let proxy = ssr::proxy::in_the_way(crate::daemon::state::TLD);
-    let asked = clients::ask_all(&url, proxy.is_some()).await;
+    let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
+    let asked = clients::ask_all(&url, bypass.as_deref()).await;
     let chose_this = declined.contains(&Item::Trust) || declined.contains(&Item::ShellHook);
     clients::finding(
         &url,
