@@ -46,6 +46,7 @@ CBMC は C の実行時ライブラリの前処理に `gcc` という名前の�
 
 `.github/workflows/kani.yml` が、`jiyu-core` に触れる変更と日次で `cargo kani -p jiyu-core` を回す
 Linux の runner には gcc があるため、開発シェルの細工は要らない
+初回の実行は、Kani の導入を含めて 3 分 36 秒だった
 
 ## cargo-mutants
 
