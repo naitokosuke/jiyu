@@ -240,8 +240,13 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
     let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
     // An agent that reads this URL would hold one that reaches nothing, so
     // it gets the reason and a failure instead (#106).
-    if let Some(why) = cli::no_urls(&servers) {
-        eprintln!("{why}");
+    //
+    // Whatever took the reach away, including a degradation that leaves the
+    // URLs working in Chrome, Firefox and Edge: what reads `jiyu url` is an
+    // agent or a script, and what it makes its requests with is none of the
+    // three (#193).
+    if let Some(blocked) = cli::unreachable(&servers) {
+        eprintln!("{}", blocked.with_cause);
         return Ok(ExitCode::FAILURE);
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
@@ -433,9 +438,18 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     let servers = client::servers(&jiyu_platform::paths::control_socket()?).await?;
     // Opening a browser at a name that resolves to nothing tells the user
     // less than saying why there is nothing to open (#106).
-    if let Some(why) = cli::no_urls(&servers) {
-        eprintln!("{why}");
-        return Ok(ExitCode::FAILURE);
+    if let Some(blocked) = cli::unreachable(&servers) {
+        eprintln!("{}", blocked.with_cause);
+        // Only when no client reaches the URL. Chrome, Firefox and Edge
+        // resolve these names themselves, so a browser is the one client
+        // that still reaches it while the machine's resolver does not, and
+        // refusing to open one would take away the way of working ADR 0003
+        // degrades to — which 「一つの機能の縮退がほかの機能の稼働を妨げな
+        // い」 forbids. Which browser this opens is the OS's choice and not
+        // jiyu's, so the reason is printed either way (#193).
+        if blocked.reach == jiyu_core::health::Reach::Nobody {
+            return Ok(ExitCode::FAILURE);
+        }
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
     let url = match cli::url(&servers, &here, false) {

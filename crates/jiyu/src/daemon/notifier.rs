@@ -8,8 +8,6 @@ use jiyu_core::health::{Item, Notice};
 use jiyu_platform::notify::Permission;
 use tokio::sync::mpsc;
 
-use super::state;
-
 /// How often the permission to notify is checked.
 pub const PERMISSION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -34,7 +32,7 @@ pub fn for_url(url: &str) -> Message {
 pub fn for_notice(notice: &Notice) -> Message {
     let fix = notice.item.fix();
     Message {
-        title: format!("jiyu: {} stopped working", state::item_name(notice.item)),
+        title: format!("jiyu: {} stopped working", notice.item.name()),
         body: format!("{}\nClick to copy `{fix}`, which fixes it.", notice.cause),
         copy: fix.to_owned(),
     }

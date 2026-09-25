@@ -4,6 +4,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use jiyu_api::{Place, RunningServer, Servers};
+use jiyu_core::health::{Item, Reach};
 use jiyu_core::server::Placement;
 
 /// Text of `jiyu ls`. URLs come first on each line so terminals can make
@@ -28,11 +29,24 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     if !problems.is_empty() {
         out.push('\n');
     }
-    if let Some(why) = no_urls(servers) {
-        // In place of the list, not above it: the point is that there is
-        // nothing to list, and a URL printed here would not work (#106).
-        let _ = writeln!(out, "{why}");
-    } else {
+    let blocked = unreachable(servers);
+    if let Some(blocked) = &blocked {
+        let said = if blocked.at_the_head {
+            &blocked.consequence
+        } else {
+            &blocked.with_cause
+        };
+        let _ = writeln!(out, "{said}");
+    }
+    // Nothing reaches these URLs, so there is nothing to list and the line
+    // above stands in place of the list (#106). Where some client still
+    // reaches them the list follows that line instead: the names are real
+    // in Chrome, Firefox and Edge, and a user who reads only the head
+    // cannot tell which of the two they are in (#193).
+    if blocked.as_ref().is_none_or(|b| b.reach != Reach::Nobody) {
+        if blocked.is_some() {
+            out.push('\n');
+        }
         if servers.running.is_empty() {
             out.push_str("No dev servers are running.\n");
         }
@@ -103,25 +117,78 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     out
 }
 
-/// What jiyu says in place of a URL while it does not have ports 80 and
-/// 443, and `None` while it does (ADR 0006).
+/// A degradation that has taken the URLs' reach away, and what to say
+/// about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreachable {
+    /// Who still reaches the URLs jiyu has handed out.
+    pub reach: Reach,
+    /// What has become of the URLs, for a caller that has already put the
+    /// failing row on the screen.
+    pub consequence: String,
+    /// The same with that row's own words after it, for a caller that has
+    /// not: `jiyu url` and `jiyu open` print one line and nothing else, so
+    /// an agent reading it has no head line to look up at.
+    pub with_cause: String,
+    /// Whether the row is among the problems at the head of `jiyu ls`
+    /// already. A row the user turned down in `jiyu init` is not: that
+    /// choice is kept out of the problems there, and the consequence for
+    /// their URLs is not.
+    pub at_the_head: bool,
+}
+
+/// What stands between the URLs jiyu has handed out and the clients that
+/// would use them, and `None` while every client reaches every URL.
 ///
-/// The URL jiyu promises carries no port number, and on the fallback ports
-/// nothing carries such a URL to the proxy, so every URL it could hand out
-/// now would resolve to nothing. It says that instead, once, rather than
-/// filling a list with names and letting the user find out one at a time
-/// (requirements: 既知の制約とリスク).
+/// The question is asked of the degradation table, and each row answers
+/// for itself ([`Item::reach_when_broken`]). It used to be asked of a list
+/// of item names kept here, holding one name; `name resolution` joined the
+/// table two days before the list was found to be a list, and until then
+/// `jiyu ls` printed every URL of a machine that resolved none of them and
+/// `jiyu url` handed an agent one and exited 0 (#193).
 ///
 /// A user who turned the standard ports down in `jiyu init` is told as
 /// well: the degradation table keeps that choice out of the problems at
 /// the top of `jiyu ls`, but the consequence for their URLs is the same.
-pub fn no_urls(servers: &Servers) -> Option<&'static str> {
-    let missing = servers.health.iter().any(|h| h.item == "standard ports" && !h.ok);
-    missing.then_some(
-        "jiyu has no URL to give while it does not have ports 80 and 443: a URL without a port \
-         number would reach nothing. The names it has already given are kept. `jiyu doctor` says \
-         what has the ports.",
-    )
+pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
+    // The worst of the failing rows, because one thing is said and it has
+    // to be true of all of them.
+    let (reach, row) = servers
+        .health
+        .iter()
+        .filter(|h| !h.ok)
+        .filter_map(|h| Item::from_name(&h.item).map(|item| (item.reach_when_broken(), h)))
+        .max_by_key(|(reach, _)| *reach)?;
+    let cause = row.cause.as_deref().unwrap_or("not working");
+    let item = &row.item;
+    let consequence = match reach {
+        // Trust is the example 「一つの機能の縮退がほかの機能の稼働を妨げな
+        // い」 names: the URL reaches the dev server, and the browser warns
+        // about what answers on it.
+        Reach::Everyone => return None,
+        // Not a suppression. On such a machine the ADR's degradation is to
+        // those three browsers, so a list of URLs that work in them is
+        // worth more than no list — as long as it says who they work for
+        // (ADR 0003).
+        Reach::OwnResolverBrowsers => format!(
+            "Only Chrome, Firefox, and Edge reach these URLs while {item} is not working: they \
+             resolve the names themselves, and nothing else here does. `jiyu doctor` says what \
+             would make them resolve again."
+        ),
+        // Said once, rather than filling a list with names and letting the
+        // user find out one at a time (requirements: 既知の制約とリスク).
+        Reach::Nobody => format!(
+            "jiyu has no URL to give while {item} is not working: every URL it could hand out \
+             now would reach nothing. The names it has already given are kept. `jiyu doctor` \
+             says what is wrong."
+        ),
+    };
+    Some(Unreachable {
+        reach,
+        with_cause: format!("{consequence}\n{item}: {cause}"),
+        consequence,
+        at_the_head: !row.declined,
+    })
 }
 
 /// URLs numbered for choosing in `jiyu watch`. A URL keeps its number for
@@ -445,21 +512,36 @@ mod tests {
         assert!(!out.contains("start at login"));
     }
 
+    /// One failing row of the degradation table, as the control API sends
+    /// it. The causes are the ones the daemon writes
+    /// (`daemon::serve_http`, `daemon::health::resolution_check`), so that
+    /// what the tests below read is what a user reads.
+    fn broken(item: Item, declined: bool) -> jiyu_api::HealthStatus {
+        let cause = match item {
+            Item::StandardPorts => "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs",
+            Item::NameResolution => {
+                "*.localhost does not resolve to loopback; Safari, curl, and SSR reach no URL of \
+                 jiyu's"
+            }
+            _ => "not working",
+        };
+        jiyu_api::HealthStatus {
+            item: item.name().to_owned(),
+            ok: false,
+            cause: Some(cause.to_owned()),
+            fix: (!declined).then(|| item.fix().to_owned()),
+            declined,
+            lost: false,
+        }
+    }
+
     /// Names that resolve to nothing are worse than no list at all, so the
     /// list says why there is none (#106).
     #[test]
     fn ls_says_jiyu_has_no_url_to_give_while_the_standard_ports_are_missing() {
-        let ports = |declined: bool| jiyu_api::HealthStatus {
-            item: "standard ports".into(),
-            ok: false,
-            cause: Some("launchd did not hand over ports 80 and 443".into()),
-            fix: (!declined).then(|| "jiyu doctor --fix".to_owned()),
-            declined,
-            lost: false,
-        };
         let out = ls(
             &Servers {
-                health: vec![ports(false)],
+                health: vec![broken(Item::StandardPorts, false)],
                 ..monorepo()
             },
             false,
@@ -470,10 +552,12 @@ mod tests {
         assert!(!out.contains("No dev servers are running"), "{out}");
 
         // Turning the ports down in `jiyu init` keeps the item out of the
-        // problems at the top, but the URLs are gone all the same.
+        // problems at the top, but the URLs are gone all the same — and
+        // the cause comes with the consequence, because nothing above it
+        // carries the cause on this screen.
         let declined = ls(
             &Servers {
-                health: vec![ports(true)],
+                health: vec![broken(Item::StandardPorts, true)],
                 ..monorepo()
             },
             false,
@@ -483,6 +567,112 @@ mod tests {
 
         // Nothing changes while the ports are there.
         assert!(ls(&monorepo(), false).contains("https://"));
+    }
+
+    /// `jiyu ls` used to print every URL of a machine that resolved none
+    /// of them, because the one row it asked about was the ports (#193).
+    ///
+    /// The list stays, because Chrome, Firefox and Edge resolve these
+    /// names themselves and the URLs are real there (ADR 0003) — but it
+    /// no longer reads like the list on a healthy machine.
+    #[test]
+    fn ls_says_who_reaches_the_urls_while_the_names_do_not_resolve() {
+        let out = ls(
+            &Servers {
+                health: vec![broken(Item::NameResolution, false)],
+                ..monorepo()
+            },
+            false,
+        );
+        assert!(
+            out.contains("https://"),
+            "the URLs are still worth listing: {out}"
+        );
+        assert!(
+            out.contains("Only Chrome, Firefox, and Edge reach these URLs"),
+            "{out}"
+        );
+        // The row is at the head already, so the consequence does not say
+        // the cause over again: the clients that get nothing are named
+        // once on this screen.
+        assert_eq!(out.matches("Safari, curl, and SSR").count(), 1, "{out}");
+    }
+
+    /// Which degradations take the URLs away and which leave them,
+    /// answered for every row there is: the bug was a row whose failure
+    /// cost the URLs their reach and which nothing asked about, so the
+    /// test walks the table rather than naming the rows it expects (#193).
+    ///
+    /// It drives the failure from the table and not from the machine. This
+    /// Mac resolves `*.localhost` natively and could only be made to stop
+    /// by writing `/etc/resolver`, and the CI's Linux answers differently
+    /// again, which is how #162 broke there.
+    #[test]
+    fn every_row_that_costs_the_urls_their_reach_stops_jiyu_handing_one_out() {
+        assert_eq!(unreachable(&monorepo()), None, "a healthy table hands out URLs");
+        for item in Item::ALL {
+            let servers = Servers {
+                health: vec![broken(item, false)],
+                ..monorepo()
+            };
+            let blocked = unreachable(&servers);
+            match item.reach_when_broken() {
+                // `jiyu url` prints the URL and exits 0, which is what
+                // 「一つの機能の縮退がほかの機能の稼働を妨げない」 asks.
+                Reach::Everyone => assert_eq!(blocked, None, "{}", item.name()),
+                // `jiyu url` prints this and fails instead: what reads it
+                // is an agent, and an agent is none of the three browsers.
+                reach => {
+                    let blocked = blocked.unwrap_or_else(|| {
+                        panic!(
+                            "{} failing means no URL of jiyu's reaches what reads `jiyu url`, so \
+                             it must not print one and exit 0 (#193)",
+                            item.name(),
+                        )
+                    });
+                    assert_eq!(blocked.reach, reach);
+                    assert!(blocked.with_cause.contains(item.name()), "{blocked:?}");
+                }
+            }
+        }
+    }
+
+    /// Two rows failing at once are one thing to say, and it is the worse
+    /// of the two: a machine with neither its ports nor its names has no
+    /// URL for anyone, not a URL for Chrome.
+    #[test]
+    fn the_worst_failing_row_is_the_one_the_list_speaks_for() {
+        let servers = Servers {
+            health: vec![
+                broken(Item::NameResolution, false),
+                broken(Item::StandardPorts, false),
+                broken(Item::Trust, false),
+            ],
+            ..monorepo()
+        };
+        let blocked = unreachable(&servers).expect("the ports are gone");
+        assert_eq!(blocked.reach, Reach::Nobody);
+        assert!(!ls(&servers, false).contains("https://"));
+    }
+
+    /// A row a newer daemon reports and this jiyu has no name for is not
+    /// read as a reason to stop handing out URLs: it is read as nothing,
+    /// which is what it was before that daemon existed.
+    #[test]
+    fn a_row_this_jiyu_does_not_know_takes_no_url_away() {
+        let servers = Servers {
+            health: vec![jiyu_api::HealthStatus {
+                item: "quantum entanglement".into(),
+                ok: false,
+                cause: Some("spooky".into()),
+                fix: None,
+                declined: false,
+                lost: false,
+            }],
+            ..monorepo()
+        };
+        assert_eq!(unreachable(&servers), None);
+        assert!(ls(&servers, false).contains("https://"));
     }
 
     #[test]

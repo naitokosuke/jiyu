@@ -535,7 +535,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
         None,
         handles.tx.clone(),
     ));
-    let named = jiyu::daemon::state::item_name(Item::NameResolution);
+    let named = Item::NameResolution.name();
     let row = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let health = client::servers(&path).await.unwrap().health;
@@ -553,5 +553,71 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     assert_eq!(row.ok, row.fix.is_none());
 
     watcher.abort();
+    daemon.stop().await;
+}
+
+/// A machine whose names have stopped resolving, from the daemon's table
+/// through the control API to what the CLI decides: `jiyu url` gets the
+/// reason and a failure rather than a URL and a zero exit (#193).
+///
+/// The failure is reported to the core rather than asked of the machine.
+/// This Mac resolves `*.localhost` natively and could only be stopped by
+/// writing `/etc/resolver`, and the CI's Linux answers for itself again —
+/// which is how #162 broke there.
+#[tokio::test]
+async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
+    use jiyu_core::health::{Check, Item, Reach};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let handles = jiyu::daemon::state::spawn(
+        Registry::new(Table::new(DEFAULT_LIMIT)),
+        jiyu_core::health::Health::default(),
+    );
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+        },
+    )
+    .await;
+
+    let cause = "*.localhost does not resolve to loopback; Safari, curl, and SSR reach no URL of \
+                 jiyu's";
+    jiyu::daemon::health::report(
+        &handles.tx,
+        Item::NameResolution,
+        Check::Failing {
+            cause: cause.to_owned(),
+        },
+    )
+    .await;
+
+    let servers = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let servers = client::servers(&path).await.unwrap();
+            if servers.health.iter().any(|row| !row.ok) {
+                return servers;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the core publishes the row it was just told about");
+
+    let blocked = jiyu::cli::unreachable(&servers)
+        .expect("`jiyu url` must not hand an agent a URL that reaches nothing");
+    assert_eq!(blocked.reach, Reach::OwnResolverBrowsers);
+    assert!(blocked.with_cause.contains(cause), "{blocked:?}");
+    assert!(
+        jiyu::cli::ls(&servers, false).contains("Only Chrome, Firefox, and Edge reach these URLs"),
+        "the list says who reaches the names it prints"
+    );
+
     daemon.stop().await;
 }
