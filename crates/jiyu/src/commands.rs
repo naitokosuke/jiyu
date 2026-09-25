@@ -315,6 +315,12 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
         println!("jiyu's root CA is already trusted.");
         return Ok(ExitCode::SUCCESS);
     }
+    // Said before the sentence about sudo, which this OS has nothing to ask
+    // it for (requirements: 動作環境).
+    if !trust::is_supported() {
+        print!("{}", crate::ca::report(&crate::ca::Trusted::Unsupported, &root));
+        return Ok(ExitCode::FAILURE);
+    }
 
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
     println!(
@@ -322,14 +328,15 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
         jiyu_pki::ca::permitted_scope(&[crate::daemon::state::TLD])
     );
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
-    trust::register(&root)?;
-
-    if trust::is_trusted(&root)? {
-        println!("Trusted. Browsers now accept jiyu's HTTPS URLs without a warning.");
+    // This command is the user asking for the trust directly, so a refusal
+    // is its own failure and says so in the exit code — while still handing
+    // over what to do by hand, which is what a `?` here never did (#186).
+    let outcome = crate::ca::register(&root);
+    print!("{}", crate::ca::report(&outcome, &root));
+    if outcome.is_trusted() {
+        println!("Browsers now accept jiyu's HTTPS URLs without a warning.");
         Ok(ExitCode::SUCCESS)
     } else {
-        eprintln!("macOS accepted the change but does not report the CA as trusted yet.");
-        eprintln!("Check Keychain Access, or add {} by hand.", root.display());
         Ok(ExitCode::FAILURE)
     }
 }
@@ -361,13 +368,14 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         }
     }
     crate::ca::ensure(dir)?;
-    trust::register(&root)?;
-    if trust::is_trusted(&root)? {
-        println!("Done. The new CA is trusted.");
-        println!("{}", daemon_takes_up_the_new_ca().await);
+    let outcome = crate::ca::register(&root);
+    print!("{}", crate::ca::report(&outcome, &root));
+    // The new CA is the one jiyu serves from whether or not the keychain
+    // took it, so what the daemon does with it is said either way.
+    println!("{}", daemon_takes_up_the_new_ca().await);
+    if outcome.is_trusted() {
         Ok(ExitCode::SUCCESS)
     } else {
-        eprintln!("macOS accepted the change but does not report the new CA as trusted yet.");
         Ok(ExitCode::FAILURE)
     }
 }

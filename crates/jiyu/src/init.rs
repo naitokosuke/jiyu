@@ -35,22 +35,17 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let dir = ca::dir()?;
     ca::ensure(&dir)?;
     let root = jiyu_pki::ca::root_path(&dir);
-    if trust::is_trusted(&root)? {
-        println!("✓ jiyu's root CA is trusted.");
-        Choices::set(&[Item::Trust], false)?;
-    } else if ask.yes(&trust_question())? {
-        Choices::set(&[Item::Trust], false)?;
-        trust::register(&root)?;
-        if trust::is_trusted(&root)? {
-            println!("✓ jiyu's root CA is trusted.");
-        } else {
-            println!("! macOS does not report the CA as trusted yet; run `jiyu trust` again later.");
-        }
-    } else {
-        // Remembered, so jiyu shows it as your choice and does not push you to fix it.
-        Choices::set(&[Item::Trust], true)?;
-        println!("- Skipped. Browsers will warn about jiyu's certificates until you run `jiyu trust`.");
-    }
+    let store = TrustStore {
+        supported: trust::is_supported(),
+        // A `security` that cannot be run is a root that is not trusted,
+        // and the step below says so in words. Leaving through here instead
+        // would end the setup over the one part of it nothing else needs.
+        trusted: trust::is_trusted(&root).unwrap_or(false),
+    };
+    let step = trust_step(&mut std::io::stdout(), &ask, &root, store, &mut || {
+        ca::register(&root)
+    })?;
+    Choices::set(&[Item::Trust], step.declined)?;
 
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
 
@@ -106,7 +101,108 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         _ => {}
     }
     println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
+    // Said last as well as where it happened, so that a run which finished
+    // without the trust it asked for does not read as one where everything
+    // worked (requirements: 縮退したまま成功したかのように振る舞わない).
+    if !step.trusted {
+        println!(
+            "Browsers warn about jiyu's certificates until its root CA is trusted; \
+             `jiyu doctor` says how at any time."
+        );
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the machine says about jiyu's root CA before anything is asked of
+/// it.
+#[derive(Clone, Copy, Debug)]
+struct TrustStore {
+    /// Whether this OS has a trust store jiyu knows how to register with.
+    supported: bool,
+    /// Whether it already trusts the root.
+    trusted: bool,
+}
+
+/// What came of the first step, for the steps and the closing lines after it.
+#[derive(Debug, PartialEq, Eq)]
+struct TrustStep {
+    trusted: bool,
+    /// Whether the user turned the registration down, which is the one
+    /// answer jiyu remembers as their choice and stops asking about
+    /// (requirements: 縮退と修復).
+    ///
+    /// A registration that was asked for and refused is not this. The exit
+    /// status cannot tell a cancelled dialog from an MDM policy, and
+    /// guessing "declined" would take the Trust row out of what `jiyu
+    /// doctor` reports as failing and out of what `--fix` offers — on the
+    /// managed Mac, exactly where the user most needs both. So a refusal
+    /// stays a fault to fix, and the route to "my choice" stays the answer
+    /// `n` at the question above, which `jiyu init` can be run again to give.
+    declined: bool,
+}
+
+/// The one step of `jiyu init` whose answer can come from something other
+/// than the user, and the one that used to end the run (#186).
+///
+/// Nothing here stops the setup. An untrusted CA costs a browser warning,
+/// not a URL, while the steps after this one — the resolver file, the shell
+/// hook, the `LaunchAgent` with ports 80 and 443 — are what makes jiyu work
+/// at all, so a first run that half-worked and said which half is worth
+/// more than one that stopped (requirements: HTTPS と証明書, 縮退と修復).
+///
+/// What the machine says comes in rather than being read here, and so does
+/// the registration, because registering writes to the System keychain: no
+/// test may do that, so the three ways it says no are reachable by no other
+/// route.
+fn trust_step(
+    out: &mut impl Write,
+    ask: &Asker,
+    root: &Path,
+    store: TrustStore,
+    register: &mut dyn FnMut() -> ca::Trusted,
+) -> anyhow::Result<TrustStep> {
+    if store.trusted {
+        writeln!(out, "{}", ca::Trusted::Yes.said())?;
+        return Ok(TrustStep {
+            trusted: true,
+            declined: false,
+        });
+    }
+    if !store.supported {
+        // Not a failure, and not a question either: there is no keychain to
+        // ask about and no password to ask for (requirements: 動作環境).
+        write!(out, "{}", ca::report(&ca::Trusted::Unsupported, root))?;
+        return Ok(TrustStep {
+            trusted: false,
+            declined: false,
+        });
+    }
+    if !ask.yes(&trust_question())? {
+        // Remembered, so jiyu shows it as your choice and does not push you to fix it.
+        writeln!(
+            out,
+            "- Skipped. Browsers will warn about jiyu's certificates until you run `jiyu trust`."
+        )?;
+        return Ok(TrustStep {
+            trusted: false,
+            declined: true,
+        });
+    }
+    let mut outcome = register();
+    writeln!(out, "{}", outcome.said())?;
+    // Asked before the steps by hand are printed, because the user is still
+    // here and a password typed wrong is undone by typing it again.
+    // Enter means no: a dialog answered with Cancel was answered, and
+    // an unattended run has nobody to type a password anyway.
+    if outcome.worth_asking_again() && ask.explicit_yes("Ask macOS once more?")? {
+        outcome = register();
+        writeln!(out, "{}", outcome.said())?;
+    }
+    write!(out, "{}", ca::advice(&outcome, root))?;
+    Ok(TrustStep {
+        trusted: outcome.is_trusted(),
+        declined: false,
+    })
 }
 
 /// The question asked before the widest trust jiyu ever asks for.
@@ -570,6 +666,107 @@ impl Asker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROOT: &str = "/data/ca/root.pem";
+
+    /// An unattended run: `jiyu init --yes`, and any run whose stdin is not
+    /// a terminal. The trust question is answered yes by the default, and
+    /// there is nobody to type a password — which is `jiyu init --yes` in a
+    /// container, one of the cases ADR 0005 names.
+    fn unattended() -> Asker {
+        Asker { assume_yes: true }
+    }
+
+    fn run_step(ask: &Asker, store: TrustStore, outcome: &ca::Trusted) -> (TrustStep, String, usize) {
+        let mut said = Vec::new();
+        let mut asked = 0;
+        let step = trust_step(&mut said, ask, Path::new(ROOT), store, &mut || {
+            asked += 1;
+            outcome.clone()
+        })
+        .expect("the setup carries on");
+        (step, String::from_utf8(said).expect("the report is text"), asked)
+    }
+
+    /// Every way the OS says no used to end `jiyu init` at its first step,
+    /// taking the resolver file, the shell hook, the `LaunchAgent` with
+    /// ports 80 and 443 and the notifications with it — so a cancelled
+    /// dialog or three wrong passwords left a machine with a CA on disk and
+    /// no daemon, which is less jiyu than answering `n` would have given
+    /// (#186).
+    ///
+    /// These are made here rather than met: the real ones need a write to
+    /// the System keychain, which is the one thing no test may do.
+    #[test]
+    fn no_refusal_from_the_os_ends_the_setup() {
+        let store = TrustStore {
+            supported: true,
+            trusted: false,
+        };
+        // Not `Unsupported`, which no macOS answers and which has its own
+        // test below: there the question is never put at all.
+        for outcome in [
+            ca::Trusted::Refused("`sudo security add-trusted-cert` did not succeed (1)".to_owned()),
+            ca::Trusted::Unavailable("running `security` failed: no such file".to_owned()),
+            ca::Trusted::NotYet,
+        ] {
+            let (step, said, asked) = run_step(&unattended(), store, &outcome);
+            assert_eq!(
+                step,
+                TrustStep {
+                    trusted: false,
+                    // The user said yes to the question and something else
+                    // said no, so this is a fault to fix rather than their
+                    // choice: `jiyu doctor` goes on reporting it.
+                    declined: false,
+                },
+                "{outcome:?}"
+            );
+            // What failed, what still works, and the way to do it by hand.
+            assert!(said.contains(ROOT), "{said}");
+            assert!(said.contains("Keychain Access"), "{said}");
+            // The dialog is not put up a second time where nobody is there
+            // to answer it.
+            assert_eq!(asked, 1, "{outcome:?}");
+        }
+    }
+
+    /// Linux, where `trust::register` answers "not supported on this OS"
+    /// (requirements: 動作環境). Nothing is asked, because there is no
+    /// keychain to ask about and no password to ask for, and nothing reads
+    /// as a failure.
+    #[test]
+    fn an_os_without_a_trust_store_is_not_asked_and_does_not_fail() {
+        let store = TrustStore {
+            supported: false,
+            trusted: false,
+        };
+        let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Unsupported);
+        assert_eq!(
+            step,
+            TrustStep {
+                trusted: false,
+                declined: false
+            }
+        );
+        assert_eq!(asked, 0);
+        assert!(!said.contains('!'), "{said}");
+        assert!(!said.contains("sudo"), "{said}");
+        assert!(said.contains(ROOT), "{said}");
+    }
+
+    /// A machine already set up: the OS is not asked again.
+    #[test]
+    fn a_root_the_os_already_trusts_is_not_registered_again() {
+        let store = TrustStore {
+            supported: true,
+            trusted: true,
+        };
+        let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Yes);
+        assert!(step.trusted && !step.declined);
+        assert_eq!(asked, 0);
+        assert!(said.starts_with('✓'), "{said}");
+    }
 
     /// `jiyu daemon stop` followed at once by `jiyu daemon start` made the
     /// second one bail with `Boot-out failed: 3: No such process`, leaving
