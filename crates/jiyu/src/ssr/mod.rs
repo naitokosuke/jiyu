@@ -573,6 +573,7 @@ mod tests {
                 last_used: 0,
                 processes: Holders::default(),
                 run: None,
+                device: None,
             },
         }
     }

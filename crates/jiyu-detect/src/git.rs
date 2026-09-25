@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiyu_core::name::{Origin, repo_name_from_remote};
+use jiyu_core::registry::Presence;
 pub use jiyu_core::server::Placement;
+use jiyu_core::table::{Entry, Key};
 
 /// Reads the placement of a process running in `cwd`.
 ///
@@ -13,6 +15,7 @@ pub use jiyu_core::server::Placement;
 /// a plain placement.
 pub fn place(cwd: &Path) -> Placement {
     let dir = canonical(cwd);
+    let device = device_of(&dir);
     match worktree_of(&dir) {
         Some(found) => {
             let subdir = (dir != found.root).then(|| file_name(&dir));
@@ -26,6 +29,7 @@ pub fn place(cwd: &Path) -> Placement {
                 worktree: Some(found.root),
                 branch: found.branch,
                 dir,
+                device,
             }
         }
         None => Placement {
@@ -33,8 +37,21 @@ pub fn place(cwd: &Path) -> Placement {
             worktree: None,
             branch: None,
             dir,
+            device,
         },
     }
+}
+
+/// The file system `path` is on, as the kernel numbers devices; `None`
+/// where `path` cannot be read.
+fn device_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|metadata| metadata.dev())
+}
+
+/// The file system the nearest ancestor of `path` that does exist is on.
+fn device_under(path: &Path) -> Option<u64> {
+    path.ancestors().skip(1).find_map(device_of)
 }
 
 /// Directory names that say how files are served rather than which project
@@ -264,42 +281,63 @@ fn main_worktree_name(common_dir: &Path) -> String {
 /// repository, because it runs for every kept name. It answers `true` only
 /// when the deletion is certain; anything it cannot read counts as present.
 pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> bool {
+    presence_of(worktree, branch, dir, None) == Presence::Gone
+}
+
+/// Whether the place a row of the assignment table was assigned to is
+/// still there, out of reach, or gone (ADR 0017).
+///
+/// Two things ask it, and they ask the same function so that they cannot
+/// disagree: the sweep, which reclaims the names of places that are gone,
+/// every five minutes (`jiyu::daemon::records`); and the choosing of a
+/// name, for the one row that would otherwise make this name a suffixed
+/// one, so that a worktree that moved carries its URLs with it instead of
+/// earning a `-2` against the rows it left behind
+/// (`jiyu_core::registry::Registry::asking`).
+///
+/// A directory that is not there was either deleted or unmounted with the
+/// file system it was on. The row remembers which file system that was
+/// (`Entry::device`); the nearest ancestor that does exist says which one
+/// is there now, and a different number means the mount is what went. An
+/// unplugged external drive, a network volume that dropped and a
+/// container's bind mount that is not there right now all read as out of
+/// reach, and their rows are left alone until they come back.
+pub fn presence(key: &Key, entry: &Entry) -> Presence {
+    let place = &key.place;
+    presence_of(
+        place.worktree.as_deref(),
+        place.branch.as_deref(),
+        &place.dir,
+        entry.device,
+    )
+}
+
+fn presence_of(worktree: Option<&Path>, branch: Option<&str>, dir: &Path, device: Option<u64>) -> Presence {
     if !dir.exists() {
-        return true;
+        return missing(device, device_under(dir));
     }
-    let Some(worktree) = worktree else { return false };
+    let Some(worktree) = worktree else {
+        return Presence::Present;
+    };
     if !worktree.exists() {
-        return true;
+        return missing(device, device_under(worktree));
     }
     match (branch, common_git_dir(worktree)) {
-        (Some(branch), Some(common)) => branch_is_gone(&common, branch),
-        _ => false,
+        (Some(branch), Some(common)) if branch_is_gone(&common, branch) => Presence::Gone,
+        _ => Presence::Present,
     }
 }
 
-/// The same question about a row of the assignment table: whether the place
-/// that row was assigned to is still there.
-///
-/// Two things ask it. The sweep, which reclaims the names of places that
-/// are gone, every five minutes (`jiyu::daemon::records`); and the choosing
-/// of a name, for the one row that would otherwise make this name a
-/// suffixed one, so that a worktree that moved carries its URLs with it
-/// instead of earning a `-2` against the rows it left behind
-/// (`jiyu_core::registry::Registry::asking`, #190).
-///
-/// A place that is only unreachable answers the same as one that was
-/// deleted, because [`is_gone`] looks at whether the directory is there and
-/// not at why: an unmounted external drive, or a network volume that
-/// dropped, reads as gone, and a place of the same name takes its URLs over
-/// until it comes back — after which the original is the one with the `-2`.
-/// The sweep has answered that way since it was written, so the exposure
-/// was already five minutes wide; this only widens it to the moment a dev
-/// server starts. Telling the two apart means asking whether the path is on
-/// a mounted file system at all, which is a different question from this
-/// one, so it is left to an issue of its own rather than guessed at here.
-pub fn place_is_gone(key: &jiyu_core::table::Key) -> bool {
-    let place = &key.place;
-    is_gone(place.worktree.as_deref(), place.branch.as_deref(), &place.dir)
+/// What a directory that is not there is: deleted, or on a file system
+/// that is not mounted. `recorded` is the file system it was on when the
+/// name was assigned, and `now` the one its nearest existing ancestor is
+/// on. Without either, deleted, which is what a row from before the file
+/// system was recorded has always been taken to mean.
+pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
+    match (recorded, now) {
+        (Some(recorded), Some(now)) if recorded != now => Presence::Unreachable,
+        _ => Presence::Gone,
+    }
 }
 
 /// The Git directory holding refs shared by all worktrees.
@@ -632,5 +670,45 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!is_gone(None, None, tmp.path()));
         assert!(is_gone(None, None, &tmp.path().join("missing")));
+    }
+
+    /// A directory that is not there was deleted when the file system it
+    /// was on is the one still there, and unmounted when it is not. Without
+    /// a record of which it was on, deleted, as every row was taken to be
+    /// before the file system was recorded (ADR 0017: 場所の在り方).
+    #[test]
+    fn a_missing_directory_is_unreachable_only_when_its_file_system_went_with_it() {
+        assert_eq!(
+            missing(Some(7), Some(7)),
+            Presence::Gone,
+            "deleted under a live mount"
+        );
+        assert_eq!(
+            missing(Some(7), Some(1)),
+            Presence::Unreachable,
+            "the mount is gone"
+        );
+        assert_eq!(missing(None, Some(1)), Presence::Gone, "nothing recorded");
+        assert_eq!(missing(Some(7), None), Presence::Gone, "no ancestor answers");
+    }
+
+    /// The same, against the file system: a directory deleted under the
+    /// temporary directory is on the file system it was on, so it is gone
+    /// and not out of reach, and the device recorded for it is the one its
+    /// parent is on.
+    #[test]
+    fn a_deleted_directory_under_a_live_mount_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("site");
+        fs::create_dir(&dir).unwrap();
+        let device = device_of(&dir);
+        assert!(device.is_some());
+        assert_eq!(device, device_under(&dir), "same file system as its parent");
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(presence_of(None, None, &dir, device), Presence::Gone);
+        assert_eq!(
+            presence_of(None, None, &dir, Some(u64::MAX)),
+            Presence::Unreachable
+        );
     }
 }

@@ -283,17 +283,17 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(core) = &api.core else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let (answer, answered) = tokio::sync::oneshot::channel();
-    if core
-        .send(super::state::Msg::Ports { change, answer })
-        .await
-        .is_err()
-    {
+    let (reply, answered) = tokio::sync::oneshot::channel();
+    let ask = super::state::Msg::Ask {
+        msg: Box::new(super::state::Msg::Ports { change }),
+        reply,
+    };
+    if core.send(ask).await.is_err() {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     }
     match answered.await {
-        Ok(ports) => json(&ports),
-        Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+        Ok(super::state::Answer::Ports(ports)) => json(&ports),
+        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
@@ -319,19 +319,23 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Ok(placement) = tokio::task::spawn_blocking(move || jiyu_detect::git::place(&dir)).await else {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let (answer, answered) = tokio::sync::oneshot::channel();
-    let msg = super::state::Msg::Reserve {
-        mark: process,
-        command,
-        placement: Box::new(placement),
-        answer,
+    let (reply, answered) = tokio::sync::oneshot::channel();
+    let ask = super::state::Msg::Ask {
+        msg: Box::new(super::state::Msg::Reserve {
+            mark: process,
+            command,
+            placement: Box::new(placement),
+        }),
+        reply,
     };
-    if core.send(msg).await.is_err() {
+    if core.send(ask).await.is_err() {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     }
     match answered.await {
-        Ok(reserved) => json(&reserved),
-        Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+        Ok(super::state::Answer::Reserved(Some(reserved))) => json(&reserved),
+        // The table is full of running servers: no name to give (ADR 0017).
+        Ok(super::state::Answer::Reserved(None)) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

@@ -90,7 +90,7 @@ pub async fn run() -> anyhow::Result<u8> {
         // core does no I/O, so it is handed in: a worktree that moved keeps
         // its URLs instead of earning a suffix against the rows it left
         // behind (#190).
-        Registry::asking(table, jiyu_detect::git::place_is_gone),
+        Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
     );

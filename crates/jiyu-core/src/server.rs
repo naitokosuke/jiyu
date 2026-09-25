@@ -40,4 +40,7 @@ pub struct Placement {
     /// Working directory of the process.
     pub dir: PathBuf,
     pub origin: Origin,
+    /// The file system `dir` is on, as the kernel numbers devices, where
+    /// the platform can say (`jiyu_core::table::Entry::device`).
+    pub device: Option<u64>,
 }

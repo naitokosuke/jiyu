@@ -710,6 +710,7 @@ mod tests {
             branch: Some("main".into()),
             dir: PathBuf::from("/src/shop"),
             origin: jiyu_core::name::Origin::Plain { dir: String::new() },
+            device: None,
         };
         let elsewhere = running(Some(Path::new("/src/other")), Some("main"));
         let here = crate::cli::url(&elsewhere, &shop, false);

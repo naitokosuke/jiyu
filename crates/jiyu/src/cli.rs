@@ -435,6 +435,7 @@ mod tests {
             branch: Some("main".into()),
             dir: PathBuf::from(dir),
             origin: Origin::Plain { dir: String::new() },
+            device: None,
         }
     }
 

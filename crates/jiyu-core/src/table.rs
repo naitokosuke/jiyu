@@ -267,6 +267,17 @@ pub struct Entry<B: Base = Name, C = String> {
     /// matched by its port, as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<C>,
+    /// The file system the place was on when the name was assigned, as the
+    /// kernel numbers devices, where the platform can say.
+    ///
+    /// It is what tells a place that was deleted from one that is only out
+    /// of reach: when the directory is not there, the nearest ancestor that
+    /// is says which file system it is on now, and a different number
+    /// means the mount went away with the directory on it (ADR 0017,
+    /// `jiyu_core::registry::Presence`). A row from before it was recorded
+    /// has none, and a missing directory counts as deleted, as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<u64>,
 }
 
 /// One row of the table, as persisted.
@@ -454,6 +465,14 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
+    /// Records which file system the place at `key` is on
+    /// ([`Entry::device`]). `None` records nothing and keeps what was known.
+    pub fn set_device(&mut self, key: &Key<P>, device: Option<u64>) {
+        if let (Some(record), Some(device)) = (self.row_mut(key), device) {
+            record.entry.device = Some(device);
+        }
+    }
+
     fn take(
         &mut self,
         key: Key<P>,
@@ -490,6 +509,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
                 last_used: now,
                 processes,
                 run: None,
+                device: None,
             },
         };
         let free = self
@@ -694,6 +714,7 @@ mod verification {
                 last_used: kani::any(),
                 processes: kani::any(),
                 run: kani::any(),
+                device: kani::any(),
             }
         }
     }
