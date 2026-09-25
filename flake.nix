@@ -59,6 +59,23 @@
             export KANI_HOME="$PWD/.kani-home"
           '';
         };
+
+        # Miri interprets the tests and catches the undefined behaviour a
+        # native run can let pass (docs/design/README.md, 検証の方針):
+        # `nix develop .#miri -c cargo miri test -p jiyu-platform`.
+        #
+        # A shell of its own, because Miri ships with nightly alone and a
+        # second Rust in the default shell would shadow the pinned one.
+        miri = pkgs.mkShell {
+          packages = [
+            (pkgs.rust-bin.selectLatestNightlyWith (
+              toolchain: toolchain.minimal.override { extensions = [ "miri" "rust-src" ]; }
+            ))
+          ];
+          shellHook = ''
+            export CARGO_HOME="$PWD/.cargo-home"
+          '';
+        };
       });
     };
 }
