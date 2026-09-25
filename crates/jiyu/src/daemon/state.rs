@@ -286,7 +286,13 @@ impl State {
                 for record in &dropped {
                     tracing::debug!(url = %url_of(record), "the run this URL was held for ended without listening");
                 }
-                let reserved = self.registry.reserve(mark, command, *placement, now);
+                let reserved = match self.registry.reserve(mark, command, *placement, now) {
+                    Ok(reserved) => reserved,
+                    Err(full) => {
+                        tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
+                        return false;
+                    }
+                };
                 let url = url(&reserved.name);
                 tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
                 let reclaimed = !reserved.reclaimed.is_empty();
@@ -397,9 +403,16 @@ impl State {
             process: seen.process,
             run: seen.run,
         };
-        let up = self
+        let up = match self
             .registry
-            .up(id, behind, seen.placement, upstream, seen.process_name, now);
+            .up(id, behind, seen.placement, upstream, seen.process_name, now)
+        {
+            Ok(up) => up,
+            Err(full) => {
+                tracing::warn!(pid = id.pid, port = id.port, %full, "not assigning a URL");
+                return false;
+            }
+        };
         let assigned = up.assigned;
         let url = url(&assigned.name);
         // A process that joined a server already holding this port is the
@@ -666,13 +679,13 @@ fn place(key: &Key, origin: Option<&Origin>, base: &Name) -> Place {
     let repo = match origin {
         Some(Origin::Git { repo, .. }) => Some(repo.clone()),
         Some(Origin::Plain { .. }) => None,
-        None => key.worktree.as_ref().and(base.labels().last().cloned()),
+        None => key.place.worktree.as_ref().and(base.labels().last().cloned()),
     };
     Place {
-        worktree: key.worktree.as_deref().map(display),
+        worktree: key.place.worktree.as_deref().map(display),
         repo,
-        branch: key.branch.clone(),
-        dir: display(&key.dir),
+        branch: key.place.branch.clone(),
+        dir: display(&key.place.dir),
     }
 }
 
@@ -691,13 +704,13 @@ mod tests {
     use std::path::PathBuf;
 
     use jiyu_core::server::Scheme;
-    use jiyu_core::table::{DEFAULT_LIMIT, Slot, Table};
+    use jiyu_core::table::{Slot, Table};
 
     use super::*;
 
     fn state() -> State {
         State {
-            registry: Registry::new(Table::new(DEFAULT_LIMIT)),
+            registry: Registry::new(Table::new()),
             excluded: BTreeMap::new(),
             withheld: BTreeMap::new(),
             health: Health::default(),
@@ -1007,9 +1020,11 @@ mod tests {
             3,
         );
         let plain = Key {
-            worktree: Some(PathBuf::from("/src/shop")),
-            branch: Some("main".into()),
-            dir: PathBuf::from("/src/shop"),
+            place: jiyu_core::table::Place {
+                worktree: Some(PathBuf::from("/src/shop")),
+                branch: Some("main".into()),
+                dir: PathBuf::from("/src/shop"),
+            },
             slot: Slot::Port(5173),
         };
         assert!(state.handle(Msg::Reclaim { keys: vec![plain] }, 4));

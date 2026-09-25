@@ -5,6 +5,10 @@ name: Kani
 # private and billed by the minute, so the proofs run in a job of their
 # own: on changes that can reach jiyu-core, and once a day so that a
 # toolchain moving under them is noticed before a change is blamed.
+#
+# The harnesses are split into groups of a few minutes each and run side
+# by side, so that the wall-clock time is the slowest group's rather than
+# the sum. The times are in docs/tech-notes/verification-tools-2026-09.md.
 on:
   push:
     branches: [main]
@@ -29,10 +33,29 @@ jobs:
   prove:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: labels
+            harnesses: >-
+              --harness label::verification::normalize_yields_a_label
+              --harness label::verification::normalize_cuts_at_the_limit
+              --harness label::verification::with_suffix_fits_and_keeps_the_suffix
+          - group: table-moves
+            harnesses: >-
+              --harness table::verification::stop_release_and_forget_keep_the_invariant
+              --harness table::verification::rekey_keeps_the_invariant_and_the_name
+              --harness table::verification::reclaim_keeps_the_invariant_and_takes_only_what_matches
+          - group: table-names
+            harnesses: >-
+              --harness table::verification::assign_keeps_the_invariant
+              --harness table::verification::reserve_keeps_the_invariant
+    name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4
       # Kani brings its own Rust; rust-toolchain.toml does not apply here.
       - uses: model-checking/kani-github-action@v1.1
         with:
           command: cargo-kani
-          args: -p jiyu-core
+          args: -p jiyu-core ${{ matrix.harnesses }}
