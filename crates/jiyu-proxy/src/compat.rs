@@ -1,10 +1,11 @@
-//! Recognizing a dev server that turned the request away because of its
-//! host check, so the browser gets the fix instead of a bare 403 (ADR 0014).
+//! What the proxy does about a dev server that turned the request away
+//! because of its host check: it answers with the fix instead of a bare 403,
+//! and it remembers which names were turned away (ADR 0014).
 //!
-//! Frameworks check the Host header against a list of allowed names to
-//! guard against DNS rebinding. `.localhost` names pass the defaults of
-//! Vite, Rails, and Django, but a project that set its own list rejects
-//! them. jiyu never edits the project; it shows the change to make.
+//! Recognizing the rejection is [`jiyu_core::compat`], one crate down,
+//! because the page check asks the same question of the same answer (#189).
+//! What is here is what only something serving requests has: the refusals
+//! it saw, and how long they stay true.
 //!
 //! A WebSocket has a second check, on the `Origin`, and it answers by
 //! refusing the handshake rather than with a page — see
@@ -15,75 +16,7 @@ use std::sync::{Mutex, PoisonError};
 
 use hyper::StatusCode;
 
-/// How much of a response jiyu reads to recognize a rejection.
-///
-/// A longer body is still handed on as it comes; what the cap bounds is
-/// how much is held in memory to look at. A framework names itself at the
-/// top of its answer, and the answer's length says nothing about the
-/// message: Django's rejection is one line inside its technical error
-/// page, which came to 74,501 bytes for the smallest project there is.
-pub const MAX_BODY: usize = 64 * 1024;
-
-/// A dev server's host check turned the request away.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rejection {
-    pub framework: &'static str,
-    /// Where the setting lives.
-    pub file: &'static str,
-    /// The change, as a diff to apply.
-    pub diff: &'static str,
-}
-
-const VITE: Rejection = Rejection {
-    framework: "Vite",
-    file: "vite.config.ts (or .js, .mjs)",
-    diff: " export default defineConfig({
-   server: {
--    allowedHosts: [...],
-+    allowedHosts: [..., '.localhost'],
-   },
- })",
-};
-
-const WEBPACK: Rejection = Rejection {
-    framework: "webpack-dev-server",
-    file: "webpack.config.js",
-    diff: " devServer: {
--  allowedHosts: [...],
-+  allowedHosts: [..., '.localhost'],
- },",
-};
-
-/// Rails already holds `".localhost"` in its development default, so
-/// adding it again — which is what jiyu suggested until this was tried
-/// against a real Rails — changes nothing. A leading dot becomes
-/// `/\A(?:[a-z0-9-]+\.)?localhost\z/` (`HostAuthorization::Permissions`),
-/// which is one label and no more, while every jiyu name has at least two.
-/// A regexp is wrapped in `\A...\z` by the same code, so it must carry no
-/// anchors of its own. Checked against Rails 7.2.3.
-const RAILS: Rejection = Rejection {
-    framework: "Rails",
-    file: "config/environments/development.rb",
-    diff: " Rails.application.configure do
-+  config.hosts << /.*\\.localhost/
- end",
-};
-
-/// Django's leading dot is a suffix test — `is_same_domain` ends in
-/// `host.endswith(pattern)` — so `".localhost"` covers a jiyu name whatever
-/// its number of labels, which is the opposite of Rails above. Checked
-/// against Django 5.2.17: with `ALLOWED_HOSTS = ["127.0.0.1"]` the name was
-/// turned away, and adding this line let it through.
-///
-/// What Django says it in is its technical error page, which is why
-/// [`MAX_BODY`] is a cap on reading rather than a reason to pass an answer
-/// over: a real one came to 74,501 bytes.
-const DJANGO: Rejection = Rejection {
-    framework: "Django",
-    file: "settings.py",
-    diff: "-ALLOWED_HOSTS = [...]
-+ALLOWED_HOSTS = [..., \".localhost\"]",
-};
+pub use jiyu_core::compat::{MAX_BODY, Rejection, could_be_a_rejection, detect};
 
 /// A rejection and the dev server that answered with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,51 +130,16 @@ impl<T: Copy> Seen<T> {
     }
 }
 
-/// Recognizes a host check rejection from its status and body.
-pub fn detect(status: StatusCode, body: &[u8]) -> Option<Rejection> {
-    if status != StatusCode::FORBIDDEN && status != StatusCode::BAD_REQUEST {
-        return None;
-    }
-    let body = String::from_utf8_lossy(body);
-    let signatures: [(StatusCode, &str, Rejection); 4] = [
-        // Vite 6.0.9 and later.
-        (StatusCode::FORBIDDEN, "server.allowedHosts", VITE),
-        (StatusCode::FORBIDDEN, "Invalid Host header", WEBPACK),
-        // ActionDispatch::HostAuthorization.
-        (StatusCode::FORBIDDEN, "Blocked hosts:", RAILS),
-        // DisallowedHost with DEBUG on.
-        (StatusCode::BAD_REQUEST, "ALLOWED_HOSTS", DJANGO),
-    ];
-    signatures
-        .into_iter()
-        .find(|(s, needle, _)| *s == status && body.contains(needle))
-        .map(|(_, _, rejection)| rejection)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recognizes_the_host_checks_of_common_frameworks() {
-        let vite = "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\n\
-                    To allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js.";
-        assert_eq!(detect(StatusCode::FORBIDDEN, vite.as_bytes()), Some(VITE));
-        assert_eq!(
-            detect(StatusCode::FORBIDDEN, b"Invalid Host header"),
-            Some(WEBPACK)
-        );
-        let rails = "<h1>Blocked hosts: main.shop.localhost</h1><p>To allow requests to these hosts, make sure they are valid hostnames";
-        assert_eq!(detect(StatusCode::FORBIDDEN, rails.as_bytes()), Some(RAILS));
-        let django = "Invalid HTTP_HOST header: 'main.shop.localhost'. You may need to add 'main.shop.localhost' to ALLOWED_HOSTS.";
-        assert_eq!(detect(StatusCode::BAD_REQUEST, django.as_bytes()), Some(DJANGO));
-    }
 
     /// What is held has to go away by itself: once the name gets through,
     /// `jiyu doctor` must stop naming it, and nothing restarts the daemon
     /// to make that happen (#104).
     #[test]
     fn a_held_rejection_ends_when_the_name_gets_through_or_stops_running() {
+        let vite = detect(403, b"add it to `server.allowedHosts`").expect("a Vite rejection");
         let host = "main.shop.localhost".to_owned();
         let other = "api.main.shop.localhost".to_owned();
         let running = [host.clone(), other.clone()];
@@ -249,7 +147,7 @@ mod tests {
         assert!(seen.get(&host).is_none());
 
         let turned = Turned {
-            rejection: VITE,
+            rejection: vite,
             pid: 42,
         };
         seen.note(&host, turned, &running);
@@ -280,12 +178,5 @@ mod tests {
         assert!(!refuses_upgrade(StatusCode::BAD_GATEWAY));
         assert!(!refuses_upgrade(StatusCode::SERVICE_UNAVAILABLE));
         assert!(!refuses_upgrade(StatusCode::INTERNAL_SERVER_ERROR));
-    }
-
-    #[test]
-    fn other_errors_pass_through() {
-        assert_eq!(detect(StatusCode::FORBIDDEN, b"You are not logged in"), None);
-        assert_eq!(detect(StatusCode::OK, b"server.allowedHosts"), None);
-        assert_eq!(detect(StatusCode::NOT_FOUND, b"Invalid Host header"), None);
     }
 }

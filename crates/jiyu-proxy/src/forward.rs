@@ -856,7 +856,7 @@ async fn forward(
             // answers with is its technical error page, and that came to
             // 74,501 bytes for the smallest project there is.
             Ok(Read::Streaming { prefix, body }) => {
-                if let Some(rejection) = compat::detect(parts.status, &prefix) {
+                if let Some(rejection) = compat::detect(parts.status.as_u16(), &prefix) {
                     tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
                     proxy.mark_rejected(host, rejection, pid);
                     return guide::rejected(host, rejection);
@@ -868,7 +868,7 @@ async fn forward(
                 return proxy.unavailable(host, Situation::NotAnswering, navigation);
             }
         };
-        if let Some(rejection) = compat::detect(parts.status, &bytes) {
+        if let Some(rejection) = compat::detect(parts.status.as_u16(), &bytes) {
             tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
             proxy.mark_rejected(host, rejection, pid);
             return guide::rejected(host, rejection);
@@ -1046,7 +1046,7 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
 /// settings around one line that names `ALLOWED_HOSTS`. Reading stops at
 /// the cap either way, so length costs nothing to allow.
 fn might_be_rejection<B>(res: &Response<B>) -> bool {
-    matches!(res.status(), StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)
+    compat::could_be_a_rejection(res.status().as_u16())
 }
 
 /// The host name the request was sent to, lowercased, without a port or a

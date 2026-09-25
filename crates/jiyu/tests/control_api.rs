@@ -338,7 +338,7 @@ async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
     let rejection = compat::detect(
-        hyper::StatusCode::FORBIDDEN,
+        403,
         b"Blocked request. This host is not allowed. Add it to `server.allowedHosts`.",
     )
     .expect("a Vite rejection");
