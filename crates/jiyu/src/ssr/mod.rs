@@ -5,11 +5,15 @@
 //! the name constraints keep the root from vouching for (ADR 0015).
 //! Variables that replace the default CAs point at a bundle of the system's
 //! CAs plus jiyu's root, and are set only inside repositories where jiyu
-//! assigned a URL, so other tools keep following the OS's CAs.
+//! assigned a URL, so other tools keep following the OS's CAs. What they
+//! replace is kept, so it can be put back.
 //!
 //! Shells get them from a hook that `jiyu init` sources from their startup
 //! files. The hook is plain shell: it reads the list of repositories the
-//! daemon writes, so starting a shell never runs jiyu.
+//! daemon writes, so starting a shell never runs jiyu. `jiyu run` and
+//! `jiyu ca-env` ask the same question of the same list (`Files::changes`),
+//! because a user who mixes the routes would otherwise get whichever
+//! answer came last (#187).
 //!
 //! Those same three routes — the hook, `jiyu run`, and `jiyu ca-env` —
 //! carry one variable that is not about CAs at all: the proxy bypass
@@ -39,9 +43,14 @@ pub const ADDING: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "DENO_CERT"];
 /// Variables that replace the runtime's default CAs.
 pub const REPLACING: [&str; 3] = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
 
-/// Prefix of the variables where the hook keeps each replaced value, so it
-/// can put it back when the shell leaves the repository, even in a shell
-/// that inherited jiyu's value from its parent (as direnv's `DIRENV_DIFF`).
+/// Prefix of the variables where each replaced value is kept, so it can be
+/// put back when the shell leaves the repository, even in a shell that
+/// inherited jiyu's value from its parent (as direnv's `DIRENV_DIFF`).
+///
+/// All three routes write it. `jiyu ca-env` cannot undo anything itself —
+/// its output is `export`, which outlives the directory it was run in — so
+/// the hook is what undoes it later, and it can only do that from what is
+/// recorded here (#187).
 const SAVED_PREFIX: &str = "_JIYU_SAVED_";
 
 /// Marks the line jiyu adds to a shell startup file.
@@ -51,6 +60,34 @@ const SAVED_PREFIX: &str = "_JIYU_SAVED_";
 /// (ADR 0026): changing it would leave every line already in a startup
 /// file unrecognised, and `jiyu init` would add a second one.
 pub const MARKER: &str = "# added by jiyu init (SSR CA variables)";
+
+/// One change the CA variables need in an environment.
+///
+/// Taking a variable out is as much of an answer as setting one: a shell
+/// that carries jiyu's bundle where jiyu has no URL has to lose it, or every
+/// tool it starts keeps following jiyu's CA list instead of the OS's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub name: String,
+    /// The value to set, or `None` to take the variable out.
+    pub value: Option<String>,
+}
+
+impl Change {
+    fn set(name: &str, value: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+        }
+    }
+
+    fn remove(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            value: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
@@ -103,26 +140,94 @@ impl Files {
         self.dir.join(format!("hook.{}", shell.name()))
     }
 
-    /// Every variable and its value, as `jiyu run` and `jiyu ca-env` set them.
-    pub fn variables(&self) -> Vec<(&'static str, &Path)> {
-        ADDING
-            .iter()
-            .map(|v| (*v, self.root.as_path()))
-            .chain(REPLACING.iter().map(|v| (*v, self.bundle.as_path())))
-            .collect()
+    /// Whether jiyu has assigned a URL in a repository `dir` is inside,
+    /// which is where the replacing variables apply (ADR 0009).
+    ///
+    /// The same file and the same question as the hook's, so that the three
+    /// routes cannot disagree about one directory. The daemon writes
+    /// physical paths and `current_dir` gives one, so neither side has to
+    /// resolve links. `starts_with` compares whole components, so a sibling
+    /// named `shop-2` is not inside `shop`.
+    pub fn assigned_url_in(&self, dir: &Path) -> bool {
+        let Ok(list) = fs::read_to_string(&self.repos) else {
+            return false;
+        };
+        list.lines()
+            .filter(|line| !line.is_empty())
+            .any(|root| dir.starts_with(root))
+    }
+
+    /// What the CA variables need changed in an environment, as `jiyu run`
+    /// and `jiyu ca-env` change it.
+    ///
+    /// `assigned` says whether jiyu has a URL for where this is going, which
+    /// is what fences the replacing variables; `read` stands in for the
+    /// environment the changes are going into. Reading the real environment
+    /// in a test is what made a check pass on macOS and fail in CI (#162),
+    /// and this is a function of an environment, so the same mistake is one
+    /// line away.
+    ///
+    /// The rules are the hook's, because a user who mixes the routes must
+    /// not get a different answer from whichever ran last (#187):
+    ///
+    /// - An adding variable is set only where there is nothing to lose. A
+    ///   machine that carries a corporate root in `NODE_EXTRA_CA_CERTS`
+    ///   has it there for a reason, and Node reads one file, so writing
+    ///   jiyu's path over it would stop the company's own dev API
+    ///   verifying — a name that is not jiyu's, which is the one thing
+    ///   these variables promise not to touch.
+    /// - A replacing variable is set only where jiyu has a URL, and what it
+    ///   replaced is recorded under [`SAVED_PREFIX`] for the hook to put
+    ///   back. Where jiyu has no URL, one still naming jiyu's bundle is put
+    ///   back from that record, which is what a shell needs when it
+    ///   inherited the value from a parent that was inside a repository.
+    pub fn changes(&self, assigned: bool, read: impl Fn(&str) -> Option<String>) -> Vec<Change> {
+        // The files both kinds point at are made by `ensure` before any of
+        // this is used, so their existence is not asked about again here —
+        // unlike in the hook, which runs in shells jiyu never started.
+        let mut changes = Vec::new();
+        let root = self.root.to_string_lossy().into_owned();
+        let bundle = self.bundle.to_string_lossy().into_owned();
+        for name in ADDING {
+            if read(name).is_none_or(|had| had.is_empty()) {
+                changes.push(Change::set(name, &root));
+            }
+        }
+        for name in REPLACING {
+            let saved = format!("{SAVED_PREFIX}{name}");
+            let had = read(name);
+            if assigned {
+                if had.as_deref() == Some(bundle.as_str()) {
+                    continue; // Already jiyu's, so there is nothing of the user's to record.
+                }
+                changes.push(match had {
+                    Some(theirs) => Change::set(&saved, &theirs),
+                    None => Change::remove(&saved),
+                });
+                changes.push(Change::set(name, &bundle));
+            } else if had.as_deref() == Some(bundle.as_str()) {
+                changes.push(match read(&saved) {
+                    Some(theirs) => Change::set(name, &theirs),
+                    None => Change::remove(name),
+                });
+                changes.push(Change::remove(&saved));
+            }
+        }
+        changes
     }
 
     /// Writes the bundle of the system's CAs and jiyu's root. Made again at
     /// every daemon start so it follows the OS's CAs.
+    ///
+    /// jiyu's root is named separately because the OS only knows about it
+    /// once `jiyu trust` has registered it, and SSR has to work before that.
+    /// It is not concatenated: after the registration the OS hands it back
+    /// too, and it was in the bundle twice (#187).
     pub fn write_bundle(&self) -> anyhow::Result<()> {
-        let mut pem = jiyu_platform::trust::system_certificates().context("reading the system's CAs")?;
-        if !pem.ends_with('\n') {
-            pem.push('\n');
-        }
-        pem.push_str(
-            &fs::read_to_string(&self.root).with_context(|| format!("reading {}", self.root.display()))?,
-        );
-        write_atomically(&self.bundle, &pem)
+        let anchors = jiyu_platform::trust::system_certificates().context("reading the system's CAs")?;
+        let root =
+            fs::read_to_string(&self.root).with_context(|| format!("reading {}", self.root.display()))?;
+        write_atomically(&self.bundle, &jiyu_platform::trust::bundle(&anchors, &root))
     }
 
     /// Writes the repositories where replacing variables apply.
@@ -177,7 +282,7 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// `jiyu ca-env`: code that sets every variable, for `eval`.
+/// `jiyu ca-env`: code that makes `changes` and nothing else, for `eval`.
 ///
 /// `bypass` is the value the proxy bypass variables take in the shell this
 /// is about to be evaluated in (ADR 0026), or `None` when jiyu's names
@@ -185,17 +290,20 @@ fn quoted(text: &str) -> String {
 /// shell's own environment: `jiyu ca-env` is the shell's child, so the
 /// list it inherits is the list `eval` will replace, and appending to it
 /// here keeps the output literal rather than shell that has to re-read the
-/// variable.
-pub fn ca_env(files: &Files, shell: Shell, bypass: Option<&str>) -> String {
-    let mut out = String::new();
-    let variables = files.variables().into_iter().map(|(n, v)| (n, quote(v)));
+/// variable. The changes come from the caller for the same reason — they
+/// are about the shell's own environment and its own directory.
+pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String {
     let bypassed = bypass
         .into_iter()
-        .flat_map(|list| proxy::BYPASS.map(|name| (name, quoted(list))));
-    for (name, value) in variables.chain(bypassed) {
-        let _ = match shell {
-            Shell::Fish => writeln!(out, "set -gx {name} {value}"),
-            Shell::Zsh | Shell::Bash => writeln!(out, "export {name}={value}"),
+        .flat_map(|list| proxy::BYPASS.map(|name| Change::set(name, list)));
+    let mut out = String::new();
+    for change in changes.iter().cloned().chain(bypassed) {
+        let name = &change.name;
+        let _ = match (change.value, shell) {
+            (Some(value), Shell::Fish) => writeln!(out, "set -gx {name} {}", quoted(&value)),
+            (Some(value), _) => writeln!(out, "export {name}={}", quoted(&value)),
+            (None, Shell::Fish) => writeln!(out, "set -e {name}"),
+            (None, _) => writeln!(out, "unset {name}"),
         };
     }
     out
@@ -242,9 +350,6 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     ensure(&files)?;
     let mut child = std::process::Command::new(program);
     child.args(args);
-    for (name, value) in files.variables() {
-        child.env(name, value);
-    }
     // jiyu's own child, so this is not an interposition: the command the
     // user typed is unchanged, and the only thing said to it is that
     // jiyu's own names are not the proxy's business (ADR 0026). Read from
@@ -279,7 +384,23 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     }
     // After the mark, because the name is held against it: the daemon gives
     // the name to whichever port later turns up wearing that mark (#148).
-    name_this_run(&mut child, line).await;
+    let named = name_this_run(&mut child, line).await;
+    // The CA variables last, because whether the replacing kind belongs here
+    // is a question the daemon has just answered: a name held for this run is
+    // jiyu assigning a URL to this directory, which is the fence's own
+    // criterion (ADR 0009), and it is a better answer than the list of
+    // repositories, which cannot yet know about a first run. Where no name
+    // came back there is no jiyu URL for an SSR call to reach either, so the
+    // adding variables and the bypass list are the whole of what is useful
+    // (#187).
+    let here = std::env::current_dir().unwrap_or_default();
+    let assigned = named || files.assigned_url_in(&here);
+    for change in files.changes(assigned, |name| std::env::var(name).ok()) {
+        match change.value {
+            Some(value) => child.env(&change.name, value),
+            None => child.env_remove(&change.name),
+        };
+    }
     // Replaces this process, so signals and the exit status are the command's own.
     let err = child.exec();
     Err(err).with_context(|| format!("running {program}"))
@@ -310,17 +431,21 @@ fn mark_this_run(command: &str) -> anyhow::Result<()> {
 /// much as setting: a `jiyu run` inside a `jiyu run` would otherwise leave
 /// the outer server's name in the inner one's environment, which is the
 /// silent kind of wrong this is here to end.
-async fn name_this_run(child: &mut std::process::Command, command: String) {
+///
+/// Whether a name came back answers a second question too: a name held for
+/// this run is jiyu assigning a URL where it runs, which is what the
+/// replacing CA variables are fenced to (`Files::changes`).
+async fn name_this_run(child: &mut std::process::Command, command: String) -> bool {
     child.env_remove(URL_VAR);
     child.env_remove(NAME_VAR);
     let Some(mark) = crate::runmark::Marks::of_this_process() else {
-        return; // No mark was left, so nothing can be held against one.
+        return false; // No mark was left, so nothing can be held against one.
     };
     let Ok(dir) = std::env::current_dir() else {
-        return;
+        return false;
     };
     let Ok(socket) = jiyu_platform::paths::control_socket() else {
-        return;
+        return false;
     };
     let asked = jiyu_api::Reserve {
         process: mark,
@@ -332,18 +457,25 @@ async fn name_this_run(child: &mut std::process::Command, command: String) {
         Ok(Ok(reserved)) => {
             child.env(URL_VAR, &reserved.url);
             child.env(NAME_VAR, &reserved.host);
+            true
         }
         // The daemon is the only thing that can name a dev server, so
         // without one there is no name to give. Said once, because a
         // config that reads the variable will otherwise fail further on
         // and blame itself.
-        Ok(Err(err)) => warn(&format!(
-            "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
-        )),
-        Err(_) => warn(&format!(
-            "no {URL_VAR} for this run: the daemon did not answer within {}s",
-            NAMING_TIMEOUT.as_secs()
-        )),
+        Ok(Err(err)) => {
+            warn(&format!(
+                "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
+            ));
+            false
+        }
+        Err(_) => {
+            warn(&format!(
+                "no {URL_VAR} for this run: the daemon did not answer within {}s",
+                NAMING_TIMEOUT.as_secs()
+            ));
+            false
+        }
     }
 }
 
@@ -388,13 +520,150 @@ mod tests {
         assert_eq!(roots, [PathBuf::from("/src/shop"), PathBuf::from("/tmp/site")]);
     }
 
+    /// The environment is stated here rather than read: a test that reads
+    /// the real one passes on macOS and fails in CI (#162).
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    fn named(changes: &[Change]) -> Vec<&str> {
+        changes.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    fn value<'c>(changes: &'c [Change], name: &str) -> Option<&'c str> {
+        changes
+            .iter()
+            .find(|c| c.name == name)
+            .expect("the variable is changed")
+            .value
+            .as_deref()
+    }
+
+    /// `export` is for the whole shell, so the variables that replace the
+    /// CA list go only where jiyu has a URL — otherwise every tool the
+    /// shell starts stops following the OS's CAs, wherever it is run
+    /// (ADR 0009, #187). Outside, the adding kind is the whole answer.
     #[test]
-    fn ca_env_sets_every_variable() {
+    fn the_replacing_variables_go_only_where_jiyu_has_a_url() {
         let files = Files::new(Path::new("/d"));
-        let sh = ca_env(&files, Shell::Zsh, None);
-        assert!(sh.contains("export NODE_EXTRA_CA_CERTS='/d/ca/root.pem'\n"));
-        assert!(sh.contains("export SSL_CERT_FILE='/d/ssr/bundle.pem'\n"));
-        assert!(ca_env(&files, Shell::Fish, None).contains("set -gx DENO_CERT '/d/ca/root.pem'\n"));
+        let outside = files.changes(false, env(&[]));
+        assert_eq!(named(&outside), ["NODE_EXTRA_CA_CERTS", "DENO_CERT"]);
+
+        let inside = files.changes(true, env(&[]));
+        assert_eq!(value(&inside, "NODE_EXTRA_CA_CERTS"), Some("/d/ca/root.pem"));
+        for name in REPLACING {
+            assert_eq!(value(&inside, name), Some("/d/ssr/bundle.pem"), "{name}");
+        }
+    }
+
+    /// The reason anyone has `NODE_EXTRA_CA_CERTS` set is a corporate root,
+    /// and Node reads one file: writing jiyu's path over it would stop the
+    /// company's own dev API verifying, which is a name that is not jiyu's.
+    #[test]
+    fn a_value_the_user_already_had_is_left_alone() {
+        let files = Files::new(Path::new("/d"));
+        let changes = files.changes(true, env(&[("NODE_EXTRA_CA_CERTS", "/corp.pem")]));
+        assert!(!named(&changes).contains(&"NODE_EXTRA_CA_CERTS"), "{changes:?}");
+        // An empty value is not a value: it is what a shell leaves behind.
+        let empty = files.changes(true, env(&[("DENO_CERT", "")]));
+        assert_eq!(value(&empty, "DENO_CERT"), Some("/d/ca/root.pem"));
+    }
+
+    /// A replacing variable is overwritten, so what it held is recorded for
+    /// the hook to put back — `jiyu ca-env` cannot undo its own `export`,
+    /// and the guard that saves a shell from a bundle that is gone restores
+    /// from this record (#173, #187).
+    #[test]
+    fn what_a_replacing_variable_held_is_recorded_before_it_goes() {
+        let files = Files::new(Path::new("/d"));
+        let changes = files.changes(true, env(&[("SSL_CERT_FILE", "/corp.pem")]));
+        assert_eq!(value(&changes, "_JIYU_SAVED_SSL_CERT_FILE"), Some("/corp.pem"));
+        assert_eq!(value(&changes, "SSL_CERT_FILE"), Some("/d/ssr/bundle.pem"));
+        // Nothing there before means the record has to go, not stay: a
+        // stale one would be restored over a variable that had no value.
+        let bare = files.changes(true, env(&[]));
+        assert_eq!(value(&bare, "_JIYU_SAVED_CURL_CA_BUNDLE"), None);
+        // Already jiyu's: there is nothing of the user's to record, and
+        // recording jiyu's own value is how the hook would put the bundle
+        // back when it should have removed it.
+        let again = files.changes(
+            true,
+            env(&[
+                ("SSL_CERT_FILE", "/d/ssr/bundle.pem"),
+                ("_JIYU_SAVED_SSL_CERT_FILE", "/corp.pem"),
+            ]),
+        );
+        assert!(!named(&again).contains(&"_JIYU_SAVED_SSL_CERT_FILE"), "{again:?}");
+        assert!(!named(&again).contains(&"SSL_CERT_FILE"), "{again:?}");
+    }
+
+    /// A shell that inherited jiyu's bundle from a parent inside a
+    /// repository is outside one now, so it gets its own value back — the
+    /// same undoing the hook does on leaving, from the same record.
+    #[test]
+    fn a_bundle_inherited_from_inside_a_repository_is_given_back() {
+        let files = Files::new(Path::new("/d"));
+        let changes = files.changes(
+            false,
+            env(&[
+                ("SSL_CERT_FILE", "/d/ssr/bundle.pem"),
+                ("_JIYU_SAVED_SSL_CERT_FILE", "/corp.pem"),
+            ]),
+        );
+        assert_eq!(value(&changes, "SSL_CERT_FILE"), Some("/corp.pem"));
+        assert_eq!(value(&changes, "_JIYU_SAVED_SSL_CERT_FILE"), None);
+        // With nothing recorded, the variable goes rather than keeping a
+        // path the user never chose.
+        let bare = files.changes(false, env(&[("CURL_CA_BUNDLE", "/d/ssr/bundle.pem")]));
+        assert_eq!(value(&bare, "CURL_CA_BUNDLE"), None);
+        // Someone else's value is not jiyu's to touch.
+        let theirs = files.changes(false, env(&[("CURL_CA_BUNDLE", "/corp.pem")]));
+        assert!(!named(&theirs).contains(&"CURL_CA_BUNDLE"), "{theirs:?}");
+    }
+
+    /// The list the hook reads, read the same way: whole components, so a
+    /// sibling directory whose name starts with a repository's is outside it.
+    #[test]
+    fn the_list_of_repositories_decides_and_a_sibling_is_not_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        assert!(!files.assigned_url_in(Path::new("/src/shop")));
+        fs::create_dir_all(&files.dir).unwrap();
+        fs::write(&files.repos, "/src/shop\n/tmp/site\n").unwrap();
+        assert!(files.assigned_url_in(Path::new("/src/shop")));
+        assert!(files.assigned_url_in(Path::new("/src/shop/apps/web")));
+        assert!(files.assigned_url_in(Path::new("/tmp/site")));
+        assert!(!files.assigned_url_in(Path::new("/src/shop-2")));
+        assert!(!files.assigned_url_in(Path::new("/src")));
+        assert!(!files.assigned_url_in(Path::new("/elsewhere")));
+    }
+
+    #[test]
+    fn ca_env_writes_the_changes_and_nothing_else() {
+        let files = Files::new(Path::new("/d"));
+        let sh = ca_env(&files.changes(true, env(&[])), Shell::Zsh, None);
+        assert!(
+            sh.contains("export NODE_EXTRA_CA_CERTS='/d/ca/root.pem'\n"),
+            "{sh}"
+        );
+        assert!(sh.contains("export SSL_CERT_FILE='/d/ssr/bundle.pem'\n"), "{sh}");
+        assert!(sh.contains("unset _JIYU_SAVED_SSL_CERT_FILE\n"), "{sh}");
+        let fish = ca_env(&files.changes(true, env(&[])), Shell::Fish, None);
+        assert!(fish.contains("set -gx DENO_CERT '/d/ca/root.pem'\n"), "{fish}");
+        assert!(fish.contains("set -e _JIYU_SAVED_SSL_CERT_FILE\n"), "{fish}");
+        // Outside a repository with a URL the output names the adding kind
+        // and the bypass variables, and nothing that replaces a CA list.
+        let outside = ca_env(&files.changes(false, env(&[])), Shell::Zsh, Some(".localhost"));
+        for name in REPLACING {
+            assert!(!outside.contains(name), "{name} in {outside}");
+        }
+        assert!(!outside.contains(SAVED_PREFIX), "{outside}");
+        assert_eq!(outside.lines().count(), ADDING.len() + proxy::BYPASS.len());
     }
 
     /// The bypass list is the caller's answer, not this function's, so a
@@ -403,8 +672,9 @@ mod tests {
     #[test]
     fn ca_env_carries_the_proxy_bypass_list_when_there_is_one() {
         let files = Files::new(Path::new("/d"));
-        assert!(!ca_env(&files, Shell::Zsh, None).contains("NO_PROXY"));
-        let sh = ca_env(&files, Shell::Zsh, Some(".internal.corp,.localhost"));
+        let changes = files.changes(true, env(&[]));
+        assert!(!ca_env(&changes, Shell::Zsh, None).contains("NO_PROXY"));
+        let sh = ca_env(&changes, Shell::Zsh, Some(".internal.corp,.localhost"));
         assert!(
             sh.contains("export NO_PROXY='.internal.corp,.localhost'\n"),
             "{sh}"
@@ -413,7 +683,7 @@ mod tests {
             sh.contains("export no_proxy='.internal.corp,.localhost'\n"),
             "{sh}"
         );
-        let fish = ca_env(&files, Shell::Fish, Some(".localhost"));
+        let fish = ca_env(&changes, Shell::Fish, Some(".localhost"));
         assert!(fish.contains("set -gx NO_PROXY '.localhost'\n"), "{fish}");
         assert!(fish.contains("set -gx no_proxy '.localhost'\n"), "{fish}");
     }

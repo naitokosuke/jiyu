@@ -593,6 +593,99 @@ mod tests {
         }
     }
 
+    /// The hook, `jiyu run` and `jiyu ca-env` answer the same question, so
+    /// they have to answer it the same way: a user who moves between them
+    /// otherwise keeps whichever answer came last, and the one that was
+    /// wrong is the one nothing undoes (#187).
+    ///
+    /// The hook is the reference, because it is the route that can put back
+    /// what it replaced. So the hook is run for real, and what
+    /// `Files::changes` — which is all `jiyu run` and `jiyu ca-env` do —
+    /// makes of the same directory and the same environment is compared
+    /// against it, variable by variable.
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_hook_and_the_other_two_routes_agree_about_every_variable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let repo = tmp.path().join("shop");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(
+            &files.repos,
+            format!("{}\n", repo.canonicalize().unwrap().display()),
+        )
+        .unwrap();
+        let bundle = files.bundle.display().to_string();
+        let watched: Vec<String> = ADDING
+            .into_iter()
+            .chain(REPLACING)
+            .map(str::to_owned)
+            .chain(REPLACING.map(|v| format!("{SAVED_PREFIX}{v}")))
+            .collect();
+
+        // Nothing set; a corporate root in each kind; and jiyu's own value
+        // inherited from a shell that was inside the repository.
+        let environments: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("NODE_EXTRA_CA_CERTS", "/corp.pem")],
+            &[("SSL_CERT_FILE", "/corp.pem")],
+            &[
+                ("SSL_CERT_FILE", &bundle),
+                ("_JIYU_SAVED_SSL_CERT_FILE", "/corp.pem"),
+            ],
+        ];
+        for shell in Shell::ALL {
+            // Every variable on one line, each followed by a bar, so an
+            // unset one is an empty field rather than a missing one.
+            let print = watched
+                .iter()
+                .map(|v| match shell {
+                    Shell::Fish => format!("echo -n \"${v}|\""),
+                    _ => format!("echo -n \"${{{v}-}}|\""),
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            if run(shell, &files, &elsewhere, &[], "true").is_none() {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            }
+            for (dir, assigned) in [(&repo, true), (&elsewhere, false)] {
+                for given in environments {
+                    let printed = run(shell, &files, dir, given, &print).unwrap();
+                    let read = |name: &str| {
+                        given
+                            .iter()
+                            .find(|(k, _)| *k == name)
+                            .map(|(_, v)| (*v).to_owned())
+                    };
+                    let mut expected: Vec<String> =
+                        watched.iter().map(|v| read(v).unwrap_or_default()).collect();
+                    for change in files.changes(assigned, read) {
+                        let at = watched
+                            .iter()
+                            .position(|v| *v == change.name)
+                            .expect("a watched variable");
+                        expected[at] = change.value.unwrap_or_default();
+                    }
+                    let theirs: Vec<String> = printed
+                        .split('|')
+                        .take(watched.len())
+                        .map(str::to_owned)
+                        .collect();
+                    assert_eq!(
+                        theirs,
+                        expected,
+                        "{} in {} with {given:?}: {watched:?}",
+                        shell.name(),
+                        dir.display()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn installing_adds_one_line_once() {
         let tmp = tempfile::tempdir().unwrap();
