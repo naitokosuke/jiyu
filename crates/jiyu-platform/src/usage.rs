@@ -144,14 +144,19 @@ mod tests {
         assert!(after.peak_memory > 0);
     }
 
-    /// Enough pages that both readings move well past the tens of kilobytes
-    /// a test binary drifts by while it warms up, and far enough under the
-    /// daemon's 50 MB target that this says nothing about it.
-    const GROWTH: usize = 8 * 1024 * 1024;
+    /// How far past its own high-water mark the process is pushed: enough
+    /// that both readings move well clear of the tens of kilobytes a test
+    /// binary drifts by while it warms up.
+    const GROWTH: u64 = 8 * 1024 * 1024;
 
-    /// How much of that growth a reading has to show. Half, so a page the
-    /// kernel accounts for on its own schedule cannot fail the test.
-    const GROWTH_SEEN: u64 = 4 * 1024 * 1024;
+    /// How much of that a reading has to show. Half, so a page the kernel
+    /// accounts for on its own schedule cannot fail the test.
+    const GROWTH_SEEN: u64 = GROWTH / 2;
+
+    /// A ceiling on what the test will map, so that a peak left behind by
+    /// something else in this binary becomes a readable failure rather than
+    /// a mapping of that size.
+    const MOST: u64 = 512 * 1024 * 1024;
 
     /// Each reading is held to its own question, not to the other one. They
     /// are taken at two instants from two kernel counters, so
@@ -165,17 +170,34 @@ mod tests {
     /// the peak keeps the busiest moment after the pages have gone back to
     /// the machine. So this fails if `resident_memory` were the peak
     /// repeated, or `peak_memory` the resident set under another name.
+    ///
+    /// Every claim it makes is about one reading or about two readings of
+    /// the same counter, never one counter against the other.
     #[test]
     fn each_memory_reading_answers_its_own_question() {
         let idle = of_this_process();
         assert!(idle.resident_memory > 0, "no resident set was read");
         assert!(idle.peak_memory > 0, "no peak was read");
 
-        let pages = MappedPages::touched(GROWTH);
+        // A high-water mark only moves when the process is busier than it
+        // has ever been, so the mapping has to clear the peak rather than
+        // merely be large. How far there is to go is startup's business and
+        // differs by an order of magnitude — nothing at all on the Mac this
+        // was written on, 57 MB on GitHub Actions' Linux runner, where 8 MB
+        // of pages moved the resident set and left the peak exactly where it
+        // was — so it is measured rather than assumed.
+        let past_the_peak = idle.peak_memory.saturating_sub(idle.resident_memory) + GROWTH;
+        assert!(
+            past_the_peak <= MOST,
+            "the peak is {} bytes above the resident set, so this would map {past_the_peak} bytes \
+             to get past it: something else in this binary has been far busier than this test",
+            idle.peak_memory.saturating_sub(idle.resident_memory)
+        );
+        let pages = MappedPages::touched(usize::try_from(past_the_peak).expect("fits in a mapping"));
         let busy = of_this_process();
         assert!(
             busy.resident_memory >= idle.resident_memory + GROWTH_SEEN,
-            "the resident set did not follow {GROWTH} bytes of touched pages: {} then {}",
+            "the resident set did not follow {past_the_peak} bytes of touched pages: {} then {}",
             idle.resident_memory,
             busy.resident_memory
         );
