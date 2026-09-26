@@ -2,8 +2,9 @@
 //!
 //! `cargo xtask ci` runs the checks GitHub Actions runs, so they can be run
 //! on a Mac too: GitHub Actions only has Linux, because its macOS runners
-//! cost too much for this project. Its second job type-checks the macOS
-//! arms from there, which on a Mac the lint check below already covers.
+//! cost too much for this project. `cargo xtask measure` is its second
+//! job, the measurements. Its third type-checks the macOS arms from there,
+//! which on a Mac the lint check below already covers.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -45,28 +46,6 @@ const CI: &[Check] = &[
         args: &["test", "--workspace"],
         needs: None,
     },
-    // The measurements behind the non-functional requirements. They are
-    // `#[ignore]`d so that the ordinary test run stays quick, which left
-    // them run by nobody: #89 went in with the idle measurement green
-    // because nothing had run it since the change that broke it (#94).
-    // They take about a minute together, and they come last so that a
-    // failure here is read after everything else has passed.
-    //
-    // `--nocapture` because what they print is the point. Each of them
-    // passes on a bound that is looser than the number it took, and the
-    // number is what says how much room is left and what the machine was
-    // doing at the time. Both of them also say there when they found the
-    // machine too busy for the number to be jiyu's doing rather than the
-    // machine's, and leave that part unjudged: the latency measurement its
-    // 99th percentile (#113), the idle measurement the processor share
-    // (#139). What they still judge on any machine is judged there too, so
-    // a failure in this stage is the change and not the load.
-    // Without this the whole stage prints nothing unless it fails.
-    Check {
-        name: "measurements",
-        args: &["test", "--workspace", "--", "--ignored", "--nocapture"],
-        needs: None,
-    },
     // Advisories, licenses, duplicate crates, and sources (deny.toml).
     Check {
         name: "dependencies",
@@ -78,24 +57,63 @@ const CI: &[Check] = &[
     },
 ];
 
+/// The measurements behind the numbers in the requirements (docs/design/
+/// README.md, 数値の要件の測定). They are `#[ignore]`d so that the
+/// ordinary test run stays quick, which once left them run by nobody: #89
+/// went in with the idle measurement green because nothing had run it
+/// since the change that broke it (#94). They are a stage of their own
+/// rather than one of the checks above because a number is only jiyu's
+/// when nothing else is using the machine: in CI they run in a job of
+/// their own, on a runner the checks do not share.
+///
+/// A release build, because the numbers the requirements give are for the
+/// binary a user runs, and a debug build's are not those.
+///
+/// `--nocapture` because what they print is the point. Each of them
+/// passes on a bound that is looser than the number it took, and the
+/// number is what says how much room is left and what the machine was
+/// doing at the time. Both of them also say there when they found the
+/// machine too busy for the number to be jiyu's doing rather than the
+/// machine's, and leave that part unjudged: the latency measurement its
+/// 99th percentile (#113), the idle measurement the processor share
+/// (#139). What they still judge on any machine is judged there too, so
+/// a failure here is the change and not the load.
+const MEASURE: &[Check] = &[Check {
+    name: "measurements",
+    args: &[
+        "test",
+        "--workspace",
+        "--release",
+        "--",
+        "--ignored",
+        "--nocapture",
+    ],
+    needs: None,
+}];
+
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
-    if let Some("ci") = task.as_deref() {
-        ci()
-    } else {
-        eprintln!("usage: cargo xtask ci");
-        eprintln!();
-        eprintln!(
-            "  ci    run the checks GitHub Actions runs: format, lint, test, measurements, and dependencies"
-        );
-        ExitCode::FAILURE
+    match task.as_deref() {
+        Some("ci") => run("ci", CI),
+        Some("measure") => run("measure", MEASURE),
+        _ => {
+            eprintln!("usage: cargo xtask <ci | measure>");
+            eprintln!();
+            eprintln!(
+                "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
+            );
+            eprintln!(
+                "  measure    run the measurements behind the requirements' numbers, in a release build"
+            );
+            ExitCode::FAILURE
+        }
     }
 }
 
-fn ci() -> ExitCode {
+fn run(task: &str, checks: &[Check]) -> ExitCode {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let started = Instant::now();
-    for check in CI {
+    for check in checks {
         if let Some(tool) = &check.needs
             && !has_subcommand(&cargo, tool.subcommand)
         {
@@ -119,8 +137,12 @@ fn ci() -> ExitCode {
             }
         }
     }
-    let names: Vec<&str> = CI.iter().map(|c| c.name).collect();
-    eprintln!("✓ {} passed in {:.0?}", names.join(", "), started.elapsed());
+    let names: Vec<&str> = checks.iter().map(|c| c.name).collect();
+    eprintln!(
+        "✓ {task}: {} passed in {:.0?}",
+        names.join(", "),
+        started.elapsed()
+    );
     ExitCode::SUCCESS
 }
 

@@ -1012,7 +1012,7 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
 /// daemon's doing, and the run says so and judges nothing — the same
 /// refusal the idle and latency measurements make (#113, #139).
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn urls_arrive_within_the_requirement_at_size() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("size");
@@ -1187,7 +1187,7 @@ const SERVERS: usize = 50;
 
 /// Arrivals measured. Enough that the 95th of them is a sample and not the
 /// worst one, and few enough that the whole measurement is seconds:
-/// `cargo xtask ci` runs it on every push.
+/// `cargo xtask measure` runs it on every push.
 const SAMPLES: usize = 40;
 
 /// Time between the dev servers whose arrival is measured.

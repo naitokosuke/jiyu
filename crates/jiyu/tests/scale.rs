@@ -457,7 +457,7 @@ async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
 ///
 /// Ignored by default: it takes about a minute, because it waits out the
 /// daemon's first scans before it starts measuring and takes the floor
-/// below at either end of the window. `cargo xtask ci` runs it with the
+/// below at either end of the window. `cargo xtask measure` runs it with the
 /// rest of the ignored tests; by hand it is
 /// `cargo test -p jiyu --test scale -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
@@ -771,7 +771,7 @@ async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
 /// is printed beside it, because the difference between them is what says
 /// whether a number came from the state or from building it.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn the_state_at_size_stays_within_the_memory_target() {
     let _turn = turn().await;
     let empty = jiyu_platform::usage::of_this_process().resident_memory;

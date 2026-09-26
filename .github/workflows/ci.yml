@@ -27,6 +27,20 @@ jobs:
           tool: cargo-deny
       - run: cargo xtask ci
 
+  measure:
+    # The measurements behind the requirements' numbers (docs/design/
+    # README.md, 数値の要件の測定), on a runner of their own so that the
+    # checks above do not share the machine with them, and in a release
+    # build, because the numbers are the user's binary's. They take about
+    # a minute once built.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          rustflags: ""
+      - run: cargo xtask measure
+
   check-macos:
     # macOS is the only platform jiyu hands out URLs on, and the job above
     # compiles none of it. Everything behind `cfg(target_os = "macos")`

@@ -55,7 +55,7 @@ const PAGE_LOAD: usize = 100;
 const BYTES_PER_LINE: usize = 256;
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn a_page_load_of_request_lines_against_the_limit_the_log_is_held_to() {
     let kept = Kept::installed();
     let dev = dev_server().await;
