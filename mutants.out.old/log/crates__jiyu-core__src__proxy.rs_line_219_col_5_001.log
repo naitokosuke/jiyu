@@ -1,0 +1,115 @@
+
+*** crates/jiyu-core/src/proxy.rs:219:5: replace reflect -> Option<Reflection> with Some(Default::default())
+
+*** mutation diff:
+--- crates/jiyu-core/src/proxy.rs
++++ replace reflect -> Option<Reflection> with Some(Default::default())
+@@ -211,26 +211,17 @@
+ /// allows none still allows none.
+ ///
+ /// `vary` is every field the answer's `Vary` headers list.
+ pub fn reflect<'a>(
+     browser_origin: &str,
+     allows_an_origin: bool,
+     vary: impl IntoIterator<Item = &'a str>,
+ ) -> Option<Reflection> {
+-    if !allows_an_origin {
+-        return None;
+-    }
+-    let varies = vary
+-        .into_iter()
+-        .any(|field| field.trim().eq_ignore_ascii_case("origin"));
+-    Some(Reflection {
+-        allow_origin: browser_origin.to_owned(),
+-        add_vary: !varies,
+-    })
++    Some(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     fn rewrite(origin: Option<&str>, referer: Option<&str>) -> Rewrite {
+         Rewrite {
+
+
+*** /nix/store/6aldkfrka8k74g495a3n9d2lmmvvpagw-cargo-1.98.1-aarch64-apple-darwin/bin/cargo test --no-run --verbose --package=jiyu-core@0.0.0
+       Fresh cfg-if v1.0.5
+       Fresh unicode-ident v1.0.26
+       Fresh libc v0.2.189
+       Fresh autocfg v1.5.1
+       Fresh proc-macro2 v1.0.107
+       Fresh getrandom v0.3.4
+       Fresh errno v0.3.14
+       Fresh bitflags v2.13.2
+       Fresh zerocopy v0.8.58
+       Fresh getrandom v0.4.3
+       Fresh quote v1.0.47
+       Fresh rand_core v0.9.5
+       Fresh rustix v1.1.5
+       Fresh serde_core v1.0.229
+       Fresh fastrand v2.5.0
+       Fresh once_cell v1.21.4
+       Fresh ppv-lite86 v0.2.21
+       Fresh syn v3.0.6
+       Fresh tempfile v3.27.0
+       Fresh wait-timeout v0.2.1
+       Fresh quick-error v1.2.3
+       Fresh bit-vec v0.8.0
+       Fresh fnv v1.0.7
+       Fresh serde_derive v1.0.229
+       Fresh num-traits v0.2.19
+       Fresh bit-set v0.8.0
+       Fresh rusty-fork v0.3.1
+       Fresh rand_chacha v0.9.0
+       Fresh rand_xorshift v0.4.0
+       Fresh zmij v1.0.23
+       Fresh rand v0.9.5
+       Fresh serde v1.0.229
+       Fresh unarray v0.1.4
+       Fresh memchr v2.8.3
+       Fresh regex-syntax v0.8.11
+       Fresh itoa v1.0.18
+       Fresh proptest v1.11.0
+       Fresh serde_json v1.0.151
+       Dirty jiyu-core v0.0.0 (/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/crates/jiyu-core): the file `crates/jiyu-core/src/proxy.rs` has changed (1790390858.394834651s, 3s after last build at 1790390855.881943819s)
+   Compiling jiyu-core v0.0.0 (/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/crates/jiyu-core)
+     Running `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=41fc2b9b7f088aca -C extra-filename=-7fec1d6e803c3854 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib`
+     Running `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=83909d15bf773287 -C extra-filename=-bf849ca2cb030d8a --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rmeta`
+error[E0277]: the trait bound `Reflection: Default` is not satisfied
+   --> crates/jiyu-core/src/proxy.rs:219:10
+    |
+219 |     Some(Default::default()) /* ~ changed by cargo-mutants ~ */
+    |          ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `Reflection`
+    |
+help: consider annotating `Reflection` with `#[derive(Default)]`
+    |
+201 + #[derive(Default)]
+202 | pub struct Reflection {
+    |
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `jiyu-core` (lib) due to 1 previous error
+
+Caused by:
+  process didn't exit successfully: `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=83909d15bf773287 -C extra-filename=-bf849ca2cb030d8a --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rmeta` (exit status: 1)
+warning: build failed, waiting for other jobs to finish...
+error[E0277]: the trait bound `proxy::Reflection: Default` is not satisfied
+   --> crates/jiyu-core/src/proxy.rs:219:10
+    |
+219 |     Some(Default::default()) /* ~ changed by cargo-mutants ~ */
+    |          ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `proxy::Reflection`
+    |
+help: consider annotating `proxy::Reflection` with `#[derive(Default)]`
+    |
+201 + #[derive(Default)]
+202 | pub struct Reflection {
+    |
+
+error: could not compile `jiyu-core` (lib test) due to 1 previous error
+
+Caused by:
+  process didn't exit successfully: `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=41fc2b9b7f088aca -C extra-filename=-7fec1d6e803c3854 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-9VlEZw.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib` (exit status: 1)
+
+*** result: Failure(101)

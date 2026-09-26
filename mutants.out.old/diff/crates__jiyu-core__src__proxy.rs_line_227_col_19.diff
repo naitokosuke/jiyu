@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/proxy.rs
++++ delete ! in reflect
+@@ -219,17 +219,17 @@
+     if !allows_an_origin {
+         return None;
+     }
+     let varies = vary
+         .into_iter()
+         .any(|field| field.trim().eq_ignore_ascii_case("origin"));
+     Some(Reflection {
+         allow_origin: browser_origin.to_owned(),
+-        add_vary: !varies,
++        add_vary:  /* ~ changed by cargo-mutants ~ */varies,
+     })
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     fn rewrite(origin: Option<&str>, referer: Option<&str>) -> Rewrite {

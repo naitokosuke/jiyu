@@ -1,0 +1,39 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace connect_address -> Option<SocketAddr> with Some(Default::default())
+@@ -16,35 +16,17 @@
+ /// on for one port.
+ ///
+ /// A wildcard listener (`0.0.0.0`, `::`) is reached through the loopback
+ /// address of its family, and IPv4 is preferred, because a dual-stack
+ /// `::` accepts IPv4 too where a `0.0.0.0` never accepts IPv6. A server
+ /// that listens on one specific address is reached there. Nothing listens
+ /// on no address.
+ pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Option<SocketAddr> {
+-    let mut v4 = false;
+-    let mut v6 = false;
+-    let mut first = None;
+-    for ip in addrs {
+-        first.get_or_insert(ip);
+-        match ip {
+-            IpAddr::V4(ip) if ip.is_loopback() || ip.is_unspecified() => v4 = true,
+-            IpAddr::V6(ip) if ip.is_loopback() || ip.is_unspecified() => v6 = true,
+-            _ => {}
+-        }
+-    }
+-    let ip = if v4 {
+-        Ipv4Addr::LOCALHOST.into()
+-    } else if v6 {
+-        Ipv6Addr::LOCALHOST.into()
+-    } else {
+-        first?
+-    };
+-    Some(SocketAddr::new(ip, port))
++    Some(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// Whether a request is a page navigation, the only kind that gets the
+ /// guide page. Scripts, `fetch`, and HMR pings get a short status instead:
+ /// HTML where they expect JSON or JavaScript fails in confusing ways.
+ ///
+ /// `sec_fetch_mode` decides where the browser sent it; older clients do
+ /// not, and then `accept` does.

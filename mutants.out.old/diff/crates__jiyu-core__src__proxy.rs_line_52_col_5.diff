@@ -1,0 +1,24 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace is_navigation -> bool with true
+@@ -44,20 +44,17 @@
+ 
+ /// Whether a request is a page navigation, the only kind that gets the
+ /// guide page. Scripts, `fetch`, and HMR pings get a short status instead:
+ /// HTML where they expect JSON or JavaScript fails in confusing ways.
+ ///
+ /// `sec_fetch_mode` decides where the browser sent it; older clients do
+ /// not, and then `accept` does.
+ pub fn is_navigation(sec_fetch_mode: Option<&str>, accept: Option<&str>) -> bool {
+-    match sec_fetch_mode {
+-        Some(mode) => mode == "navigate",
+-        None => accept.is_some_and(|accept| accept.contains("text/html")),
+-    }
++    true /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// The host of an origin or a URL as a browser writes it in `Origin` or
+ /// `Referer`, lowercased and without its port, or `None` for anything
+ /// that is not one.
+ ///
+ /// This is how the proxy asks whether a request came from a page jiyu
+ /// itself serves: `https://api.main.shop.localhost/cart?x=1` is

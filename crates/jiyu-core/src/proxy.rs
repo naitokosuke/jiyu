@@ -267,8 +267,20 @@ mod tests {
             Some("shop.localhost")
         );
         assert_eq!(origin_host("http://[::1]:3000/").as_deref(), Some("[::1]"));
+        // The colons of an IPv6 address are not a port.
+        assert_eq!(origin_host("http://[::1]/").as_deref(), Some("[::1]"));
         assert_eq!(origin_host("null"), None);
         assert_eq!(origin_host("https://"), None);
+    }
+
+    #[test]
+    fn a_request_comes_from_its_origin_and_otherwise_from_its_referer() {
+        let origin = "https://shop.localhost";
+        let referer = "https://shop.localhost/cart";
+        assert_eq!(provenance(Some(origin), Some(referer)), Some(origin));
+        assert_eq!(provenance(Some(origin), None), Some(origin));
+        assert_eq!(provenance(None, Some(referer)), Some(referer));
+        assert_eq!(provenance(None, None), None);
     }
 
     #[test]

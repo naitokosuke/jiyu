@@ -195,6 +195,14 @@ mod tests {
         assert_eq!(notices, [FAST_CHECKS - 1]);
     }
 
+    /// `jiyu ls --all` shows the reason, so each of the two says which it
+    /// was.
+    #[test]
+    fn each_way_of_not_being_http_has_its_own_reason() {
+        assert_eq!(NotHttp::SpeaksFirst.reason(), "speaks first, so it is not HTTP");
+        assert_eq!(NotHttp::Answered.reason(), "answered, but not with HTTP");
+    }
+
     #[test]
     fn a_count_that_cannot_grow_any_more_still_asks_again() {
         let pending = Pending { unanswered: u32::MAX };

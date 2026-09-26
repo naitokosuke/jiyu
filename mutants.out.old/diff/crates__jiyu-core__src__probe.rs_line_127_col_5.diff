@@ -1,0 +1,34 @@
+--- crates/jiyu-core/src/probe.rs
++++ replace step -> Next with Default::default()
+@@ -119,30 +119,17 @@
+         }
+         let doublings = (self.unanswered - FAST_CHECKS).min(16);
+         (FAST_INTERVAL * 2u32.pow(doublings)).min(MAX_INTERVAL)
+     }
+ }
+ 
+ /// Takes an answer and says what to do next.
+ pub fn step(pending: Pending, answer: Answer) -> Next {
+-    match answer {
+-        Answer::Http(scheme) => Next::Decided(Verdict::Web(scheme)),
+-        Answer::NotHttp(why) => Next::Decided(Verdict::NotHttp(why)),
+-        Answer::Unknown => {
+-            let pending = Pending {
+-                unanswered: pending.unanswered.saturating_add(1),
+-            };
+-            Next::Again {
+-                after: pending.interval(),
+-                pending,
+-                notice: (pending.unanswered == FAST_CHECKS).then_some(STILL_CHECKING),
+-            }
+-        }
+-    }
++    Default::default() /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     #[test]
+     fn the_first_minute_is_asked_every_second() {
