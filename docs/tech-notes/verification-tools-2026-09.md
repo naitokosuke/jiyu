@@ -259,6 +259,61 @@ hyper に触れる側は、ヘッダーを文字列にしてここに渡し、�
 `Record` は二つのヘッダーそれぞれについて、送られなかった、そのまま、書き換えた、のどれかを持ち、ログの一行はそれをそのまま並べる
 性質のテストは、`Referer` の差し替えが `Origin` の有無によらず効くこと、見せた値と記録が一致し送られなかったヘッダーを作らないこと、`0.0.0.0` と `::` とデュアルスタックのどれでも同じ族のループバックに接続すること、`Vary: Origin` が一度だけ足されることを確かめる
 
+## コアの一歩を `jiyu-core` へ
+
+一歩は `crates/jiyu/src/daemon/state.rs` にあり、`jiyu-core` の proptest と Kani が届いていなかった
+`jiyu_core::state` へ移し、`crates/jiyu` 側には解釈器だけを残した（1265 行と 348 行）
+
+依存の向きが二つ障害になった
+`Effects` が `jiyu_api::Event` を持ち、`jiyu-api` が `jiyu-core` に依存していたため、ビューの型 14 個を `jiyu_core::view` に下ろし、`jiyu-api` が `pub use` で再輸出する形にした
+ワイヤーの形も `jiyu_api::Event` という名前も変えていない
+手で結び付けたポートの表も `jiyu_core::ports` に下ろし、ファイルの読み書きは `jiyu::registered` に残した
+
+一歩から I/O を二つ剥がした
+`Msg::Ask` が `oneshot::Sender` を抱えていたので、解釈器側の `Incoming` に移し、コアの `Msg` からチャネルを無くした
+`sweep_reserved` に渡す「そのプロセスは生きているか」は `jiyu_platform` を呼んでいたので、`State::new` の `alive: fn(Process) -> bool` として外から受け取る形にした
+名前表が場所の在り方を引数で受け取るのと同じ形である
+
+`jiyu-core` の依存は `serde` と `tracing` だけになった
+
+## 一歩の性質のテスト
+
+`crates/jiyu-core/src/state.rs` の `properties` に、生成した操作列で一歩を駆動するテストを置いた
+操作は、Up、Down、Excluded、Reclaim、標準ポートの成否、信頼の成否、Reserve、ポートの結び付けと解除である
+長さ 0 を含む 0..24 の列を生成する
+
+確かめる性質は二つである
+
+- **保存の要求は、保存するものが変わったときと厳密に一致する**：`Effects::persist` と `kept_records()` の変化を各歩で比べる
+- **一名一行**：どの歩のあとも、同じ名前を二つの行が持たない（ADR 0017）
+
+最初に書いたときは二つとも落ちた
+
+`persist` は等価ではなかった
+`State::assign` が `Full` 以外の全経路で `true` を返しており、すでに記録されているプロセスをもう一度報告しても保存を求めていた（#219）
+`Registry::up` が `changed` を答える形にして直した。何も触らずに返す経路だけが `false` である
+
+もう一つは性質の書き方が間違っていた
+「鍵が一度もらった名前は変わらない」と書いたが、ADR 0017 は「枠の付け替えは行を動かすが、名前は保つ」と言っている
+行はポートを移れるため、場所と枠を鍵にするとその移動が改名に見える
+ADR の文言どおり一名一行に直した
+
+## 一歩の cargo-mutants
+
+`cargo mutants --package jiyu-core --file crates/jiyu-core/src/state.rs`
+
+| | 生存 | 捕捉 | 不可 |
+| --- | --- | --- | --- |
+| 性質のテストを書いた直後 | 10 | 27 | 4 |
+| 生存を潰したあと | 3 | 34 | 4 |
+
+潰したのは、`Reserve` が回収したときだけ保存を求めること、標準ポートの復帰だけが保留した URL を配ること、連番の付かない URL が何とも衝突しないこと、ポートの結び付けと解除が残りを答えること、`Effects::none`（`Default::default` と同じなので消した）である
+
+残る 3 つは検査の穴ではない
+
+- `State::health` と `State::ports` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にしても振る舞いが変わらない。保留の表が空でないのは URL を配れないときに限り、配れるときは空だからである。等価な変異であり、記録しておく
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

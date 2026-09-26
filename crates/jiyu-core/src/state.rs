@@ -102,12 +102,6 @@ pub struct Effects {
     pub answer: Option<Answer>,
 }
 
-impl Effects {
-    fn none() -> Self {
-        Self::default()
-    }
-}
-
 /// Why a dev server gets no URL while jiyu does not have the standard
 /// ports, as `jiyu ls --all` shows it.
 pub const NO_STANDARD_PORTS: &str =
@@ -188,7 +182,7 @@ impl State {
     /// One step of the core: applies `msg` to the state and returns what
     /// that does to the world (docs/design/README.md, コアの一歩).
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
-        let mut effects = Effects::none();
+        let mut effects = Effects::default();
         match msg {
             Msg::Ports { change } => {
                 apply(&mut self.ports, change);
@@ -977,22 +971,28 @@ mod tests {
 
     /// One dev server on `port`, held by `pid`, whose worktree has `branch`
     /// checked out at the moment it is seen.
+    /// One worktree of one repository, on `branch`: what every test here
+    /// names its dev servers from.
+    pub(super) fn placement(branch: &str) -> Placement {
+        Placement {
+            worktree: Some(PathBuf::from("/src/shop")),
+            branch: Some(branch.into()),
+            dir: PathBuf::from("/src/shop"),
+            origin: Origin::Git {
+                repo: "shop".into(),
+                branch: Some(branch.into()),
+                worktree_dir: "shop".into(),
+                subdir: None,
+            },
+            device: None,
+        }
+    }
+
     pub(super) fn up_on(pid: u32, port: u16, branch: &str) -> Msg {
         Msg::Up {
             id: ServerId { pid, port },
             seen: Box::new(Seen {
-                placement: Placement {
-                    worktree: Some(PathBuf::from("/src/shop")),
-                    branch: Some(branch.into()),
-                    dir: PathBuf::from("/src/shop"),
-                    origin: Origin::Git {
-                        repo: "shop".into(),
-                        branch: Some(branch.into()),
-                        worktree_dir: "shop".into(),
-                        subdir: None,
-                    },
-                    device: None,
-                },
+                placement: placement(branch),
                 upstream: Upstream {
                     addr: ([127, 0, 0, 1], port).into(),
                     scheme: Scheme::Http,
@@ -1096,15 +1096,139 @@ mod tests {
                 .persist
         );
     }
+
+    /// Only the standard ports coming back releases the servers held while
+    /// they were gone. Another part of jiyu recovering says nothing about
+    /// whether a URL would reach anything, and a URL without a port number
+    /// still reaches nothing (ADR 0006).
+    #[test]
+    fn another_part_recovering_does_not_hand_out_the_urls_held_back() {
+        let mut state = state();
+        state.step(standard_ports(health_failing("something took them")), 1);
+        state.step(up_on(1, 3001, "main"), 2);
+        assert!(state.view().running.is_empty(), "held back");
+
+        // Trust was never reported as broken, and it recovering is not the
+        // ports coming back.
+        let effects = state.step(
+            Msg::Health {
+                item: Item::Trust,
+                check: Check::Ok,
+            },
+            3,
+        );
+        assert!(!effects.persist);
+        assert!(
+            state.view().running.is_empty(),
+            "a URL was handed out by something that was not the ports coming back"
+        );
+
+        let effects = state.step(standard_ports(Check::Ok), 4);
+        assert!(effects.persist);
+        assert_eq!(state.view().running.len(), 1);
+    }
+
+    /// `collides_with` is for a name that carries a suffix because another
+    /// row holds the plain one. A row that got the plain name itself holds
+    /// it, so it collides with nothing — saying otherwise would point every
+    /// unsuffixed URL at itself (#163).
+    #[test]
+    fn a_url_that_got_the_plain_name_collides_with_nothing() {
+        let mut state = state();
+        state.step(up_on(1, 3001, "main"), 1);
+        let running = state.view().running;
+        assert_eq!(running[0].url, "https://main.shop.localhost");
+        assert_eq!(running[0].collides_with, None);
+
+        // A second server in the same directory takes the suffix, and it is
+        // the one that names what it collides with.
+        state.step(up_on(2, 3002, "main"), 2);
+        let running = state.view().running;
+        let suffixed = running
+            .iter()
+            .find(|row| row.url == "https://main-2.shop.localhost")
+            .expect("a second server here is suffixed");
+        assert_eq!(
+            suffixed.collides_with.as_deref(),
+            Some("https://main.shop.localhost")
+        );
+        let plain = running
+            .iter()
+            .find(|row| row.url == "https://main.shop.localhost")
+            .expect("the first server keeps the plain name");
+        assert_eq!(plain.collides_with, None);
+    }
+
+    /// The ties are the core's to change, so that two `jiyu register`
+    /// commands at once cannot each write over what the other wrote
+    /// (ADR 0024). Every change answers with the ties that remain, which
+    /// is what the CLI prints.
+    #[test]
+    fn tying_and_untying_ports_answers_with_what_remains() {
+        let mut state = state();
+        let ties = |effects: Effects| match effects.answer {
+            Some(Answer::Ports(ties)) => ties
+                .into_iter()
+                .map(|tie| (tie.port, display(&tie.dir)))
+                .collect::<Vec<_>>(),
+            other => panic!("a change to the ties answers with them, not {other:?}"),
+        };
+
+        let effects = state.step(
+            Msg::Ports {
+                change: PortChange::Tie {
+                    port: 5173,
+                    dir: PathBuf::from("/src/shop"),
+                },
+            },
+            1,
+        );
+        assert!(effects.ports_changed);
+        assert_eq!(ties(effects), [(5173, "/src/shop".to_owned())]);
+
+        let effects = state.step(
+            Msg::Ports {
+                change: PortChange::Tie {
+                    port: 3000,
+                    dir: PathBuf::from("/src/blog"),
+                },
+            },
+            2,
+        );
+        assert_eq!(
+            ties(effects),
+            [(3000, "/src/blog".to_owned()), (5173, "/src/shop".to_owned())],
+            "in port order"
+        );
+
+        let effects = state.step(
+            Msg::Ports {
+                change: PortChange::Untie { port: 5173 },
+            },
+            3,
+        );
+        assert_eq!(ties(effects), [(3000, "/src/blog".to_owned())]);
+
+        let effects = state.step(
+            Msg::Ports {
+                change: PortChange::UntieAll {
+                    dir: PathBuf::from("/src/blog"),
+                },
+            },
+            4,
+        );
+        assert_eq!(ties(effects), []);
+    }
 }
 
 #[cfg(test)]
 mod properties {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     use proptest::prelude::*;
 
-    use super::tests::{health_failing, standard_ports, up_on};
+    use super::tests::{health_failing, placement, standard_ports, up_on};
     use super::*;
 
     /// Three branches over three ports, so that a generated sequence comes
@@ -1139,6 +1263,27 @@ mod properties {
         StandardPorts {
             ok: bool,
         },
+        /// A degradation that is not the standard ports. It is here so that
+        /// a sequence says something about health without saying anything
+        /// about whether URLs may be handed out: only the standard ports
+        /// coming back releases the servers held while they were gone.
+        Trust {
+            ok: bool,
+        },
+        /// `jiyu run` holding a name before its dev server listens
+        /// (#148), and the port it then turns up on.
+        Reserve {
+            pid: u32,
+            branch: usize,
+        },
+        /// Tying a port to a directory by hand, and untying it (ADR 0024).
+        Tie {
+            port: u16,
+            dir: usize,
+        },
+        Untie {
+            port: u16,
+        },
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1158,6 +1303,10 @@ mod properties {
             }),
             (0usize..4).prop_map(|nth| Op::Reclaim { nth }),
             any::<bool>().prop_map(|ok| Op::StandardPorts { ok }),
+            any::<bool>().prop_map(|ok| Op::Trust { ok }),
+            (1u32..=3, 0usize..3).prop_map(|(pid, branch)| Op::Reserve { pid, branch }),
+            (3000u16..=3003, 0usize..3).prop_map(|(port, dir)| Op::Tie { port, dir }),
+            (3000u16..=3003).prop_map(|port| Op::Untie { port }),
         ]
     }
 
@@ -1188,6 +1337,31 @@ mod properties {
             } else {
                 health_failing("the test took them")
             }),
+            Op::Trust { ok } => Msg::Health {
+                item: Item::Trust,
+                check: if ok {
+                    Check::Ok
+                } else {
+                    health_failing("the test untrusted the CA")
+                },
+            },
+            Op::Reserve { pid, branch } => Msg::Reserve {
+                mark: Process {
+                    pid,
+                    started_at: u64::from(pid),
+                },
+                command: "pnpm dev".into(),
+                placement: Box::new(placement(BRANCHES[branch])),
+            },
+            Op::Tie { port, dir } => Msg::Ports {
+                change: PortChange::Tie {
+                    port,
+                    dir: PathBuf::from(format!("/src/{}", BRANCHES[dir])),
+                },
+            },
+            Op::Untie { port } => Msg::Ports {
+                change: PortChange::Untie { port },
+            },
         }
     }
 
