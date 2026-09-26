@@ -13,6 +13,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
+use jiyu_core::probe::{Answer as Learned, NotHttp};
 pub use jiyu_core::server::Scheme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,22 @@ pub enum Classification {
     Closed,
     /// Nothing is listening any more.
     Refused,
+}
+
+impl Classification {
+    /// What the connection learned, for the check that decides what to do
+    /// next (`jiyu_core::probe::step`). The three that learned nothing
+    /// about the protocol are one answer there.
+    pub fn answer(self) -> Learned {
+        match self {
+            Classification::Web(scheme) => Learned::Http(scheme),
+            Classification::SpeaksFirst => Learned::NotHttp(NotHttp::SpeaksFirst),
+            Classification::NotHttp => Learned::NotHttp(NotHttp::Answered),
+            Classification::Unresponsive | Classification::Closed | Classification::Refused => {
+                Learned::Unknown
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

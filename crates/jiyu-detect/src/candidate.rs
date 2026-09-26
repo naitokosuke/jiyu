@@ -7,7 +7,7 @@
 //! for the candidates that get that far.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 pub use jiyu_core::judge::Exclusion;
@@ -32,18 +32,10 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// The address to connect to. Wildcard listeners are reached through the
-    /// loopback address of the same family, and IPv4 is preferred.
+    /// The address to connect to (`jiyu_core::proxy::connect_address`).
     pub fn connect_addr(&self) -> SocketAddr {
-        let has = |ip: IpAddr| self.addrs.contains(&ip);
-        let ip = if has(Ipv4Addr::LOCALHOST.into()) || has(Ipv4Addr::UNSPECIFIED.into()) {
-            Ipv4Addr::LOCALHOST.into()
-        } else if has(Ipv6Addr::LOCALHOST.into()) || has(Ipv6Addr::UNSPECIFIED.into()) {
-            Ipv6Addr::LOCALHOST.into()
-        } else {
-            *self.addrs.first().expect("a candidate has at least one address")
-        };
-        SocketAddr::new(ip, self.id.port)
+        jiyu_core::proxy::connect_address(self.id.port, self.addrs.iter().copied())
+            .expect("a candidate has at least one address")
     }
 }
 

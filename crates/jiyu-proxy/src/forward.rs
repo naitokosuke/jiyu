@@ -27,7 +27,8 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use jiyu_core::rewrite::{Rewrite, Rewrites};
+use jiyu_core::proxy as decide;
+use jiyu_core::rewrite::Rewrites;
 use jiyu_core::server::{Scheme, Upstream};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
@@ -259,19 +260,7 @@ impl Proxy {
     /// An origin jiyu does not serve belongs to someone else, however much
     /// it looks like a local name.
     fn serves(&self, origin: &str) -> bool {
-        let Some(host) = origin
-            .strip_prefix("https://")
-            .or_else(|| origin.strip_prefix("http://"))
-        else {
-            return false;
-        };
-        let host = host.split('/').next().unwrap_or(host);
-        let host = match host.rsplit_once(':') {
-            // A port, not the tail of an IPv6 address.
-            Some((before, port)) if port.chars().all(|c| c.is_ascii_digit()) => before,
-            _ => host,
-        };
-        self.routes.load().get(&host.to_ascii_lowercase()).is_some()
+        decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
     /// Whether the address behind `host` refused a connection just now and
@@ -713,9 +702,10 @@ async fn forward(
         .then(|| {
             let rewrites = proxy.rewrites.load();
             let rewrite = rewrites.for_host(host)?;
-            let provenance = browser_origin
-                .as_ref()
-                .or_else(|| req.headers().get(header::REFERER))?;
+            let provenance = decide::provenance(
+                browser_origin.as_ref().and_then(|v| v.to_str().ok()),
+                req.headers().get(header::REFERER).and_then(|v| v.to_str().ok()),
+            )?;
             // Only for a page jiyu itself serves. Any site on the web can
             // reach these names — they resolve to loopback and their
             // certificates are trusted — so presenting the origin an API
@@ -723,7 +713,7 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            proxy.serves(provenance.to_str().ok()?).then(|| rewrite.clone())
+            proxy.serves(provenance).then(|| rewrite.clone())
         })
         .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -732,16 +722,25 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     if let Some(rewrite) = &rewrite {
-        // Two header values are cloned for every request a rewrite applies
-        // to, whatever the settings say, because what the browser sent is
-        // gone once the upstream's own origin is in its place and the
-        // decision below needs both halves. A `HeaderValue` is reference
-        // counted, so the clone is a count and not the bytes. Every
-        // request no rewrite applies to — which is most of them — does not
-        // get this far at all.
-        let sent = Sent::of(&parts.headers);
-        present_origin(&mut parts.headers, rewrite);
-        proxy.note_rewrite(host, &sent, &parts.headers);
+        // What the browser sent, as text: the core decides what to present
+        // from that and hands back the values with the record of what
+        // changed, which is the only way to get at them
+        // (`jiyu_core::proxy::Presented`). Every request no rewrite
+        // applies to — which is most of them — does not get this far.
+        let text = |name: HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
+        let presented = decide::present(rewrite, text(header::ORIGIN), text(header::REFERER));
+        if let Some(presented) = presented {
+            let record = presented.apply(|which, value| {
+                let name = match which {
+                    decide::Header::Origin => header::ORIGIN,
+                    decide::Header::Referer => header::REFERER,
+                };
+                if let Ok(value) = HeaderValue::from_str(value) {
+                    parts.headers.insert(name, value);
+                }
+            });
+            proxy.note_rewrite(host, &record);
+        }
     }
     let template = Template::new(parts, upgrade, &conn, hops);
 
@@ -1065,43 +1064,6 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Presents the origin the upstream expects instead of the browser's own.
-/// The `Referer` goes with it, for an API that checks that as well — and
-/// on its own, for the sub-resource and navigation requests that carry a
-/// `Referer` and no `Origin`.
-fn present_origin(headers: &mut HeaderMap, rewrite: &Rewrite) {
-    for (name, value) in [
-        (header::ORIGIN, rewrite.origin.as_deref()),
-        (header::REFERER, rewrite.referer.as_deref()),
-    ] {
-        let Some(value) = value else { continue };
-        let Ok(value) = HeaderValue::from_str(value) else {
-            continue;
-        };
-        // Only where the browser sent one: adding a Referer the browser
-        // withheld would tell the upstream something that is not so.
-        if headers.contains_key(&name) {
-            headers.insert(name, value);
-        }
-    }
-}
-
-/// The two headers as the browser sent them, kept while the upstream's own
-/// are being put in their place.
-struct Sent {
-    origin: Option<HeaderValue>,
-    referer: Option<HeaderValue>,
-}
-
-impl Sent {
-    fn of(headers: &HeaderMap) -> Self {
-        Self {
-            origin: headers.get(header::ORIGIN).cloned(),
-            referer: headers.get(header::REFERER).cloned(),
-        }
-    }
-}
-
 impl Proxy {
     /// Writes the one line that says this request was changed, with what
     /// the browser sent beside what the upstream was given (requirements:
@@ -1133,23 +1095,14 @@ impl Proxy {
     /// never writes at all: it is the page the request came from, which is
     /// the answer the reader is here for, and the rewrite only fires for a
     /// page jiyu itself serves, so it is one of the user's own names.
-    fn note_rewrite(&self, host: &str, sent: &Sent, presented: &HeaderMap) {
-        let origin = Change {
-            sent: sent.origin.as_ref(),
-            presented: presented.get(header::ORIGIN),
-        };
-        let referer = Change {
-            sent: sent.referer.as_ref(),
-            presented: presented.get(header::REFERER),
-        };
-        if !origin.changed() && !referer.changed() {
-            return;
-        }
+    fn note_rewrite(&self, host: &str, record: &decide::Record) {
+        let origin = Shown(&record.origin);
+        let referer = Shown(&record.referer);
         // The cheap question first: with the setting on there is no shape
         // to work out, and with it off the work is a handful of short
         // strings for a request that was already having its headers
         // rewritten.
-        if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, &origin, &referer) {
+        if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, record) {
             return;
         }
         tracing::info!(
@@ -1162,11 +1115,16 @@ impl Proxy {
 
     /// Whether this is the first request of its shape since the rewrites
     /// were last set, and records it as written about.
-    fn first_of_its_shape(&self, host: &str, origin: &Change<'_>, referer: &Change<'_>) -> bool {
+    fn first_of_its_shape(&self, host: &str, record: &decide::Record) -> bool {
+        let origins = |outcome: &decide::Outcome| match outcome {
+            decide::Outcome::NotSent => None,
+            decide::Outcome::Kept(sent) => Some((origin_of(sent), origin_of(sent))),
+            decide::Outcome::Changed { sent, presented } => Some((origin_of(sent), origin_of(presented))),
+        };
         let shape = Shape {
             host: host.to_owned(),
-            origin: origin.origins(),
-            referer: referer.origins(),
+            origin: origins(&record.origin),
+            referer: origins(&record.referer),
         };
         let mut announced = self
             .announced
@@ -1189,29 +1147,8 @@ impl Proxy {
 #[derive(PartialEq, Eq, Hash)]
 struct Shape {
     host: String,
-    origin: (Option<String>, Option<String>),
-    referer: (Option<String>, Option<String>),
-}
-
-/// One header before and after the rewrite, shown so that a request where
-/// only one of the two changed reads as such.
-struct Change<'a> {
-    sent: Option<&'a HeaderValue>,
-    presented: Option<&'a HeaderValue>,
-}
-
-impl Change<'_> {
-    fn changed(&self) -> bool {
-        self.sent != self.presented
-    }
-
-    /// The two sides as origins, for [`Shape`].
-    fn origins(&self) -> (Option<String>, Option<String>) {
-        (
-            self.sent.map(|value| origin_of(shown(value))),
-            self.presented.map(|value| origin_of(shown(value))),
-        )
-    }
+    origin: Option<(String, String)>,
+    referer: Option<(String, String)>,
 }
 
 /// Everything in a URL before its path, which is the part a rewrite is
@@ -1227,46 +1164,42 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-impl std::fmt::Display for Change<'_> {
+/// One header's outcome in the line that says a rewrite fired, so that a
+/// request where only one of the two changed reads as such, and a header
+/// the browser never sent reads as that rather than as one left alone.
+struct Shown<'a>(&'a decide::Outcome);
+
+impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (self.sent, self.presented) {
-            (None, _) => f.write_str("(not sent)"),
-            (Some(sent), Some(now)) if sent == now => write!(f, "{} (kept)", shown(sent)),
-            (Some(sent), Some(now)) => write!(f, "{} -> {}", shown(sent), shown(now)),
-            // `present_origin` replaces and never removes; said rather
-            // than hidden, so the line cannot quietly lose a header.
-            (Some(sent), None) => write!(f, "{} (removed)", shown(sent)),
+        match self.0 {
+            decide::Outcome::NotSent => f.write_str("(not sent)"),
+            decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
+            decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
         }
     }
 }
 
-/// A header value as it can be read. Both of these carry a URL in
-/// practice; anything that is not text is reported as being there without
-/// its bytes going into the log.
-fn shown(value: &HeaderValue) -> &str {
-    value.to_str().unwrap_or("(not text)")
-}
-
 /// Puts the browser's own origin back into the answer, so that the browser
-/// accepts it although the upstream replied to another origin.
-///
-/// Only an answer that already allows an origin is touched: an upstream
-/// that allows none still allows none.
+/// accepts it although the upstream replied to another origin
+/// (`jiyu_core::proxy::reflect`).
 fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
     const ALLOW_ORIGIN: HeaderName = header::ACCESS_CONTROL_ALLOW_ORIGIN;
-    if !headers.contains_key(ALLOW_ORIGIN) {
+    let Ok(browser) = origin.to_str() else {
         return;
-    }
-    headers.insert(ALLOW_ORIGIN, origin.clone());
-    // The answer now depends on the origin that asked, so it must not be
-    // cached for another one.
-    let varies = headers
+    };
+    let vary: Vec<String> = headers
         .get_all(header::VARY)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .any(|field| field.trim().eq_ignore_ascii_case("origin"));
-    if !varies {
+        .map(str::to_owned)
+        .collect();
+    let allows = headers.contains_key(ALLOW_ORIGIN);
+    let Some(reflection) = decide::reflect(browser, allows, vary.iter().map(String::as_str)) else {
+        return;
+    };
+    headers.insert(ALLOW_ORIGIN, origin.clone());
+    if reflection.add_vary {
         headers.append(header::VARY, HeaderValue::from_static("Origin"));
     }
 }
@@ -1366,28 +1299,19 @@ mod tests {
     /// what, for a reader who is asking why the upstream saw what it saw.
     #[test]
     fn a_changed_header_reads_as_before_and_after_and_an_unchanged_one_says_so() {
-        let sent = HeaderValue::from_static("https://main.shop.localhost");
-        let presented = HeaderValue::from_static("http://localhost:1111");
-        let change = |sent, presented| Change { sent, presented }.to_string();
-
+        let changed = decide::Outcome::Changed {
+            sent: "https://main.shop.localhost".into(),
+            presented: "http://localhost:1111".into(),
+        };
         assert_eq!(
-            change(Some(&sent), Some(&presented)),
+            Shown(&changed).to_string(),
             "https://main.shop.localhost -> http://localhost:1111"
         );
-        assert_eq!(
-            change(Some(&sent), Some(&sent)),
-            "https://main.shop.localhost (kept)"
-        );
-        assert_eq!(change(None, None), "(not sent)");
         // A rewrite that pins only one of the two leaves the other alone,
-        // and there is nothing to report about it.
-        assert!(
-            !Change {
-                sent: Some(&sent),
-                presented: Some(&sent),
-            }
-            .changed()
-        );
+        // and the line says so rather than leaving a gap.
+        let kept = decide::Outcome::Kept("https://main.shop.localhost".into());
+        assert_eq!(Shown(&kept).to_string(), "https://main.shop.localhost (kept)");
+        assert_eq!(Shown(&decide::Outcome::NotSent).to_string(), "(not sent)");
     }
 
     #[test]
