@@ -705,10 +705,123 @@ mod tests {
         assert!(device.is_some());
         assert_eq!(device, device_under(&dir), "same file system as its parent");
         fs::remove_dir(&dir).unwrap();
+        assert_eq!(
+            device_of(&dir),
+            None,
+            "a path that is not there is on no file system, and answering \
+             anything for it would make every missing place look present"
+        );
+        assert_eq!(
+            device_under(&dir),
+            device,
+            "the nearest ancestor that does exist is the parent"
+        );
         assert_eq!(presence_of(None, None, &dir, device), Presence::Gone);
         assert_eq!(
             presence_of(None, None, &dir, Some(u64::MAX)),
             Presence::Unreachable
         );
+    }
+
+    /// Reading another process's working directory costs a system call,
+    /// so it is made only for a directory a framework may have chosen
+    /// rather than one the user did (#147). Both halves of the question
+    /// matter: the name has to be one of the serving directories, and the
+    /// directory has to be below the worktree rather than the worktree
+    /// itself — a repository that is *called* `dist` is the user's own
+    /// choice of name and is not looked past.
+    #[test]
+    fn only_a_serving_directory_below_the_worktree_is_worth_looking_past() {
+        let placement = |worktree: &str, dir: &str| Placement {
+            worktree: Some(PathBuf::from(worktree)),
+            branch: Some("main".to_owned()),
+            dir: PathBuf::from(dir),
+            origin: Origin::Plain {
+                dir: file_name(Path::new(dir)),
+            },
+            device: None,
+        };
+
+        assert!(in_serving_dir(&placement("/src/shop", "/src/shop/public")));
+        assert!(in_serving_dir(&placement("/src/shop", "/src/shop/dist")));
+        assert!(
+            !in_serving_dir(&placement("/src/shop", "/src/shop/apps/api")),
+            "a directory of the project's own"
+        );
+        assert!(
+            !in_serving_dir(&placement("/src/public", "/src/public")),
+            "the worktree itself, whatever it is called"
+        );
+
+        let mut outside = placement("/src/shop", "/src/shop/public");
+        outside.worktree = None;
+        assert!(
+            in_serving_dir(&outside),
+            "outside Git there is no worktree to be, so the name decides"
+        );
+    }
+
+    /// Git's config takes both `#` and `;` as a comment, so a commented
+    /// remote is not a remote. Reading one would name the repository after
+    /// a URL its owner had struck out.
+    #[test]
+    fn a_commented_out_remote_is_not_the_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+
+        for comment in ['#', ';'] {
+            fs::write(
+                common.join("config"),
+                format!(
+                    "[remote \"origin\"]\n\
+                     {comment}\turl = git@github.com:acme/old.git\n"
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                origin_url(common),
+                None,
+                "a line commented with {comment} says nothing"
+            );
+        }
+
+        fs::write(
+            common.join("config"),
+            "[remote \"origin\"]\n\
+             ;\turl = git@github.com:acme/old.git\n\
+             \turl = git@github.com:acme/new.git\n",
+        )
+        .unwrap();
+        assert_eq!(
+            origin_url(common).as_deref(),
+            Some("git@github.com:acme/new.git"),
+            "the line that is not commented is the one that counts"
+        );
+    }
+
+    /// A branch whose ref is nowhere — not loose, not packed — is gone,
+    /// and the row named after it can be reclaimed. A repository that
+    /// keeps no `packed-refs` at all is the ordinary case for a fresh
+    /// clone, so "there is no such file" has to read as "not packed
+    /// either", not as "cannot tell".
+    #[test]
+    fn a_branch_with_no_ref_anywhere_is_gone_even_without_packed_refs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        assert!(!common.join("packed-refs").exists());
+
+        assert!(branch_is_gone(common, "fix/cart"));
+
+        fs::write(common.join("refs/heads/main"), "0\n").unwrap();
+        assert!(!branch_is_gone(common, "main"), "loose");
+
+        fs::write(
+            common.join("packed-refs"),
+            "# pack-refs with: peeled\n0 refs/heads/release\n",
+        )
+        .unwrap();
+        assert!(!branch_is_gone(common, "release"), "packed");
+        assert!(branch_is_gone(common, "fix/cart"), "in neither");
     }
 }

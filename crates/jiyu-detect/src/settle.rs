@@ -157,4 +157,67 @@ mod tests {
         assert_eq!(s.observe(t, [A]), [Change::Appeared(A)]);
         assert_eq!(s.observe(t, []), [Change::Vanished(A)]);
     }
+
+    /// The caller asks which servers the core already knows about, to tell
+    /// a scan's news from what it has already said. A settler that
+    /// answered the same for every server would have it report a running
+    /// one again, or never report one at all.
+    #[test]
+    fn a_server_counts_as_reported_only_between_appearing_and_vanishing() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        assert!(!s.is_reported(A), "nothing has been said about it yet");
+
+        s.observe(at(t, 0), [A]);
+        assert!(!s.is_reported(A), "seen, but not yet settled");
+
+        s.observe(at(t, 500), [A]);
+        assert!(s.is_reported(A));
+        assert!(!s.is_reported(B), "another server is not this one");
+
+        s.observe(at(t, 1000), []);
+        assert!(s.is_reported(A), "gone, but not yet for long enough");
+
+        s.observe(at(t, 1500), []);
+        assert!(!s.is_reported(A));
+    }
+
+    /// Tying a port to a directory by hand, or untying it, changes what
+    /// jiyu makes of a server without the server itself changing
+    /// (ADR 0024). The settler is told to forget it, so the next scan
+    /// reports it as having appeared and the core names it again. Without
+    /// that, nothing is reported until the server restarts.
+    #[test]
+    fn a_forgotten_server_is_reported_as_appearing_again() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        s.observe(at(t, 0), [A]);
+        assert_eq!(s.observe(at(t, 500), [A]), [Change::Appeared(A)]);
+        assert!(s.observe(at(t, 1000), [A]).is_empty(), "no news");
+
+        s.forget(A);
+        assert!(!s.is_reported(A));
+        assert!(
+            s.observe(at(t, 1500), [A]).is_empty(),
+            "it has to last again before it is reported again"
+        );
+        assert_eq!(s.observe(at(t, 2000), [A]), [Change::Appeared(A)]);
+    }
+
+    /// Forgetting a server that is on its way out drops the pending change
+    /// with it, so the deadline it set does not wake a scan for news that
+    /// will not come.
+    #[test]
+    fn forgetting_a_server_drops_what_was_pending_for_it() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        s.observe(at(t, 0), [A]);
+        s.observe(at(t, 500), [A]);
+        s.observe(at(t, 1000), []);
+        assert_eq!(s.next_deadline(), Some(at(t, 1500)), "vanishing");
+
+        s.forget(A);
+        assert_eq!(s.next_deadline(), None);
+        assert!(s.observe(at(t, 2000), []).is_empty(), "nothing to report");
+    }
 }
