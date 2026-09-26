@@ -312,7 +312,7 @@ ADR の文言どおり一名一行に直した
 残る 3 つは検査の穴ではない
 
 - `State::health` と `State::ports` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
-- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にしても振る舞いが変わらない。保留の表が空でないのは URL を配れないときに限り、配れるときは空だからである。等価な変異であり、記録しておく
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異。ここでは等価だと書いたが、誤りだった（[等価だと書いた変異が等価でなかった](#等価だと書いた変異が等価でなかった)）
 
 ## `jiyu-core` 全体の cargo-mutants
 
@@ -341,7 +341,7 @@ ADR の文言どおり一名一行に直した
 - `State::health`、`State::ports`、`Health::declined` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
 - `judge.rs`、`table.rs`、`unknown.rs` の `Display` と `expecting` は文言だけを返す
 - `compat.rs` の `64 * 1024` は上限の定数で、値そのものを主張するテストは同語反復になる
-- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にしても振る舞いが変わらない。保留の表が空でないのは URL を配れないときに限り、配れるときは空だからである
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異。ここでも等価だと書いたが、誤りだった（[等価だと書いた変異が等価でなかった](#等価だと書いた変異が等価でなかった)）
 
 `label.rs` の `trim_hyphens` の `-=` を `/=` にする変異は時間切れになる（無限ループ）
 生存ではないが、20 秒を待つぶん計測が延びる
@@ -513,6 +513,38 @@ cargo-mutants は既定で、変異させた crate のテストだけを走ら�
 
 残る 3 つのうち 2 つ（`State::health`、`State::ports`）は上のとおり測り方の問題で、実際には捕まる
 `State::step` の `&&` は `--test-workspace=true` では時間切れになる。等価な変異ではなく、書き換えるとどれかのテストが止まらなくなる
+
+## 等価だと書いた変異が等価でなかった
+
+`State::step` の `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異を、二度「等価である」と書いた
+どちらも間違いだった
+
+読み違えたのは、標準ポートが**戻ってくる**場合しか考えなかったことである
+`Msg::Health` のこの腕には、標準ポートが**壊れていると報告される**場合も来る
+点検は項目ごとの間隔で回り続けるので（`Item::watch`）、ポートを失ったままの機械は何度もそう報告する
+
+そのとき `assigns_urls()` は偽である（直前の `report` が `Some(false)` を入れたばかりだからである）
+`&&` なら何も起きない
+`||` だと `item == Item::StandardPorts` が真なので `assign_withheld` が走り、URL を配れない状態のまま保留していた開発サーバー全部に名前を配る
+
+`the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back` を足して、変異を入れると落ちることを確かめた
+
+なぜ気付かなかったかは、そのまま道具の順序の話である
+cargo-mutants は「テストが気付かない書き換え」を挙げるところまでが仕事で、それが等価かどうかは人が判断する
+その判断を、間隔を置いて二度、同じ読み違えでした
+生存を「等価だ」と片付けるときは、変異を実際に入れてテストが通ることを確かめる — 通ったうえでなお等価と言えるかを考える — のでなければ、ただの推測である
+
+## `--test-workspace` を CI に足した
+
+PR の `mutants` ジョブが落ちた
+生存 3 のうち 2 つ（`State::health`、`State::ports`）は上に書いた測り方の問題で、1 つは上の読み違えだった
+
+ジョブは `cargo mutants -p jiyu-core --in-diff pr.diff -j 2` で、`--test-workspace` が無かった
+`--test-workspace=true` と `--timeout 120` を足した
+後者は、cargo-mutants が基準の実行時間から自動で決める上限が、ワークスペース全体のテストには短すぎて、通る変異が時間切れとして記録されるためである
+
+一つの変異がワークスペース全体のテストを一度回すことになるので、crate 全体を回す定期実行は一時間では終わらない
+`timeout-minutes` を 180 にした
 
 ## 出典
 

@@ -1097,6 +1097,29 @@ mod tests {
         );
     }
 
+    /// The ports being reported broken *again* is not the ports coming
+    /// back. The watch re-checks them on its own interval (`Item::watch`),
+    /// so a machine that lost them says so over and over, and every one of
+    /// those reports reaches this arm while servers are held.
+    #[test]
+    fn the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back() {
+        let mut state = state();
+        state.step(standard_ports(health_failing("something took them")), 1);
+        state.step(up_on(1, 3001, "main"), 2);
+        assert!(state.view().running.is_empty(), "held back");
+
+        let effects = state.step(standard_ports(health_failing("still gone")), 3);
+        assert!(!effects.persist);
+        assert!(
+            state.view().running.is_empty(),
+            "a URL was handed out by the ports being reported broken"
+        );
+        assert!(
+            effects.announcements.is_empty(),
+            "and nothing was announced for one"
+        );
+    }
+
     /// Only the standard ports coming back releases the servers held while
     /// they were gone; another part recovering says nothing about whether
     /// a URL would reach anything (ADR 0006).

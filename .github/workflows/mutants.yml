@@ -18,10 +18,20 @@ on:
 permissions:
   contents: read
 
+# `--test-workspace` is what makes the answer mean anything. Without it
+# cargo-mutants runs only the mutated crate's own tests, so a function
+# `jiyu-core` exposes and `crates/jiyu` exercises is reported as unchecked
+# when it is checked. `-p` chooses what to mutate, not what to run.
+#
+# `--timeout` goes with it: cargo-mutants sets one from the baseline, and
+# the baseline it measures is short enough that the workspace's own tests
+# run past it and are recorded as hangs.
 jobs:
   mutants:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A mutant now costs a run of the whole workspace's tests, so the whole
+    # crate takes longer than an hour.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,10 +46,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
-          cargo mutants -p jiyu-core --in-diff pr.diff -j 2
+          cargo mutants -p jiyu-core --in-diff pr.diff --test-workspace=true --timeout 120 -j 2
       - name: Mutants in the whole crate
         if: github.event_name == 'schedule'
-        run: cargo mutants -p jiyu-core -j 2
+        run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
