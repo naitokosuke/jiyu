@@ -17,6 +17,33 @@ pub const CHOICES_PATH: &str = "/v1/choices";
 /// A name held for a run that has not started its dev server yet (#148).
 /// `POST` a [`Reserve`]; the answer is a [`Reserved`].
 pub const RESERVE_PATH: &str = "/v1/reserve";
+/// The end of the daemon's own log: `GET /v1/log?lines=N` answers a
+/// [`Log`] (#202).
+pub const LOG_PATH: &str = "/v1/log";
+/// What the daemon writes to its log from now on, as Server-Sent Events:
+/// one JSON string per `data:` line.
+pub const LOG_FOLLOW_PATH: &str = "/v1/log/follow";
+
+/// The end of the daemon's own log, as far back as was asked for.
+///
+/// This is on the API so that `jiyu logs` reads nothing off disk: the log
+/// is the daemon's state as much as its assignments are, and a UI that had
+/// to know where the file is could not be swapped for one on another
+/// machine (requirements: UI の分離; #202).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Log {
+    /// Where the daemon's output goes, or `None` while it goes to the
+    /// terminal it was started from: then there is no log to ask for, and
+    /// the lines are on that terminal.
+    pub path: Option<String>,
+    /// The last lines, oldest first, no more than were asked for.
+    pub lines: Vec<String>,
+    /// The one previous log, when the current one held fewer lines than
+    /// were asked for and rotation left an older one beside it. The daemon
+    /// does not read into it: rotation replaces it, and a follower has one
+    /// file to go on with.
+    pub previous: Option<String>,
+}
 
 /// `jiyu run` asking for the name of the dev server it is about to start,
 /// so that it can hand it to that server in its environment.

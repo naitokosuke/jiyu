@@ -114,6 +114,7 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -161,6 +162,7 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -214,6 +216,7 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -301,6 +304,7 @@ async fn serves_the_latest_view_of_servers() {
             core: None,
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -402,6 +406,7 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     let api = Api {
         servers,
         refusals: Some(Arc::clone(&refusals)),
+        own: jiyu::daemon::Own::default(),
         ..Api::empty()
     };
     let daemon = Running::start_with(&path, api).await;
@@ -581,6 +586,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -637,6 +643,7 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
@@ -671,6 +678,122 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
     assert!(
         jiyu::cli::ls(&servers, false).contains("Only Chrome, Firefox, and Edge reach these URLs"),
         "the list says who reaches the names it prints"
+    );
+
+    daemon.stop().await;
+}
+
+/// The daemon's own log is on the API, so that `jiyu logs` opens nothing
+/// (#202): the end of it on request, and what is written next as a stream.
+#[tokio::test]
+async fn the_log_is_read_and_followed_through_the_daemon() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let log = dir.path().join("daemon.log");
+    std::fs::write(&log, "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.path().join("daemon.log.1"), "older\n").unwrap();
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            own: jiyu::daemon::Own {
+                log: Some(log.clone()),
+                ports_explanation: None,
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let tail = client::log(&path, 2).await.unwrap();
+    assert_eq!(tail.lines, ["two", "three"]);
+    assert_eq!(tail.path.as_deref(), Some(log.to_str().unwrap()));
+    assert_eq!(tail.previous, None, "two lines were asked for and two shown");
+
+    let short = client::log(&path, 5).await.unwrap();
+    assert_eq!(short.lines.len(), 3);
+    assert!(short.previous.is_some_and(|p| p.ends_with("daemon.log.1")));
+
+    let follower = tokio::spawn({
+        let path = path.clone();
+        async move {
+            let mut got = Vec::new();
+            client::follow_log(&path, |line| {
+                got.push(line);
+                got.len() < 2
+            })
+            .await
+            .unwrap();
+            got
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(b"four\nfive\n").unwrap();
+    assert_eq!(follower.await.unwrap(), ["four", "five"]);
+
+    daemon.stop().await;
+}
+
+/// A daemon started by hand writes to its terminal, and says so rather
+/// than answering with someone else's file.
+#[tokio::test]
+async fn a_daemon_without_a_log_file_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let log = client::log(&path, 10).await.unwrap();
+    assert_eq!(log.path, None);
+    assert!(log.lines.is_empty());
+    assert!(client::follow_log(&path, |_| true).await.is_err());
+
+    daemon.stop().await;
+}
+
+/// launchd's own words about the standard ports ride on the row that says
+/// they are missing, put there by the daemon when asked (#202), so that
+/// `jiyu doctor` and any other UI read them off the API and not off disk.
+#[tokio::test]
+async fn the_missing_ports_row_carries_why_when_asked() {
+    fn why() -> String {
+        "ports 80 and 443 held by caddy (pid 4210), a process of yours".to_owned()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let view = Servers {
+        health: vec![jiyu_api::HealthStatus {
+            item: "standard ports".to_owned(),
+            ok: false,
+            cause: Some("launchd did not hand over ports 80 and 443".to_owned()),
+            fix: Some("jiyu doctor --fix".to_owned()),
+            declined: false,
+            lost: false,
+        }],
+        ..Servers::default()
+    };
+    let (_tx, servers) = watch::channel(Arc::new(view));
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers,
+            own: jiyu::daemon::Own {
+                log: None,
+                ports_explanation: Some(why),
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let servers = client::servers(&path).await.unwrap();
+    assert_eq!(
+        servers.health[0].cause.as_deref(),
+        Some(
+            "launchd did not hand over ports 80 and 443; ports 80 and 443 held by caddy (pid 4210), a process of yours"
+        )
     );
 
     daemon.stop().await;

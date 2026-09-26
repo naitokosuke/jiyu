@@ -16,9 +16,10 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH,
-    Servers, Status,
+    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH, PORTS_PATH, RESERVE_PATH,
+    SERVERS_PATH, STATUS_PATH, Servers, Status,
 };
+use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt;
@@ -46,6 +47,23 @@ pub struct Api {
     /// What the proxy has seen dev servers refuse a WebSocket handshake
     /// for. `None` in a test with no proxy behind it.
     pub refusals: Option<Arc<jiyu_proxy::compat::Refusals>>,
+    /// What the daemon can say about itself.
+    pub own: Own,
+}
+
+/// What the daemon knows about itself and nothing else does: where its
+/// output goes, and why it lacks the standard ports. Both used to be read
+/// off disk by the CLI, which is a path a second UI would not have (#202).
+#[derive(Clone, Default)]
+pub struct Own {
+    /// Where the daemon's stdout and stderr go, or `None` while they go to
+    /// the terminal it was started from.
+    pub log: Option<PathBuf>,
+    /// How to explain, on request, why the daemon does not have ports 80
+    /// and 443: launchd's own words, written down when they were heard,
+    /// and whatever holds the ports now. `None` for a daemon launchd did
+    /// not start, which never asked for them.
+    pub ports_explanation: Option<fn() -> String>,
 }
 
 impl Api {
@@ -61,6 +79,7 @@ impl Api {
             core: None,
             rejections: None,
             refusals: None,
+            own: Own::default(),
         }
     }
 }
@@ -161,17 +180,92 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             usage: Some(usage()),
             pid: Some(std::process::id()),
         }),
-        (&Method::GET, SERVERS_PATH) => json(&servers(api)),
+        (&Method::GET, SERVERS_PATH) => {
+            let why = ports_explanation(api).await;
+            json(&servers(api, why.as_deref()))
+        }
         (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),
         (&Method::GET, EVENTS_PATH) => events(api),
+        (&Method::GET, LOG_PATH) => log(api, req.uri().query()).await,
+        (&Method::GET, LOG_FOLLOW_PATH) => follow_log(api),
         (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
         (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
-        (_, STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | CHOICES_PATH | RESERVE_PATH) => {
-            empty(StatusCode::METHOD_NOT_ALLOWED)
-        }
+        (
+            _,
+            STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | LOG_PATH | LOG_FOLLOW_PATH | CHOICES_PATH
+            | RESERVE_PATH,
+        ) => empty(StatusCode::METHOD_NOT_ALLOWED),
         _ => empty(StatusCode::NOT_FOUND),
     }
+}
+
+/// Why the daemon lacks the standard ports, read when someone asks and only
+/// while the row says they are missing: the reading lists this user's
+/// listeners, which is not something to do on every answer.
+async fn ports_explanation(api: &Api) -> Option<String> {
+    let explain = api.own.ports_explanation?;
+    let missing = api
+        .servers
+        .borrow()
+        .health
+        .iter()
+        .any(|row| row.item == Item::StandardPorts.name() && !row.ok);
+    if !missing {
+        return None;
+    }
+    tokio::task::spawn_blocking(explain).await.ok()
+}
+
+/// How many lines `GET /v1/log` shows when it is not told.
+const LAST_LINES: usize = 200;
+
+/// The end of the daemon's own log (#202).
+async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
+    let lines = query
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("lines=")?.parse::<usize>().ok())
+        .unwrap_or(LAST_LINES);
+    let Some(path) = api.own.log.clone() else {
+        return json(&jiyu_api::Log {
+            path: None,
+            lines: Vec::new(),
+            previous: None,
+        });
+    };
+    let read = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || super::logfile::tail(&path, lines)
+    })
+    .await;
+    let (shown, _) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(err)) => {
+            tracing::warn!(%err, path = %path.display(), "the log could not be read");
+            return empty(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let previous = super::logfile::previous_path(&path);
+    json(&jiyu_api::Log {
+        path: Some(path.display().to_string()),
+        previous: (shown.len() < lines && previous.exists()).then(|| previous.display().to_string()),
+        lines: shown,
+    })
+}
+
+/// What the daemon writes to its log from now on, as it writes it.
+fn follow_log(api: &Api) -> Response<Body> {
+    let Some(path) = api.own.log.clone() else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let from = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let lines = super::logfile::follow(path, from).filter_map(|line| {
+        let json = serde_json::to_string(&line).ok()?;
+        Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
+    });
+    sse(lines)
 }
 
 /// The core's view of the servers, with what the proxy saw and what the
@@ -184,9 +278,24 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
 /// answer as fresh as the last request rather than as fresh as the last
 /// message the core handled. [`note_branch_switches`] is here for the same
 /// reason.
-fn servers(api: &Api) -> Servers {
+fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
+    // launchd's own words about the ports, and who holds them now, on the
+    // row that says they are missing: the row is what every UI reads, so
+    // the reason is where the row is (#202).
+    if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
+        && let Some(row) = servers
+            .health
+            .iter_mut()
+            .find(|row| row.item == Item::StandardPorts.name() && !row.ok)
+    {
+        let cause = row.cause.get_or_insert_with(String::new);
+        if !cause.is_empty() {
+            cause.push_str("; ");
+        }
+        cause.push_str(why);
+    }
     for server in &mut servers.running {
         let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
         let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
@@ -376,13 +485,20 @@ fn events(api: &Api) -> Response<Body> {
         let json = serde_json::to_string(&event.ok()?).ok()?;
         Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
     });
+    sse(events)
+}
+
+/// A Server-Sent Events answer carrying `frames`, kept alive while idle.
+fn sse(
+    frames: impl tokio_stream::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send + Sync + 'static,
+) -> Response<Body> {
     // A comment keeps the stream alive and shows up as nothing to the client.
     let keep_alive =
         IntervalStream::new(tokio::time::interval(KEEP_ALIVE)).map(|_| Ok(Frame::data(Bytes::from(":\n\n"))));
     Response::builder()
         .header(CONTENT_TYPE, "text/event-stream")
         .header(CACHE_CONTROL, "no-store")
-        .body(StreamBody::new(events.merge(keep_alive)).boxed())
+        .body(StreamBody::new(frames.merge(keep_alive)).boxed())
         .expect("the event stream response is well formed")
 }
 

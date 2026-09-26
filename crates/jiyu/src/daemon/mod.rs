@@ -15,6 +15,7 @@
 //! - [`upgrade`] replaces the daemon when the binary behind it changes
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`listeners`] takes the ports, [`api`] serves the control API
+//! - [`logfile`] reads the daemon's own log back for the control API
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub mod detector;
 pub mod dns;
 pub mod health;
 pub mod listeners;
+pub mod logfile;
 pub mod notifier;
 pub mod records;
 pub mod retake;
@@ -38,7 +40,7 @@ pub mod starts;
 pub mod state;
 pub mod upgrade;
 
-pub use api::{Api, ControlServer};
+pub use api::{Api, ControlServer, Own};
 
 /// Runs the daemon in the foreground until SIGINT, SIGTERM, or a handover
 /// to a new binary, and answers with the status to exit with: zero for a
@@ -197,6 +199,18 @@ pub async fn run() -> anyhow::Result<u8> {
                 core: Some(tx),
                 rejections: Some(proxy.rejections()),
                 refusals: Some(proxy.refusals()),
+                own: Own {
+                    // launchd sends the daemon's output to its log
+                    // (`jiyu_platform::service`); a daemon started by
+                    // hand writes to the terminal, and there is nothing
+                    // to read back.
+                    log: started_at_login.then(crate::logs::path).transpose()?,
+                    // Only launchd is ever refused the ports. A daemon the
+                    // user started by hand never asked for them, so there
+                    // is no holder to name and the reason on file belongs
+                    // to another daemon.
+                    ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
+                },
             },
             stop(handover.clone()),
         )
