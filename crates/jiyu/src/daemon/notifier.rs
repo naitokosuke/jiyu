@@ -2,14 +2,10 @@
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use jiyu_core::health::{Item, Notice};
 use jiyu_platform::notify::Permission;
 use tokio::sync::mpsc;
-
-/// How often the permission to notify is checked.
-pub const PERMISSION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What one notification says, and what clicking it copies.
 #[derive(Debug, PartialEq, Eq)]
