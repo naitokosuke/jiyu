@@ -85,13 +85,21 @@ harness は帰納的である
 行が記録するプロセスは、証明のときだけ 2 個にした（本番は 8 個）
 所要時間は開発機での壁時計の時間である
 
-- `stop_release_and_forget_keep_the_invariant`：420 秒
+- `stop_keeps_the_invariant`：183 秒、5.2 GB
+- `release_keeps_the_invariant`：226 秒、5.8 GB
+- `forget_ended_keeps_the_invariant`：279 秒、6.0 GB
+- `stop_all_keeps_the_invariant`：1513 秒、5.1 GB
 - `rekey_keeps_the_invariant_and_the_name`：151 秒
-- `assign_keeps_the_invariant`：271 秒
+- `reclaim_keeps_the_invariant_and_takes_only_what_matches`：202 秒、5.1 GB
+- `assign_keeps_the_invariant`：310 秒、5.4 GB
 - `reserve_keeps_the_invariant`：281 秒
-- `reclaim_keeps_the_invariant_and_takes_only_what_matches`：144 秒
 
-CI は harness を 3 つの組に分けて並べて回す
+stop、release、forget、stop_all は最初は一つの harness が四つの操作から選ぶ形だったが、それは 7.0 GB を使って runner に切られた
+一つずつに分けると、どれも 6 GB に収まる
+`stop_all` だけは、全部の行に触る操作であるためか、他の 5 倍から 8 倍の時間がかかる
+
+CI は harness を一つずつ、または二つずつのジョブに分けて並べて回す
+runner では手元の 2 倍から 3 倍の時間がかかり、一つのジョブに二つ以上入れると 30 分の上限を越えることがあった
 
 ### ソルバーとメモリ
 

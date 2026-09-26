@@ -32,7 +32,9 @@ permissions:
 jobs:
   prove:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The slowest harness, stop_all, took 27 minutes on the runner. The cap
+    # is for a proof that hangs, not for one that is merely slow.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
