@@ -918,11 +918,16 @@ impl Processes {
         let kind = ProcessRefreshKind::nothing()
             .with_user(UpdateKind::Always)
             .with_cwd(UpdateKind::Always);
-        self.system
-            .refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
+        // A table of its own for every call. One kept across scans answers
+        // for a pid with what it read the last time that pid was asked
+        // about, and a pid comes round again: the daemon would then name a
+        // dev server after another process's directory
+        // (docs/design/README.md, 観測の写真).
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
         pids.iter()
             .filter_map(|pid| {
-                let process = self.system.process(*pid)?;
+                let process = system.process(*pid)?;
                 let info = ProcessInfo {
                     uid: process.user_id().map(|uid| **uid),
                     cwd: process.cwd().map(PathBuf::from),

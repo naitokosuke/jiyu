@@ -85,13 +85,21 @@ harness は帰納的である
 行が記録するプロセスは、証明のときだけ 2 個にした（本番は 8 個）
 所要時間は開発機での壁時計の時間である
 
-- `stop_release_and_forget_keep_the_invariant`：420 秒
+- `stop_keeps_the_invariant`：183 秒、5.2 GB
+- `release_keeps_the_invariant`：226 秒、5.8 GB
+- `forget_ended_keeps_the_invariant`：279 秒、6.0 GB
+- `stop_all_keeps_the_invariant`：1513 秒、5.1 GB
 - `rekey_keeps_the_invariant_and_the_name`：151 秒
-- `assign_keeps_the_invariant`：271 秒
+- `reclaim_keeps_the_invariant_and_takes_only_what_matches`：202 秒、5.1 GB
+- `assign_keeps_the_invariant`：310 秒、5.4 GB
 - `reserve_keeps_the_invariant`：281 秒
-- `reclaim_keeps_the_invariant_and_takes_only_what_matches`：144 秒
 
-CI は harness を 3 つの組に分けて並べて回す
+stop、release、forget、stop_all は最初は一つの harness が四つの操作から選ぶ形だったが、それは 7.0 GB を使って runner に切られた
+一つずつに分けると、どれも 6 GB に収まる
+`stop_all` だけは、全部の行に触る操作であるためか、他の 5 倍から 8 倍の時間がかかる
+
+CI は harness を一つずつ、または二つずつのジョブに分けて並べて回す
+runner では手元の 2 倍から 3 倍の時間がかかり、一つのジョブに二つ以上入れると 30 分の上限を越えることがあった
 
 ### ソルバーとメモリ
 
@@ -169,6 +177,28 @@ rust-overlay の最新の nightly（1.100.0-nightly、2026-09-19）に `miri` �
 CI の job を置かないのはそのためで、置いても native の実行と同じことしか言わない
 OS を呼ばずに生ポインタを触るコード（バッファの上の解析を `unsafe` で速くする、といった変更）が入った日に、上のコマンドを CI に足す
 それまでは、`unsafe` を足したときに手で一度回すための道具として置く
+
+## コアの一歩
+
+[設計の外枠](../design/README.md#コアの一歩)の三つを入れた
+
+コアの一歩は `State::step(msg, now) -> Effects` になった
+作用（永続化の要否、イベント、通知、告知、問い合わせへの答え、変わった設定）は値として返り、tokio のループがそれを配る
+以前は問い合わせのメッセージが oneshot のチャネルを抱えていて、一歩の中で送っていた
+いまは `Msg::Ask` がメッセージと返事の口を包み、ループが包みを解いてから一歩に渡す
+一歩のテストは返った `Effects` を比べる形になり、チャネルを持たない
+
+観測は、走査のたびに待ち受けているプロセスの起動時刻を読み、前回の走査と比べる
+起動時刻が変わった PID は別のプロセスであり、そのプロセスについて読んで持っていたもの（所有者、作業ディレクトリ、コマンドラインからの判定）は捨てて読み直し、そのポートの開発サーバーは止まって新しく現れたものとして報告し直す
+`sysinfo::System` は走査をまたいで持ち回らず、読むたびに作る
+50 件の待ち受けで、起動時刻の読み取りは一走査あたり 50 回のシステムコールであり、計測の段階（`crates/jiyu/tests/scale.rs`）が上限を守っていることを確かめる
+
+場所の在り方は三値になった
+行は割り当てのときにファイルシステムの装置番号を記録し、ディレクトリが無いときは、存在する最も近い祖先の装置番号と比べる
+違えばマウントごと無い「届かない」、同じなら「消えた」である
+回収の周期と名前の引き継ぎの両方が同じ関数に尋ねる
+「届かない」場所の行は回収も引き継ぎもされないことを、レジストリの単体テストで確かめる
+装置番号は Kani の harness では任意の `Option<u64>` として与え、名前表の不変条件には関わらない
 
 ## 出典
 

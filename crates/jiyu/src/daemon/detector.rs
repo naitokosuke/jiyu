@@ -135,8 +135,13 @@ struct Listing {
     /// Ports whose tie was made, moved, or undone since the last scan.
     ties_changed: Vec<u16>,
     /// Servers to report again, because the tie decided them differently
-    /// than the last scan did. Drained by the caller after each scan.
+    /// than the last scan did, or because another process wears their pid
+    /// now. Drained by the caller after each scan.
     reconsider: Vec<ServerId>,
+    /// The microsecond each listening process started, at the last scan:
+    /// what says whether a pid still names the process it did
+    /// (docs/design/README.md, 観測の写真).
+    starts: BTreeMap<u32, Option<u64>>,
     /// The processes this user ran at the last scan, and how many scans
     /// each recent one is still watched for.
     seen_pids: Option<BTreeSet<u32>>,
@@ -290,6 +295,7 @@ pub async fn run(
         marks,
         ties_changed: Vec::new(),
         reconsider: Vec::new(),
+        starts: BTreeMap::new(),
         seen_pids: None,
         young: HashMap::new(),
     });
@@ -435,7 +441,7 @@ fn scan(
     own_pid: u32,
     own_uid: u32,
     settings: &crate::config::Config,
-    decided: &mut HashMap<ServerId, Decision>,
+    decided: &mut HashMap<ServerId, (Option<u64>, Decision)>,
     known: &mut BTreeMap<u32, listen::ProcessInfo>,
     listing: &mut Listing,
 ) -> Result<Option<Scanned>, listen::ListError> {
@@ -449,22 +455,43 @@ fn scan(
     counts::LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
-    // Nothing listens differently than a moment ago, and the ties are the
-    // same: the last answer still holds, and the work below can be skipped.
+    // Nothing listens differently than a moment ago, the ties are the same,
+    // and every pid is worn by the process it was: the last answer still
+    // holds, and the work below can be skipped.
     let ties_changed = std::mem::take(&mut listing.ties_changed);
-    if sockets == listing.sockets && ties_changed.is_empty() {
+    if sockets == listing.sockets
+        && ties_changed.is_empty()
+        && sockets
+            .iter()
+            .all(|s| listing.starts.get(&s.pid).copied() == Some(listen::started_at(s.pid)))
+    {
         return Ok(None);
     }
     listing.sockets.clone_from(&sockets);
 
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.dedup();
+    // Which process wears each pid right now, by the microsecond it
+    // started. A pid comes round again, and everything read about a
+    // process is kept only while the process it was read from is the one
+    // listening (docs/design/README.md, 観測の写真).
+    let starts: BTreeMap<u32, Option<u64>> = pids.iter().map(|&pid| (pid, listen::started_at(pid))).collect();
+    let restarted: Vec<u32> = starts
+        .iter()
+        .filter(|(pid, start)| listing.starts.get(pid).is_some_and(|before| before != *start))
+        .map(|(pid, _)| *pid)
+        .collect();
+    listing.starts = starts;
     // The owner and the working directory are read once per process: a dev
     // server keeps both, and a process that ends takes its sockets with it.
     let unknown: Vec<u32> = pids
         .iter()
         .copied()
-        .filter(|pid| !known.contains_key(pid))
+        .filter(|pid| {
+            known
+                .get(pid)
+                .is_none_or(|info| info.started_at != listing.starts[pid])
+        })
         .collect();
     if !unknown.is_empty() {
         known.extend(processes.inspect(&unknown));
@@ -477,11 +504,17 @@ fn scan(
         .into_iter()
         .map(|c| {
             // Reading the command lines and Git costs system calls, so each
-            // server is decided once and the answer is kept.
-            let mut decision = decided
-                .entry(c.id)
-                .or_insert_with(|| registration(processes, &c, &commands, marks))
-                .clone();
+            // server is decided once and the answer is kept — for as long
+            // as the process it was decided about is the one listening.
+            let started = listing.starts.get(&c.id.pid).copied().flatten();
+            let mut decision = match decided.get(&c.id) {
+                Some((at, decision)) if *at == started => decision.clone(),
+                _ => {
+                    let decision = registration(processes, &c, &commands, marks);
+                    decided.insert(c.id, (started, decision.clone()));
+                    decision
+                }
+            };
             if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name) {
                 decision.exclusion = Some(Exclusion::Ignored { rule });
             }
@@ -499,10 +532,12 @@ fn scan(
     take_registered(&mut scanned, &sockets, &listing.registered);
     // A server whose tie changed is decided differently now, although it is
     // the same server listening on the same port; the caller reports it
-    // again rather than waiting for it to restart.
+    // again rather than waiting for it to restart. So is a port whose pid
+    // is worn by another process than at the last scan: the server it was
+    // is gone and this one is new, whatever the numbers say.
     listing.reconsider = scanned
         .keys()
-        .filter(|id| ties_changed.contains(&id.port))
+        .filter(|id| ties_changed.contains(&id.port) || restarted.contains(&id.pid))
         .copied()
         .collect();
     decided.retain(|id, _| scanned.contains_key(id));

@@ -166,7 +166,7 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     // all name places the rename took away.
     let mut registry = Registry::asking(
         Table::from_records(before.table().records()),
-        jiyu_detect::git::place_is_gone,
+        jiyu_detect::git::presence,
     );
     std::fs::rename(&src, &work).expect("the root moves");
 
@@ -201,6 +201,7 @@ fn placement(root: &std::path::Path, i: usize) -> Placement {
             worktree_dir: format!("shop-{i}"),
             subdir: None,
         },
+        device: None,
     }
 }
 

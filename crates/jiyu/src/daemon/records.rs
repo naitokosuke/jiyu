@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use jiyu_core::health::{History, Item};
+use jiyu_core::registry::Presence;
 use jiyu_core::table::Record;
 use tokio::sync::{mpsc, watch};
 
@@ -84,19 +85,25 @@ pub async fn write_repos_on_change(files: crate::ssr::Files, mut records: watch:
 
 /// Periodically finds kept names whose worktree, branch, or directory was
 /// deleted, and asks the core to reclaim them.
+///
+/// A place that is only out of reach — a drive unplugged, a volume that
+/// dropped — is not deleted, and its names stay until it comes back
+/// (ADR 0017, `jiyu_core::registry::Presence`).
 pub async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Receiver<Vec<Record>>) {
     let mut tick = tokio::time::interval(RECLAIM_INTERVAL);
     loop {
         tick.tick().await;
-        let keys: Vec<_> = records
+        let stopped: Vec<Record> = records
             .borrow()
             .iter()
             .filter(|r| !r.entry.running)
-            .map(|r| r.key.clone())
+            .cloned()
             .collect();
         let gone = tokio::task::spawn_blocking(move || {
-            keys.into_iter()
-                .filter(jiyu_detect::git::place_is_gone)
+            stopped
+                .into_iter()
+                .filter(|r| jiyu_detect::git::presence(&r.key, &r.entry) == Presence::Gone)
+                .map(|r| r.key)
                 .collect::<Vec<_>>()
         })
         .await

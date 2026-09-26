@@ -267,6 +267,17 @@ pub struct Entry<B: Base = Name, C = String> {
     /// matched by its port, as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<C>,
+    /// The file system the place was on when the name was assigned, as the
+    /// kernel numbers devices, where the platform can say.
+    ///
+    /// It is what tells a place that was deleted from one that is only out
+    /// of reach: when the directory is not there, the nearest ancestor that
+    /// is says which file system it is on now, and a different number
+    /// means the mount went away with the directory on it (ADR 0017,
+    /// `jiyu_core::registry::Presence`). A row from before it was recorded
+    /// has none, and a missing directory counts as deleted, as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<u64>,
 }
 
 /// One row of the table, as persisted.
@@ -454,6 +465,14 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
+    /// Records which file system the place at `key` is on
+    /// ([`Entry::device`]). `None` records nothing and keeps what was known.
+    pub fn set_device(&mut self, key: &Key<P>, device: Option<u64>) {
+        if let (Some(record), Some(device)) = (self.row_mut(key), device) {
+            record.entry.device = Some(device);
+        }
+    }
+
     fn take(
         &mut self,
         key: Key<P>,
@@ -490,6 +509,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
                 last_used: now,
                 processes,
                 run: None,
+                device: None,
             },
         };
         let free = self
@@ -694,6 +714,7 @@ mod verification {
                 last_used: kani::any(),
                 processes: kani::any(),
                 run: kani::any(),
+                device: kani::any(),
             }
         }
     }
@@ -812,27 +833,77 @@ mod verification {
         }
     }
 
+    /// What stopping, releasing and forgetting have in common: rows and
+    /// names stay exactly as they were.
+    fn same_rows_same_names(before: &Proved, after: &Proved) {
+        assert!(after.invariant());
+        assert!(names_kept(before, after));
+        assert!(after.len() == before.len());
+    }
+
+    // One harness per operation rather than one choosing among four: the
+    // four in one program took 7 GB to solve, which is the whole of the
+    // runner's memory, and each on its own takes a fraction of that.
+
     #[kani::proof]
     #[kani::unwind(6)]
     #[kani::solver(minisat)]
-    fn stop_release_and_forget_keep_the_invariant() {
+    fn stop_keeps_the_invariant() {
+        let mut table = any_table();
+        let before = table.clone();
+        let key: Key<u8> = kani::any();
+        let now: u64 = kani::any();
+
+        table.stop(&key, now);
+
+        same_rows_same_names(&before, &table);
+        assert!(table.get(&key).is_none_or(|entry| !entry.running));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::solver(minisat)]
+    fn release_keeps_the_invariant() {
         let mut table = any_table();
         let before = table.clone();
         let key: Key<u8> = kani::any();
         let process: Process = kani::any();
-        let now: u64 = kani::any();
-        let which: u8 = kani::any();
 
-        match which % 4 {
-            0 => table.stop(&key, now),
-            1 => table.release(&key, process),
-            2 => table.forget_ended(|p| p != process),
-            _ => table.stop_all(),
-        }
+        table.release(&key, process);
 
-        assert!(table.invariant());
-        assert!(names_kept(&before, &table));
-        assert!(table.len() == before.len());
+        same_rows_same_names(&before, &table);
+        assert!(
+            table
+                .get(&key)
+                .is_none_or(|entry| !entry.processes.contains(process))
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::solver(minisat)]
+    fn forget_ended_keeps_the_invariant() {
+        let mut table = any_table();
+        let before = table.clone();
+        let ended: Process = kani::any();
+
+        table.forget_ended(|p| p != ended);
+
+        same_rows_same_names(&before, &table);
+        assert!(table.iter().all(|(_, entry)| !entry.processes.contains(ended)));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::solver(minisat)]
+    fn stop_all_keeps_the_invariant() {
+        let mut table = any_table();
+        let before = table.clone();
+
+        table.stop_all();
+
+        same_rows_same_names(&before, &table);
+        assert!(table.iter().all(|(_, entry)| !entry.running));
     }
 
     #[kani::proof]

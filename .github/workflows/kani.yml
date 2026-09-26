@@ -32,7 +32,9 @@ permissions:
 jobs:
   prove:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The slowest harness, stop_all, took 27 minutes on the runner. The cap
+    # is for a proof that hangs, not for one that is merely slow.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -42,14 +44,25 @@ jobs:
               --harness label::verification::normalize_yields_a_label
               --harness label::verification::normalize_cuts_at_the_limit
               --harness label::verification::with_suffix_fits_and_keeps_the_suffix
+          # One job per table harness. Each takes minutes on the runner, and
+          # two of them in one job ran past the thirty-minute cap.
+          - group: table-stop
+            harnesses: --harness table::verification::stop_keeps_the_invariant
+          - group: table-stop-all
+            harnesses: --harness table::verification::stop_all_keeps_the_invariant
+          - group: table-release
+            harnesses: --harness table::verification::release_keeps_the_invariant
+          - group: table-forget
+            harnesses: --harness table::verification::forget_ended_keeps_the_invariant
           - group: table-moves
             harnesses: >-
-              --harness table::verification::stop_release_and_forget_keep_the_invariant
               --harness table::verification::rekey_keeps_the_invariant_and_the_name
               --harness table::verification::reclaim_keeps_the_invariant_and_takes_only_what_matches
-          - group: table-names
+          - group: table-assign
             harnesses: >-
               --harness table::verification::assign_keeps_the_invariant
+          - group: table-reserve
+            harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
     name: prove (${{ matrix.group }})
     steps:

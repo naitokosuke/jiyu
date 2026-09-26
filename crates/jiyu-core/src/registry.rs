@@ -87,6 +87,28 @@ pub struct Reserved {
     pub reclaimed: Vec<Record>,
 }
 
+/// Whether the place a row was assigned to is still there (ADR 0017).
+///
+/// An unmounted drive, a network volume that dropped, a container's bind
+/// mount that is not there right now: the directory answers "no" to
+/// `exists()`, and so would a directory that was deleted. They are not the
+/// same. A place that is only out of reach keeps its rows, which nothing
+/// reclaims and nothing takes over; a place that is gone gives them up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// The directory, the worktree and the branch are all there.
+    Present,
+    /// The directory is not there, but neither is the file system it was
+    /// on: what it was assigned on has been unmounted, not deleted.
+    Unreachable,
+    /// The directory, the worktree or the branch was deleted.
+    Gone,
+}
+
+/// The question the registry asks about a row's place, answered by whoever
+/// can look at the file system and at Git ([`Registry::asking`]).
+pub type Ask = fn(&Key, &Entry) -> Presence;
+
 #[derive(Debug)]
 pub struct Registry {
     table: Table,
@@ -101,7 +123,7 @@ pub struct Registry {
     reserved: BTreeMap<Process, Reservation>,
     /// Whether the place a row was assigned to is still there
     /// ([`Registry::asking`]).
-    gone: fn(&Key) -> bool,
+    presence: Ask,
 }
 
 impl Registry {
@@ -112,11 +134,11 @@ impl Registry {
     /// the daemon before this one is still listening, and that is how it is
     /// recognised rather than named again ([`Registry::up`], #135).
     pub fn new(table: Table) -> Self {
-        Self::asking(table, |_| false)
+        Self::asking(table, |_, _| Presence::Present)
     }
 
-    /// The same, asking `gone` whether the place a row was assigned to is
-    /// still there.
+    /// The same, asking `presence` whether the place a row was assigned to
+    /// is still there, out of reach, or gone.
     ///
     /// A worktree that moved is the same worktree, and the absolute paths in
     /// a key are the only thing that says otherwise: the same repository on
@@ -127,17 +149,17 @@ impl Registry {
     ///
     /// It is asked and not worked out here because the answer is a look at
     /// the file system and at Git, and this crate does no I/O. The daemon
-    /// gives `jiyu_detect::git::place_is_gone`; [`Registry::new`] answers
+    /// gives `jiyu_detect::git::presence`; [`Registry::new`] answers
     /// "still there" for every row, which is what a table on its own can
     /// know, and a test names the places it made gone itself — a test that
     /// read the real environment is what broke #162 on Linux.
-    pub fn asking(mut table: Table, gone: fn(&Key) -> bool) -> Self {
+    pub fn asking(mut table: Table, presence: Ask) -> Self {
         table.stop_all();
         Self {
             table,
             running: BTreeMap::new(),
             reserved: BTreeMap::new(),
-            gone,
+            presence,
         }
     }
 
@@ -181,6 +203,7 @@ impl Registry {
             slot: Slot::Port(id.port),
         };
         let base = placement.origin.base_name();
+        let device = placement.device;
         // A dev server that was already listening when this daemon started
         // is not a dev server that started. The branch above is the one its
         // worktree is on at this moment, which is not the one it was on when
@@ -226,6 +249,9 @@ impl Registry {
             self.table.rekey(&old, key.clone());
         }
         let mut assigned = self.table.assign(key.clone(), &base, process, now)?;
+        // Read now, while the place is there: it is what the question
+        // "deleted, or unmounted?" is answered against later.
+        self.table.set_device(&key, device);
         // A promised row is already in the table, so assigning finds it and
         // calls the name old. It is new if the promise made it, and this is
         // the moment ADR 0018 announces — the promise itself was not, with
@@ -507,8 +533,11 @@ impl Registry {
     /// and only where this place has no row of its own: on a machine where
     /// nothing has moved, no rows and no syscalls.
     fn left_behind<'a>(&self, elsewhere: Vec<(&'a Key, &'a Entry)>) -> Vec<(&'a Key, &'a Entry)> {
-        let gone = self.gone;
-        elsewhere.into_iter().filter(|(old, _)| gone(old)).collect()
+        let presence = self.presence;
+        elsewhere
+            .into_iter()
+            .filter(|(old, entry)| presence(old, entry) == Presence::Gone)
+            .collect()
     }
 }
 
@@ -556,6 +585,7 @@ mod tests {
                 worktree_dir: "shop".into(),
                 subdir: (dir != "/work/shop").then(|| dir.rsplit('/').next().unwrap().into()),
             },
+            device: None,
         }
     }
 
@@ -565,8 +595,22 @@ mod tests {
     /// Written out rather than read from the machine — a test that read the
     /// real environment is what broke #162 on Linux — and a `fn` so that it
     /// fits where the daemon's own answer fits.
-    fn the_old_place_is_gone(key: &Key) -> bool {
-        key.place.worktree.as_deref() == Some(Path::new("/src/shop"))
+    fn the_old_place_is_gone(key: &Key, _: &Entry) -> Presence {
+        if key.place.worktree.as_deref() == Some(Path::new("/src/shop")) {
+            Presence::Gone
+        } else {
+            Presence::Present
+        }
+    }
+
+    /// The old place is on a drive that is unplugged right now: not there,
+    /// and not deleted either.
+    fn the_old_place_is_unreachable(key: &Key, _: &Entry) -> Presence {
+        if key.place.worktree.as_deref() == Some(Path::new("/src/shop")) {
+            Presence::Unreachable
+        } else {
+            Presence::Present
+        }
     }
 
     /// Where a server runs, as the detector reads it: `branch` is whatever
@@ -582,6 +626,7 @@ mod tests {
                 worktree_dir: "shop".into(),
                 subdir: (dir != "/src/shop").then(|| dir.rsplit('/').next().unwrap().into()),
             },
+            device: None,
         }
     }
 
@@ -1386,6 +1431,29 @@ mod tests {
         assert_eq!(web_again.name, web.name, "and so did the web app");
         assert!(!api_again.first && !web_again.first);
         assert_eq!(registry.table().len(), 2, "two rows moved, none was added");
+    }
+
+    /// A place that is out of reach is not a place that moved: its rows
+    /// stay where they are, and a place of the same name elsewhere gets a
+    /// name of its own rather than the URLs that will come back with the
+    /// drive (ADR 0017: 回収の条件).
+    #[test]
+    fn rows_of_a_place_that_is_only_unreachable_are_not_taken_over() {
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_unreachable);
+        let on_the_drive = up(&mut registry, id(1, 5173), "/src/shop", 1);
+        assert_eq!(host(&on_the_drive.name), "main.shop.localhost");
+        registry.down(id(1, 5173), 2);
+
+        // The drive is unplugged, and a worktree of the same repository on
+        // the same branch starts a server on the internal disk.
+        let elsewhere = at(&mut registry, id(2, 5174), moved("/work/shop"), 3);
+        assert_eq!(
+            host(&elsewhere.name),
+            "main-2.shop.localhost",
+            "a name of its own"
+        );
+        assert!(elsewhere.first);
+        assert_eq!(registry.table().len(), 2, "the row on the drive is still there");
     }
 
     /// A moved worktree under `jiyu run`, where the name is settled before

@@ -59,6 +59,7 @@ fn placement(worktree: usize, branch: usize, subdir: usize) -> Placement {
         branch: place.branch,
         dir: place.dir,
         origin: origin(branch, subdir),
+        device: None,
     }
 }
 

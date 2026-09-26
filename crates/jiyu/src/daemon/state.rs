@@ -47,12 +47,9 @@ pub enum Msg {
     /// The result of checking a part of jiyu that can degrade.
     Health { item: Item, check: Check },
     /// Tie a port to a directory, or untie one (ADR 0024). The core owns
-    /// the ties so that the file has one writer.
-    Ports {
-        change: jiyu_api::PortChange,
-        /// The ties that remain, for the command that asked.
-        answer: tokio::sync::oneshot::Sender<Vec<jiyu_api::TiedPort>>,
-    },
+    /// the ties so that the file has one writer. Answered with the ties
+    /// that remain ([`Answer::Ports`]).
+    Ports { change: jiyu_api::PortChange },
     /// What the user accepted or turned down. A part they turned down stops
     /// being announced at once, rather than at the next restart.
     Declined { items: Vec<Item>, declined: bool },
@@ -68,9 +65,48 @@ pub enum Msg {
         /// Where the command runs, read before the message was sent: Git is
         /// too slow to ask while the core holds every other decision.
         placement: Box<Placement>,
-        /// The URL for the command that asked.
-        answer: tokio::sync::oneshot::Sender<jiyu_api::Reserved>,
     },
+    /// A message whose answer someone is waiting for. The loop that feeds
+    /// the core unwraps it, so that [`State::step`] never holds a channel:
+    /// the step is a function of the state and the message, and the answer
+    /// is one of the effects it returns ([`Effects::answer`]).
+    Ask {
+        msg: Box<Msg>,
+        reply: tokio::sync::oneshot::Sender<Answer>,
+    },
+}
+
+/// What the core answers to a message that asked something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The ties that remain after a [`Msg::Ports`].
+    Ports(Vec<jiyu_api::TiedPort>),
+    /// The name held for a [`Msg::Reserve`], or nothing where the table is
+    /// full of running servers.
+    Reserved(Option<jiyu_api::Reserved>),
+}
+
+/// Everything one step of the core does to the world, as values
+/// (docs/design/README.md, コアの一歩). The step returns them and the loop
+/// around it carries them out; a test compares them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// The table changed and must be saved.
+    pub persist: bool,
+    /// The ties changed and must be saved and re-read by detection.
+    pub ports_changed: bool,
+    /// What the user turned down changed.
+    pub choices_changed: bool,
+    pub events: Vec<Event>,
+    pub announcements: Vec<Announcement>,
+    pub notices: Vec<Notice>,
+    pub answer: Option<Answer>,
+}
+
+impl Effects {
+    fn none() -> Self {
+        Self::default()
+    }
 }
 
 /// Why a dev server gets no URL while jiyu does not have the standard
@@ -134,11 +170,6 @@ pub fn spawn_with(registry: Registry, health: Health, ports: crate::registered::
         withheld: BTreeMap::new(),
         health,
         ports,
-        ports_changed: false,
-        choices_changed: false,
-        events: Vec::new(),
-        announcements: Vec::new(),
-        notices: Vec::new(),
     };
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
@@ -202,73 +233,79 @@ struct State {
     /// (requirements: 使用ポート).
     withheld: BTreeMap<ServerId, Seen>,
     health: Health,
-    /// Ports tied to a directory by hand, and whether they changed while
-    /// this message was handled.
+    /// Ports tied to a directory by hand.
     ports: crate::registered::Ports,
-    ports_changed: bool,
-    choices_changed: bool,
-    /// Produced while handling a message, sent after it.
-    events: Vec<Event>,
-    announcements: Vec<Announcement>,
-    notices: Vec<Notice>,
 }
 
 impl State {
+    /// The loop around the step: takes a message, lets the step decide, and
+    /// carries out what it decided. Nothing here decides anything.
     async fn run(mut self, mut rx: mpsc::Receiver<Msg>, publish: Publish) {
         while let Some(msg) = rx.recv().await {
+            let (msg, reply) = match msg {
+                Msg::Ask { msg, reply } => (*msg, Some(reply)),
+                msg => (msg, None),
+            };
             let health_changed = matches!(msg, Msg::Health { .. });
-            let persist = self.handle(msg, now());
+            let effects = self.step(msg, now());
+            if let (Some(reply), Some(answer)) = (reply, effects.answer) {
+                let _ = reply.send(answer);
+            }
             // Routing first; saving to disk must not delay it.
             publish.routes.publish(self.routes());
             publish.view.send_replace(Arc::new(self.view()));
-            for announcement in self.announcements.drain(..) {
+            for announcement in effects.announcements {
                 let _ = publish.announcements.send(announcement);
             }
-            for notice in self.notices.drain(..) {
+            for notice in effects.notices {
                 let _ = publish.notices.send(notice);
             }
-            for event in self.events.drain(..) {
+            for event in effects.events {
                 // No subscriber is fine.
                 let _ = publish.events.send(event);
             }
-            if persist {
+            if effects.persist {
                 publish.records.send_replace(self.registry.table().kept_records());
             }
-            if health_changed || self.choices_changed {
+            if health_changed || effects.choices_changed {
                 publish.history.send_if_modified(|history| {
                     let changed = history != self.health.history();
                     *history = self.health.history().clone();
                     changed
                 });
             }
-            if std::mem::take(&mut self.choices_changed) {
+            if effects.choices_changed {
                 publish.choices.send_replace(self.health.declined().clone());
             }
-            if std::mem::take(&mut self.ports_changed) {
+            if effects.ports_changed {
                 publish.ports.send_replace(Arc::new(self.ports.clone()));
             }
         }
     }
 
-    /// Applies `msg`. Returns whether the table changed and must be saved.
-    fn handle(&mut self, msg: Msg, now: u64) -> bool {
+    /// One step of the core: applies `msg` to the state and returns what
+    /// that does to the world (docs/design/README.md, コアの一歩).
+    fn step(&mut self, msg: Msg, now: u64) -> Effects {
+        let mut effects = Effects::none();
         match msg {
-            Msg::Ports { change, answer } => {
+            Msg::Ask { msg, .. } => {
+                // The loop unwraps these; one that reaches the step has no
+                // one waiting, and is handled as the message it carries.
+                return self.step(*msg, now);
+            }
+            Msg::Ports { change } => {
                 apply(&mut self.ports, change);
-                let _ = answer.send(tied(&self.ports));
-                self.ports_changed = true;
-                false
+                effects.answer = Some(Answer::Ports(tied(&self.ports)));
+                effects.ports_changed = true;
             }
             Msg::Declined { items, declined } => {
                 self.health.set_declined(&items, declined);
-                self.choices_changed = true;
-                false
+                effects.choices_changed = true;
             }
             Msg::Reserve {
                 mark,
                 command,
                 placement,
-                answer,
             } => {
                 // A name is held even while jiyu is missing the standard
                 // ports and hands out no URLs (ADR 0006). The dev server
@@ -290,23 +327,23 @@ impl State {
                     Ok(reserved) => reserved,
                     Err(full) => {
                         tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
-                        return false;
+                        effects.answer = Some(Answer::Reserved(None));
+                        return effects;
                     }
                 };
                 let url = url(&reserved.name);
                 tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
-                let reclaimed = !reserved.reclaimed.is_empty();
-                for record in reserved.reclaimed {
-                    tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
-                    self.events.push(Event::Reclaimed { url: url_of(&record) });
-                }
-                let _ = answer.send(jiyu_api::Reserved {
-                    host: reserved.name.host(TLD),
-                    url,
-                });
                 // Neither the held row nor a swept one is on disk, so the
                 // file changes only where making room took a kept name.
-                reclaimed
+                effects.persist = !reserved.reclaimed.is_empty();
+                for record in reserved.reclaimed {
+                    tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
+                    effects.events.push(Event::Reclaimed { url: url_of(&record) });
+                }
+                effects.answer = Some(Answer::Reserved(Some(jiyu_api::Reserved {
+                    host: reserved.name.host(TLD),
+                    url,
+                })));
             }
             Msg::Health { item, check } => {
                 let was_ok = self.health.is_ok(item);
@@ -321,13 +358,13 @@ impl State {
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
                     );
-                    self.notices.push(notice);
+                    effects.notices.push(notice);
                 }
                 let name = item.name().to_owned();
                 match (was_ok, failing_cause) {
-                    (Some(false), None) => self.events.push(Event::Recovered { item: name }),
+                    (Some(false), None) => effects.events.push(Event::Recovered { item: name }),
                     (None | Some(true), Some(cause)) => {
-                        self.events.push(Event::Problem { item: name, cause });
+                        effects.events.push(Event::Problem { item: name, cause });
                     }
                     _ => {}
                 }
@@ -335,7 +372,9 @@ impl State {
                 // handing out again, and the dev servers refused a name
                 // meanwhile are still running: nothing would report them a
                 // second time (ADR 0007), so the core names them here.
-                item == Item::StandardPorts && self.assigns_urls() && self.assign_withheld(now)
+                if item == Item::StandardPorts && self.assigns_urls() {
+                    effects.persist = self.assign_withheld(now, &mut effects);
+                }
             }
             Msg::Up { id, seen, announce } => {
                 self.excluded.remove(&id);
@@ -346,9 +385,9 @@ impl State {
                         "no URL for this server: jiyu does not have ports 80 and 443"
                     );
                     self.withheld.insert(id, *seen);
-                    return false;
+                    return effects;
                 }
-                self.assign(id, *seen, announce, now)
+                effects.persist = self.assign(id, *seen, announce, now, &mut effects);
             }
             Msg::Down { id } => {
                 self.excluded.remove(&id);
@@ -363,15 +402,14 @@ impl State {
                             pid = id.pid,
                             "one process of this server stopped; others still hold its port"
                         );
-                        false
                     }
                     Some(stopped) => {
                         let url = url(&stopped.running.name);
                         tracing::info!(%url, "server stopped");
-                        self.events.push(Event::Stopped { url });
-                        true
+                        effects.events.push(Event::Stopped { url });
+                        effects.persist = true;
                     }
-                    None => false,
+                    None => {}
                 }
             }
             Msg::Excluded {
@@ -382,22 +420,22 @@ impl State {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
                 self.withheld.remove(&id);
                 self.excluded.insert(id, (process_name, reason));
-                false
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
                 for record in &reclaimed {
                     tracing::info!(url = %url_of(record), "reclaimed a URL whose worktree, branch, or directory is gone");
-                    self.events.push(Event::Reclaimed { url: url_of(record) });
+                    effects.events.push(Event::Reclaimed { url: url_of(record) });
                 }
-                !reclaimed.is_empty()
+                effects.persist = !reclaimed.is_empty();
             }
         }
+        effects
     }
 
     /// Gives `id` its name, keeping the one it already had. Returns whether
     /// the table changed and must be saved.
-    fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64) -> bool {
+    fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64, effects: &mut Effects) -> bool {
         let upstream = seen.upstream;
         let behind = jiyu_core::registry::Behind {
             process: seen.process,
@@ -426,7 +464,7 @@ impl State {
         if assigned.first {
             tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
             if announce {
-                self.announcements.push(Announcement {
+                effects.announcements.push(Announcement {
                     url: url.clone(),
                     host: assigned.name.host(TLD),
                     upstream,
@@ -437,9 +475,9 @@ impl State {
         }
         for record in assigned.reclaimed {
             tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
-            self.events.push(Event::Reclaimed { url: url_of(&record) });
+            effects.events.push(Event::Reclaimed { url: url_of(&record) });
         }
-        self.events.push(Event::Assigned {
+        effects.events.push(Event::Assigned {
             url,
             first: assigned.first,
         });
@@ -468,10 +506,10 @@ impl State {
     /// None of them is announced: they were all running before jiyu could
     /// name them, which is the case ADR 0018 lists rather than announces,
     /// and a browser tab for each at once is not what the user asked for.
-    fn assign_withheld(&mut self, now: u64) -> bool {
+    fn assign_withheld(&mut self, now: u64, effects: &mut Effects) -> bool {
         let mut saved = false;
         for (id, server) in std::mem::take(&mut self.withheld) {
-            saved |= self.assign(id, server, false, now);
+            saved |= self.assign(id, server, false, now, effects);
         }
         saved
     }
@@ -715,76 +753,89 @@ mod tests {
             withheld: BTreeMap::new(),
             health: Health::default(),
             ports: crate::registered::Ports::default(),
-            ports_changed: false,
-            choices_changed: false,
-            events: Vec::new(),
-            announcements: Vec::new(),
-            notices: Vec::new(),
+        }
+    }
+
+    /// The effects of several steps, gathered as they went: what a test
+    /// that watches a sequence compares against.
+    #[derive(Default)]
+    struct Log {
+        events: Vec<Event>,
+        announcements: Vec<Announcement>,
+    }
+
+    impl Log {
+        fn take(&mut self, effects: Effects) -> Effects {
+            self.events.extend(effects.events.iter().cloned());
+            self.announcements.extend(effects.announcements.iter().cloned());
+            effects
         }
     }
 
     #[test]
     fn only_new_urls_of_servers_started_later_are_announced() {
         let mut state = state();
-        state.handle(up(1, "main"), 1);
-        assert_eq!(state.announcements.len(), 1);
-        assert_eq!(state.announcements[0].url, "https://main.shop.localhost");
-        assert_eq!(state.announcements[0].host, "main.shop.localhost");
+        let mut log = Log::default();
+        log.take(state.step(up(1, "main"), 1));
+        assert_eq!(log.announcements.len(), 1);
+        assert_eq!(log.announcements[0].url, "https://main.shop.localhost");
+        assert_eq!(log.announcements[0].host, "main.shop.localhost");
 
         // The same URL again, after a restart, is not announced.
-        state.handle(
+        log.take(state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3001 },
             },
             2,
-        );
-        state.handle(up(2, "main"), 3);
-        assert_eq!(state.announcements.len(), 1);
+        ));
+        log.take(state.step(up(2, "main"), 3));
+        assert_eq!(log.announcements.len(), 1);
 
         // A new URL for a server already running when the daemon started is not either.
         let Msg::Up { id, seen, .. } = up(3, "fix") else {
             unreachable!()
         };
-        state.handle(
+        log.take(state.step(
             Msg::Up {
                 id,
                 seen,
                 announce: false,
             },
             4,
-        );
-        assert_eq!(state.announcements.len(), 1);
+        ));
+        assert_eq!(log.announcements.len(), 1);
     }
 
     #[test]
     fn events_follow_what_happened() {
         let mut state = state();
-        state.handle(up(1, "main"), 1);
-        state.handle(
+        let mut log = Log::default();
+        log.take(state.step(up(1, "main"), 1));
+        log.take(state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3001 },
             },
             2,
-        );
+        ));
         let failing = Check::Failing {
             cause: "untrusted".into(),
         };
-        state.handle(
+        log.take(state.step(
             Msg::Health {
                 item: Item::Trust,
                 check: failing,
             },
             3,
-        );
-        state.handle(
+        ));
+        log.take(state.step(
             Msg::Health {
                 item: Item::Trust,
                 check: Check::Ok,
             },
             4,
-        );
+        ));
         assert_eq!(
-            state.events,
+            log.events,
             [
                 Event::Assigned {
                     url: "https://main.shop.localhost".into(),
@@ -805,7 +856,7 @@ mod tests {
     #[test]
     fn the_view_carries_the_degradation_table() {
         let mut state = state();
-        state.handle(
+        state.step(
             Msg::Health {
                 item: Item::Trust,
                 check: Check::Failing {
@@ -834,7 +885,7 @@ mod tests {
             pid: 7000,
             started_at: 1_789_000_000_000_000,
         };
-        let held = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        let (held, holding) = reserve(&mut state, mark, "pnpm dev", "main", 1);
         assert_eq!(held.url, "https://main.shop.localhost");
         assert_eq!(held.host, "main.shop.localhost");
 
@@ -845,7 +896,7 @@ mod tests {
         assert_eq!(view.stopped.len(), 1);
         assert_eq!(view.stopped[0].url, held.url);
         assert_eq!(state.routes().get(&held.host), Some(Route::Stopped));
-        assert!(state.announcements.is_empty(), "nothing answers on it yet");
+        assert!(holding.announcements.is_empty(), "nothing answers on it yet");
 
         // `pnpm dev` finishes building and Vite listens, several processes
         // below the run and on whatever port it found free.
@@ -853,14 +904,14 @@ mod tests {
         if let Msg::Up { seen, .. } = &mut seen {
             seen.run = Some(mark);
         }
-        state.handle(seen, 9);
+        let listening = state.step(seen, 9);
 
         let view = state.view();
         assert_eq!(view.running.len(), 1);
         assert_eq!(view.running[0].url, held.url, "the URL the run was given");
         assert!(view.stopped.is_empty(), "one row, moved to its port");
         assert_eq!(
-            state
+            listening
                 .announcements
                 .iter()
                 .map(|a| a.url.as_str())
@@ -870,36 +921,38 @@ mod tests {
         );
     }
 
+    /// `jiyu run` asking for its name, and what the step did besides answer.
     fn reserve(
         state: &mut State,
         mark: Process,
         command: &str,
         branch: &str,
         now: u64,
-    ) -> jiyu_api::Reserved {
-        let (answer, answered) = tokio::sync::oneshot::channel();
+    ) -> (jiyu_api::Reserved, Effects) {
         let Msg::Up { seen, .. } = up_on(mark.pid, 3000, branch) else {
             unreachable!("up_on builds an Up")
         };
-        state.handle(
+        let effects = state.step(
             Msg::Reserve {
                 mark,
                 command: command.to_owned(),
                 placement: Box::new(seen.placement),
-                answer,
             },
             now,
         );
-        answered.blocking_recv().expect("the core answered")
+        let Some(Answer::Reserved(Some(reserved))) = effects.answer.clone() else {
+            panic!("the core answered with a name: {effects:?}");
+        };
+        (reserved, effects)
     }
 
     #[test]
     fn view_shows_running_suffixed_stopped_and_excluded() {
         let mut state = state();
-        state.handle(up(1, "fix/cart"), 1);
-        state.handle(up(2, "fix_cart"), 1);
-        state.handle(up(3, "main"), 1);
-        state.handle(
+        state.step(up(1, "fix/cart"), 1);
+        state.step(up(2, "fix_cart"), 1);
+        state.step(up(3, "main"), 1);
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 3, port: 3003 },
             },
@@ -910,7 +963,7 @@ mod tests {
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
         };
-        assert!(!state.handle(excluded, 2));
+        assert!(!state.step(excluded, 2).persist);
 
         let view = state.view();
         let urls: Vec<_> = view.running.iter().map(|r| r.url.as_str()).collect();
@@ -949,13 +1002,13 @@ mod tests {
     #[test]
     fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
         let mut state = state();
-        state.handle(up_on(1, 5173, "main"), 1);
+        state.step(up_on(1, 5173, "main"), 1);
         let before = state.view();
         assert_eq!(before.running.len(), 1);
         assert_eq!(before.running[0].url, "https://main.shop.localhost");
         assert_eq!(before.running[0].port, 5173);
 
-        state.handle(up_on(2, 5174, "main"), 2);
+        state.step(up_on(2, 5174, "main"), 2);
         let view = state.view();
         assert_eq!(view.running[1].url, "https://main-2.shop.localhost");
         assert_eq!(
@@ -971,19 +1024,19 @@ mod tests {
         assert!(!out.contains("renamed"), "{out}");
 
         // Both stop, and one of them comes back on a port neither had.
-        state.handle(
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 5173 },
             },
             3,
         );
-        state.handle(
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 2, port: 5174 },
             },
             4,
         );
-        state.handle(up_on(3, 5175, "main"), 5);
+        state.step(up_on(3, 5175, "main"), 5);
 
         let view = state.view();
         assert_eq!(view.running.len(), 1);
@@ -1011,9 +1064,9 @@ mod tests {
     #[test]
     fn a_suffixed_url_says_nothing_once_the_plain_name_is_free_again() {
         let mut state = state();
-        state.handle(up_on(1, 5173, "main"), 1);
-        state.handle(up_on(2, 5174, "main"), 2);
-        state.handle(
+        state.step(up_on(1, 5173, "main"), 1);
+        state.step(up_on(2, 5174, "main"), 2);
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 5173 },
             },
@@ -1027,7 +1080,7 @@ mod tests {
             },
             slot: Slot::Port(5173),
         };
-        assert!(state.handle(Msg::Reclaim { keys: vec![plain] }, 4));
+        assert!(state.step(Msg::Reclaim { keys: vec![plain] }, 4).persist);
 
         let view = state.view();
         assert_eq!(view.running.len(), 1);
@@ -1048,8 +1101,8 @@ mod tests {
     #[test]
     fn a_dev_server_whose_processes_share_one_port_is_listed_once() {
         let mut state = state();
-        state.handle(up_on(8519, 8100, "main"), 1);
-        state.handle(up_on(8623, 8100, "main"), 1);
+        state.step(up_on(8519, 8100, "main"), 1);
+        state.step(up_on(8623, 8100, "main"), 1);
 
         let view = state.view();
         assert_eq!(view.running.len(), 1, "{:?}", view.running);
@@ -1061,18 +1114,19 @@ mod tests {
 
         // A reload replaces the worker. Nothing stopped, nothing is
         // announced again, and the pid on the line does not move.
-        state.events.clear();
-        assert!(!state.handle(
+        let worker_gone = state.step(
             Msg::Down {
                 id: ServerId {
                     pid: 8623,
-                    port: 8100
-                }
+                    port: 8100,
+                },
             },
-            2
-        ));
-        state.handle(up_on(8944, 8100, "main"), 3);
-        assert!(state.events.is_empty(), "{:?}", state.events);
+            2,
+        );
+        assert!(!worker_gone.persist);
+        let worker_back = state.step(up_on(8944, 8100, "main"), 3);
+        assert!(worker_gone.events.is_empty(), "{:?}", worker_gone.events);
+        assert!(worker_back.events.is_empty(), "{:?}", worker_back.events);
         let view = state.view();
         assert_eq!(view.running.len(), 1);
         assert_eq!(view.running[0].pid, 8519);
@@ -1081,7 +1135,7 @@ mod tests {
 
         // The last process goes and the name is kept as stopped, as for any
         // other dev server.
-        state.handle(
+        state.step(
             Msg::Down {
                 id: ServerId {
                     pid: 8944,
@@ -1090,15 +1144,19 @@ mod tests {
             },
             4,
         );
-        assert!(state.handle(
-            Msg::Down {
-                id: ServerId {
-                    pid: 8519,
-                    port: 8100
-                }
-            },
-            4
-        ));
+        assert!(
+            state
+                .step(
+                    Msg::Down {
+                        id: ServerId {
+                            pid: 8519,
+                            port: 8100,
+                        },
+                    },
+                    4,
+                )
+                .persist
+        );
         let view = state.view();
         assert!(view.running.is_empty());
         assert_eq!(view.stopped.len(), 1);
@@ -1110,8 +1168,8 @@ mod tests {
     #[test]
     fn two_dev_servers_on_two_ports_stay_two_rows() {
         let mut state = state();
-        state.handle(up_on(1, 3000, "main"), 1);
-        state.handle(up_on(2, 3001, "main"), 1);
+        state.step(up_on(1, 3000, "main"), 1);
+        state.step(up_on(2, 3001, "main"), 1);
 
         let view = state.view();
         assert_eq!(view.running.len(), 2);
@@ -1124,14 +1182,14 @@ mod tests {
     #[test]
     fn a_restarted_dev_server_is_one_row_with_the_pid_it_has_now() {
         let mut state = state();
-        state.handle(up_on(1, 3000, "main"), 1);
-        state.handle(
+        state.step(up_on(1, 3000, "main"), 1);
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3000 },
             },
             2,
         );
-        state.handle(up_on(2, 3000, "main"), 3);
+        state.step(up_on(2, 3000, "main"), 3);
 
         let view = state.view();
         assert_eq!(view.running.len(), 1);
@@ -1156,6 +1214,7 @@ mod tests {
                         worktree_dir: "shop".into(),
                         subdir: None,
                     },
+                    device: None,
                 },
                 upstream: Upstream {
                     addr: ([127, 0, 0, 1], port).into(),
@@ -1180,28 +1239,26 @@ mod tests {
     #[test]
     fn no_url_is_given_out_while_the_standard_ports_are_missing() {
         let mut state = state();
-        state.handle(standard_ports(Check::Ok), 1);
-        state.handle(up(1, "main"), 1);
-        state.handle(
+        state.step(standard_ports(Check::Ok), 1);
+        state.step(up(1, "main"), 1);
+        state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3001 },
             },
             2,
         );
-        state.announcements.clear();
-        state.events.clear();
-
-        state.handle(
+        state.step(
             standard_ports(health_failing("launchd did not hand over ports 80 and 443")),
             3,
         );
         // Nothing to save: the table is not touched while no URL is given out.
-        assert!(!state.handle(up(2, "fix"), 4));
-        assert!(state.announcements.is_empty(), "no URL is announced or opened");
+        let refused = state.step(up(2, "fix"), 4);
+        assert!(!refused.persist);
+        assert!(refused.announcements.is_empty(), "no URL is announced or opened");
         assert!(
-            !state.events.iter().any(|e| matches!(e, Event::Assigned { .. })),
+            !refused.events.iter().any(|e| matches!(e, Event::Assigned { .. })),
             "{:?}",
-            state.events
+            refused.events
         );
 
         let view = state.view();
@@ -1220,18 +1277,19 @@ mod tests {
     #[test]
     fn the_ports_coming_back_names_the_servers_held_back() {
         let mut state = state();
-        state.handle(standard_ports(health_failing("no ports 80 and 443")), 1);
-        state.handle(up(1, "main"), 2);
+        state.step(standard_ports(health_failing("no ports 80 and 443")), 1);
+        state.step(up(1, "main"), 2);
         assert!(state.view().running.is_empty());
 
-        assert!(state.handle(standard_ports(Check::Ok), 3), "the table is saved");
+        let back = state.step(standard_ports(Check::Ok), 3);
+        assert!(back.persist, "the table is saved");
         let view = state.view();
         assert_eq!(view.running.len(), 1);
         assert_eq!(view.running[0].url, "https://main.shop.localhost");
         assert!(view.excluded.is_empty());
         // The server was running before jiyu could name it, so its URL is
         // listed rather than opened in a browser (ADR 0018).
-        assert!(state.announcements.is_empty(), "{:?}", state.announcements);
+        assert!(back.announcements.is_empty(), "{:?}", back.announcements);
     }
 
     fn standard_ports(check: Check) -> Msg {
@@ -1250,11 +1308,15 @@ mod tests {
     #[test]
     fn down_for_an_unknown_server_changes_nothing_to_save() {
         let mut state = state();
-        assert!(!state.handle(
-            Msg::Down {
-                id: ServerId { pid: 1, port: 1 }
-            },
-            1
-        ));
+        assert!(
+            !state
+                .step(
+                    Msg::Down {
+                        id: ServerId { pid: 1, port: 1 },
+                    },
+                    1,
+                )
+                .persist
+        );
     }
 }

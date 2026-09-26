@@ -451,7 +451,7 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     git(&from, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
     let handles = state::spawn(
-        Registry::asking(Table::new(), jiyu_detect::git::place_is_gone),
+        Registry::asking(Table::new(), jiyu_detect::git::presence),
         Health::default(),
     );
     let mut view = handles.view.clone();
@@ -1230,6 +1230,7 @@ fn stopped_urls(registry: &mut Registry, count: usize) {
                         worktree_dir: format!("shop-{i}"),
                         subdir: None,
                     },
+                    device: None,
                 },
                 jiyu_core::server::Upstream {
                     addr: "127.0.0.1:3000".parse().unwrap(),
