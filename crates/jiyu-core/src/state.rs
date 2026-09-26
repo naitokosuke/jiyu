@@ -1098,9 +1098,8 @@ mod tests {
     }
 
     /// Only the standard ports coming back releases the servers held while
-    /// they were gone. Another part of jiyu recovering says nothing about
-    /// whether a URL would reach anything, and a URL without a port number
-    /// still reaches nothing (ADR 0006).
+    /// they were gone; another part recovering says nothing about whether
+    /// a URL would reach anything (ADR 0006).
     #[test]
     fn another_part_recovering_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
@@ -1128,10 +1127,8 @@ mod tests {
         assert_eq!(state.view().running.len(), 1);
     }
 
-    /// `collides_with` is for a name that carries a suffix because another
-    /// row holds the plain one. A row that got the plain name itself holds
-    /// it, so it collides with nothing — saying otherwise would point every
-    /// unsuffixed URL at itself (#163).
+    /// A row that got the plain name holds it, so it collides with nothing
+    /// — saying otherwise points every unsuffixed URL at itself (#163).
     #[test]
     fn a_url_that_got_the_plain_name_collides_with_nothing() {
         let mut state = state();
@@ -1159,10 +1156,8 @@ mod tests {
         assert_eq!(plain.collides_with, None);
     }
 
-    /// The ties are the core's to change, so that two `jiyu register`
-    /// commands at once cannot each write over what the other wrote
-    /// (ADR 0024). Every change answers with the ties that remain, which
-    /// is what the CLI prints.
+    /// Every change answers with the ties that remain, which is what the
+    /// CLI prints (ADR 0024).
     #[test]
     fn tying_and_untying_ports_answers_with_what_remains() {
         let mut state = state();
@@ -1220,13 +1215,8 @@ mod tests {
         assert_eq!(ties(effects), []);
     }
 
-    /// The file system a place is on is read while the place is there and
-    /// kept on the row, because it is what the question "deleted, or
-    /// unmounted?" is answered against later: a directory that is gone
-    /// from a device that is still mounted was deleted, and one whose
-    /// nearest existing ancestor is on another device went with its drive
-    /// (#209). Nothing can read it once the drive is gone, so a row that
-    /// never recorded it cannot tell the two apart.
+    /// Read while the place is there, because it is what "deleted, or
+    /// unmounted?" is answered against once it is not (#209).
     #[test]
     fn the_device_a_place_is_on_is_recorded_with_its_name() {
         let mut state = state();
@@ -1332,14 +1322,10 @@ mod properties {
     use super::tests::{health_failing, placement, standard_ports, up_on};
     use super::*;
 
-    /// Three branches over three ports, so that a generated sequence comes
-    /// back to rows it has already made rather than making a new one every
-    /// step. The properties below are about a row being revisited.
+    /// Few enough that a generated sequence revisits rows it has already
+    /// made, which is what the properties below are about.
     const BRANCHES: [&str; 3] = ["main", "dev", "fix"];
 
-    /// What the property test can say to the core. One variant per message
-    /// the core answers without a channel; `Reserve` and `Ports` carry a
-    /// reply and belong to the tests that read the answer.
     #[derive(Clone, Debug)]
     enum Op {
         Up {
@@ -1355,19 +1341,17 @@ mod properties {
             pid: u32,
             port: u16,
         },
-        /// Reclaim the key of the `nth` row the table keeps, where it has
-        /// that many. Picking from the table rather than generating a key
-        /// keeps the sequence reclaiming rows that exist.
+        /// The key of the `nth` row the table keeps, so that a sequence
+        /// reclaims rows that exist rather than made-up ones.
         Reclaim {
             nth: usize,
         },
         StandardPorts {
             ok: bool,
         },
-        /// A degradation that is not the standard ports. It is here so that
-        /// a sequence says something about health without saying anything
-        /// about whether URLs may be handed out: only the standard ports
-        /// coming back releases the servers held while they were gone.
+        /// A degradation that is not the standard ports, so that a
+        /// sequence can report health without changing whether URLs may
+        /// be handed out.
         Trust {
             ok: bool,
         },
@@ -1479,18 +1463,11 @@ mod properties {
     }
 
     proptest! {
-        /// `Effects::persist` is the core's word that what is kept on disk
-        /// changed. A step that changed a kept row and did not say so loses
-        /// it at the next restart — the promise 「デーモンの再起動で名前は
-        /// 変わらない」 of ADR 0017 is only as good as this flag. A step
-        /// that says so and changed nothing writes the file for nothing.
-        ///
-        /// So it is not "persist implies a change" but an equivalence, and
-        /// it is checked after every step of every sequence rather than at
-        /// the end: a flag that is right only in total is wrong.
-        ///
-        /// Stating it this way is what found #219, where every server
-        /// named answered "the table changed", one named twice among them.
+        /// A step that changed a kept row and did not say so loses it at
+        /// the next restart, and 「デーモンの再起動で名前は変わらない」
+        /// (ADR 0017) is only as good as this flag. An equivalence, not an
+        /// implication, and checked after every step: stating it this way
+        /// is what found #219.
         #[test]
         fn persist_says_exactly_when_the_kept_rows_changed(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();
@@ -1515,20 +1492,12 @@ mod properties {
             }
         }
 
-        /// 「一名一行」 (ADR 0017): no two rows hold the same name.
+        /// 「一名一行」 (ADR 0017), driven through the core rather than
+        /// against the table alone.
         ///
-        /// The name table proves this of itself over generated operations.
-        /// What this adds is the core above it: the key comes from a real
-        /// placement, and a sequence brings the same dev server up on a
-        /// port a stopped row still holds, which is where a second row
-        /// with one name would come from.
-        ///
-        /// It is stated of the name and not of the key on purpose. A row
-        /// keeps its name while it exists, but 「枠の付け替えは行を動かす
-        /// が、名前は保つ」: a dev server that comes back on another port
-        /// carries its row, and its old key is then free for a new row
-        /// under a new name. Keying this on place-and-slot reads that move
-        /// as a rename, which it is not.
+        /// Stated of the name, not the key: 「枠の付け替えは行を動かすが、
+        /// 名前は保つ」, so a server back on another port carries its row,
+        /// and keying this on place-and-slot reads that move as a rename.
         #[test]
         fn no_two_rows_hold_one_name(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();

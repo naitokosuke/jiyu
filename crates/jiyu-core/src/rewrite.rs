@@ -116,10 +116,9 @@ mod tests {
         assert_eq!(rewrites.for_host("blog.localhost"), None);
     }
 
-    /// Whether any project pins an origin at all is what the proxy reads
-    /// before it looks at a request's headers, and what `jiyu doctor` says
-    /// on its `Origin` line. A table whose only entries say nothing is as
-    /// good as no table: `Rewrites::new` drops them.
+    /// What the proxy reads before it looks at a request's headers.
+    /// `Rewrites::new` drops entries that say nothing, so a table of only
+    /// those is no table.
     #[test]
     fn a_table_is_empty_when_no_project_pins_anything() {
         assert!(Rewrites::default().is_empty());

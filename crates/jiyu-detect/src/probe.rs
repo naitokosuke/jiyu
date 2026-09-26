@@ -193,12 +193,9 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
 /// Whether an I/O error says the peer dropped the connection rather than
 /// refused what was on it.
 ///
-/// Only the first leaves the verdict open. A dev server that opened its
-/// listener before its handler was ready closes the connection, and the
-/// state machine waits and asks again; a peer that answered with
-/// something that is not TLS has spoken, and that is final. Taking every
-/// error for either one loses one of the two
-/// (`jiyu_core::probe::Answer`).
+/// Only the first leaves the verdict open: a server still starting closes
+/// the connection, while one that answered with something that is not TLS
+/// has spoken (`jiyu_core::probe::Answer`).
 fn went_away(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     matches!(
@@ -339,8 +336,6 @@ mod tests {
         assert_eq!(classify(addr, FAST).await, Classification::Refused);
     }
 
-    /// The handshake that fails is read one way or the other by this, and
-    /// nothing else in the probe tells the two apart.
     #[test]
     fn only_the_peer_dropping_the_connection_leaves_the_verdict_open() {
         use std::io::{Error, ErrorKind};

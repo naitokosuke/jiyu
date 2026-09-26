@@ -102,10 +102,8 @@ mod tests {
         assert!(!routes.is_empty());
     }
 
-    /// The proxy asks the snapshot where to send a request and forwards
-    /// only where it answers. A snapshot that answered nothing would send
-    /// every name to the guide page; one that answered for a stopped name
-    /// would send the request to whatever the answer named.
+    /// The proxy forwards only where this answers, so a stopped name and
+    /// an unassigned one both have to answer nothing.
     #[test]
     fn a_running_name_answers_with_its_dev_server_and_the_process_behind_it() {
         let routes: Routes = [
@@ -125,8 +123,6 @@ mod tests {
         assert_eq!(routes.running("never.shop.localhost"), None, "unassigned");
     }
 
-    /// The empty snapshot is what the proxy holds before the core has
-    /// published anything.
     #[test]
     fn the_empty_snapshot_is_empty_and_one_with_a_row_is_not() {
         let empty = Routes::default();

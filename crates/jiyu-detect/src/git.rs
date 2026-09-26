@@ -723,13 +723,8 @@ mod tests {
         );
     }
 
-    /// Reading another process's working directory costs a system call,
-    /// so it is made only for a directory a framework may have chosen
-    /// rather than one the user did (#147). Both halves of the question
-    /// matter: the name has to be one of the serving directories, and the
-    /// directory has to be below the worktree rather than the worktree
-    /// itself — a repository that is *called* `dist` is the user's own
-    /// choice of name and is not looked past.
+    /// Both halves matter: the name has to be a serving directory, and it
+    /// has to be below the worktree rather than the worktree itself (#147).
     #[test]
     fn only_a_serving_directory_below_the_worktree_is_worth_looking_past() {
         let placement = |worktree: &str, dir: &str| Placement {
@@ -761,9 +756,8 @@ mod tests {
         );
     }
 
-    /// Git's config takes both `#` and `;` as a comment, so a commented
-    /// remote is not a remote. Reading one would name the repository after
-    /// a URL its owner had struck out.
+    /// Git takes both `#` and `;` as a comment, so a commented remote is
+    /// not a remote.
     #[test]
     fn a_commented_out_remote_is_not_the_remote() {
         let tmp = tempfile::tempdir().unwrap();
@@ -799,11 +793,8 @@ mod tests {
         );
     }
 
-    /// A branch whose ref is nowhere — not loose, not packed — is gone,
-    /// and the row named after it can be reclaimed. A repository that
-    /// keeps no `packed-refs` at all is the ordinary case for a fresh
-    /// clone, so "there is no such file" has to read as "not packed
-    /// either", not as "cannot tell".
+    /// A fresh clone keeps no `packed-refs`, so "no such file" has to read
+    /// as "not packed either", not as "cannot tell".
     #[test]
     fn a_branch_with_no_ref_anywhere_is_gone_even_without_packed_refs() {
         let tmp = tempfile::tempdir().unwrap();

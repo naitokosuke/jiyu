@@ -1220,17 +1220,10 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "no name was made for either");
     }
 
-    /// The row a promise only borrowed is the user's from before, and it
-    /// stays where it is when the promise is not used.
-    ///
-    /// Two commands have each answered here, so a reservation for one of
-    /// them points at that command's own row rather than at a row made for
-    /// the run (ADR 0017: 予約は既存の名前を奪わない). If its dev server
-    /// then turns up on the *other* port, that port's row wins, and the
-    /// borrowed row must be left alone: it is a stopped URL a user may have
-    /// written down, and reclaiming it would take the URL away without
-    /// anything saying so. Only a row made for a run and then not used is
-    /// dropped, and that row is the one under a `Run` slot.
+    /// A reservation that borrowed an existing row, whose server then
+    /// turns up on another port that has a row of its own: the borrowed
+    /// row is a stopped URL the user may have written down, so only a row
+    /// made for the run — the one under a `Run` slot — is dropped.
     #[test]
     fn a_borrowed_row_is_left_where_it_is_when_the_run_lands_somewhere_else() {
         let mut registry = Registry::new(Table::new());
