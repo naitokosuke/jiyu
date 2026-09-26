@@ -40,7 +40,7 @@ pub struct Api {
     /// The ports tied by hand, as the core holds them.
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
     /// `None` in tests that only read.
-    pub core: Option<mpsc::Sender<super::state::Msg>>,
+    pub core: Option<mpsc::Sender<super::state::Incoming>>,
     /// What the proxy has seen dev servers turn away at their host check.
     /// `None` in a test with no proxy behind it.
     pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
@@ -393,8 +393,8 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
     let (reply, answered) = tokio::sync::oneshot::channel();
-    let ask = super::state::Msg::Ask {
-        msg: Box::new(super::state::Msg::Ports { change }),
+    let ask = super::state::Incoming::Ask {
+        msg: super::state::Msg::Ports { change },
         reply,
     };
     if core.send(ask).await.is_err() {
@@ -429,12 +429,12 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let (reply, answered) = tokio::sync::oneshot::channel();
-    let ask = super::state::Msg::Ask {
-        msg: Box::new(super::state::Msg::Reserve {
+    let ask = super::state::Incoming::Ask {
+        msg: super::state::Msg::Reserve {
             mark: process,
             command,
             placement: Box::new(placement),
-        }),
+        },
         reply,
     };
     if core.send(ask).await.is_err() {
@@ -461,7 +461,7 @@ async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
         items: change.items,
         declined: change.declined,
     };
-    if core.send(msg).await.is_err() {
+    if core.send(msg.into()).await.is_err() {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     }
     empty(StatusCode::NO_CONTENT)

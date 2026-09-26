@@ -1354,4 +1354,147 @@ mod tests {
         assert_eq!(headers[header::UPGRADE], "websocket");
         assert_eq!(headers[header::CONNECTION], "upgrade");
     }
+
+    /// What a rewrite presents to the upstream, and what the log line
+    /// shows: everything before the path, and anything that is not a URL
+    /// as it stands.
+    #[test]
+    fn an_origin_is_the_url_up_to_its_path() {
+        assert_eq!(
+            origin_of("https://main.shop.localhost/cart?x=1"),
+            "https://main.shop.localhost"
+        );
+        assert_eq!(origin_of("http://localhost:1111"), "http://localhost:1111");
+        assert_eq!(origin_of("http://localhost:1111/"), "http://localhost:1111");
+        // `Origin: null`, and anything else a browser may send that is not
+        // a URL, is carried as it is rather than turned into an empty one.
+        assert_eq!(origin_of("null"), "null");
+        assert_eq!(origin_of(""), "");
+    }
+
+    /// Both halves are required: a `Connection` naming something else, or
+    /// an `Upgrade` nothing points at, is an ordinary request. Forwarding
+    /// one as an upgrade would hand the connection over and never answer.
+    #[test]
+    fn an_upgrade_needs_both_headers_to_agree() {
+        let headers = |pairs: &[(HeaderName, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.append(name.clone(), HeaderValue::from_str(value).unwrap());
+            }
+            headers
+        };
+
+        assert!(wants_upgrade(&headers(&[
+            (header::UPGRADE, "websocket"),
+            (header::CONNECTION, "Upgrade"),
+        ])));
+        assert!(wants_upgrade(&headers(&[
+            (header::UPGRADE, "websocket"),
+            (header::CONNECTION, "keep-alive, Upgrade"),
+        ])));
+        assert!(!wants_upgrade(&headers(&[(header::UPGRADE, "websocket")])));
+        assert!(!wants_upgrade(&headers(&[(header::CONNECTION, "Upgrade")])));
+        assert!(!wants_upgrade(&headers(&[
+            (header::UPGRADE, "websocket"),
+            (header::CONNECTION, "keep-alive"),
+        ])));
+        assert!(!wants_upgrade(&HeaderMap::new()));
+    }
+
+    fn hub(host: &str, port: u16) -> (SharedRoutes, SocketAddr) {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let routes: jiyu_core::routes::Routes = [(
+            host.to_owned(),
+            jiyu_core::routes::Route::Running {
+                upstream: Upstream {
+                    addr,
+                    scheme: Scheme::Http,
+                },
+                pid: 1,
+            },
+        )]
+        .into_iter()
+        .collect();
+        (crate::routes::shared(routes), addr)
+    }
+
+    /// A refused address is held against the name only while nothing has
+    /// happened to suggest otherwise. Each of the three things that says
+    /// otherwise ends it on its own, and a suspicion that outlived them
+    /// would leave the name refused for as long as its server ran.
+    #[test]
+    fn a_refusal_is_held_against_one_address_under_one_snapshot() {
+        let host = "main.shop.localhost";
+        let (routes, addr) = hub(host, 5173);
+        let proxy = Proxy::new(routes.clone());
+
+        assert!(!proxy.is_suspect(host, addr), "nothing refused yet");
+        proxy.mark_suspect(host, addr);
+        assert!(proxy.is_suspect(host, addr));
+
+        // Another address is another dev server, whatever this one did.
+        let elsewhere = SocketAddr::from(([127, 0, 0, 1], 5174));
+        assert!(!proxy.is_suspect(host, elsewhere));
+
+        // A snapshot published since is news: the core has looked again.
+        proxy.mark_suspect(host, addr);
+        assert!(proxy.is_suspect(host, addr));
+        routes.publish(routes.load().as_ref().clone());
+        assert!(!proxy.is_suspect(host, addr));
+
+        // A request that got through says more than the refusal before it.
+        proxy.mark_suspect(host, addr);
+        assert!(proxy.is_suspect(host, addr));
+        proxy.clear_suspect(host);
+        assert!(!proxy.is_suspect(host, addr));
+    }
+
+    /// Marking one name must not drop what is held against another: the
+    /// sweep is there to bound the map, not to keep one entry at a time.
+    #[test]
+    fn marking_one_name_keeps_what_is_held_against_another() {
+        let (routes, addr) = hub("main.shop.localhost", 5173);
+        let proxy = Proxy::new(routes);
+        let other = SocketAddr::from(([127, 0, 0, 1], 5174));
+
+        proxy.mark_suspect("main.shop.localhost", addr);
+        proxy.mark_suspect("api.shop.localhost", other);
+
+        assert!(proxy.is_suspect("main.shop.localhost", addr));
+        assert!(proxy.is_suspect("api.shop.localhost", other));
+    }
+
+    /// Waiting is for a name whose address refused just now. A name with
+    /// nothing held against it is tried at once — waiting out the grace
+    /// first would put it on every request to a healthy dev server.
+    ///
+    /// The clock is paused, so what is asserted is the time the wait asked
+    /// for and not how long the test took.
+    #[tokio::test(start_paused = true)]
+    async fn a_name_with_no_refusal_against_it_is_tried_at_once() {
+        let host = "main.shop.localhost";
+        let (routes, addr) = hub(host, 5173);
+        let proxy = Proxy::with_timeouts(
+            routes,
+            Timeouts {
+                connect: Duration::from_millis(200),
+                restart_grace: Duration::from_secs(5),
+            },
+        );
+
+        let started = tokio::time::Instant::now();
+        let found = proxy.wait_for_server(host, addr).await;
+        assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
+        assert_eq!(started.elapsed(), Duration::ZERO, "nothing to wait for");
+
+        // With the address held against it, the wait runs to the grace and
+        // then tries anyway: refusing without a connection is what kept a
+        // name down for as long as its server lived.
+        proxy.mark_suspect(host, addr);
+        let started = tokio::time::Instant::now();
+        let found = proxy.wait_for_server(host, addr).await;
+        assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
+        assert!(started.elapsed() >= Duration::from_secs(5));
+    }
 }

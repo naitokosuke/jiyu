@@ -89,7 +89,7 @@ pub async fn write_repos_on_change(files: crate::ssr::Files, mut records: watch:
 /// A place that is only out of reach — a drive unplugged, a volume that
 /// dropped — is not deleted, and its names stay until it comes back
 /// (ADR 0017, `jiyu_core::registry::Presence`).
-pub async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Receiver<Vec<Record>>) {
+pub async fn reclaim_deleted(core: mpsc::Sender<state::Incoming>, records: watch::Receiver<Vec<Record>>) {
     let mut tick = tokio::time::interval(RECLAIM_INTERVAL);
     loop {
         tick.tick().await;
@@ -108,7 +108,12 @@ pub async fn reclaim_deleted(core: mpsc::Sender<state::Msg>, records: watch::Rec
         })
         .await
         .unwrap_or_default();
-        if !gone.is_empty() && core.send(state::Msg::Reclaim { keys: gone }).await.is_err() {
+        if !gone.is_empty()
+            && core
+                .send(state::Msg::Reclaim { keys: gone }.into())
+                .await
+                .is_err()
+        {
             return;
         }
     }

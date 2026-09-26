@@ -50,3 +50,27 @@ pub fn shared(routes: Routes) -> SharedRoutes {
         version,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The version is how a reader tells that what it knows has been
+    /// overtaken: the proxy holds a refusal against a name only until the
+    /// core publishes again (`Proxy::is_suspect`). One that did not move,
+    /// or moved by anything but one at a time, would hold the refusal for
+    /// the life of the daemon or drop it at once.
+    #[test]
+    fn every_snapshot_published_moves_the_version_by_one() {
+        let hub = shared(Routes::default());
+        assert_eq!(hub.version(), 0);
+
+        let mut waiting = hub.subscribe();
+        for expected in 1..=3 {
+            hub.publish(Routes::default());
+            assert_eq!(hub.version(), expected);
+        }
+        assert!(waiting.has_changed().unwrap(), "a waiter is woken");
+        assert_eq!(*waiting.borrow_and_update(), 3);
+    }
+}

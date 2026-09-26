@@ -17,7 +17,7 @@ use crate::registered;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
-use super::state::Msg;
+use super::state::{Incoming, Msg};
 
 /// Time between scans (ADR 0007), and how far it stretches where a scan is
 /// slow, so that scanning stays a small share of the processor.
@@ -264,7 +264,7 @@ struct ProbeResult {
 /// `marks` is where `jiyu run` says which process it started, for the dev
 /// servers that lose the environment marker (`crate::runmark`).
 pub async fn run(
-    core: mpsc::Sender<Msg>,
+    core: mpsc::Sender<Incoming>,
     config: std::sync::Arc<crate::config::Live>,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
     marks: crate::runmark::Marks,
@@ -779,7 +779,7 @@ async fn handle_probe(
     settler: &Settler,
     latest: &Scanned,
     retries: &mut BTreeMap<ServerId, (Instant, Pending)>,
-    core: &mpsc::Sender<Msg>,
+    core: &mpsc::Sender<Incoming>,
 ) {
     // The server may have vanished while it was being probed; its Down has
     // already been sent, so an Up now would bring back a dead server.
@@ -853,8 +853,8 @@ fn first_retry(retries: &BTreeMap<ServerId, (Instant, Pending)>) -> Option<Insta
     retries.values().map(|(at, _)| *at).min()
 }
 
-async fn send(core: &mpsc::Sender<Msg>, msg: Msg) {
-    if core.send(msg).await.is_err() {
+async fn send(core: &mpsc::Sender<Incoming>, msg: Msg) {
+    if core.send(msg.into()).await.is_err() {
         tracing::error!("the core has stopped; detection results are dropped");
     }
 }

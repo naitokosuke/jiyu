@@ -215,6 +215,30 @@ fn kept_with(host: &str, route: Route) -> Routes {
         .collect()
 }
 
+/// Only `GET /__jiyu/events` is the reload signal. Anything else under
+/// the reserved prefix is a path jiyu does not serve, and answering one
+/// with an endless stream would hold open a connection that asked for a
+/// page.
+#[tokio::test]
+async fn only_a_get_of_the_events_path_opens_the_stream() {
+    let routes: Routes = [(HOST_NAME.to_owned(), Route::Stopped)].into_iter().collect();
+    let (proxy, _) = proxy_with(routes, Duration::from_millis(200)).await;
+
+    let res = send(proxy, fetch(HOST_NAME, "/__jiyu/events")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[CONTENT_TYPE], "text/event-stream");
+
+    let other = send(proxy, fetch(HOST_NAME, "/__jiyu/something-else")).await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+
+    let posted = Request::post("/__jiyu/events")
+        .header(HOST, HOST_NAME)
+        .header("sec-fetch-mode", "cors")
+        .body(Empty::new())
+        .unwrap();
+    assert_eq!(send(proxy, posted).await.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn other_sites_cannot_read_the_reserved_paths() {
     let routes: Routes = [(HOST_NAME.to_owned(), Route::Stopped)].into_iter().collect();

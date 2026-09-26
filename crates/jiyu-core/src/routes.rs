@@ -99,5 +99,40 @@ mod tests {
         assert!(routes.running("old.shop.localhost").is_none());
         assert!(routes.get("old.shop.localhost").is_some());
         assert_eq!(routes.len(), 3);
+        assert!(!routes.is_empty());
+    }
+
+    /// The proxy forwards only where this answers, so a stopped name and
+    /// an unassigned one both have to answer nothing.
+    #[test]
+    fn a_running_name_answers_with_its_dev_server_and_the_process_behind_it() {
+        let routes: Routes = [
+            ("main.shop.localhost".to_owned(), running(5173)),
+            ("old.shop.localhost".to_owned(), Route::Stopped),
+        ]
+        .into_iter()
+        .collect();
+
+        let (upstream, pid) = routes
+            .running("main.shop.localhost")
+            .expect("a running name leads to its dev server");
+        assert_eq!(upstream.addr.port(), 5173);
+        assert_eq!(pid, 1);
+
+        assert_eq!(routes.running("old.shop.localhost"), None, "stopped");
+        assert_eq!(routes.running("never.shop.localhost"), None, "unassigned");
+    }
+
+    #[test]
+    fn the_empty_snapshot_is_empty_and_one_with_a_row_is_not() {
+        let empty = Routes::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert!(empty.running_hosts().is_empty());
+
+        let one: Routes = [("main.shop.localhost".to_owned(), Route::Stopped)]
+            .into_iter()
+            .collect();
+        assert!(!one.is_empty());
     }
 }

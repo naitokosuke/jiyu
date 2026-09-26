@@ -248,7 +248,7 @@ fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
 
 /// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
 /// the degradation table says so.
-async fn start_notifications(core: &mpsc::Sender<state::Msg>) -> anyhow::Result<()> {
+async fn start_notifications(core: &mpsc::Sender<state::Incoming>) -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -272,7 +272,7 @@ async fn start_notifications(core: &mpsc::Sender<state::Msg>) -> anyhow::Result<
 /// decides whether jiyu hands out URLs at all and whether it spends
 /// anything looking for the ports it is missing ([`retake`]).
 async fn serve_http(
-    core: &mpsc::Sender<state::Msg>,
+    core: &mpsc::Sender<state::Incoming>,
     proxy: &Arc<jiyu_proxy::Proxy>,
     ports: &crate::config::Ports,
     started_at_login: bool,
@@ -314,7 +314,7 @@ async fn serve_http(
 /// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
 /// the control API keep running.
 async fn serve_https(
-    core: &mpsc::Sender<state::Msg>,
+    core: &mpsc::Sender<state::Incoming>,
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
     ports: &crate::config::Ports,

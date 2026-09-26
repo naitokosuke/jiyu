@@ -134,6 +134,12 @@ async fn ties_are_made_and_undone_through_the_daemon() {
     assert_eq!(tied[0].port, 5173);
     // The core's own copy changed, which is what detection reads.
     assert_eq!(handles.tied_ports.borrow().ports.len(), 1);
+    // And reading them back over the API says the same, which is what
+    // `jiyu register` with no port prints.
+    let listed = client::ports(&path).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].port, 5173);
+    assert_eq!(listed[0].dir, std::path::Path::new("/src/shop"));
 
     let left = client::tie_ports(&path, &PortChange::Untie { port: 5173 })
         .await

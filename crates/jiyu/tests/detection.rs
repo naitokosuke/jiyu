@@ -309,6 +309,18 @@ fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
     rx
 }
 
+/// A repository name nothing else on this machine is holding.
+///
+/// The detector looks at the whole machine, so two dev servers in
+/// repositories of the same name on the same branch are two servers under
+/// one base name, and one of them is told it is the second (ADR 0017).
+/// Two runs of these tests at once are exactly that, and so is a developer
+/// whose own `shop` is running while they type `cargo test`. The process
+/// is what no other run shares.
+fn repo_name(stem: &str) -> String {
+    format!("{stem}-{}", std::process::id())
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args([
@@ -359,7 +371,8 @@ async fn wait_for(view: &mut watch::Receiver<Arc<Servers>>, what: impl Fn(&Serve
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("shop");
+    let name = repo_name("shop");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -392,7 +405,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let started = Instant::now();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     let running = servers.running.iter().find(|r| r.pid == pid).unwrap();
-    assert_eq!(running.url, "https://main.shop.localhost");
+    assert_eq!(running.url, format!("https://main.{name}.localhost"));
     assert_eq!(running.place.branch.as_deref(), Some("main"));
     // The detector looks at the whole machine, so a dev server somebody
     // left running from an earlier session is in the same table as this
@@ -408,7 +421,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
         started.elapsed()
     );
 
-    let answer = get_through_proxy(proxy_addr, "main.shop.localhost").await;
+    let answer = get_through_proxy(proxy_addr, &format!("main.{name}.localhost")).await;
     assert!(
         answer.starts_with("HTTP/1.1 200 OK"),
         "the proxy did not reach the server on port {port}; anything but the server's own answer \
@@ -422,7 +435,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
         servers
             .stopped
             .iter()
-            .any(|n| n.url == "https://main.shop.localhost")
+            .any(|n| n.url == format!("https://main.{name}.localhost"))
     );
 }
 
@@ -443,8 +456,9 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     let tmp = tempfile::tempdir().unwrap();
-    let from = tmp.path().join("src").join("moved-shop");
-    let to = tmp.path().join("work").join("moved-shop");
+    let name = repo_name("moved-shop");
+    let from = tmp.path().join("src").join(&name);
+    let to = tmp.path().join("work").join(&name);
     std::fs::create_dir_all(&from).unwrap();
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
     git(&from, &["init", "-q"]);
@@ -462,7 +476,7 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     let pid = server.id();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     let url = servers.running.iter().find(|r| r.pid == pid).unwrap().url.clone();
-    assert_eq!(url, "https://main.moved-shop.localhost");
+    assert_eq!(url, format!("https://main.{name}.localhost"));
     server.stop();
     wait_for(&mut view, |s| s.running.iter().all(|r| r.pid != pid)).await;
 
@@ -482,7 +496,7 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
         servers
             .stopped
             .iter()
-            .all(|stopped| !stopped.url.ends_with(".moved-shop.localhost")),
+            .all(|stopped| !stopped.url.ends_with(&format!(".{name}.localhost"))),
         "the row was taken over, not left behind beside a numbered one: {:#?}",
         servers.stopped
     );
@@ -534,7 +548,8 @@ enum Order {
 
 async fn binds_late_and_is_found_at_once(order: Order) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("late");
+    let name = repo_name("late");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -617,7 +632,8 @@ async fn binds_late_and_is_found_at_once(order: Order) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("deaf");
+    let name = repo_name("deaf");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -654,7 +670,8 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_declares_the_label_of_each_of_its_servers() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("declared");
+    let name = repo_name("declared");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -685,7 +702,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
-    assert_eq!(running.url, "https://api.main.declared.localhost");
+    assert_eq!(running.url, format!("https://api.main.{name}.localhost"));
 }
 
 /// A port tied to a directory by hand gets a URL although no registered
@@ -694,7 +711,8 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("tied");
+    let name = repo_name("tied");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -725,13 +743,14 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
-    assert_eq!(running.url, "https://main.tied.localhost");
+    assert_eq!(running.url, format!("https://main.{name}.localhost"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("unregistered");
+    let name = repo_name("unregistered");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     let (mut view, server) = started_in_a_worktree(&tmp.path().join("config"), &root, no_ties());
     let pid = server.id();
@@ -755,7 +774,8 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_registered_in_the_config_gets_a_url() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("registered");
+    let name = repo_name("registered");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     let config_dir = tmp.path().join("config");
     std::fs::create_dir(&config_dir).unwrap();
@@ -771,7 +791,7 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
-        "https://main.registered.localhost"
+        format!("https://main.{name}.localhost")
     );
 }
 
@@ -790,7 +810,8 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
     // listening process on the machine, and a server of another test in a
     // repository of the same name would be the name these two collide
     // with, rather than each other.
-    let root = tmp.path().join("two-servers");
+    let name = repo_name("two-servers");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -848,7 +869,8 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("shop");
+    let name = repo_name("shop");
+    let root = tmp.path().join(&name);
     let project = root.join("apps/site");
     std::fs::create_dir_all(project.join("public")).unwrap();
     git(&root, &["init", "-q"]);
@@ -882,7 +904,7 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
-    assert_eq!(running.url, "https://site.main.shop.localhost");
+    assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
 }
 
 /// Puma renames itself at startup, which on macOS writes over the command
@@ -898,7 +920,8 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("rails");
+    let name = repo_name("rails");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -937,7 +960,7 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert_eq!(
         servers.running.iter().find(|r| r.pid == pid).unwrap().url,
-        "https://main.rails.localhost"
+        format!("https://main.{name}.localhost")
     );
 }
 
@@ -951,7 +974,8 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("renamed");
+    let name = repo_name("renamed");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -1015,7 +1039,8 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn urls_arrive_within_the_requirement_at_size() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("size");
+    let name = repo_name("size");
+    let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);

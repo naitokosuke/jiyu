@@ -36,6 +36,16 @@ pub struct Up {
     /// port, so its URL was serving before this one appeared and nothing
     /// changed for the user.
     pub joined: bool,
+    /// The table moved, so what is kept on disk has to be written again.
+    ///
+    /// False for the one path that answers without touching anything: a
+    /// process already recorded as listening on this port, reported a
+    /// second time. That is not the everyday path — the detector reports a
+    /// server once, when it appears (ADR 0007) — but the core says "save
+    /// this" from what comes back here, and a flag that is true whether or
+    /// not anything happened cannot be read to find out whether anything
+    /// did (#219).
+    pub changed: bool,
 }
 
 /// What came of a listening process going away.
@@ -191,6 +201,7 @@ impl Registry {
                     reclaimed: Vec::new(),
                 },
                 joined: true,
+                changed: false,
             });
         }
 
@@ -275,7 +286,11 @@ impl Registry {
             since: now,
         };
         self.running.insert(id, running);
-        Ok(Up { assigned, joined })
+        Ok(Up {
+            assigned,
+            joined,
+            changed: true,
+        })
     }
 
     /// Holds a name for the process `jiyu run` is about to become, so that
@@ -1203,6 +1218,51 @@ mod tests {
         assert_eq!(php_next.name, kept.name);
         assert_eq!(vite_next.name, vite_told.name);
         assert_eq!(registry.table().len(), 2, "no name was made for either");
+    }
+
+    /// A reservation that borrowed an existing row, whose server then
+    /// turns up on another port that has a row of its own: the borrowed
+    /// row is a stopped URL the user may have written down, so only a row
+    /// made for the run — the one under a `Run` slot — is dropped.
+    #[test]
+    fn a_borrowed_row_is_left_where_it_is_when_the_run_lands_somewhere_else() {
+        let mut registry = Registry::new(Table::new());
+        // Both were started by a run, so both rows know their command and
+        // a later reservation can find them.
+        let first = process(1, 10);
+        let second = process(2, 20);
+        reserve(&mut registry, first, "pnpm dev", "/src/shop/laravel", 1);
+        reserve(&mut registry, second, "php artisan serve", "/src/shop/laravel", 1);
+        let vite = up_under(&mut registry, id(3, 5174), first, "/src/shop/laravel", 2).assigned;
+        let php = up_under(&mut registry, id(4, 8001), second, "/src/shop/laravel", 2).assigned;
+        registry.down(id(3, 5174), 3);
+        registry.down(id(4, 8001), 3);
+        assert_ne!(vite.name, php.name, "two servers here, two names");
+        assert_eq!(registry.table().len(), 2);
+
+        // The run's reservation borrows the row this command answered on,
+        // which is a real row under a port, not one made for the run.
+        let again = process(5, 50);
+        let told = reserve(&mut registry, again, "pnpm dev", "/src/shop/laravel", 4);
+        assert_eq!(told.name, vite.name, "borrowed, not made");
+        assert_eq!(registry.table().len(), 2, "nothing was made to hold it");
+
+        // It comes up on the other port, which has a row of its own and
+        // keeps it.
+        let landed = up_under(&mut registry, id(6, 8001), again, "/src/shop/laravel", 5);
+        assert_eq!(landed.assigned.name, php.name, "the port's own row wins");
+
+        let names: Vec<_> = registry
+            .table()
+            .kept_records()
+            .into_iter()
+            .map(|record| host(&record.entry.name))
+            .collect();
+        assert_eq!(registry.table().len(), 2, "the borrowed row is still there");
+        assert!(
+            names.contains(&host(&told.name)),
+            "the URL the run was told is still in the table: {names:?}"
+        );
     }
 
     /// A promise lives as long as the mark it was made against (ADR 0025).

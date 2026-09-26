@@ -453,4 +453,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(Authority::load(dir.path()), Err(CaError::Missing(_))));
     }
+
+    /// `jiyu ca-cert`, `jiyu trust` and the SSR variables all name the
+    /// root by this, and `exists` asks after the same file.
+    #[test]
+    fn the_root_is_named_where_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!exists(dir.path()));
+        assert_eq!(root_path(dir.path()), dir.path().join(ROOT_FILE));
+
+        generate(dir.path(), &["localhost"]).unwrap();
+        assert!(exists(dir.path()));
+        assert!(root_path(dir.path()).is_file());
+    }
 }

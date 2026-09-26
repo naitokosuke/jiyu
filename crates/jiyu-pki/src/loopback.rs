@@ -62,3 +62,23 @@ impl ServerCertVerifier for AcceptAnyCertificate {
         self.0.signature_verification_algorithms.supported_schemes()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The certificate is not checked, but the signature over the
+    /// handshake is, and rustls offers only the schemes named here. An
+    /// empty list leaves nothing to agree on, so every HTTPS dev server
+    /// would fail the handshake rather than be forwarded to.
+    #[test]
+    fn the_schemes_offered_are_the_providers_own() {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let expected = provider.signature_verification_algorithms.supported_schemes();
+        let verifier = AcceptAnyCertificate(provider);
+
+        assert_eq!(verifier.supported_verify_schemes(), expected);
+        assert!(!expected.is_empty());
+        assert!(expected.contains(&SignatureScheme::ECDSA_NISTP256_SHA256));
+    }
+}

@@ -259,6 +259,293 @@ hyper に触れる側は、ヘッダーを文字列にしてここに渡し、�
 `Record` は二つのヘッダーそれぞれについて、送られなかった、そのまま、書き換えた、のどれかを持ち、ログの一行はそれをそのまま並べる
 性質のテストは、`Referer` の差し替えが `Origin` の有無によらず効くこと、見せた値と記録が一致し送られなかったヘッダーを作らないこと、`0.0.0.0` と `::` とデュアルスタックのどれでも同じ族のループバックに接続すること、`Vary: Origin` が一度だけ足されることを確かめる
 
+## コアの一歩を `jiyu-core` へ
+
+一歩は `crates/jiyu/src/daemon/state.rs` にあり、`jiyu-core` の proptest と Kani が届いていなかった
+`jiyu_core::state` へ移し、`crates/jiyu` 側には解釈器だけを残した（1265 行と 348 行）
+
+依存の向きが二つ障害になった
+`Effects` が `jiyu_api::Event` を持ち、`jiyu-api` が `jiyu-core` に依存していたため、ビューの型 14 個を `jiyu_core::view` に下ろし、`jiyu-api` が `pub use` で再輸出する形にした
+ワイヤーの形も `jiyu_api::Event` という名前も変えていない
+手で結び付けたポートの表も `jiyu_core::ports` に下ろし、ファイルの読み書きは `jiyu::registered` に残した
+
+一歩から I/O を二つ剥がした
+`Msg::Ask` が `oneshot::Sender` を抱えていたので、解釈器側の `Incoming` に移し、コアの `Msg` からチャネルを無くした
+`sweep_reserved` に渡す「そのプロセスは生きているか」は `jiyu_platform` を呼んでいたので、`State::new` の `alive: fn(Process) -> bool` として外から受け取る形にした
+名前表が場所の在り方を引数で受け取るのと同じ形である
+
+`jiyu-core` の依存は `serde` と `tracing` だけになった
+
+## 一歩の性質のテスト
+
+`crates/jiyu-core/src/state.rs` の `properties` に、生成した操作列で一歩を駆動するテストを置いた
+操作は、Up、Down、Excluded、Reclaim、標準ポートの成否、信頼の成否、Reserve、ポートの結び付けと解除である
+長さ 0 を含む 0..24 の列を生成する
+
+確かめる性質は二つである
+
+- **保存の要求は、保存するものが変わったときと厳密に一致する**：`Effects::persist` と `kept_records()` の変化を各歩で比べる
+- **一名一行**：どの歩のあとも、同じ名前を二つの行が持たない（ADR 0017）
+
+最初に書いたときは二つとも落ちた
+
+`persist` は等価ではなかった
+`State::assign` が `Full` 以外の全経路で `true` を返しており、すでに記録されているプロセスをもう一度報告しても保存を求めていた（#219）
+`Registry::up` が `changed` を答える形にして直した。何も触らずに返す経路だけが `false` である
+
+もう一つは性質の書き方が間違っていた
+「鍵が一度もらった名前は変わらない」と書いたが、ADR 0017 は「枠の付け替えは行を動かすが、名前は保つ」と言っている
+行はポートを移れるため、場所と枠を鍵にするとその移動が改名に見える
+ADR の文言どおり一名一行に直した
+
+## 一歩の cargo-mutants
+
+`cargo mutants --package jiyu-core --file crates/jiyu-core/src/state.rs`
+
+| | 生存 | 捕捉 | 不可 |
+| --- | --- | --- | --- |
+| 性質のテストを書いた直後 | 10 | 27 | 4 |
+| 生存を潰したあと | 3 | 34 | 4 |
+
+潰したのは、`Reserve` が回収したときだけ保存を求めること、標準ポートの復帰だけが保留した URL を配ること、連番の付かない URL が何とも衝突しないこと、ポートの結び付けと解除が残りを答えること、`Effects::none`（`Default::default` と同じなので消した）である
+
+残る 3 つは検査の穴ではない
+
+- `State::health` と `State::ports` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異。ここでは等価だと書いたが、誤りだった（[等価だと書いた変異が等価でなかった](#等価だと書いた変異が等価でなかった)）
+
+## `jiyu-core` 全体の cargo-mutants
+
+`cargo mutants --package jiyu-core`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 一歩を移したあと | 18 | 336 | 72 | 1 |
+| 生存を潰したあと | 9 | 352 | 72 | 1 |
+
+生存率は 18/354 から 9/361 になった
+
+潰したついでに不具合が一つ出た（#220）
+`Health::set_declined` を `()` に置き換える変異が生き残っており、何もその働きを見ていないという意味だった
+実際、断った項目の行は次の点検まで `declined: false` のままで、直すためのコマンドを出し続けていた
+`jiyu ls` の先頭にも問題として並ぶ
+点検の間隔は項目ごとで、信頼は一時間である
+断った直後から一時間、断ったはずの項目が「`jiyu trust` を実行してください」と出ることになる
+要件の「利用者が断った項目は、利用者の選択として扱い、通知せず、直すよう促さない」に反する
+`set_declined` が、次の点検で `report` が出すのと同じ三つ（`declined`、`lost`、`fix`）をその場で出し直す形にした
+
+ほかに足したのは、経路のスナップショットの問い合わせと空判定、`Rewrites` の空判定、読み飛ばした鍵の空判定、場所の装置番号が行に載ること、借りた行が使われなかったときに残ること（`drop_unused`）である
+
+残る 9 つは検査の穴ではない
+
+- `State::health`、`State::ports`、`Health::declined` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
+- `judge.rs`、`table.rs`、`unknown.rs` の `Display` と `expecting` は文言だけを返す
+- `compat.rs` の `64 * 1024` は上限の定数で、値そのものを主張するテストは同語反復になる
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異。ここでも等価だと書いたが、誤りだった（[等価だと書いた変異が等価でなかった](#等価だと書いた変異が等価でなかった)）
+
+`label.rs` の `trim_hyphens` の `-=` を `/=` にする変異は時間切れになる（無限ループ）
+生存ではないが、20 秒を待つぶん計測が延びる
+
+## `jiyu-detect` の cargo-mutants
+
+`cargo mutants --package jiyu-detect`
+
+| | 生存 | 捕捉 | 不可 |
+| --- | --- | --- | --- |
+| 最初 | 17 | 97 | 27 |
+| 生存を潰したあと | 6 | 108 | 27 |
+
+`jiyu-core` の 5% に対して、この crate は 15% から始まった
+検査のなかった関数がそのまま残っていたためである
+
+足したのは次のものである
+
+- `Settler::is_reported` と `Settler::forget`。手で結び付けたポートを付け替えたとき、サーバー自身は変わらないので、忘れさせないと再起動まで何も報告されない（ADR 0024）
+- `device_of` が存在しないパスに `None` を返すこと。定数を返しても前のテストは通っていた
+- `in_serving_dir`。検査が一つも無かった。名前が serving のディレクトリであることと、Worktree そのものでないことの両方が要る
+- `branch_is_gone` が `packed-refs` の無いリポジトリでも判定できること
+- `went_away` が、相手が切ったのとそれ以外を分けること。前者だけが判定を保留にする
+
+残る 6 つは観測できない変異である
+
+- `origin_url` の `#` と `;` の読み飛ばしを `||` から `&&` にしても振る舞いが変わらない。コメント文字は行に残るため、読み飛ばさなくても `[` で始まる節にも `url` という鍵にも一致しないためである。防御としては残すが、この関数の出力からは見えない
+- `ask` の本体の開始位置（`end + 4`）の算術。`compat::detect` は本体を `contains` で見るため、数バイトずれても同じ答えになる
+- `MAX_HEAD` の `64 * 1024`。値そのものを主張するテストは同語反復になる
+
+## `jiyu-pki` の cargo-mutants
+
+`cargo mutants --package jiyu-pki`
+
+| | 生存 | 捕捉 | 不可 |
+| --- | --- | --- | --- |
+| 最初 | 8 | 54 | 21 |
+| 生存を潰したあと | 2 | 60 | 21 |
+
+生き残っていたのは、証明書の有効期限の境目と、リーフのキャッシュの上限である
+どちらも[設計の外枠](../design/README.md#pki-と信頼ストア)が名指しで書いている規則で、検査が無かった
+
+- `still_good` の境目。残りがちょうど `RENEW_BEFORE` のときは足りない、を足した。`<` を `<=` にする変異が生きていた
+- キャッシュの上限。`CACHE_LIMIT` 件入れてもう一件入れると、最後に使ったものは残り、いちばん古いものが落ちることを確かめる。`>=` の向き、`&&`、`!` の三つが同時に落ちる
+- `ca::root_path` と `ca::exists` が同じファイルを指すこと
+- `supported_verify_schemes` が空でないこと。空だとハンドシェイクで合意するものが無くなり、HTTPS の開発サーバーへ転送できなくなる
+
+残る 2 つは穴ではない
+
+- `Debug for Resolver` は文言だけを返す
+- `ResolvesServerCert::resolve` は `jiyu-proxy` の TLS の結合テスト（`crates/jiyu-proxy/tests/tls.rs`、`reuse.rs`、`latency.rs`）が通す。`--package jiyu-pki` はそれらを走らせないため、この計測からは見えない
+
+## `jiyu-proxy` の cargo-mutants
+
+`cargo mutants --package jiyu-proxy`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 20 | 110 | 75 | 3 |
+| 生存を潰したあと | 6 | 125 | 75 | 2 |
+
+いちばん重いのは疑いの三条件だった
+接続を拒まれた宛先を名前に対して保持する仕組みで、[設計の外枠](../design/README.md#転送)が「利用者のクッキーや `Authorization` ヘッダーがそのプロセスへ渡る」ことを防ぐために置いたものである
+`is_suspect` の三つの `||` も `clear_suspect` も、検査が無かった
+
+足したのは次のものである
+
+- 疑いが解ける三つの筋のうち、宛先が変わったときと、経路が publish し直されたときと、応答が返ったとき。時間で明ける筋だけは 2 秒待つことになるので置いていない
+- 別の名前を疑っても、先に疑っていた名前の分が落ちないこと
+- `RouteHub` の版が publish ごとに一つずつ進むこと。`is_suspect` が「自分の知っていることが追い越されたか」を見るのがこれである
+- ポート 80 の待ち受けが、同じ名前の HTTPS へ 307 で返すこと（`crates/jiyu-proxy/tests/redirect.rs`）。関数まるごとを `()` に置き換える変異が生きていた
+- `/__jiyu/events` の GET だけが再読み込みの合図であること
+- `wait_for_server` が、疑われていない名前をすぐ試すこと。`tokio` の時計を止めて、待った長さそのものを確かめる（テストの所要時間ではなく）
+- `origin_of` と `wants_upgrade`
+
+残る 6 つは穴ではない
+
+- `mark_suspect` の掃除の `<` を `<=` にする変異は、境目がちょうど `SUSPECT_FOR` のときしか差が出ない。`std::time::Instant` なので `tokio` の時計を止めても動かせず、2 秒待つテストは `test` の段階に置かない
+- `read_capped` の三つは、どれも上限を超えたときに本体を溜めるか流すかの違いで、呼び手が受け取るバイト列は変わらない。記憶の使い方の話であり、応答からは見えない
+- `Display for Millis` は文言、`empty` の `Default::default()` は同じ空の本体である
+
+時間切れ 2 つ（`accept` が `None` を返す、`forward` の `&&`）は生存ではない
+どちらもテストが止まらなくなる変異で、24 秒の上限に当たっている
+
+## `jiyu-platform` の cargo-mutants
+
+`cargo mutants --package jiyu-platform`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 137 | 170 | 29 | 1 |
+
+生存率は 44% で、ほかの crate と桁が違う
+この数字をほかと並べて読んではいけない
+
+この crate は[検証の方針](../design/README.md#検証の方針)が「人が確かめる層」と名指しした側である
+キーチェーン、launchd、`/etc/resolver`、通知、`open(1)` との受け答えで、変異が生き残るのは検査が足りないからではなく、機械で確かめないと決めた範囲だからである
+生存の内訳もそのとおりになっている
+
+| ファイル | 生存 | 中身 |
+| --- | --- | --- |
+| `listen.rs` | 46 | ほとんどが `mod macos` の syscall の包み |
+| `notify.rs` | 23 | 通知の送出 |
+| `trust.rs` | 21 | `security(1)` の呼び出し |
+| `service.rs` | 16 | `launchctl` の呼び出し |
+| `resolver.rs` | 8 | `/etc/resolver` の読み書き |
+| `paths.rs` | 6 | 環境変数の読み取り |
+| `usage.rs` | 5 | `getrusage` と `/proc/self/statm` |
+| そのほか | 12 | |
+
+この計測から意味を取り出せるのは、純粋な部分に限られる
+そこに足したのは次の二つである
+
+- `parse_proc_args` の二つの筋。領域が引数の数に届かず、しかも最後に NUL が無いまま終わる場合と、引数の数が 0 の場合。どちらも `argv.len() < argc || argv.is_empty()` の行に届く唯一の入り方で、既存のテストはその手前の分岐で返っていた
+- `control_socket_in` が空の `XDG_RUNTIME_DIR` を無視すること。Linux だけの筋なので、この Mac の計測では等価な変異に見える。Linux の CI で効く
+
+残りのうち、次のものは変異が等価である
+
+- `usage.rs:114` は `#[cfg(not(target_os = "macos"))]` の側で、macOS では compile されない
+- `usage.rs:108` の `read < size` を `>` にしても、`proc_pidinfo` が成功すれば `read == size`、失敗すれば零で埋めた構造体を読むので同じ零になる
+
+`jiyu-platform` の検査は、この数字ではなく[実機検証の記録](verification-2026-09.md)で読む
+
+## 計測の範囲について（先の表の読み方）
+
+上の crate ごとの表は `cargo mutants --package <名前>` で取った
+cargo-mutants は既定で、変異させた crate のテストだけを走らせる
+`--package` は変異させる場所を選ぶ指定であって、走らせるテストを選ぶ指定ではない
+
+つまり上の数字は「その crate のテストだけで見たときの生存」である
+ほかの crate から使われているだけの関数は、実際には検査されていても生存に数えられる
+低く出ることはなく、高めに出る
+
+`--test-workspace=true` を足すと、変異ごとにワークスペース全体のテストが走る
+`jiyu-core/src/state.rs` で確かめた
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| `--package jiyu-core` | 3 | 33 | 4 | 0 |
+| `--test-workspace=true` | 0 | 35 | 4 | 1 |
+
+`State::health` と `State::ports` は前者では生存していたが、後者では捕まる
+`crates/jiyu` のテストが読んでいるためである
+
+全体を回すときは `--test-workspace=true` を付ける
+そのぶん一つあたりが遅くなるので、定期実行の側に置く
+
+## このブランチの `--in-diff`
+
+[CI と費用](../design/README.md#ci-と費用)が PR のゲートとして指定している回し方である
+
+`git diff main...HEAD -- 'crates/**/*.rs' > branch.diff`
+`cargo mutants --workspace --in-diff branch.diff`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 9 | 58 | 18 | 3 |
+| 生存を潰したあと | 3 | 64 | 18 | 3 |
+
+88 の変異を 4 分で回せる
+`crates/jiyu` 全体は 1180 の変異があり、1 つあたり 20 秒（結合テストが実プロセスを起動するため）で数時間かかる
+全体は定期実行の側に置く、という設計の判断はこの差である
+
+潰したのは次のものである
+
+- `records::reclaim_deleted`。削除された Worktree の名前を回収する周期の処理で、検査が一つも無かった。関数まるごとを `()` にする変異も、`!gone.is_empty()` の `!` を消す変異も生きていた。後者は、何も消えていないのに毎周期コアへ空の一覧を送る書き換えである
+- コアを回す輪（`jiyu::daemon::state::run`）が、健全性の履歴・利用者の選択・結び付けたポートを publish すること。どれも読む側は別のタスクで、テストは `handles.view` しか見ていなかった
+- `GET /v1/ports` が結び付けを読み返せること。既存のテストは結び付ける前と解いたあとの「空である」しか見ておらず、空を返す変異が生きていた
+
+残る 3 つのうち 2 つ（`State::health`、`State::ports`）は上のとおり測り方の問題で、実際には捕まる
+`State::step` の `&&` は `--test-workspace=true` では時間切れになる。等価な変異ではなく、書き換えるとどれかのテストが止まらなくなる
+
+## 等価だと書いた変異が等価でなかった
+
+`State::step` の `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にする変異を、二度「等価である」と書いた
+どちらも間違いだった
+
+読み違えたのは、標準ポートが**戻ってくる**場合しか考えなかったことである
+`Msg::Health` のこの腕には、標準ポートが**壊れていると報告される**場合も来る
+点検は項目ごとの間隔で回り続けるので（`Item::watch`）、ポートを失ったままの機械は何度もそう報告する
+
+そのとき `assigns_urls()` は偽である（直前の `report` が `Some(false)` を入れたばかりだからである）
+`&&` なら何も起きない
+`||` だと `item == Item::StandardPorts` が真なので `assign_withheld` が走り、URL を配れない状態のまま保留していた開発サーバー全部に名前を配る
+
+`the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back` を足して、変異を入れると落ちることを確かめた
+
+なぜ気付かなかったかは、そのまま道具の順序の話である
+cargo-mutants は「テストが気付かない書き換え」を挙げるところまでが仕事で、それが等価かどうかは人が判断する
+その判断を、間隔を置いて二度、同じ読み違えでした
+生存を「等価だ」と片付けるときは、変異を実際に入れてテストが通ることを確かめる — 通ったうえでなお等価と言えるかを考える — のでなければ、ただの推測である
+
+## `--test-workspace` を CI に足した
+
+PR の `mutants` ジョブが落ちた
+生存 3 のうち 2 つ（`State::health`、`State::ports`）は上に書いた測り方の問題で、1 つは上の読み違えだった
+
+ジョブは `cargo mutants -p jiyu-core --in-diff pr.diff -j 2` で、`--test-workspace` が無かった
+`--test-workspace=true` と `--timeout 120` を足した
+後者は、cargo-mutants が基準の実行時間から自動で決める上限が、ワークスペース全体のテストには短すぎて、通る変異が時間切れとして記録されるためである
+
+一つの変異がワークスペース全体のテストを一度回すことになるので、crate 全体を回す定期実行は一時間では終わらない
+`timeout-minutes` を 180 にした
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

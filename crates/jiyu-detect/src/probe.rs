@@ -192,6 +192,10 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
 
 /// Whether an I/O error says the peer dropped the connection rather than
 /// refused what was on it.
+///
+/// Only the first leaves the verdict open: a server still starting closes
+/// the connection, while one that answered with something that is not TLS
+/// has spoken (`jiyu_core::probe::Answer`).
 fn went_away(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     matches!(
@@ -330,5 +334,27 @@ mod tests {
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = socket.local_addr().unwrap();
         assert_eq!(classify(addr, FAST).await, Classification::Refused);
+    }
+
+    #[test]
+    fn only_the_peer_dropping_the_connection_leaves_the_verdict_open() {
+        use std::io::{Error, ErrorKind};
+
+        for kind in [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+        ] {
+            assert!(went_away(&Error::from(kind)), "{kind:?} is the peer going");
+        }
+        for kind in [
+            ErrorKind::InvalidData,
+            ErrorKind::TimedOut,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::PermissionDenied,
+        ] {
+            assert!(!went_away(&Error::from(kind)), "{kind:?} is not");
+        }
     }
 }
