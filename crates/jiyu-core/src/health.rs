@@ -12,6 +12,7 @@
 //! - Anything else that fails is shown with the command that fixes it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +102,50 @@ impl Item {
             Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook => Reach::Everyone,
             Item::NameResolution => Reach::OwnResolverBrowsers,
             Item::StandardPorts => Reach::Nobody,
+        }
+    }
+
+    /// How the daemon keeps this row current (docs/design/README.md,
+    /// 縮退の記録): the interval it asks at, or the part that reports the
+    /// row the moment it changes. Exhaustive, so that a row added without
+    /// anyone to watch it does not compile — which is how name resolution
+    /// once had a name and a fix and never a row (#171).
+    pub fn watch(self) -> Watch {
+        match self {
+            // Trust is lost to an OS update, which reboots; an hour is
+            // what the outline allows the check to cost (docs/design/README.md).
+            Item::Trust => Watch::Every(Duration::from_hours(1)),
+            // The listener knows the moment the ports come or go.
+            Item::StandardPorts => Watch::OnEvent,
+            // `jiyu doctor --fix` and System Settings change the first
+            // three while the daemon runs, and a minute is how long the
+            // table lags them. The names are asked once a minute too: one
+            // `getaddrinfo` a minute keeps `mDNSResponder` asleep and still
+            // hears about a lost name within the minute
+            // (`jiyu::daemon::health::watch_name_resolution`).
+            Item::Autostart | Item::Notifications | Item::ShellHook | Item::NameResolution => {
+                Watch::Every(Duration::from_secs(60))
+            }
+        }
+    }
+}
+
+/// How a row of the table is kept current ([`Item::watch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// Asked again this often.
+    Every(Duration),
+    /// Reported by the part that owns it, the moment it changes.
+    OnEvent,
+}
+
+impl Watch {
+    /// The interval a watcher asks at; `None` for a row that is reported on
+    /// the event rather than asked.
+    pub fn interval(self) -> Option<Duration> {
+        match self {
+            Watch::Every(interval) => Some(interval),
+            Watch::OnEvent => None,
         }
     }
 }
@@ -370,6 +415,32 @@ mod tests {
             .map(Item::reach_when_broken)
             .max();
         assert_eq!(worst, Some(Reach::Nobody));
+    }
+
+    /// Every row is watched, on an interval or on the event, and no
+    /// interval is zero: the match is exhaustive, so this says what the
+    /// answers standing now are.
+    #[test]
+    fn every_row_is_watched() {
+        for item in Item::ALL {
+            match item.watch() {
+                Watch::Every(interval) => assert!(!interval.is_zero(), "{}", item.name()),
+                Watch::OnEvent => assert_eq!(item, Item::StandardPorts),
+            }
+        }
+    }
+
+    /// The interval a watcher asks at is the row's own, and a row reported
+    /// on the event has none to ask at.
+    #[test]
+    fn the_interval_is_the_rows_own() {
+        for item in Item::ALL {
+            match item.watch() {
+                Watch::Every(interval) => assert_eq!(item.watch().interval(), Some(interval)),
+                Watch::OnEvent => assert_eq!(item.watch().interval(), None),
+            }
+        }
+        assert_eq!(Item::Trust.watch().interval(), Some(Duration::from_hours(1)));
     }
 
     #[test]

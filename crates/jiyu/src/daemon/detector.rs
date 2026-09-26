@@ -678,45 +678,47 @@ fn registration(
         name_as_started(place, started_by, processes);
         name_as_declared(place, &project, candidate.id.port);
     }
-    if lineage.marked || run.is_some() {
-        tracing::debug!(pid = candidate.id.pid, "started by jiyu run");
-        return Decision {
-            exclusion: None,
-            placement,
-            run,
-        };
-    }
-    if let Some((_, matched)) = matched {
-        tracing::debug!(
-            pid = candidate.id.pid,
-            command = matched,
-            "started by a registered command"
-        );
-        return Decision {
-            exclusion: None,
-            placement,
-            run,
-        };
-    }
-    // Nothing registered matched, and this process has no command line for
-    // the user to register: it wrote a title over it. Saying so, and where
-    // the way out is, beats naming a command that was never run (#127).
-    if let Some(title) = lineage.renamed {
-        return Decision {
-            exclusion: Some(Exclusion::Renamed { title }),
-            placement,
-            run,
-        };
-    }
-    Decision {
-        exclusion: Some(Exclusion::NotRegistered {
-            commands: lineage
-                .commands
-                .iter()
-                .take(MAX_SHOWN_COMMANDS)
-                .map(|words| shorten(words))
-                .collect(),
+    // The judgement itself is made in the core, from these facts and
+    // nothing else (docs/design/README.md, 開発サーバーの判定). The cheap
+    // facts were judged before the lineage was read, in
+    // `jiyu_detect::candidate::sort`, so they are given again as they
+    // were: what this adds is what started the process.
+    let commands: Vec<String> = lineage
+        .commands
+        .iter()
+        .take(MAX_SHOWN_COMMANDS)
+        .map(|words| shorten(words))
+        .collect();
+    let facts = jiyu_core::judge::Facts {
+        own_process: false,
+        own_user: true,
+        cwd: candidate.cwd.as_deref(),
+        process_name: &candidate.process_name,
+        port: candidate.id.port,
+        tied: false,
+        ignored: None,
+        started: Some(jiyu_core::judge::Started {
+            by_run: lineage.marked || run.is_some(),
+            registered: matched.map(|(_, command)| command),
+            renamed: lineage.renamed.as_deref(),
+            commands: &commands,
         }),
+    };
+    let exclusion = match jiyu_core::judge::judge(&facts) {
+        jiyu_core::judge::Judgement::DevServer => {
+            tracing::debug!(
+                pid = candidate.id.pid,
+                "started by jiyu run or a registered command"
+            );
+            None
+        }
+        jiyu_core::judge::Judgement::Excluded(exclusion) => Some(exclusion),
+        jiyu_core::judge::Judgement::AskWhatStartedIt => {
+            unreachable!("what started the process was given")
+        }
+    };
+    Decision {
+        exclusion,
         placement,
         run,
     }

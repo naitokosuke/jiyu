@@ -1,0 +1,160 @@
+//! The order in which the facts about a listening process decide whether
+//! it is a dev server (docs/design/README.md, 開発サーバーの判定), tried
+//! over every combination of facts a generator can make.
+
+use std::path::Path;
+
+use jiyu_core::judge::{Exclusion, Facts, Judgement, Started, judge};
+use proptest::prelude::*;
+
+const NAMES: [&str; 6] = [
+    "node",
+    "postgres",
+    "beam.smp",
+    "docker-proxy",
+    "ruby",
+    "redis-server",
+];
+const PORTS: [u16; 6] = [5173, 5432, 4000, 9229, 3000, 15672];
+
+/// One combination of facts, as the generator draws them: the bools are
+/// the facts themselves, which is what the judgement is over.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "the facts are yes-or-no")]
+struct AnyFacts {
+    own_process: bool,
+    own_user: bool,
+    has_cwd: bool,
+    name: usize,
+    port: usize,
+    tied: bool,
+    ignored: bool,
+    started: Option<(bool, bool, bool)>,
+}
+
+fn any_facts() -> impl Strategy<Value = AnyFacts> {
+    (
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+        0..NAMES.len(),
+        0..PORTS.len(),
+        any::<bool>(),
+        any::<bool>(),
+        proptest::option::of((any::<bool>(), any::<bool>(), any::<bool>())),
+    )
+        .prop_map(
+            |(own_process, own_user, has_cwd, name, port, tied, ignored, started)| AnyFacts {
+                own_process,
+                own_user,
+                has_cwd,
+                name,
+                port,
+                tied,
+                ignored,
+                started,
+            },
+        )
+}
+
+fn facts<'a>(any: &AnyFacts, commands: &'a [String]) -> Facts<'a> {
+    Facts {
+        own_process: any.own_process,
+        own_user: any.own_user,
+        cwd: any.has_cwd.then_some(Path::new("/src/shop")),
+        process_name: NAMES[any.name],
+        port: PORTS[any.port],
+        tied: any.tied,
+        ignored: any.ignored.then_some("port"),
+        started: any.started.map(|(by_run, registered, renamed)| Started {
+            by_run,
+            registered: registered.then_some("pnpm dev"),
+            renamed: renamed.then_some("puma"),
+            commands,
+        }),
+    }
+}
+
+/// Whether the cheap facts alone exclude this process.
+fn cheaply_excluded(any: &AnyFacts) -> bool {
+    let cheap = AnyFacts {
+        tied: false,
+        started: None,
+        ..*any
+    };
+    matches!(judge(&facts(&cheap, &[])), Judgement::Excluded(_))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_tied_port_is_a_dev_server_whatever_else_is_true(any in any_facts()) {
+        let tied = AnyFacts { tied: true, ..any };
+        prop_assert_eq!(judge(&facts(&tied, &[])), Judgement::DevServer);
+    }
+
+    /// What started the process never changes a cheap exclusion, and never
+    /// makes one.
+    #[test]
+    fn what_started_it_neither_lifts_nor_adds_a_cheap_exclusion(any in any_facts()) {
+        let commands = vec!["node server.js".to_owned()];
+        let untied = AnyFacts { tied: false, ..any };
+        let without = AnyFacts { started: None, ..untied };
+        let with = AnyFacts {
+            started: Some(untied.started.unwrap_or((true, true, false))),
+            ..untied
+        };
+        match judge(&facts(&without, &commands)) {
+            Judgement::Excluded(reason) => {
+                prop_assert_eq!(judge(&facts(&with, &commands)), Judgement::Excluded(reason));
+            }
+            Judgement::AskWhatStartedIt => {
+                let cheaply = matches!(
+                    judge(&facts(&with, &commands)),
+                    Judgement::Excluded(
+                        Exclusion::OwnProcess
+                            | Exclusion::OtherUser
+                            | Exclusion::UnknownDirectory
+                            | Exclusion::Docker
+                            | Exclusion::KnownService { .. }
+                            | Exclusion::Debugger { .. }
+                            | Exclusion::Ignored { .. }
+                    )
+                );
+                prop_assert!(!cheaply, "what started it made a cheap exclusion");
+            }
+            Judgement::DevServer => prop_assert!(false, "nothing cheap makes a dev server but a tie"),
+        }
+    }
+
+    /// Past the cheap facts, what started the process decides, and the
+    /// judgement is never made without it.
+    #[test]
+    fn what_started_it_decides_the_rest(any in any_facts()) {
+        let commands = vec!["node server.js".to_owned()];
+        let untied = AnyFacts { tied: false, ..any };
+        if cheaply_excluded(&untied) {
+            return Ok(());
+        }
+        match untied.started {
+            None => prop_assert_eq!(judge(&facts(&untied, &commands)), Judgement::AskWhatStartedIt),
+            Some((by_run, registered, renamed)) => {
+                let expected = if by_run || registered {
+                    Judgement::DevServer
+                } else if renamed {
+                    Judgement::Excluded(Exclusion::Renamed { title: "puma".into() })
+                } else {
+                    Judgement::Excluded(Exclusion::NotRegistered { commands: commands.clone() })
+                };
+                prop_assert_eq!(judge(&facts(&untied, &commands)), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_facts_get_the_same_judgement(any in any_facts()) {
+        let commands = vec!["node server.js".to_owned()];
+        prop_assert_eq!(judge(&facts(&any, &commands)), judge(&facts(&any, &commands)));
+    }
+}

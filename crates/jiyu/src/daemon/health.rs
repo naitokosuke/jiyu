@@ -9,8 +9,14 @@ use tokio::sync::mpsc;
 
 use super::{notifier, state};
 
-/// How often the OS trust store is asked about jiyu's root (docs/design/README.md).
-const TRUST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
+/// The interval a row is asked at, as the table itself says it
+/// (`Item::watch`): the cadence is part of the row, not of whichever
+/// watcher happens to implement it.
+fn every(item: Item) -> Duration {
+    item.watch()
+        .interval()
+        .unwrap_or_else(|| panic!("{} is reported on the event, not asked", item.name()))
+}
 
 /// Checks whether the OS trusts the root and reports it to the degradation
 /// table. The daemon never registers it: that needs an authorization, which
@@ -19,7 +25,7 @@ const TRUST_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// The check repeats, so trust lost to an OS update is noticed while the
 /// daemon runs (docs/design/README.md).
 pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
-    let mut tick = tokio::time::interval(TRUST_CHECK_INTERVAL);
+    let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
         tick.tick().await;
         let root = root.clone();
@@ -38,7 +44,7 @@ pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
 /// Checks whether the user lets jiyu notify, repeating so that a change in
 /// System Settings is noticed.
 pub async fn check_notifications(core: mpsc::Sender<state::Msg>) {
-    let mut tick = tokio::time::interval(notifier::PERMISSION_CHECK_INTERVAL);
+    let mut tick = tokio::time::interval(every(Item::Notifications));
     loop {
         tick.tick().await;
         let check = match tokio::task::spawn_blocking(jiyu_platform::notify::permission).await {
@@ -51,21 +57,19 @@ pub async fn check_notifications(core: mpsc::Sender<state::Msg>) {
     }
 }
 
-/// How often the parts that another command can change are looked at
-/// again. `jiyu doctor --fix` installs the `LaunchAgent` or adds the shell
-/// hook while the daemon runs, and the table has to catch up without
-/// waiting for a restart.
-const SETUP_CHECK_INTERVAL: Duration = Duration::from_secs(60);
-
 /// Watches the parts of the setup that live outside the daemon: whether it
 /// is registered to start at login, and whether the shells in use source
-/// the hook that gives SSR jiyu's CA.
+/// the hook that gives SSR jiyu's CA. `jiyu doctor --fix` installs the
+/// `LaunchAgent` or adds the shell hook while the daemon runs, and the
+/// table has to catch up without waiting for a restart.
 ///
 /// Both were reported once at startup or not at all, so `jiyu ls` could
 /// say a part was broken that had been fixed minutes earlier, and the
 /// shell hook never appeared in the table at all.
 pub async fn watch_setup(core: mpsc::Sender<state::Msg>) {
-    let mut tick = tokio::time::interval(SETUP_CHECK_INTERVAL);
+    // One cadence for the two rows this reports, so it is the shorter.
+    let interval = every(Item::Autostart).min(every(Item::ShellHook));
+    let mut tick = tokio::time::interval(interval);
     loop {
         tick.tick().await;
         let Ok(checks) = tokio::task::spawn_blocking(setup_checks).await else {
@@ -124,12 +128,17 @@ fn setup_checks() -> Vec<(Item, Check)> {
 /// A minute is also what makes the check survive the event it exists for.
 /// `tokio::time::interval` counts in [`std::time::Instant`], which on
 /// macOS does not advance while the machine sleeps, so a timer is blind to
-/// exactly the hours 「OS をアップデートした」 spans — hourly like
-/// [`TRUST_CHECK_INTERVAL`], a check could sit unfired across a suspend,
-/// an update and a wake. At this cadence the blindness costs at most one
-/// minute of waking time; and an OS update reboots, which starts a new
-/// daemon, whose first tick is immediate.
-const RESOLUTION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// exactly the hours 「OS をアップデートした」 spans — hourly like the
+/// trust check, a check could sit unfired across a suspend, an update and
+/// a wake. At this cadence the blindness costs at most one minute of
+/// waking time; and an OS update reboots, which starts a new daemon,
+/// whose first tick is immediate.
+///
+/// The number itself is the row's (`Item::NameResolution.watch()`); this
+/// is why it is what it is.
+fn resolution_check_interval() -> Duration {
+    every(Item::NameResolution)
+}
 
 /// How long a name that failed to resolve is left before it is asked
 /// again, and the failure believed.
@@ -175,7 +184,7 @@ fn ask_the_machine() -> bool {
 }
 
 async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Msg>, ask: Ask) {
-    let mut tick = tokio::time::interval(RESOLUTION_CHECK_INTERVAL);
+    let mut tick = tokio::time::interval(resolution_check_interval());
     // A machine that slept wakes to one tick rather than to every tick it
     // was asleep through: they would all ask the same question and get one
     // answer, and asking once is the whole of the cadence above.

@@ -1,10 +1,17 @@
 //! Turning listening sockets into dev server candidates, and excluding the
 //! ones that are clearly not dev servers before anything connects to them.
+//!
+//! What excludes them is decided in the core, from the facts read here
+//! (`jiyu_core::judge`); this module reads the facts that cost nothing and
+//! leaves what started each process to the detector, which reads it only
+//! for the candidates that get that far.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
+pub use jiyu_core::judge::Exclusion;
+use jiyu_core::judge::{Facts, Judgement, judge};
 pub use jiyu_core::server::ServerId;
 use jiyu_platform::listen::{ListeningSocket, ProcessInfo};
 
@@ -39,132 +46,6 @@ impl Candidate {
         SocketAddr::new(ip, self.id.port)
     }
 }
-
-/// Why a listening process gets no URL. Shown by `jiyu ls --all`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Exclusion {
-    /// The jiyu daemon itself.
-    OwnProcess,
-    /// Owned by another user; jiyu serves only the current user's servers.
-    OtherUser,
-    /// A port published by Docker.
-    Docker,
-    /// A known non-HTTP service (a database, a cache, a language server).
-    KnownService { name: String },
-    /// A port a runtime opens for a debugger rather than for the application.
-    Debugger { name: String },
-    /// The working directory could not be read, so the server cannot be named.
-    UnknownDirectory,
-    /// Matched the user's ignore list in the config file.
-    Ignored { rule: String },
-    /// Not started by a registered command (ADR 0023). Carries the command
-    /// lines of the process and its ancestors, so the user can see what to
-    /// register.
-    NotRegistered { commands: Vec<String> },
-    /// The process wrote a title of its own over the region that held its
-    /// command line, so there is nothing left saying what it ran, and no
-    /// command to register (#127). Carries the title, which is all it says
-    /// about itself.
-    Renamed { title: String },
-}
-
-impl std::fmt::Display for Exclusion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Exclusion::OwnProcess => write!(f, "the jiyu daemon itself"),
-            Exclusion::OtherUser => write!(f, "owned by another user"),
-            Exclusion::Docker => write!(f, "published by Docker"),
-            Exclusion::KnownService { name } => write!(
-                f,
-                "known non-HTTP service ({name}); an explicit start does not overrule this \
-                 → tie the port with `jiyu register`"
-            ),
-            Exclusion::Debugger { name } => write!(f, "a debugger port ({name})"),
-            Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
-            Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
-            Exclusion::NotRegistered { commands } => {
-                write!(f, "not started by a registered command")?;
-                if let Some(ran) = commands.first() {
-                    write!(f, " (ran: {ran}")?;
-                    if let Some(under) = commands.get(1) {
-                        write!(f, ", under: {under}")?;
-                    }
-                    write!(f, ")")?;
-                }
-                Ok(())
-            }
-            Exclusion::Renamed { title } => write!(
-                f,
-                "does not say what it ran; it renamed itself \"{title}\" \
-                 → start it with `jiyu run`, or tie the port with `jiyu register`"
-            ),
-        }
-    }
-}
-
-/// Process names of Docker's port forwarders.
-const DOCKER_PROCESSES: &[&str] = &[
-    "com.docker.backend",
-    "com.docker.vpnkit",
-    "vpnkit",
-    "docker-proxy",
-];
-
-/// Process names of services that are not HTTP. Probing some of them logs
-/// warnings (Redis reports a possible attack), so they are never contacted.
-///
-/// A name here decides before anything the user said is read, and nothing
-/// the user says overrules it but `jiyu register` (#151). What makes that
-/// safe is the rule for getting on the list: only a name that means one
-/// service, never the name of a runtime. `beam.smp` was on the list and is
-/// not such a name — it is what every BEAM process runs under — so it ruled
-/// out Phoenix, Plug, Bandit and Livebook along with the broker, and ruled
-/// them out here, before the registered command and the `jiyu run` mark
-/// were looked at (#146). The test below holds the list to that rule.
-const KNOWN_SERVICES: &[&str] = &[
-    "postgres",
-    "postmaster",
-    "mysqld",
-    "mariadbd",
-    "redis-server",
-    "valkey-server",
-    "mongod",
-    "memcached",
-    "rabbitmq-server",
-    "epmd",
-    "rust-analyzer",
-    "gopls",
-    "sshd",
-];
-
-/// Default ports of the services above, for processes with other names
-/// (a database started through a wrapper, for example).
-///
-/// `rabbitmq-server` has three of them because the node it starts is a
-/// `beam.smp`, whose name says nothing: 5672 is AMQP, 25672 is distribution,
-/// 15672 is the management plugin, the one that matters — it answers HTTP,
-/// so nothing downstream would tell it from a dev server.
-const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
-    (5432, "postgres"),
-    (3306, "mysql"),
-    (6379, "redis"),
-    (27017, "mongodb"),
-    (11211, "memcached"),
-    (5672, "rabbitmq"),
-    (15672, "rabbitmq management"),
-    (25672, "rabbitmq distribution"),
-    (4369, "epmd"),
-];
-
-/// Ports a runtime opens for a debugger to attach to, not for the
-/// application. They speak HTTP and WebSocket, so answering a probe does not
-/// tell them apart from a dev server, and a dev server started with the flag
-/// listens on both at once.
-const DEBUGGER_PORTS: &[(u16, &str)] = &[
-    (9229, "node --inspect"),
-    (9230, "node --inspect-brk"),
-    (6499, "node worker thread"),
-];
 
 /// Groups `sockets` by process and port, and splits them into candidates
 /// and exclusions.
@@ -212,63 +93,33 @@ pub fn sort(
     (candidates, excluded)
 }
 
+/// What the facts that cost nothing say about a candidate. `None` where
+/// they do not decide it, which leaves what started the process to be read
+/// (ADR 0023); the command lines are read only for the candidates that get
+/// this far, because reading them costs a command line per ancestor, and
+/// reading them first would read the lineage of every `postgres`,
+/// `redis-server` and `sshd` on the machines that run them (#151).
 fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32) -> Option<Exclusion> {
-    if candidate.id.pid == own_pid {
-        return Some(Exclusion::OwnProcess);
-    }
-    if uid != Some(own_uid) {
-        return Some(Exclusion::OtherUser);
-    }
-    let Some(cwd) = &candidate.cwd else {
-        return Some(Exclusion::UnknownDirectory);
+    let facts = Facts {
+        own_process: candidate.id.pid == own_pid,
+        own_user: uid == Some(own_uid),
+        cwd: candidate.cwd.as_deref(),
+        process_name: &candidate.process_name,
+        port: candidate.id.port,
+        tied: false,
+        ignored: None,
+        started: None,
     };
-    let name = candidate.process_name.as_str();
-    if DOCKER_PROCESSES.contains(&name) {
-        return Some(Exclusion::Docker);
+    match judge(&facts) {
+        Judgement::Excluded(reason) => Some(reason),
+        Judgement::DevServer | Judgement::AskWhatStartedIt => None,
     }
-    if KNOWN_SERVICES.contains(&name) {
-        return Some(Exclusion::KnownService {
-            name: name.to_owned(),
-        });
-    }
-    if let Some((_, name)) = KNOWN_SERVICE_PORTS
-        .iter()
-        .find(|(port, _)| *port == candidate.id.port)
-    {
-        return Some(Exclusion::KnownService {
-            name: (*name).to_owned(),
-        });
-    }
-    if let Some((_, name)) = DEBUGGER_PORTS.iter().find(|(port, _)| *port == candidate.id.port) {
-        return Some(Exclusion::Debugger {
-            name: (*name).to_owned(),
-        });
-    }
-    // What the process was started by decides the rest (ADR 0023); the
-    // command lines are read only for the candidates that get this far.
-    //
-    // Everything above is decided from a name, a port and a uid, and makes
-    // no system call, which is why it comes first: reading what started a
-    // process costs a command line per ancestor, and putting it before this
-    // would read the lineage of every `postgres`, `redis-server` and `sshd`
-    // on the machines that run them.
-    //
-    // So an explicit start — `jiyu run`, or a registered command — does not
-    // overrule a name or a port above, and that stands (#151). Nothing on
-    // those lists names anything but one service, so letting the start
-    // through would give nothing a URL that has none: the probe would reach
-    // a database, be answered with what is not HTTP — or with nothing, and
-    // then retried once a second for a minute — and exclude it one step
-    // later, having logged a possible attack in Redis on the way. The way
-    // out is the one ADR 0024 already gives, and `Exclusion::KnownService`
-    // names it: a tie made by hand replaces whatever detection made of the
-    // port.
-    let _ = cwd;
-    None
 }
 
 #[cfg(test)]
 mod tests {
+    use jiyu_core::judge::KNOWN_SERVICES;
+
     use super::*;
 
     const ME: u32 = 501;
