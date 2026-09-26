@@ -394,6 +394,38 @@ ADR の文言どおり一名一行に直した
 - `Debug for Resolver` は文言だけを返す
 - `ResolvesServerCert::resolve` は `jiyu-proxy` の TLS の結合テスト（`crates/jiyu-proxy/tests/tls.rs`、`reuse.rs`、`latency.rs`）が通す。`--package jiyu-pki` はそれらを走らせないため、この計測からは見えない
 
+## `jiyu-proxy` の cargo-mutants
+
+`cargo mutants --package jiyu-proxy`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 20 | 110 | 75 | 3 |
+| 生存を潰したあと | 6 | 125 | 75 | 2 |
+
+いちばん重いのは疑いの三条件だった
+接続を拒まれた宛先を名前に対して保持する仕組みで、[設計の外枠](../design/README.md#転送)が「利用者のクッキーや `Authorization` ヘッダーがそのプロセスへ渡る」ことを防ぐために置いたものである
+`is_suspect` の三つの `||` も `clear_suspect` も、検査が無かった
+
+足したのは次のものである
+
+- 疑いが解ける三つの筋のうち、宛先が変わったときと、経路が publish し直されたときと、応答が返ったとき。時間で明ける筋だけは 2 秒待つことになるので置いていない
+- 別の名前を疑っても、先に疑っていた名前の分が落ちないこと
+- `RouteHub` の版が publish ごとに一つずつ進むこと。`is_suspect` が「自分の知っていることが追い越されたか」を見るのがこれである
+- ポート 80 の待ち受けが、同じ名前の HTTPS へ 307 で返すこと（`crates/jiyu-proxy/tests/redirect.rs`）。関数まるごとを `()` に置き換える変異が生きていた
+- `/__jiyu/events` の GET だけが再読み込みの合図であること
+- `wait_for_server` が、疑われていない名前をすぐ試すこと。`tokio` の時計を止めて、待った長さそのものを確かめる（テストの所要時間ではなく）
+- `origin_of` と `wants_upgrade`
+
+残る 6 つは穴ではない
+
+- `mark_suspect` の掃除の `<` を `<=` にする変異は、境目がちょうど `SUSPECT_FOR` のときしか差が出ない。`std::time::Instant` なので `tokio` の時計を止めても動かせず、2 秒待つテストは `test` の段階に置かない
+- `read_capped` の三つは、どれも上限を超えたときに本体を溜めるか流すかの違いで、呼び手が受け取るバイト列は変わらない。記憶の使い方の話であり、応答からは見えない
+- `Display for Millis` は文言、`empty` の `Default::default()` は同じ空の本体である
+
+時間切れ 2 つ（`accept` が `None` を返す、`forward` の `&&`）は生存ではない
+どちらもテストが止まらなくなる変異で、24 秒の上限に当たっている
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）
