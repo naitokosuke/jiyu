@@ -24,7 +24,7 @@ fn every(item: Item) -> Duration {
 ///
 /// The check repeats, so trust lost to an OS update is noticed while the
 /// daemon runs (docs/design/README.md).
-pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
+pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
         tick.tick().await;
@@ -43,7 +43,7 @@ pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Msg>) {
 
 /// Checks whether the user lets jiyu notify, repeating so that a change in
 /// System Settings is noticed.
-pub async fn check_notifications(core: mpsc::Sender<state::Msg>) {
+pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(every(Item::Notifications));
     loop {
         tick.tick().await;
@@ -66,7 +66,7 @@ pub async fn check_notifications(core: mpsc::Sender<state::Msg>) {
 /// Both were reported once at startup or not at all, so `jiyu ls` could
 /// say a part was broken that had been fixed minutes earlier, and the
 /// shell hook never appeared in the table at all.
-pub async fn watch_setup(core: mpsc::Sender<state::Msg>) {
+pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     // One cadence for the two rows this reports, so it is the shorter.
     let interval = every(Item::Autostart).min(every(Item::ShellHook));
     let mut tick = tokio::time::interval(interval);
@@ -170,7 +170,7 @@ const RESOLUTION_CONFIRM_AFTER: Duration = Duration::from_secs(3);
 /// something it costs them exactly this — the names stop resolving — so it
 /// is carried here as the cause rather than as a second row saying the
 /// same failure in jiyu's words instead of theirs.
-pub async fn watch_name_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Msg>) {
+pub async fn watch_name_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Incoming>) {
     watch_resolution(dns_error, core, ask_the_machine).await;
 }
 
@@ -183,7 +183,7 @@ fn ask_the_machine() -> bool {
     crate::doctor::checks::resolves(state::TLD)
 }
 
-async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Msg>, ask: Ask) {
+async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Incoming>, ask: Ask) {
     let mut tick = tokio::time::interval(resolution_check_interval());
     // A machine that slept wakes to one tick rather than to every tick it
     // was asleep through: they would all ask the same question and get one
@@ -276,7 +276,7 @@ fn resolution_check(ours: bool, supported: bool, dns_error: Option<&str>) -> Che
 }
 
 /// Reports one check, ignoring a core that has stopped.
-pub async fn report(core: &mpsc::Sender<state::Msg>, item: Item, check: Check) {
+pub async fn report(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) {
     send(core, item, check).await;
 }
 
@@ -288,8 +288,8 @@ pub fn failing(cause: &str) -> Check {
 
 /// Sends one check to the core. False once the core has stopped, which ends
 /// the loops above.
-async fn send(core: &mpsc::Sender<state::Msg>, item: Item, check: Check) -> bool {
-    core.send(state::Msg::Health { item, check }).await.is_ok()
+async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) -> bool {
+    core.send(state::Msg::Health { item, check }.into()).await.is_ok()
 }
 
 #[cfg(test)]
@@ -397,7 +397,7 @@ mod tests {
         }
         let (tx, mut rx) = mpsc::channel(4);
         let watcher = tokio::spawn(watch_resolution(None, tx, no));
-        let Some(state::Msg::Health { item, check }) = rx.recv().await else {
+        let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first tick reports, so that a daemon started after the break says so");
         };
         assert_eq!(item, Item::NameResolution);

@@ -15,6 +15,7 @@ pub mod registry;
 pub mod rewrite;
 pub mod routes;
 pub mod server;
+pub mod state;
 pub mod table;
 pub mod unknown;
 pub mod view;
