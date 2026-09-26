@@ -36,6 +36,16 @@ pub struct Up {
     /// port, so its URL was serving before this one appeared and nothing
     /// changed for the user.
     pub joined: bool,
+    /// The table moved, so what is kept on disk has to be written again.
+    ///
+    /// False for the one path that answers without touching anything: a
+    /// process already recorded as listening on this port, reported a
+    /// second time. That is not the everyday path — the detector reports a
+    /// server once, when it appears (ADR 0007) — but the core says "save
+    /// this" from what comes back here, and a flag that is true whether or
+    /// not anything happened cannot be read to find out whether anything
+    /// did (#219).
+    pub changed: bool,
 }
 
 /// What came of a listening process going away.
@@ -191,6 +201,7 @@ impl Registry {
                     reclaimed: Vec::new(),
                 },
                 joined: true,
+                changed: false,
             });
         }
 
@@ -275,7 +286,11 @@ impl Registry {
             since: now,
         };
         self.running.insert(id, running);
-        Ok(Up { assigned, joined })
+        Ok(Up {
+            assigned,
+            joined,
+            changed: true,
+        })
     }
 
     /// Holds a name for the process `jiyu run` is about to become, so that

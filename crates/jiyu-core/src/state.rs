@@ -353,10 +353,12 @@ impl State {
         // A process that joined a server already holding this port is the
         // same server: its URL was already handed out and already serving,
         // so there is nothing to announce and nothing happened to report
-        // (#130). The table still moved, so the row is saved.
+        // (#130). Whether the row is saved is the registry's to say: the
+        // table moved for a process it had not recorded, and did not for
+        // one reported twice (#219).
         if up.joined {
             tracing::debug!(%url, pid = id.pid, port = id.port, "another process of this server is listening too");
-            return true;
+            return up.changed;
         }
         if assigned.first {
             tracing::info!(%url, pid = id.pid, port = id.port, "assigned a new URL");
@@ -378,7 +380,7 @@ impl State {
             url,
             first: assigned.first,
         });
-        true
+        up.changed
     }
 
     /// Whether a URL handed out now would reach anything.
@@ -1196,29 +1198,32 @@ mod properties {
         /// 変わらない」 of ADR 0017 is only as good as this flag. A step
         /// that says so and changed nothing writes the file for nothing.
         ///
-        /// The direction checked here is the one that loses data: a step
-        /// that changed a kept row and did not say so. The other direction
-        /// — saying so for a row that did not change — costs a write of a
-        /// file with five hundred rows in it and no correctness, and the
-        /// core does not hold to it today: [`State::assign`] answers "the
-        /// table changed" for every server it names, including one named
-        /// again, although its doc comment claims the equivalence. Stating
-        /// it as an equivalence here is what found that (#219); it stays
-        /// one-directional until `Registry::up` can say whether the table
-        /// moved.
+        /// So it is not "persist implies a change" but an equivalence, and
+        /// it is checked after every step of every sequence rather than at
+        /// the end: a flag that is right only in total is wrong.
+        ///
+        /// Stating it this way is what found #219, where every server
+        /// named answered "the table changed", one named twice among them.
         #[test]
-        fn a_changed_row_is_always_saved(ops in prop::collection::vec(op(), 0..24)) {
+        fn persist_says_exactly_when_the_kept_rows_changed(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();
             for (i, op) in ops.iter().enumerate() {
                 let before = state.registry.table().kept_records();
                 let msg = msg(op, &state);
                 let effects = state.step(msg, u64::try_from(i).unwrap() + 1);
                 let after = state.registry.table().kept_records();
-                prop_assert!(
-                    effects.persist || before == after,
-                    "step {} of {:?} changed the kept rows without saying to save them",
+                prop_assert_eq!(
+                    effects.persist,
+                    before != after,
+                    "step {} of {:?} said persist={} for a table that {}",
                     i,
                     ops,
+                    effects.persist,
+                    if before == after {
+                        "did not change"
+                    } else {
+                        "changed"
+                    },
                 );
             }
         }
