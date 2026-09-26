@@ -10,8 +10,8 @@
 //! `crates/jiyu/tests/scale.rs` with the detection measurements, because it
 //! needs what those tests already have: the fake dev server in
 //! `tests/common`, the certificate authority the HTTPS listener resolves
-//! leaves from, and a client that trusts it. `cargo xtask ci`'s
-//! measurements stage runs the `#[ignore]`d tests of the whole workspace,
+//! leaves from, and a client that trusts it. `cargo xtask measure`
+//! runs the `#[ignore]`d tests of the whole workspace in a release build,
 //! so it runs these from here just the same.
 //!
 //! What these paths must not stop doing — one leaf certificate per name, a
@@ -90,7 +90,7 @@ const WARMUP: usize = 100;
 const CONNECT_WARMUP: usize = 30;
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn plain_http_through_the_proxy_stays_within_the_budget() {
     let _turn = turn().await;
     let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
@@ -126,7 +126,7 @@ async fn plain_http_through_the_proxy_stays_within_the_budget() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn https_on_a_held_connection_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
@@ -158,7 +158,7 @@ async fn https_on_a_held_connection_stays_within_the_budget() {
 /// browser's first request to a name, and every request after it that finds
 /// no connection to reuse.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn a_new_https_connection_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
@@ -203,7 +203,7 @@ async fn a_new_https_connection_stays_within_the_budget() {
 /// line; what this measures is that copy and the rewriting itself, which
 /// happen whether anything is listening or not.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
@@ -238,7 +238,7 @@ async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
 /// once it is written is a size and not a delay, and
 /// `crates/jiyu/tests/log_volume.rs` measures it there.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn carrying_a_request_and_logging_it_stays_within_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
@@ -267,7 +267,7 @@ async fn carrying_a_request_and_logging_it_stays_within_the_budget() {
 /// ends. `streamed_responses_are_not_held_back` shows that as a behaviour;
 /// this says what the waiting costs.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "a measurement; `cargo xtask ci` runs it"]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
     let _turn = turn().await;
     let dev = dev_server("127.0.0.1:0").await;
@@ -293,7 +293,7 @@ async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
 /// requirement is written in whenever this run was in a position to say
 /// anything about it.
 ///
-/// These run wherever `cargo xtask ci` runs: on a developer's Mac with
+/// These run wherever `cargo xtask measure` runs: on a developer's Mac with
 /// builds in other windows, and on GitHub's shared Linux runner, where two
 /// cores are handed out between whoever else is on the machine. The work
 /// the proxy adds is real work, so when the machine is oversubscribed it

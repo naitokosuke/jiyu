@@ -1,5 +1,6 @@
 //! The jiyu daemon and CLI.
 
+pub mod args;
 pub mod ca;
 pub mod choices;
 pub mod cli;

@@ -215,6 +215,32 @@ OS を呼ばずに生ポインタを触るコード（バッファの上の解�
 `fix()`、`name()`、`reach_when_broken()` と合わせて、設計が行に要求する四つがすべて網羅的な `match` になり、行を足して一つでも書き忘れると compile が通らない
 デーモンの見張りは、自分の定数ではなく行の答えで間隔を決める
 
+## 文書とコードの一致
+
+[設計の外枠](../design/README.md#文書とコードの一致)が挙げる四つの一致は、`crates/jiyu/tests/docs.rs` の性質のテストであり、`cargo test --workspace` の中で走る
+どれも見つけた食い違いを一つ残らず並べてから落ちる
+
+CLI は、clap の定義を `jiyu::args` に置いて `Cli::command()` から読む
+要件定義書の CLI の節とガイドのコマンド一覧の `### jiyu ...` の見出しを解析し、サブコマンドの経路、フラグの綴りと値の有無、位置引数の数を比べる
+見出しが「まだ実装していない」と断るコマンドは clap に無いこと、clap にあるコマンドは見出しが実装済みとして持つことを確かめる
+`jiyu --help` に出ない `daemon reload` と `notification-permission`、clap が自分で足す `help` は比べない
+最初の実行が、ガイドの見出しに無かった `init`、`doctor`、`uninstall` の `--yes`、`ca-env` の `--shell`、`daemon run` を拾った
+
+設定の鍵は、設定の型に `Serialize` を付けて、すべての省略可能な値を埋めた表を TOML に書き出し、葉の経路の集合を取る
+ガイドの `toml` のコードブロックをすべて設定として読み、読み飛ばした鍵が無いことと、葉の経路の集合が型のものと等しいことを確かめる
+プロジェクトごとの表は利用者が名前を付けるため、`projects.<名前>` は `projects.*` に畳む
+プロジェクト設定は、ガイドの「いま書ける項目」に挙がる鍵と型の鍵を比べる
+
+フレームワーク互換は、ガイドの「検証済みのもの」の各項目を `playground/` のディレクトリに置く表をテストの中に持つ
+項目と表の行が一対一であること、表が指すディレクトリの和が `playground/` の開発サーバー（`node/apps/` の各アプリと、それ以外の各ディレクトリ）と等しいことを確かめる
+`playground/` にはテストのファイルが無いため、そこにあるアプリを一覧とみなした
+
+互換性は、要件定義書の「確かめた範囲は」の行から `macOS <版>（ビルド <番号>）` とアーキテクチャと台数を取り、`docs/tech-notes/verification-<年>-<月>.md` の「環境」の節から同じものを取って比べる
+ビルド番号の無い版の言及は、機械ではなく版についての主張として読み飛ばす
+
+計測は `cargo xtask measure` に分け、CI では `check` と別のランナーの `measure` ジョブで release ビルドで走る
+`cargo xtask ci` は format、lint、test、dependencies の四つになった
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

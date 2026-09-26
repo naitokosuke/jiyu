@@ -15,9 +15,13 @@ use std::time::SystemTime;
 use anyhow::Context;
 use jiyu_core::devcmd::DevCommands;
 use jiyu_core::unknown::Unknown;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+// `Serialize` on the settings is for `tests/docs.rs`, which writes a
+// settings table out to learn the keys this build reads and holds the
+// guide to that list (docs/design/README.md, 文書とコードの一致). jiyu
+// itself never writes the file.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     /// Open a newly assigned URL in the browser (ADR 0018).
@@ -43,7 +47,7 @@ pub struct Config {
 }
 
 /// What the user set for one project of theirs.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Project {
     /// What this project's requests present to their upstream, for a dev
@@ -178,7 +182,7 @@ const NOT_BUILT: [(&str, &str); 2] = [
 /// project file arrives with the clone, so its unread keys are as likely to
 /// be a teammate's settings for a jiyu newer than this one, and a report
 /// about a file the reader cannot change is noise.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProjectConfig {
     pub dev_commands: Vec<String>,
@@ -241,7 +245,7 @@ impl Default for Config {
 }
 
 /// Where the proxy listens when it does not have ports 80 and 443.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ports {
     pub http: u16,
@@ -261,7 +265,7 @@ impl Default for Ports {
 }
 
 /// What the daemon does with its own log (requirements: 観測性).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Logs {
     /// How large the log may grow before what it holds is moved aside
@@ -389,8 +393,22 @@ impl<'de> Deserialize<'de> for Size {
     }
 }
 
+impl Serialize for Size {
+    /// The size in the largest unit that divides it, so that what was
+    /// read as `"1MB"` is written as `"1 MB"` and not as a count of bytes
+    /// the reader would refuse.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (suffix, unit) = UNITS
+            .iter()
+            .find(|(_, unit)| self.0.is_multiple_of(*unit))
+            .copied()
+            .unwrap_or(("b", 1));
+        serializer.collect_str(&format_args!("{} {}", self.0 / unit, suffix.to_ascii_uppercase()))
+    }
+}
+
 /// Listening processes that never get a URL.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ignore {
     pub ports: Vec<u16>,
