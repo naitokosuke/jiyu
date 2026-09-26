@@ -430,6 +430,19 @@ mod tests {
         }
     }
 
+    /// The interval a watcher asks at is the row's own, and a row reported
+    /// on the event has none to ask at.
+    #[test]
+    fn the_interval_is_the_rows_own() {
+        for item in Item::ALL {
+            match item.watch() {
+                Watch::Every(interval) => assert_eq!(item.watch().interval(), Some(interval)),
+                Watch::OnEvent => assert_eq!(item.watch().interval(), None),
+            }
+        }
+        assert_eq!(Item::Trust.watch().interval(), Some(Duration::from_hours(1)));
+    }
+
     #[test]
     fn announcements_survive_a_restart() {
         let mut before = Health::default();
