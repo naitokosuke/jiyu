@@ -372,6 +372,28 @@ ADR の文言どおり一名一行に直した
 - `ask` の本体の開始位置（`end + 4`）の算術。`compat::detect` は本体を `contains` で見るため、数バイトずれても同じ答えになる
 - `MAX_HEAD` の `64 * 1024`。値そのものを主張するテストは同語反復になる
 
+## `jiyu-pki` の cargo-mutants
+
+`cargo mutants --package jiyu-pki`
+
+| | 生存 | 捕捉 | 不可 |
+| --- | --- | --- | --- |
+| 最初 | 8 | 54 | 21 |
+| 生存を潰したあと | 2 | 60 | 21 |
+
+生き残っていたのは、証明書の有効期限の境目と、リーフのキャッシュの上限である
+どちらも[設計の外枠](../design/README.md#pki-と信頼ストア)が名指しで書いている規則で、検査が無かった
+
+- `still_good` の境目。残りがちょうど `RENEW_BEFORE` のときは足りない、を足した。`<` を `<=` にする変異が生きていた
+- キャッシュの上限。`CACHE_LIMIT` 件入れてもう一件入れると、最後に使ったものは残り、いちばん古いものが落ちることを確かめる。`>=` の向き、`&&`、`!` の三つが同時に落ちる
+- `ca::root_path` と `ca::exists` が同じファイルを指すこと
+- `supported_verify_schemes` が空でないこと。空だとハンドシェイクで合意するものが無くなり、HTTPS の開発サーバーへ転送できなくなる
+
+残る 2 つは穴ではない
+
+- `Debug for Resolver` は文言だけを返す
+- `ResolvesServerCert::resolve` は `jiyu-proxy` の TLS の結合テスト（`crates/jiyu-proxy/tests/tls.rs`、`reuse.rs`、`latency.rs`）が通す。`--package jiyu-pki` はそれらを走らせないため、この計測からは見えない
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

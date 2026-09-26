@@ -264,6 +264,11 @@ mod tests {
         assert!(!still_good(now + time::Duration::minutes(30), now));
         assert!(!still_good(now - time::Duration::days(1), now));
 
+        // Exactly `RENEW_BEFORE` left is not enough: that margin is what a
+        // long-lived connection is given, so it has to be whole.
+        assert!(!still_good(now + RENEW_BEFORE, now));
+        assert!(still_good(now + RENEW_BEFORE + time::Duration::seconds(1), now));
+
         // The same leaf, seen a week later by a machine that was asleep.
         let issued_expiry = now + LEAF_LIFETIME;
         assert!(!still_good(issued_expiry, now + time::Duration::days(8)));
@@ -321,6 +326,35 @@ mod tests {
         let r = resolver(&dir);
         assert!(r.leaf_for("gone.shop.localhost").is_some());
         assert_eq!(r.cached(), 0);
+    }
+
+    /// The cache is bounded because a page can start a handshake for any
+    /// name it likes, and the memory budget of 常駐時の資源 is what bounds
+    /// it. At the limit the least recently used leaf goes, and the one
+    /// just asked for stays.
+    #[test]
+    fn the_cache_stops_at_its_limit_and_drops_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        ca::generate(dir.path(), &["localhost"]).unwrap();
+        let authority = Authority::load(dir.path()).unwrap();
+        let r = Resolver::new(authority, "localhost", |_| true);
+
+        let host = |n: usize| format!("h{n}.shop.localhost");
+        for n in 0..CACHE_LIMIT {
+            assert!(r.leaf_for(&host(n)).is_some());
+        }
+        assert_eq!(r.cached(), CACHE_LIMIT);
+
+        // Touch the first one so that the second is the oldest.
+        let first = r.leaf_for(&host(0)).unwrap();
+        assert_eq!(r.cached(), CACHE_LIMIT, "a name already held costs no room");
+
+        assert!(r.leaf_for(&host(CACHE_LIMIT)).is_some());
+        assert_eq!(r.cached(), CACHE_LIMIT, "one in, one out");
+        assert!(
+            Arc::ptr_eq(&r.leaf_for(&host(0)).unwrap(), &first),
+            "the one just used is not the one dropped"
+        );
     }
 
     #[test]
