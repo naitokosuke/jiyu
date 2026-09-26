@@ -1219,6 +1219,58 @@ mod tests {
         );
         assert_eq!(ties(effects), []);
     }
+
+    /// A part the user turned down is their choice: the table shows it as
+    /// declined, and it is not pushed to be fixed (requirements: 縮退と修復).
+    /// Taking the choice back puts it among the problems again, and both
+    /// take effect while jiyu runs rather than at the next start.
+    #[test]
+    fn turning_a_part_down_and_taking_it_back_shows_at_once() {
+        let mut state = state();
+        state.step(
+            Msg::Health {
+                item: Item::Notifications,
+                check: health_failing("macOS has not been asked yet"),
+            },
+            1,
+        );
+        let row = |state: &State| {
+            state
+                .view()
+                .health
+                .into_iter()
+                .find(|row| row.item == Item::Notifications.name())
+                .expect("the item was checked, so it is in the table")
+        };
+        assert!(!row(&state).declined);
+        assert_eq!(row(&state).fix.as_deref(), Some(Item::Notifications.fix()));
+
+        let effects = state.step(
+            Msg::Declined {
+                items: vec![Item::Notifications],
+                declined: true,
+            },
+            2,
+        );
+        assert!(effects.choices_changed);
+        assert!(row(&state).declined);
+        assert_eq!(
+            row(&state).fix,
+            None,
+            "a part the user turned down is not pushed to be fixed"
+        );
+
+        let effects = state.step(
+            Msg::Declined {
+                items: vec![Item::Notifications],
+                declined: false,
+            },
+            3,
+        );
+        assert!(effects.choices_changed);
+        assert!(!row(&state).declined);
+        assert_eq!(row(&state).fix.as_deref(), Some(Item::Notifications.fix()));
+    }
 }
 
 #[cfg(test)]
@@ -1284,6 +1336,13 @@ mod properties {
         Untie {
             port: u16,
         },
+        /// A part of jiyu the user turned down, or took back
+        /// (`jiyu init`, `jiyu doctor`). A part turned down stops being
+        /// announced at once rather than at the next restart.
+        Declined {
+            trust: bool,
+            declined: bool,
+        },
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1307,6 +1366,7 @@ mod properties {
             (1u32..=3, 0usize..3).prop_map(|(pid, branch)| Op::Reserve { pid, branch }),
             (3000u16..=3003, 0usize..3).prop_map(|(port, dir)| Op::Tie { port, dir }),
             (3000u16..=3003).prop_map(|port| Op::Untie { port }),
+            (any::<bool>(), any::<bool>()).prop_map(|(trust, declined)| Op::Declined { trust, declined }),
         ]
     }
 
@@ -1361,6 +1421,10 @@ mod properties {
             },
             Op::Untie { port } => Msg::Ports {
                 change: PortChange::Untie { port },
+            },
+            Op::Declined { trust, declined } => Msg::Declined {
+                items: vec![if trust { Item::Trust } else { Item::Notifications }],
+                declined,
             },
         }
     }

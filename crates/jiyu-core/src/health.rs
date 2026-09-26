@@ -242,6 +242,17 @@ impl Health {
             } else {
                 self.declined.remove(item);
             }
+            // The row already checked carries both whether it is the
+            // user's choice and what would fix it, and both were settled
+            // at that check. Without redoing them here, a part just turned
+            // down goes on being shown as a problem with a command to run
+            // until its next check — an hour away for trust — and that is
+            // the pushing the choice was supposed to stop.
+            if let Some(status) = self.current.get_mut(item) {
+                status.declined = declined;
+                status.lost = status.lost && !declined;
+                status.fix = (!declined && !status.ok).then(|| item.fix().to_owned());
+            }
         }
     }
 
