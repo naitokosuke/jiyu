@@ -108,13 +108,12 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
             detail: "unknown: the running daemon is older than this jiyu".to_owned(),
             fix: Some(Fix::RestartDaemon),
         },
+        // The row's cause carries launchd's own words and who holds the
+        // ports now, put there by the daemon on request (#202); nothing
+        // is read off disk here.
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
-            // Only launchd is ever refused the ports. A daemon the user
-            // started by hand never asked for them, so there is no holder
-            // to name and the reason on file belongs to another daemon.
-            let why = (!status.ok && agent_loaded).then(super::ports::explanation);
-            ports_finding(status, state, why)
+            ports_finding(status, state)
         }
         None => Finding {
             title: "Standard ports",
@@ -598,7 +597,7 @@ fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
 /// The cause the daemon reports leads with what the user loses — jiyu can
 /// give out no URLs at all until the ports come back (ADR 0006, #106) — so
 /// this line carries that first and the holder after it.
-fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<String>) -> Finding {
+fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
     if status.ok {
         return Finding {
             title: "Standard ports",
@@ -607,14 +606,10 @@ fn ports_finding(status: jiyu_api::HealthStatus, state: State, why: Option<Strin
             fix: None,
         };
     }
-    let mut detail = status.cause.unwrap_or_default();
-    if let Some(why) = why.filter(|why| !why.is_empty()) {
-        let _ = write!(detail, "; {why}");
-    }
     Finding {
         title: "Standard ports",
         state,
-        detail,
+        detail: status.cause.unwrap_or_default(),
         fix: Some(Fix::Agent),
     }
 }
@@ -955,24 +950,24 @@ mod tests {
     }
 
     /// What has the ports is the reason this line is failing, so it rides
-    /// on the same line rather than becoming one of its own (#107).
+    /// on the same line rather than becoming one of its own (#107). The
+    /// daemon puts it on the row's cause (#202); this line shows the cause
+    /// as it came.
     #[test]
     fn the_standard_ports_line_carries_what_has_them() {
-        let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours".to_owned();
-        let named = ports_finding(ports(false), State::Failing, Some(why.clone()));
-        assert_eq!(named.detail, format!("{}; {why}", ports(false).cause.unwrap()));
+        let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours";
+        let mut failing = ports(false);
+        let cause = format!("{}; {why}", failing.cause.take().unwrap());
+        failing.cause = Some(cause.clone());
+        let named = ports_finding(failing, State::Failing);
+        assert_eq!(named.detail, cause);
         // What the user loses comes first: no URL works until the ports are
         // back (#106).
         assert!(named.detail.contains("can give out no URLs"), "{}", named.detail);
         assert_eq!(named.fix, Some(Fix::Agent));
 
-        // A daemon started by hand never asked launchd for the ports, so
-        // there is nothing to explain and the cause stands alone.
-        let alone = ports_finding(ports(false), State::Failing, None);
-        assert_eq!(alone.detail, ports(false).cause.unwrap());
-
-        // Nothing is appended to a line that is not failing.
-        let working = ports_finding(ports(true), State::Ok, Some(why));
+        // A row that is not failing says what it serves, whatever its cause.
+        let working = ports_finding(ports(true), State::Ok);
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
     }
 

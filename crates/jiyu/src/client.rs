@@ -48,8 +48,34 @@ pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyh
 
 /// Calls `on_event` for each event the daemon sends, until the daemon closes
 /// the stream or `on_event` returns false.
-pub async fn events(socket: &Path, mut on_event: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
-    let mut body = request(socket, EVENTS_PATH).await?.into_body();
+pub async fn events(socket: &Path, on_event: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
+    stream(socket, EVENTS_PATH, on_event).await
+}
+
+/// The end of the daemon's own log: the last `lines` lines (#202).
+pub async fn log(socket: &Path, lines: usize) -> anyhow::Result<jiyu_api::Log> {
+    get_json(socket, &format!("{}?lines={lines}", jiyu_api::LOG_PATH)).await
+}
+
+/// Calls `on_line` for each line the daemon writes to its log from now on,
+/// until the daemon closes the stream or `on_line` returns false.
+pub async fn follow_log(socket: &Path, on_line: impl FnMut(String) -> bool) -> anyhow::Result<()> {
+    stream(socket, jiyu_api::LOG_FOLLOW_PATH, on_line).await
+}
+
+/// Reads Server-Sent Events from `path` and hands each `data:` line's
+/// JSON to `on_item`, until the daemon closes the stream or `on_item`
+/// returns false.
+async fn stream<T: DeserializeOwned>(
+    socket: &Path,
+    path: &str,
+    mut on_item: impl FnMut(T) -> bool,
+) -> anyhow::Result<()> {
+    let answer = request(socket, path).await?;
+    if !answer.status().is_success() {
+        bail!("the jiyu daemon answered {} to {path}", answer.status());
+    }
+    let mut body = answer.into_body();
     let mut pending = String::new();
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame?.into_data() else { continue };
@@ -57,8 +83,8 @@ pub async fn events(socket: &Path, mut on_event: impl FnMut(Event) -> bool) -> a
         // Server-Sent Events end each event with a blank line.
         while let Some(end) = pending.find("\n\n") {
             let block: String = pending.drain(..end + 2).collect();
-            for event in parse_sse_block(&block) {
-                if !on_event(event) {
+            for item in parse_sse_block(&block) {
+                if !on_item(item) {
                     return Ok(());
                 }
             }
@@ -67,9 +93,9 @@ pub async fn events(socket: &Path, mut on_event: impl FnMut(Event) -> bool) -> a
     Ok(())
 }
 
-/// The events in one Server-Sent Events block; comments (keep-alives) and
+/// The items in one Server-Sent Events block; comments (keep-alives) and
 /// unknown data are skipped.
-fn parse_sse_block(block: &str) -> Vec<Event> {
+fn parse_sse_block<T: DeserializeOwned>(block: &str) -> Vec<T> {
     block
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
@@ -188,11 +214,11 @@ mod tests {
     fn reads_events_and_skips_keep_alives() {
         let block = ": keep-alive\ndata: {\"kind\":\"stopped\",\"url\":\"https://main.shop.localhost\"}\n\n";
         assert_eq!(
-            parse_sse_block(block),
+            parse_sse_block::<Event>(block),
             [Event::Stopped {
                 url: "https://main.shop.localhost".into()
             }]
         );
-        assert!(parse_sse_block(":\n\n").is_empty());
+        assert!(parse_sse_block::<Event>(":\n\n").is_empty());
     }
 }
