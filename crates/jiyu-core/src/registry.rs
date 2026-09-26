@@ -1220,6 +1220,58 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "no name was made for either");
     }
 
+    /// The row a promise only borrowed is the user's from before, and it
+    /// stays where it is when the promise is not used.
+    ///
+    /// Two commands have each answered here, so a reservation for one of
+    /// them points at that command's own row rather than at a row made for
+    /// the run (ADR 0017: 予約は既存の名前を奪わない). If its dev server
+    /// then turns up on the *other* port, that port's row wins, and the
+    /// borrowed row must be left alone: it is a stopped URL a user may have
+    /// written down, and reclaiming it would take the URL away without
+    /// anything saying so. Only a row made for a run and then not used is
+    /// dropped, and that row is the one under a `Run` slot.
+    #[test]
+    fn a_borrowed_row_is_left_where_it_is_when_the_run_lands_somewhere_else() {
+        let mut registry = Registry::new(Table::new());
+        // Both were started by a run, so both rows know their command and
+        // a later reservation can find them.
+        let first = process(1, 10);
+        let second = process(2, 20);
+        reserve(&mut registry, first, "pnpm dev", "/src/shop/laravel", 1);
+        reserve(&mut registry, second, "php artisan serve", "/src/shop/laravel", 1);
+        let vite = up_under(&mut registry, id(3, 5174), first, "/src/shop/laravel", 2).assigned;
+        let php = up_under(&mut registry, id(4, 8001), second, "/src/shop/laravel", 2).assigned;
+        registry.down(id(3, 5174), 3);
+        registry.down(id(4, 8001), 3);
+        assert_ne!(vite.name, php.name, "two servers here, two names");
+        assert_eq!(registry.table().len(), 2);
+
+        // The run's reservation borrows the row this command answered on,
+        // which is a real row under a port, not one made for the run.
+        let again = process(5, 50);
+        let told = reserve(&mut registry, again, "pnpm dev", "/src/shop/laravel", 4);
+        assert_eq!(told.name, vite.name, "borrowed, not made");
+        assert_eq!(registry.table().len(), 2, "nothing was made to hold it");
+
+        // It comes up on the other port, which has a row of its own and
+        // keeps it.
+        let landed = up_under(&mut registry, id(6, 8001), again, "/src/shop/laravel", 5);
+        assert_eq!(landed.assigned.name, php.name, "the port's own row wins");
+
+        let names: Vec<_> = registry
+            .table()
+            .kept_records()
+            .into_iter()
+            .map(|record| host(&record.entry.name))
+            .collect();
+        assert_eq!(registry.table().len(), 2, "the borrowed row is still there");
+        assert!(
+            names.contains(&host(&told.name)),
+            "the URL the run was told is still in the table: {names:?}"
+        );
+    }
+
     /// A promise lives as long as the mark it was made against (ADR 0025).
     /// A build that fails leaves a name behind for no server, so the next
     /// reservation sweeps it — and a name the run only borrowed stays where

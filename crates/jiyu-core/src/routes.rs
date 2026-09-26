@@ -99,5 +99,44 @@ mod tests {
         assert!(routes.running("old.shop.localhost").is_none());
         assert!(routes.get("old.shop.localhost").is_some());
         assert_eq!(routes.len(), 3);
+        assert!(!routes.is_empty());
+    }
+
+    /// The proxy asks the snapshot where to send a request and forwards
+    /// only where it answers. A snapshot that answered nothing would send
+    /// every name to the guide page; one that answered for a stopped name
+    /// would send the request to whatever the answer named.
+    #[test]
+    fn a_running_name_answers_with_its_dev_server_and_the_process_behind_it() {
+        let routes: Routes = [
+            ("main.shop.localhost".to_owned(), running(5173)),
+            ("old.shop.localhost".to_owned(), Route::Stopped),
+        ]
+        .into_iter()
+        .collect();
+
+        let (upstream, pid) = routes
+            .running("main.shop.localhost")
+            .expect("a running name leads to its dev server");
+        assert_eq!(upstream.addr.port(), 5173);
+        assert_eq!(pid, 1);
+
+        assert_eq!(routes.running("old.shop.localhost"), None, "stopped");
+        assert_eq!(routes.running("never.shop.localhost"), None, "unassigned");
+    }
+
+    /// The empty snapshot is what the proxy holds before the core has
+    /// published anything.
+    #[test]
+    fn the_empty_snapshot_is_empty_and_one_with_a_row_is_not() {
+        let empty = Routes::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert!(empty.running_hosts().is_empty());
+
+        let one: Routes = [("main.shop.localhost".to_owned(), Route::Stopped)]
+            .into_iter()
+            .collect();
+        assert!(!one.is_empty());
     }
 }

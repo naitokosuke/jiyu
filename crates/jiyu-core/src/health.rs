@@ -248,9 +248,13 @@ impl Health {
             // down goes on being shown as a problem with a command to run
             // until its next check — an hour away for trust — and that is
             // the pushing the choice was supposed to stop.
+            let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
                 status.declined = declined;
-                status.lost = status.lost && !declined;
+                // The same three lines [`Health::report`] would reach at
+                // the item's next check, so that the row says now what it
+                // would say then.
+                status.lost = was_ok && !declined && !status.ok;
                 status.fix = (!declined && !status.ok).then(|| item.fix().to_owned());
             }
         }

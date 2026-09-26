@@ -82,6 +82,11 @@ mod tests {
         let table: Table = serde_json::from_str(r#"{"port": 8443, "lan": {"enabled": true}}"#).unwrap();
         assert_eq!(table.port, 8443);
         assert_eq!(table.unknown.keys().collect::<Vec<_>>(), ["lan"]);
+        assert!(
+            !table.unknown.is_empty(),
+            "a key nothing claimed is what `jiyu doctor` names, so a table \
+             holding one is not empty"
+        );
 
         let known: Table = serde_json::from_str(r#"{"port": 3000}"#).unwrap();
         assert!(known.unknown.is_empty());

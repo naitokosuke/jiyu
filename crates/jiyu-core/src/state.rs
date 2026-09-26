@@ -1220,6 +1220,36 @@ mod tests {
         assert_eq!(ties(effects), []);
     }
 
+    /// The file system a place is on is read while the place is there and
+    /// kept on the row, because it is what the question "deleted, or
+    /// unmounted?" is answered against later: a directory that is gone
+    /// from a device that is still mounted was deleted, and one whose
+    /// nearest existing ancestor is on another device went with its drive
+    /// (#209). Nothing can read it once the drive is gone, so a row that
+    /// never recorded it cannot tell the two apart.
+    #[test]
+    fn the_device_a_place_is_on_is_recorded_with_its_name() {
+        let mut state = state();
+        let Msg::Up {
+            id,
+            mut seen,
+            announce,
+        } = up_on(1, 3001, "main")
+        else {
+            unreachable!("up_on makes an Up")
+        };
+        seen.placement.device = Some(42);
+        state.step(Msg::Up { id, seen, announce }, 1);
+
+        let records = state.registry.table().kept_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].entry.device,
+            Some(42),
+            "the row carries the device its place was on"
+        );
+    }
+
     /// A part the user turned down is their choice: the table shows it as
     /// declined, and it is not pushed to be fixed (requirements: 縮退と修復).
     /// Taking the choice back puts it among the problems again, and both
@@ -1227,6 +1257,16 @@ mod tests {
     #[test]
     fn turning_a_part_down_and_taking_it_back_shows_at_once() {
         let mut state = state();
+        // It worked once, so breaking makes it a part that was lost — the
+        // kind that is announced. Turning it down makes it the user's
+        // choice instead, and taking the choice back makes it lost again.
+        state.step(
+            Msg::Health {
+                item: Item::Notifications,
+                check: Check::Ok,
+            },
+            0,
+        );
         state.step(
             Msg::Health {
                 item: Item::Notifications,
@@ -1243,6 +1283,7 @@ mod tests {
                 .expect("the item was checked, so it is in the table")
         };
         assert!(!row(&state).declined);
+        assert!(row(&state).lost, "it worked, and then it did not");
         assert_eq!(row(&state).fix.as_deref(), Some(Item::Notifications.fix()));
 
         let effects = state.step(
@@ -1254,6 +1295,10 @@ mod tests {
         );
         assert!(effects.choices_changed);
         assert!(row(&state).declined);
+        assert!(
+            !row(&state).lost,
+            "a part the user turned down is their choice, not something lost"
+        );
         assert_eq!(
             row(&state).fix,
             None,
@@ -1269,6 +1314,10 @@ mod tests {
         );
         assert!(effects.choices_changed);
         assert!(!row(&state).declined);
+        assert!(
+            row(&state).lost,
+            "taking the choice back makes it something lost again"
+        );
         assert_eq!(row(&state).fix.as_deref(), Some(Item::Notifications.fix()));
     }
 }

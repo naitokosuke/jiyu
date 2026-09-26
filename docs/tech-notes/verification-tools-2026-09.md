@@ -314,6 +314,38 @@ ADR の文言どおり一名一行に直した
 - `State::health` と `State::ports` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
 - `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にしても振る舞いが変わらない。保留の表が空でないのは URL を配れないときに限り、配れるときは空だからである。等価な変異であり、記録しておく
 
+## `jiyu-core` 全体の cargo-mutants
+
+`cargo mutants --package jiyu-core`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 一歩を移したあと | 18 | 336 | 72 | 1 |
+| 生存を潰したあと | 9 | 352 | 72 | 1 |
+
+生存率は 18/354 から 9/361 になった
+
+潰したついでに不具合が一つ出た（#220）
+`Health::set_declined` を `()` に置き換える変異が生き残っており、何もその働きを見ていないという意味だった
+実際、断った項目の行は次の点検まで `declined: false` のままで、直すためのコマンドを出し続けていた
+`jiyu ls` の先頭にも問題として並ぶ
+点検の間隔は項目ごとで、信頼は一時間である
+断った直後から一時間、断ったはずの項目が「`jiyu trust` を実行してください」と出ることになる
+要件の「利用者が断った項目は、利用者の選択として扱い、通知せず、直すよう促さない」に反する
+`set_declined` が、次の点検で `report` が出すのと同じ三つ（`declined`、`lost`、`fix`）をその場で出し直す形にした
+
+ほかに足したのは、経路のスナップショットの問い合わせと空判定、`Rewrites` の空判定、読み飛ばした鍵の空判定、場所の装置番号が行に載ること、借りた行が使われなかったときに残ること（`drop_unused`）である
+
+残る 9 つは検査の穴ではない
+
+- `State::health`、`State::ports`、`Health::declined` の取り出しは解釈器だけが使う。`--package jiyu-core` は `crates/jiyu` のテストを走らせないため、この計測からは見えない
+- `judge.rs`、`table.rs`、`unknown.rs` の `Display` と `expecting` は文言だけを返す
+- `compat.rs` の `64 * 1024` は上限の定数で、値そのものを主張するテストは同語反復になる
+- `item == Item::StandardPorts && self.assigns_urls()` の `&&` を `||` にしても振る舞いが変わらない。保留の表が空でないのは URL を配れないときに限り、配れるときは空だからである
+
+`label.rs` の `trim_hyphens` の `-=` を `/=` にする変異は時間切れになる（無限ループ）
+生存ではないが、20 秒を待つぶん計測が延びる
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）
