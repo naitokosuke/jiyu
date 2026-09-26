@@ -746,7 +746,7 @@ mod tests {
 
     use super::*;
 
-    fn state() -> State {
+    pub(super) fn state() -> State {
         State {
             registry: Registry::new(Table::new()),
             excluded: BTreeMap::new(),
@@ -1200,7 +1200,7 @@ mod tests {
 
     /// One dev server on `port`, held by `pid`, whose worktree has `branch`
     /// checked out at the moment it is seen.
-    fn up_on(pid: u32, port: u16, branch: &str) -> Msg {
+    pub(super) fn up_on(pid: u32, port: u16, branch: &str) -> Msg {
         Msg::Up {
             id: ServerId { pid, port },
             seen: Box::new(Seen {
@@ -1292,14 +1292,14 @@ mod tests {
         assert!(back.announcements.is_empty(), "{:?}", back.announcements);
     }
 
-    fn standard_ports(check: Check) -> Msg {
+    pub(super) fn standard_ports(check: Check) -> Msg {
         Msg::Health {
             item: Item::StandardPorts,
             check,
         }
     }
 
-    fn health_failing(cause: &str) -> Check {
+    pub(super) fn health_failing(cause: &str) -> Check {
         Check::Failing {
             cause: cause.to_owned(),
         }
@@ -1318,5 +1318,173 @@ mod tests {
                 )
                 .persist
         );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+
+    use super::tests::{health_failing, standard_ports, up_on};
+    use super::*;
+
+    /// Three branches over three ports, so that a generated sequence comes
+    /// back to rows it has already made rather than making a new one every
+    /// step. The properties below are about a row being revisited.
+    const BRANCHES: [&str; 3] = ["main", "dev", "fix"];
+
+    /// What the property test can say to the core. One variant per message
+    /// the core answers without a channel; `Reserve` and `Ports` carry a
+    /// reply and belong to the tests that read the answer.
+    #[derive(Clone, Debug)]
+    enum Op {
+        Up {
+            pid: u32,
+            port: u16,
+            branch: usize,
+        },
+        Down {
+            pid: u32,
+            port: u16,
+        },
+        Excluded {
+            pid: u32,
+            port: u16,
+        },
+        /// Reclaim the key of the `nth` row the table keeps, where it has
+        /// that many. Picking from the table rather than generating a key
+        /// keeps the sequence reclaiming rows that exist.
+        Reclaim {
+            nth: usize,
+        },
+        StandardPorts {
+            ok: bool,
+        },
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            (1u32..=3, 0usize..3).prop_map(|(pid, branch)| Op::Up {
+                pid,
+                port: 3000 + u16::try_from(pid).unwrap(),
+                branch,
+            }),
+            (1u32..=3).prop_map(|pid| Op::Down {
+                pid,
+                port: 3000 + u16::try_from(pid).unwrap(),
+            }),
+            (1u32..=3).prop_map(|pid| Op::Excluded {
+                pid,
+                port: 3000 + u16::try_from(pid).unwrap(),
+            }),
+            (0usize..4).prop_map(|nth| Op::Reclaim { nth }),
+            any::<bool>().prop_map(|ok| Op::StandardPorts { ok }),
+        ]
+    }
+
+    /// Turns one `Op` into the message for it, reading the table where the
+    /// message names a row that has to exist.
+    fn msg(op: &Op, state: &State) -> Msg {
+        match *op {
+            Op::Up { pid, port, branch } => up_on(pid, port, BRANCHES[branch]),
+            Op::Down { pid, port } => Msg::Down {
+                id: ServerId { pid, port },
+            },
+            Op::Excluded { pid, port } => Msg::Excluded {
+                id: ServerId { pid, port },
+                process_name: "node".into(),
+                reason: "the test said so".into(),
+            },
+            Op::Reclaim { nth } => Msg::Reclaim {
+                keys: state
+                    .registry
+                    .table()
+                    .kept_records()
+                    .get(nth)
+                    .map(|record| vec![record.key.clone()])
+                    .unwrap_or_default(),
+            },
+            Op::StandardPorts { ok } => standard_ports(if ok {
+                Check::Ok
+            } else {
+                health_failing("the test took them")
+            }),
+        }
+    }
+
+    proptest! {
+        /// `Effects::persist` is the core's word that what is kept on disk
+        /// changed. A step that changed a kept row and did not say so loses
+        /// it at the next restart — the promise 「デーモンの再起動で名前は
+        /// 変わらない」 of ADR 0017 is only as good as this flag. A step
+        /// that says so and changed nothing writes the file for nothing.
+        ///
+        /// The direction checked here is the one that loses data: a step
+        /// that changed a kept row and did not say so. The other direction
+        /// — saying so for a row that did not change — costs a write of a
+        /// file with five hundred rows in it and no correctness, and the
+        /// core does not hold to it today: [`State::assign`] answers "the
+        /// table changed" for every server it names, including one named
+        /// again, although its doc comment claims the equivalence. Stating
+        /// it as an equivalence here is what found that (#219); it stays
+        /// one-directional until `Registry::up` can say whether the table
+        /// moved.
+        #[test]
+        fn a_changed_row_is_always_saved(ops in prop::collection::vec(op(), 0..24)) {
+            let mut state = super::tests::state();
+            for (i, op) in ops.iter().enumerate() {
+                let before = state.registry.table().kept_records();
+                let msg = msg(op, &state);
+                let effects = state.step(msg, u64::try_from(i).unwrap() + 1);
+                let after = state.registry.table().kept_records();
+                prop_assert!(
+                    effects.persist || before == after,
+                    "step {} of {:?} changed the kept rows without saying to save them",
+                    i,
+                    ops,
+                );
+            }
+        }
+
+        /// 「一名一行」 (ADR 0017): no two rows hold the same name.
+        ///
+        /// The name table proves this of itself over generated operations.
+        /// What this adds is the core above it: the key comes from a real
+        /// placement, and a sequence brings the same dev server up on a
+        /// port a stopped row still holds, which is where a second row
+        /// with one name would come from.
+        ///
+        /// It is stated of the name and not of the key on purpose. A row
+        /// keeps its name while it exists, but 「枠の付け替えは行を動かす
+        /// が、名前は保つ」: a dev server that comes back on another port
+        /// carries its row, and its old key is then free for a new row
+        /// under a new name. Keying this on place-and-slot reads that move
+        /// as a rename, which it is not.
+        #[test]
+        fn no_two_rows_hold_one_name(ops in prop::collection::vec(op(), 0..24)) {
+            let mut state = super::tests::state();
+            for (i, op) in ops.iter().enumerate() {
+                let msg = msg(op, &state);
+                state.step(msg, u64::try_from(i).unwrap() + 1);
+                let mut by_name: BTreeMap<String, Key> = BTreeMap::new();
+                for record in state.registry.table().kept_records() {
+                    let host = url_of(&record);
+                    if let Some(other) = by_name.get(&host) {
+                        prop_assert!(
+                            false,
+                            "step {} of {:?} left {} on two rows: {:?} and {:?}",
+                            i,
+                            ops,
+                            host,
+                            other,
+                            record.key,
+                        );
+                    }
+                    by_name.insert(host, record.key.clone());
+                }
+            }
+        }
     }
 }
