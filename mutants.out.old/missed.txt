@@ -1,7 +1,0 @@
-crates/jiyu-core/src/probe.rs:48:9: replace NotHttp::reason -> &'static str with ""
-crates/jiyu-core/src/probe.rs:48:9: replace NotHttp::reason -> &'static str with "xyzzy"
-crates/jiyu-core/src/proxy.rs:72:33: replace match guard !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) with true in origin_host
-crates/jiyu-core/src/proxy.rs:72:50: replace && with || in origin_host
-crates/jiyu-core/src/proxy.rs:85:5: replace provenance -> Option<&'a str> with None
-crates/jiyu-core/src/proxy.rs:85:5: replace provenance -> Option<&'a str> with Some("")
-crates/jiyu-core/src/proxy.rs:85:5: replace provenance -> Option<&'a str> with Some("xyzzy")
