@@ -465,6 +465,55 @@ ADR の文言どおり一名一行に直した
 
 `jiyu-platform` の検査は、この数字ではなく[実機検証の記録](verification-2026-09.md)で読む
 
+## 計測の範囲について（先の表の読み方）
+
+上の crate ごとの表は `cargo mutants --package <名前>` で取った
+cargo-mutants は既定で、変異させた crate のテストだけを走らせる
+`--package` は変異させる場所を選ぶ指定であって、走らせるテストを選ぶ指定ではない
+
+つまり上の数字は「その crate のテストだけで見たときの生存」である
+ほかの crate から使われているだけの関数は、実際には検査されていても生存に数えられる
+低く出ることはなく、高めに出る
+
+`--test-workspace=true` を足すと、変異ごとにワークスペース全体のテストが走る
+`jiyu-core/src/state.rs` で確かめた
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| `--package jiyu-core` | 3 | 33 | 4 | 0 |
+| `--test-workspace=true` | 0 | 35 | 4 | 1 |
+
+`State::health` と `State::ports` は前者では生存していたが、後者では捕まる
+`crates/jiyu` のテストが読んでいるためである
+
+全体を回すときは `--test-workspace=true` を付ける
+そのぶん一つあたりが遅くなるので、定期実行の側に置く
+
+## このブランチの `--in-diff`
+
+[CI と費用](../design/README.md#ci-と費用)が PR のゲートとして指定している回し方である
+
+`git diff main...HEAD -- 'crates/**/*.rs' > branch.diff`
+`cargo mutants --workspace --in-diff branch.diff`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 9 | 58 | 18 | 3 |
+| 生存を潰したあと | 3 | 64 | 18 | 3 |
+
+88 の変異を 4 分で回せる
+`crates/jiyu` 全体は 1180 の変異があり、1 つあたり 20 秒（結合テストが実プロセスを起動するため）で数時間かかる
+全体は定期実行の側に置く、という設計の判断はこの差である
+
+潰したのは次のものである
+
+- `records::reclaim_deleted`。削除された Worktree の名前を回収する周期の処理で、検査が一つも無かった。関数まるごとを `()` にする変異も、`!gone.is_empty()` の `!` を消す変異も生きていた。後者は、何も消えていないのに毎周期コアへ空の一覧を送る書き換えである
+- コアを回す輪（`jiyu::daemon::state::run`）が、健全性の履歴・利用者の選択・結び付けたポートを publish すること。どれも読む側は別のタスクで、テストは `handles.view` しか見ていなかった
+- `GET /v1/ports` が結び付けを読み返せること。既存のテストは結び付ける前と解いたあとの「空である」しか見ておらず、空を返す変異が生きていた
+
+残る 3 つのうち 2 つ（`State::health`、`State::ports`）は上のとおり測り方の問題で、実際には捕まる
+`State::step` の `&&` は `--test-workspace=true` では時間切れになる。等価な変異ではなく、書き換えるとどれかのテストが止まらなくなる
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）
