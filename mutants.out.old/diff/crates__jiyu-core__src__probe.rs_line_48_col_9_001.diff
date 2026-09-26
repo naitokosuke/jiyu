@@ -1,0 +1,24 @@
+--- crates/jiyu-core/src/probe.rs
++++ replace NotHttp::reason -> &'static str with "xyzzy"
+@@ -40,20 +40,17 @@
+     SpeaksFirst,
+     /// It read the request and answered with something else.
+     Answered,
+ }
+ 
+ impl NotHttp {
+     /// The reason `jiyu ls --all` shows.
+     pub fn reason(self) -> &'static str {
+-        match self {
+-            NotHttp::SpeaksFirst => "speaks first, so it is not HTTP",
+-            NotHttp::Answered => "answered, but not with HTTP",
+-        }
++        "xyzzy" /* ~ changed by cargo-mutants ~ */
+     }
+ }
+ 
+ /// What the check concluded.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Verdict {
+     Web(Scheme),
+     NotHttp(NotHttp),

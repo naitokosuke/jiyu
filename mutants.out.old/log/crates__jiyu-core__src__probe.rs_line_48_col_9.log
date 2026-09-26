@@ -1,0 +1,286 @@
+
+*** crates/jiyu-core/src/probe.rs:48:9: replace NotHttp::reason -> &'static str with ""
+
+*** mutation diff:
+--- crates/jiyu-core/src/probe.rs
++++ replace NotHttp::reason -> &'static str with ""
+@@ -40,20 +40,17 @@
+     SpeaksFirst,
+     /// It read the request and answered with something else.
+     Answered,
+ }
+ 
+ impl NotHttp {
+     /// The reason `jiyu ls --all` shows.
+     pub fn reason(self) -> &'static str {
+-        match self {
+-            NotHttp::SpeaksFirst => "speaks first, so it is not HTTP",
+-            NotHttp::Answered => "answered, but not with HTTP",
+-        }
++        "" /* ~ changed by cargo-mutants ~ */
+     }
+ }
+ 
+ /// What the check concluded.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Verdict {
+     Web(Scheme),
+     NotHttp(NotHttp),
+
+
+*** /nix/store/6aldkfrka8k74g495a3n9d2lmmvvpagw-cargo-1.98.1-aarch64-apple-darwin/bin/cargo test --no-run --verbose --package=jiyu-core@0.0.0
+       Fresh cfg-if v1.0.5
+       Fresh unicode-ident v1.0.26
+       Fresh libc v0.2.189
+       Fresh bitflags v2.13.2
+       Fresh proc-macro2 v1.0.107
+       Fresh getrandom v0.3.4
+       Fresh errno v0.3.14
+       Fresh autocfg v1.5.1
+       Fresh getrandom v0.4.3
+       Fresh serde_core v1.0.229
+       Fresh zerocopy v0.8.58
+       Fresh fastrand v2.5.0
+       Fresh rand_core v0.9.5
+       Fresh quote v1.0.47
+       Fresh rustix v1.1.5
+       Fresh once_cell v1.21.4
+       Fresh ppv-lite86 v0.2.21
+       Fresh wait-timeout v0.2.1
+       Fresh syn v3.0.6
+       Fresh tempfile v3.27.0
+       Fresh fnv v1.0.7
+       Fresh quick-error v1.2.3
+       Fresh bit-vec v0.8.0
+       Fresh serde_derive v1.0.229
+       Fresh zmij v1.0.23
+       Fresh bit-set v0.8.0
+       Fresh num-traits v0.2.19
+       Fresh rusty-fork v0.3.1
+       Fresh rand v0.9.5
+       Fresh rand_chacha v0.9.0
+       Fresh rand_xorshift v0.4.0
+       Fresh serde v1.0.229
+       Fresh regex-syntax v0.8.11
+       Fresh itoa v1.0.18
+       Fresh memchr v2.8.3
+       Fresh unarray v0.1.4
+       Fresh serde_json v1.0.151
+       Fresh proptest v1.11.0
+       Dirty jiyu-core v0.0.0 (/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/crates/jiyu-core): the file `crates/jiyu-core/src/probe.rs` has changed (1790390801.291550949s, 6s after last build at 1790390795.961667324s)
+   Compiling jiyu-core v0.0.0 (/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/crates/jiyu-core)
+     Running `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=41fc2b9b7f088aca -C extra-filename=-7fec1d6e803c3854 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib`
+     Running `rustc --crate-name jiyu_core --edition=2024 crates/jiyu-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=83909d15bf773287 -C extra-filename=-bf849ca2cb030d8a --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rmeta`
+     Running `rustc --crate-name decisions --edition=2024 crates/jiyu-core/tests/decisions.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=0a94aeb49554d0a1 -C extra-filename=-407bed9029b5b2b6 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps --extern jiyu_core=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libjiyu_core-bf849ca2cb030d8a.rlib --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib`
+     Running `rustc --crate-name judgement --edition=2024 crates/jiyu-core/tests/judgement.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=7b7c7d1ebfd4f053 -C extra-filename=-517c2fcfb1317619 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps --extern jiyu_core=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libjiyu_core-bf849ca2cb030d8a.rlib --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib`
+     Running `rustc --crate-name name_table --edition=2024 crates/jiyu-core/tests/name_table.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=a41fe544838c60d6 -C extra-filename=-b251897499557540 --out-dir /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C incremental=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/incremental -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps --extern jiyu_core=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libjiyu_core-bf849ca2cb030d8a.rlib --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib`
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.10s
+  Executable `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/jiyu_core-7fec1d6e803c3854`
+  Executable `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/decisions-407bed9029b5b2b6`
+  Executable `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/judgement-517c2fcfb1317619`
+  Executable `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/name_table-b251897499557540`
+
+*** result: Success
+
+*** /nix/store/6aldkfrka8k74g495a3n9d2lmmvvpagw-cargo-1.98.1-aarch64-apple-darwin/bin/cargo test --verbose --package=jiyu-core@0.0.0
+       Fresh libc v0.2.189
+       Fresh cfg-if v1.0.5
+       Fresh unicode-ident v1.0.26
+       Fresh proc-macro2 v1.0.107
+       Fresh getrandom v0.3.4
+       Fresh rand_core v0.9.5
+       Fresh quote v1.0.47
+       Fresh errno v0.3.14
+       Fresh autocfg v1.5.1
+       Fresh bitflags v2.13.2
+       Fresh rustix v1.1.5
+       Fresh syn v3.0.6
+       Fresh serde_core v1.0.229
+       Fresh zerocopy v0.8.58
+       Fresh getrandom v0.4.3
+       Fresh once_cell v1.21.4
+       Fresh fastrand v2.5.0
+       Fresh tempfile v3.27.0
+       Fresh ppv-lite86 v0.2.21
+       Fresh serde_derive v1.0.229
+       Fresh wait-timeout v0.2.1
+       Fresh quick-error v1.2.3
+       Fresh bit-vec v0.8.0
+       Fresh fnv v1.0.7
+       Fresh rusty-fork v0.3.1
+       Fresh bit-set v0.8.0
+       Fresh num-traits v0.2.19
+       Fresh serde v1.0.229
+       Fresh rand_chacha v0.9.0
+       Fresh zmij v1.0.23
+       Fresh rand v0.9.5
+       Fresh rand_xorshift v0.4.0
+       Fresh regex-syntax v0.8.11
+       Fresh unarray v0.1.4
+       Fresh memchr v2.8.3
+       Fresh itoa v1.0.18
+       Fresh serde_json v1.0.151
+       Fresh proptest v1.11.0
+       Fresh jiyu-core v0.0.0 (/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/crates/jiyu-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/jiyu_core-7fec1d6e803c3854`
+
+running 116 tests
+test compat::tests::the_statuses_worth_reading_a_body_for_are_the_ones_recognized ... ok
+test compat::tests::other_errors_pass_through ... ok
+test compat::tests::recognizes_the_host_checks_of_common_frameworks ... ok
+test devcmd::tests::a_module_or_a_string_of_code_is_not_a_script ... ok
+test devcmd::tests::a_command_with_a_flag_added_is_the_same_command ... ok
+test devcmd::tests::a_command_respelled_for_the_same_server_is_a_different_command ... ok
+test devcmd::tests::a_dev_server_under_a_registered_command_matches ... ok
+test devcmd::tests::a_port_given_as_a_plain_argument_is_not_part_of_which_server_it_is ... ok
+test devcmd::tests::apps_do_not_match ... ok
+test devcmd::tests::a_python_entry_point_is_named_by_the_script ... ok
+test devcmd::tests::a_script_run_by_a_runtime_is_named_by_the_script ... ok
+test devcmd::tests::arguments_may_follow_a_registered_command ... ok
+test devcmd::tests::folding_a_python_script_does_not_widen_what_matches ... ok
+test devcmd::tests::presets_can_be_turned_off_and_projects_add_commands ... ok
+test devcmd::tests::django_started_as_its_own_documentation_says_matches ... ok
+test devcmd::tests::laravel_started_as_its_own_documentation_says_matches ... ok
+test devcmd::tests::python_is_matched_by_name_whatever_its_path_and_version ... ok
+test devcmd::tests::the_commands_of_two_dev_servers_stay_two_commands ... ok
+test devcmd::tests::two_servers_that_differ_only_in_an_option_or_a_number_are_one_command ... ok
+test devcmd::tests::test_servers_do_not_match ... ok
+test devcmd::tests::users_register_their_own_commands ... ok
+test devcmd::tests::the_reload_worker_matches_through_its_parent ... ok
+test health::tests::a_rows_name_leads_back_to_the_item_it_names ... ok
+test health::tests::every_row_is_watched ... ok
+test health::tests::only_the_ports_and_the_names_take_the_urls_away ... ok
+test devcmd::tests::uvicorn_started_as_fastapis_documentation_says_matches ... ok
+test health::tests::it_is_announced_again_after_recovering_and_breaking_again ... ok
+test health::tests::a_part_that_never_worked_is_shown_but_not_announced ... ok
+test health::tests::announcements_survive_a_restart ... ok
+test health::tests::the_interval_is_the_rows_own ... ok
+test health::tests::a_part_that_stops_working_is_announced_once ... ok
+test health::tests::a_declined_part_is_neither_announced_nor_pushed ... ok
+test health::tests::the_worse_reach_is_the_greater ... ok
+test judge::tests::a_tied_port_is_a_dev_server_whatever_else_is_true ... ok
+test judge::tests::the_cheap_facts_decide_before_what_started_it_is_read ... ok
+test judge::tests::what_started_it_decides_the_rest ... ok
+test label::tests::collapses_runs_of_hyphens ... ok
+test label::tests::cuts_to_63_bytes_without_a_trailing_hyphen ... ok
+test label::tests::drops_leading_and_trailing_hyphens ... ok
+test label::tests::falls_back_when_nothing_is_left ... ok
+test label::tests::keeps_lowercase_letters_digits_and_hyphens ... ok
+test label::tests::lowercases_ascii_letters ... ok
+test label::tests::replaces_non_ascii_with_hyphens ... ok
+test label::tests::suffix_does_not_double_a_hyphen_left_by_the_cut ... ok
+test label::tests::suffix_fits_within_63_bytes ... ok
+test label::tests::turns_other_characters_into_hyphens ... ok
+test name::tests::default_branch_is_not_omitted ... ok
+test name::tests::detached_head_uses_the_worktree_directory ... ok
+test name::tests::plain_directory_gets_one_label ... ok
+test name::tests::repo_names_from_remote_urls ... ok
+test name::tests::root_process_gets_branch_and_repo ... ok
+test name::tests::subdirectory_process_gets_its_directory_first ... ok
+test name::tests::suffix_goes_on_the_first_label ... ok
+test probe::tests::a_count_that_cannot_grow_any_more_still_asks_again ... ok
+test probe::tests::the_first_minute_is_asked_every_second ... ok
+test probe::tests::the_notice_is_given_once_at_the_end_of_the_first_minute ... ok
+test probe::tests::then_the_interval_doubles_to_its_cap ... ok
+test proxy::tests::a_header_sent_as_the_upstream_wants_it_is_kept ... ok
+test proxy::tests::a_navigation_is_told_by_fetch_metadata_and_then_by_accept ... ok
+test proxy::tests::a_rewrite_that_changes_nothing_presents_nothing ... ok
+test proxy::tests::a_wildcard_listener_is_reached_on_loopback_and_ipv4_first ... ok
+test proxy::tests::applying_sets_each_value_and_records_the_same_changes ... ok
+test proxy::tests::only_a_header_the_browser_sent_is_presented ... ok
+test proxy::tests::the_answer_is_reflected_only_where_it_allows_an_origin ... ok
+test proxy::tests::the_host_of_an_origin_or_a_referer ... ok
+test registry::tests::a_held_name_is_never_one_a_kept_row_already_has ... ok
+test registry::tests::a_flag_added_to_a_command_does_not_make_it_another_dev_server ... ok
+test registry::tests::a_forking_dev_server_is_one_server_until_its_last_process_stops ... ok
+test registry::tests::a_forking_server_keeps_one_url_across_a_daemon_restart_whichever_process_is_seen_first ... ok
+test registry::tests::a_name_held_for_a_run_that_never_listened_goes_with_the_run ... ok
+test registry::tests::a_kept_row_in_a_place_that_is_still_there_is_not_taken_by_another_command ... ok
+test registry::tests::a_held_name_leaves_the_url_another_port_answers_on_where_it_is ... ok
+test registry::tests::a_loaded_table_starts_with_nothing_running ... ok
+test registry::tests::a_restarted_server_gets_its_name_back_quietly ... ok
+test registry::tests::a_port_given_as_a_plain_argument_does_not_make_another_dev_server ... ok
+test registry::tests::a_run_in_a_worktree_that_moved_is_told_the_url_it_had ... ok
+test registry::tests::a_run_that_starts_two_servers_gives_its_name_to_the_first ... ok
+test registry::tests::a_run_takes_a_row_left_behind_even_where_no_command_was_recorded ... ok
+test registry::tests::a_server_started_again_on_another_branch_gets_that_branch ... ok
+test registry::tests::a_server_started_outside_a_run_does_not_take_a_held_name ... ok
+test registry::tests::a_server_that_never_stopped_keeps_its_url_across_a_daemon_restart ... ok
+test registry::tests::a_server_that_comes_back_on_another_port_keeps_its_name ... ok
+test registry::tests::a_stopped_servers_name_is_not_handed_to_the_next_server_on_its_port ... ok
+test registry::tests::a_worktree_that_moved_keeps_the_url_it_had ... ok
+test registry::tests::repeated_up_is_ignored ... ok
+test registry::tests::rows_a_move_left_behind_do_not_make_a_name_a_suffixed_one ... ok
+test registry::tests::rows_of_a_place_that_is_only_unreachable_are_not_taken_over ... ok
+test registry::tests::running_names_survive_a_reclaim ... ok
+test registry::tests::the_name_a_run_is_told_is_the_one_its_dev_server_gets ... ok
+test registry::tests::the_next_run_of_a_command_is_told_the_name_the_last_one_answered_on ... ok
+test registry::tests::two_runs_in_one_directory_are_told_two_names ... ok
+test registry::tests::two_dev_servers_in_one_directory_each_keep_their_own_name_when_their_flags_change ... ok
+test registry::tests::two_servers_in_one_directory_get_two_names ... ok
+test rewrite::tests::another_project_and_a_bare_name_get_nothing ... ok
+test rewrite::tests::one_entry_covers_every_worktree_of_the_project ... ok
+test routes::tests::running_hosts_are_listed_in_order_and_stopped_ones_are_not ... ok
+test registry::tests::two_servers_in_one_directory_keep_their_own_names_whatever_the_order ... ok
+test registry::tests::without_a_start_time_nothing_is_recorded_beside_the_name ... ok
+test table::tests::a_table_full_of_running_servers_refuses_rather_than_renaming ... ok
+test table::tests::a_base_that_looks_suffixed_still_gets_a_name_of_its_own ... ok
+test table::tests::a_name_held_for_a_run_is_not_among_the_rows_that_are_kept ... ok
+test table::tests::a_name_is_found_again_by_any_process_that_holds_it ... ok
+test table::tests::collisions_get_numbered_suffixes_in_order ... ok
+test table::tests::first_assignment_is_reported_once ... ok
+test table::tests::loading_past_the_capacity_keeps_the_running_and_the_recent ... ok
+test table::tests::over_the_limit_the_least_recently_used_stopped_name_goes ... ok
+test table::tests::one_process_on_two_ports_holds_two_names ... ok
+test table::tests::processes_that_ended_are_forgotten ... ok
+test table::tests::reclaim_removes_all_matching_keys_at_once ... ok
+test table::tests::records_keep_their_shape_on_disk ... ok
+test table::tests::second_server_in_the_same_directory_is_numbered ... ok
+test table::tests::records_round_trip ... ok
+test table::tests::stopped_names_still_block_collisions ... ok
+test unknown::tests::a_key_no_field_claimed_is_kept_by_name ... ok
+test unknown::tests::what_is_written_back_is_only_what_was_read ... ok
+test table::tests::the_invariant_rejects_a_shared_name_and_a_repeated_process ... ok
+
+test result: ok. 116 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/decisions-407bed9029b5b2b6`
+
+running 6 tests
+test the_interval_grows_and_stays_within_its_cap ... ok
+test only_an_answer_decides ... ok
+test the_answer_varies_on_the_origin_once ... ok
+test a_listener_is_reached_where_it_can_be_connected_to ... ok
+test what_is_presented_is_what_is_recorded ... ok
+test the_referer_is_presented_whatever_the_origin ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/judgement-517c2fcfb1317619`
+
+running 4 tests
+test what_started_it_neither_lifts_nor_adds_a_cheap_exclusion ... ok
+test what_started_it_decides_the_rest ... ok
+test the_same_facts_get_the_same_judgement ... ok
+test a_tied_port_is_a_dev_server_whatever_else_is_true ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running `/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/name_table-b251897499557540`
+
+running 2 tests
+test the_registry_keeps_its_promise ... ok
+test the_table_keeps_its_promise ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+
+   Doc-tests jiyu_core
+     Running `rustdoc --edition=2024 --crate-type lib --color auto --crate-name jiyu_core --test crates/jiyu-core/src/lib.rs --test-run-directory /private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/crates/jiyu-core '--warn=clippy::pedantic' --warn=unreachable_pub --warn=unexpected_cfgs '--warn=clippy::undocumented_unsafe_blocks' '--allow=clippy::too_many_lines' '--warn=clippy::todo' '--allow=clippy::similar_names' '--warn=clippy::redundant_clone' '--warn=clippy::rc_mutex' '--warn=clippy::rc_buffer' '--warn=clippy::print_stdout' '--warn=clippy::print_stderr' '--allow=clippy::must_use_candidate' '--allow=clippy::module_name_repetitions' '--allow=clippy::missing_panics_doc' '--allow=clippy::missing_errors_doc' '--warn=clippy::get_unwrap' '--warn=clippy::exit' '--warn=clippy::empty_drop' '--warn=clippy::dbg_macro' --check-cfg 'cfg(kani)' --extern jiyu_core=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libjiyu_core-bf849ca2cb030d8a.rlib --extern proptest=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libproptest-82a4614abf13bddf.rlib --extern serde=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde-77b4ee065c9622c9.rlib --extern serde_json=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps/libserde_json-44e77faa4b54ce11.rlib -L dependency=/private/var/folders/vx/p973nz1s2ng9xxp9xbvl1whh0000gn/T/nix-shell.PqNQFV/cargo-mutants-jiyu---probe-and-proxy-decisions-I4A0Xp.tmp/target/debug/deps -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' --error-format human`
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+*** result: Success

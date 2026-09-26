@@ -1,0 +1,30 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace reflect -> Option<Reflection> with Some(Default::default())
+@@ -211,26 +211,17 @@
+ /// allows none still allows none.
+ ///
+ /// `vary` is every field the answer's `Vary` headers list.
+ pub fn reflect<'a>(
+     browser_origin: &str,
+     allows_an_origin: bool,
+     vary: impl IntoIterator<Item = &'a str>,
+ ) -> Option<Reflection> {
+-    if !allows_an_origin {
+-        return None;
+-    }
+-    let varies = vary
+-        .into_iter()
+-        .any(|field| field.trim().eq_ignore_ascii_case("origin"));
+-    Some(Reflection {
+-        allow_origin: browser_origin.to_owned(),
+-        add_vary: !varies,
+-    })
++    Some(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     fn rewrite(origin: Option<&str>, referer: Option<&str>) -> Rewrite {
+         Rewrite {

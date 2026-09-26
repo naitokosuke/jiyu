@@ -241,6 +241,24 @@ CLI は、clap の定義を `jiyu::args` に置いて `Cli::command()` から読
 計測は `cargo xtask measure` に分け、CI では `check` と別のランナーの `measure` ジョブで release ビルドで走る
 `cargo xtask ci` は format、lint、test、dependencies の四つになった
 
+## 応答確認の状態機械とプロキシの判断
+
+[判定と縮退の表](#判定と縮退の表)の段階に残っていた二つを入れた
+
+応答確認は `jiyu_core::probe` の状態機械になった
+検知がポートに接続して読んだ結果は、HTTP、別のプロトコル、まだ分からない、の三つの答えに畳まれ、`step(pending, answer)` が判定か次の確認までの間隔を返す
+「まだ分からない」は何度続いても判定にならず、最初の一分は一秒おき、その後は倍々で三十秒を上限に確かめ直す
+以前は六十回で「did not answer HTTP」と除外していたが、それは答えの遅い開発サーバーをその後ずっと URL なしにする形だった
+いまは一分たった時点で一度だけ `jiyu ls --all` に「まだ確かめている」と出し、あとで HTTP と分かればその表示は Up が消す
+性質のテスト（`crates/jiyu-core/tests/decisions.rs`）は、答えのある応答だけが判定になること、間隔が縮まず上限を越えず最初の一分は一秒であることを確かめる
+
+プロキシの判断は `jiyu_core::proxy` に集めた
+待ち受けアドレスからの接続先の選択、画面かどうかの判定、`Origin` と `Referer` の出どころ、上流に見せる値の決定、`Access-Control-Allow-Origin` の戻しである
+hyper に触れる側は、ヘッダーを文字列にしてここに渡し、返った値を書くだけになった
+見せる値は `Presented::apply` を通してしか取り出せず、`apply` は `#[must_use]` の `Record` を返すため、書き換えたのに記録しない経路は compile が通らない
+`Record` は二つのヘッダーそれぞれについて、送られなかった、そのまま、書き換えた、のどれかを持ち、ログの一行はそれをそのまま並べる
+性質のテストは、`Referer` の差し替えが `Origin` の有無によらず効くこと、見せた値と記録が一致し送られなかったヘッダーを作らないこと、`0.0.0.0` と `::` とデュアルスタックのどれでも同じ族のループバックに接続すること、`Vary: Origin` が一度だけ足されることを確かめる
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

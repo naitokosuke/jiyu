@@ -37,17 +37,10 @@ pub enum Situation {
 }
 
 /// Whether the request is a page navigation, the only kind that gets the
-/// guide page. Scripts, `fetch`, and HMR pings get a short status instead;
-/// HTML where they expect JSON or JavaScript would fail in confusing ways.
+/// guide page (`jiyu_core::proxy::is_navigation`).
 pub fn is_navigation(headers: &HeaderMap) -> bool {
-    match headers.get("sec-fetch-mode") {
-        Some(mode) => mode == "navigate",
-        // Older clients do not send Fetch Metadata; fall back to Accept.
-        None => headers
-            .get(header::ACCEPT)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|accept| accept.contains("text/html")),
-    }
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    jiyu_core::proxy::is_navigation(text("sec-fetch-mode"), text(header::ACCEPT.as_str()))
 }
 
 /// Whether a request to the reserved path came from another site. The page

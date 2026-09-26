@@ -1,0 +1,23 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace Record::changes -> impl Iterator<Item =(Header, &str)> with ::std::iter::once((Default::default(), ""))
+@@ -152,19 +152,17 @@
+             Header::Origin => &self.origin,
+             Header::Referer => &self.referer,
+         }
+     }
+ 
+     /// The headers the upstream is given other than as sent, with the
+     /// value each is given.
+     pub fn changes(&self) -> impl Iterator<Item = (Header, &str)> {
+-        [Header::Origin, Header::Referer]
+-            .into_iter()
+-            .filter_map(|header| Some((header, self.of(header).presented()?)))
++        ::std::iter::once((Default::default(), "")) /* ~ changed by cargo-mutants ~ */
+     }
+ }
+ 
+ /// What to present to the upstream, or `None` when the rewrite leaves the
+ /// request as it is.
+ ///
+ /// Only a header the browser sent is replaced: adding a `Referer` the
+ /// browser withheld would tell the upstream something that is not so.

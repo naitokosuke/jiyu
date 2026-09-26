@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use jiyu_core::probe::{Next, Pending, Verdict};
 use jiyu_core::server::{ServerId, Upstream};
 use jiyu_core::table::Process;
 use jiyu_detect::candidate::{self, Candidate, Exclusion};
@@ -241,18 +242,6 @@ impl Listing {
     }
 }
 
-/// Time between probes of a server that accepts connections but has not
-/// answered one yet, and how many times to try before giving up.
-///
-/// A minute of retries, one connection a second, is what a dev server that
-/// holds its port while it builds needs: Nuxt's Nitro logged `built in
-/// 9337ms` on the run in #144, and answered nothing until then. Only the
-/// classifications that learned nothing about the protocol come back here,
-/// so a Postgres or a Redis — which answers the probe with its own error
-/// frame — is still excluded on the first one.
-const RETRY_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_PROBES: u32 = 60;
-
 /// How many command lines to show when a server was not registered.
 const MAX_SHOWN_COMMANDS: usize = 3;
 
@@ -261,7 +250,9 @@ const MAX_COMMAND_CHARS: usize = 80;
 
 struct ProbeResult {
     id: ServerId,
-    attempt: u32,
+    /// The check so far: how many connections came back with nothing.
+    /// What to do with the next answer is `jiyu_core::probe::step`.
+    pending: Pending,
     classification: Classification,
     upstream_addr: std::net::SocketAddr,
     placement: Option<Placement>,
@@ -301,7 +292,7 @@ pub async fn run(
     });
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();
-    let mut retries: BTreeMap<ServerId, (Instant, u32)> = BTreeMap::new();
+    let mut retries: BTreeMap<ServerId, (Instant, Pending)> = BTreeMap::new();
     let (probe_tx, mut probe_rx) = mpsc::channel::<ProbeResult>(64);
     let mut interval = SCAN_INTERVAL;
     let mut next_scan = Instant::now();
@@ -390,7 +381,7 @@ pub async fn run(
                         Some(reason) => {
                             send(&core, excluded(&candidate, reason.to_string())).await;
                         }
-                        None => start_probe(candidate, decision.placement, 1, probe_tx.clone()),
+                        None => start_probe(candidate, decision.placement, Pending::new(), probe_tx.clone()),
                     }
                 }
                 Change::Vanished(id) => {
@@ -400,12 +391,12 @@ pub async fn run(
             }
         }
 
-        let due: Vec<(ServerId, u32)> = retries
+        let due: Vec<(ServerId, Pending)> = retries
             .iter()
             .filter(|(_, (at, _))| *at <= now)
-            .map(|(id, (_, attempt))| (*id, *attempt))
+            .map(|(id, (_, pending))| (*id, *pending))
             .collect();
-        for (id, attempt) in due {
+        for (id, pending) in due {
             retries.remove(&id);
             if let Some((candidate, decision)) = latest.get(&id)
                 && decision.exclusion.is_none()
@@ -414,7 +405,7 @@ pub async fn run(
                 start_probe(
                     candidate.clone(),
                     decision.placement.clone(),
-                    attempt,
+                    pending,
                     probe_tx.clone(),
                 );
             }
@@ -761,7 +752,7 @@ fn file_name(path: &str) -> &str {
 fn start_probe(
     candidate: Candidate,
     placement: Option<Placement>,
-    attempt: u32,
+    pending: Pending,
     results: mpsc::Sender<ProbeResult>,
 ) {
     tokio::spawn(async move {
@@ -773,7 +764,7 @@ fn start_probe(
         };
         let result = ProbeResult {
             id: candidate.id,
-            attempt,
+            pending,
             classification,
             upstream_addr,
             placement,
@@ -787,7 +778,7 @@ async fn handle_probe(
     announce: bool,
     settler: &Settler,
     latest: &Scanned,
-    retries: &mut BTreeMap<ServerId, (Instant, u32)>,
+    retries: &mut BTreeMap<ServerId, (Instant, Pending)>,
     core: &mpsc::Sender<Msg>,
 ) {
     // The server may have vanished while it was being probed; its Down has
@@ -796,8 +787,26 @@ async fn handle_probe(
     else {
         return;
     };
-    let reason = match result.classification {
-        Classification::Web(scheme) => match result.placement {
+    let verdict = match jiyu_core::probe::step(result.pending, result.classification.answer()) {
+        // Nothing was learned, so nothing is decided: the port may belong
+        // to a server that has not finished starting. The notice, when
+        // there is one, is what `jiyu ls --all` shows meanwhile, and the
+        // Up that follows a verdict lifts it.
+        Next::Again {
+            after,
+            pending,
+            notice,
+        } => {
+            retries.insert(result.id, (Instant::now() + after, pending));
+            if let Some(notice) = notice {
+                send(core, excluded(candidate, notice.to_owned())).await;
+            }
+            return;
+        }
+        Next::Decided(verdict) => verdict,
+    };
+    let reason = match verdict {
+        Verdict::Web(scheme) => match result.placement {
             Some(placement) => {
                 let upstream = Upstream {
                     addr: result.upstream_addr,
@@ -827,20 +836,7 @@ async fn handle_probe(
             }
             None => "working directory could not be read".to_owned(),
         },
-        // Nothing was answered, so nothing is known yet: the port may
-        // belong to a server that has not finished starting.
-        Classification::Unresponsive | Classification::Refused | Classification::Closed
-            if result.attempt < MAX_PROBES =>
-        {
-            retries.insert(result.id, (Instant::now() + RETRY_INTERVAL, result.attempt + 1));
-            return;
-        }
-        Classification::Unresponsive | Classification::Refused => "did not answer HTTP".to_owned(),
-        Classification::Closed => "closed the connections without answering".to_owned(),
-        // A greeting is a protocol answering, so it is as final as an
-        // answer that is not HTTP: no HTTP server writes before it reads.
-        Classification::SpeaksFirst => "speaks first, so it is not HTTP".to_owned(),
-        Classification::NotHttp => "answered, but not with HTTP".to_owned(),
+        Verdict::NotHttp(why) => why.reason().to_owned(),
     };
     send(core, excluded(candidate, reason)).await;
 }
@@ -853,7 +849,7 @@ fn excluded(candidate: &Candidate, reason: String) -> Msg {
     }
 }
 
-fn first_retry(retries: &BTreeMap<ServerId, (Instant, u32)>) -> Option<Instant> {
+fn first_retry(retries: &BTreeMap<ServerId, (Instant, Pending)>) -> Option<Instant> {
     retries.values().map(|(at, _)| *at).min()
 }
 

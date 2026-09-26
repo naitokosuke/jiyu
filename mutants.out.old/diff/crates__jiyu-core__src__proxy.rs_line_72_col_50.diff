@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace && with || in origin_host
+@@ -64,17 +64,17 @@
+ /// `api.main.shop.localhost`.
+ pub fn origin_host(url: &str) -> Option<String> {
+     let host = url
+         .strip_prefix("https://")
+         .or_else(|| url.strip_prefix("http://"))?;
+     let host = host.split('/').next().unwrap_or(host);
+     let host = match host.rsplit_once(':') {
+         // A port, not the tail of an IPv6 address.
+-        Some((before, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => before,
++        Some((before, port)) if !port.is_empty() || /* ~ changed by cargo-mutants ~ */ port.bytes().all(|b| b.is_ascii_digit()) => before,
+         _ => host,
+     };
+     (!host.is_empty()).then(|| host.to_ascii_lowercase())
+ }
+ 
+ /// The header a request came from, as far as a rewrite is concerned: the
+ /// `Origin` where the browser sent one, else the `Referer`. A stylesheet, a
+ /// font, an image, a plain script and an ordinary navigation carry only

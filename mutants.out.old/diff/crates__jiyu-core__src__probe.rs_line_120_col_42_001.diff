@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/probe.rs
++++ replace - with / in Pending::interval
+@@ -112,17 +112,17 @@
+ 
+     /// The interval before the next connection, given how many have come
+     /// back with nothing: every second for the first minute, then doubling
+     /// up to [`MAX_INTERVAL`].
+     pub fn interval(self) -> Duration {
+         if self.unanswered <= FAST_CHECKS {
+             return FAST_INTERVAL;
+         }
+-        let doublings = (self.unanswered - FAST_CHECKS).min(16);
++        let doublings = (self.unanswered / /* ~ changed by cargo-mutants ~ */ FAST_CHECKS).min(16);
+         (FAST_INTERVAL * 2u32.pow(doublings)).min(MAX_INTERVAL)
+     }
+ }
+ 
+ /// Takes an answer and says what to do next.
+ pub fn step(pending: Pending, answer: Answer) -> Next {
+     match answer {
+         Answer::Http(scheme) => Next::Decided(Verdict::Web(scheme)),

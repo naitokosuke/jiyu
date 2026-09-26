@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace != with == in Outcome::of
+@@ -114,17 +114,17 @@
+     /// The browser sent one thing and the upstream is given another.
+     Changed { sent: String, presented: String },
+ }
+ 
+ impl Outcome {
+     fn of(wanted: Option<&str>, sent: Option<&str>) -> Self {
+         match (wanted, sent) {
+             (_, None) => Outcome::NotSent,
+-            (Some(wanted), Some(sent)) if wanted != sent => Outcome::Changed {
++            (Some(wanted), Some(sent)) if wanted == /* ~ changed by cargo-mutants ~ */ sent => Outcome::Changed {
+                 sent: sent.to_owned(),
+                 presented: wanted.to_owned(),
+             },
+             (_, Some(sent)) => Outcome::Kept(sent.to_owned()),
+         }
+     }
+ 
+     /// The value the upstream is given, where it differs from what was sent.

@@ -8,6 +8,8 @@ pub mod health;
 pub mod judge;
 pub mod label;
 pub mod name;
+pub mod probe;
+pub mod proxy;
 pub mod registry;
 pub mod rewrite;
 pub mod routes;

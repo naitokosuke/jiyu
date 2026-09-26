@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/probe.rs
++++ replace Pending::unanswered -> u32 with 0
+@@ -102,17 +102,17 @@
+ impl Pending {
+     /// A check that has not asked yet.
+     pub const fn new() -> Self {
+         Self { unanswered: 0 }
+     }
+ 
+     /// How many connections have come back with nothing.
+     pub const fn unanswered(self) -> u32 {
+-        self.unanswered
++        0 /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// The interval before the next connection, given how many have come
+     /// back with nothing: every second for the first minute, then doubling
+     /// up to [`MAX_INTERVAL`].
+     pub fn interval(self) -> Duration {
+         if self.unanswered <= FAST_CHECKS {
+             return FAST_INTERVAL;

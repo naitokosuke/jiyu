@@ -1,0 +1,28 @@
+--- crates/jiyu-core/src/proxy.rs
++++ replace Outcome::of -> Self with Default::default()
+@@ -112,24 +112,17 @@
+     /// The browser sent this, and the upstream is given it as it is.
+     Kept(String),
+     /// The browser sent one thing and the upstream is given another.
+     Changed { sent: String, presented: String },
+ }
+ 
+ impl Outcome {
+     fn of(wanted: Option<&str>, sent: Option<&str>) -> Self {
+-        match (wanted, sent) {
+-            (_, None) => Outcome::NotSent,
+-            (Some(wanted), Some(sent)) if wanted != sent => Outcome::Changed {
+-                sent: sent.to_owned(),
+-                presented: wanted.to_owned(),
+-            },
+-            (_, Some(sent)) => Outcome::Kept(sent.to_owned()),
+-        }
++        Default::default() /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// The value the upstream is given, where it differs from what was sent.
+     pub fn presented(&self) -> Option<&str> {
+         match self {
+             Outcome::Changed { presented, .. } => Some(presented),
+             Outcome::NotSent | Outcome::Kept(_) => None,
+         }

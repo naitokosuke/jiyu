@@ -1,0 +1,21 @@
+--- crates/jiyu-core/src/probe.rs
++++ replace == with != in step
+@@ -129,17 +129,17 @@
+         Answer::NotHttp(why) => Next::Decided(Verdict::NotHttp(why)),
+         Answer::Unknown => {
+             let pending = Pending {
+                 unanswered: pending.unanswered.saturating_add(1),
+             };
+             Next::Again {
+                 after: pending.interval(),
+                 pending,
+-                notice: (pending.unanswered == FAST_CHECKS).then_some(STILL_CHECKING),
++                notice: (pending.unanswered != /* ~ changed by cargo-mutants ~ */ FAST_CHECKS).then_some(STILL_CHECKING),
+             }
+         }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
