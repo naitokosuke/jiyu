@@ -426,6 +426,45 @@ ADR の文言どおり一名一行に直した
 時間切れ 2 つ（`accept` が `None` を返す、`forward` の `&&`）は生存ではない
 どちらもテストが止まらなくなる変異で、24 秒の上限に当たっている
 
+## `jiyu-platform` の cargo-mutants
+
+`cargo mutants --package jiyu-platform`
+
+| | 生存 | 捕捉 | 不可 | 時間切れ |
+| --- | --- | --- | --- | --- |
+| 最初 | 137 | 170 | 29 | 1 |
+
+生存率は 44% で、ほかの crate と桁が違う
+この数字をほかと並べて読んではいけない
+
+この crate は[検証の方針](../design/README.md#検証の方針)が「人が確かめる層」と名指しした側である
+キーチェーン、launchd、`/etc/resolver`、通知、`open(1)` との受け答えで、変異が生き残るのは検査が足りないからではなく、機械で確かめないと決めた範囲だからである
+生存の内訳もそのとおりになっている
+
+| ファイル | 生存 | 中身 |
+| --- | --- | --- |
+| `listen.rs` | 46 | ほとんどが `mod macos` の syscall の包み |
+| `notify.rs` | 23 | 通知の送出 |
+| `trust.rs` | 21 | `security(1)` の呼び出し |
+| `service.rs` | 16 | `launchctl` の呼び出し |
+| `resolver.rs` | 8 | `/etc/resolver` の読み書き |
+| `paths.rs` | 6 | 環境変数の読み取り |
+| `usage.rs` | 5 | `getrusage` と `/proc/self/statm` |
+| そのほか | 12 | |
+
+この計測から意味を取り出せるのは、純粋な部分に限られる
+そこに足したのは次の二つである
+
+- `parse_proc_args` の二つの筋。領域が引数の数に届かず、しかも最後に NUL が無いまま終わる場合と、引数の数が 0 の場合。どちらも `argv.len() < argc || argv.is_empty()` の行に届く唯一の入り方で、既存のテストはその手前の分岐で返っていた
+- `control_socket_in` が空の `XDG_RUNTIME_DIR` を無視すること。Linux だけの筋なので、この Mac の計測では等価な変異に見える。Linux の CI で効く
+
+残りのうち、次のものは変異が等価である
+
+- `usage.rs:114` は `#[cfg(not(target_os = "macos"))]` の側で、macOS では compile されない
+- `usage.rs:108` の `read < size` を `>` にしても、`proc_pidinfo` が成功すれば `read == size`、失敗すれば零で埋めた構造体を読むので同じ零になる
+
+`jiyu-platform` の検査は、この数字ではなく[実機検証の記録](verification-2026-09.md)で読む
+
 ## 出典
 
 - [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani)（道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異）

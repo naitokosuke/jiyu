@@ -780,6 +780,35 @@ mod macos {
             );
         }
 
+        /// The region ends part-way through the arguments, with no NUL
+        /// after the last of them, so the loop runs out rather than
+        /// meeting an empty word. What was read is a title, not a command
+        /// line the count says is longer than it is.
+        #[test]
+        fn a_region_that_ends_before_the_count_is_met_is_a_title() {
+            let mut buf = 3i32.to_ne_bytes().to_vec();
+            buf.extend_from_slice(b"/bin/x\0");
+            buf.extend_from_slice(b"puma 8.0.2\0[rails]");
+            assert_eq!(
+                parse_proc_args(&buf),
+                Arguments::Renamed {
+                    title: "puma 8.0.2".to_owned(),
+                }
+            );
+        }
+
+        /// A count of none leaves nothing to read, and nothing read is not
+        /// a command line a dev server can be judged by (ADR 0022).
+        #[test]
+        fn a_count_of_no_arguments_says_nothing() {
+            assert_eq!(parse_proc_args(&answer(0, "/bin/x", &[], 0)), Arguments::Unknown);
+            assert_eq!(
+                parse_proc_args(&answer(0, "/bin/x", &["TERM=xterm"], 0)),
+                Arguments::Unknown,
+                "an environment without a command line is still no command line"
+            );
+        }
+
         /// The same process, its title short enough that the region ends
         /// before the count of arguments is met.
         #[test]
