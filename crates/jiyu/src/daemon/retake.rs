@@ -9,9 +9,6 @@
 //! firewall dialog with nobody at the keyboard, which 権限境界 rules out
 //! (ADR 0006). The bootout would kill the daemon mid-command, so it asks
 //! launchd for a one-shot job, `jiyu daemon reload`, that outlives it.
-//!
-//! The restart costs little: a daemon without the standard ports has
-//! handed out no URLs, so there is no traffic to cut.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -21,9 +18,6 @@ use jiyu_platform::service;
 
 use super::starts;
 
-/// Set by what a round does to whoever holds the port — they see a
-/// connection opened and closed with nothing sent — not by what it costs
-/// jiyu.
 const EVERY: Duration = Duration::from_secs(10);
 
 /// Twenty to thirty seconds of quiet, so that jiyu does not take the port
@@ -35,7 +29,6 @@ const SETTLED: u32 = 3;
 /// [`super::starts`] watches.
 const COOLDOWN: u64 = 15 * 60;
 
-/// Anything slower than this is a listener that is not accepting, which is
 /// still a listener.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -45,9 +38,6 @@ pub fn wanted(started_at_login: bool, has_standard_ports: bool) -> bool {
     cfg!(target_os = "macos") && started_at_login && !has_standard_ports
 }
 
-/// Ends this daemon and starts one that has the ports. The reloader writes
-/// to the daemon's own `log`, so a reload that went wrong is read beside
-/// the daemon that asked for it.
 pub async fn watch(plist: PathBuf, log: PathBuf) {
     let addrs = standard_addrs();
     let mut asked_at = crate::doctor::ports::asked_at();
@@ -82,7 +72,6 @@ pub async fn watch(plist: PathBuf, log: PathBuf) {
     }
 }
 
-/// Blocking: writes a file and runs `launchctl`.
 fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     crate::doctor::ports::note_ask()?;
     let job = service::Reload {
@@ -111,9 +100,6 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     }
 }
 
-/// The addresses launchd has to bind for jiyu (ADR 0006), with 443 first:
-/// where something holds the standard ports it is usually a web server that
-/// holds both, so the first address asked is the one that answers.
 fn standard_addrs() -> [SocketAddr; 4] {
     const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
@@ -136,7 +122,6 @@ async fn nothing_listens(addrs: &[SocketAddr]) -> bool {
                 tracing::trace!(%addr, "something still holds a standard port");
                 return false;
             }
-            // Refused, or an address this machine does not have.
             Ok(Err(_)) => {}
             Err(_) => {
                 tracing::debug!(%addr, "a standard port did not answer or refuse; counting it held");
@@ -159,8 +144,6 @@ struct Rounds {
 }
 
 impl Rounds {
-    /// A clock that moved backwards leaves `asked_at` in the future and
-    /// keeps jiyu waiting, which is the harmless direction.
     fn round(&mut self, free: bool, asked_at: u64, now: u64) -> Step {
         if !free {
             self.free = 0;
@@ -178,8 +161,6 @@ impl Rounds {
 mod tests {
     use super::*;
 
-    /// Midway through 2026, so the cooldown arithmetic is done on the kind
-    /// of number the daemon really sees.
     const NOW: u64 = 1_780_000_000;
 
     const ATTEMPTS: u32 = 10;

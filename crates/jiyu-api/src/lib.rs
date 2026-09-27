@@ -17,12 +17,8 @@ pub const LOG_FOLLOW_PATH: &str = "/v1/log/follow";
 /// can be swapped in (requirements: UI の分離; #202).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Log {
-    /// `None` while the daemon's output goes to the terminal it was
-    /// started from, where there is no log to ask for.
     pub path: Option<String>,
     pub lines: Vec<String>,
-    /// The one previous log, when rotation left an older one beside a
-    /// current one that held fewer lines than were asked for.
     pub previous: Option<String>,
 }
 
@@ -33,8 +29,6 @@ pub struct Log {
 pub struct Reserve {
     pub process: jiyu_core::table::Process,
     pub dir: std::path::PathBuf,
-    /// Two dev servers in one directory have nothing else to tell them
-    /// apart until they have ports (`jiyu_core::table::Entry::run`).
     pub command: String,
 }
 
@@ -55,18 +49,12 @@ pub struct Status {
     pub pid: Option<u32>,
 }
 
-/// macOS does not let one process read another's, so the daemon reports
-/// its own.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub uptime_seconds: f64,
     pub cpu_seconds: f64,
-    /// What the 50 MB of 常駐時の資源 is about. Zero from a platform that
-    /// does not answer.
     #[serde(default)]
     pub resident_memory_bytes: u64,
-    /// A high-water mark that never comes back down, so it is reported
-    /// beside the resident set rather than instead of it.
     pub peak_memory_bytes: u64,
 }
 
