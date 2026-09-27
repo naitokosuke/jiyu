@@ -899,4 +899,133 @@ mod tests {
         assert_eq!(watch_command("x"), Some(WatchCommand::Help));
         assert_eq!(watch_command(""), None);
     }
+
+    /// `jiyu url` answers for the worktree the caller is in, which is the
+    /// whole of what an agent asks it (requirements: エージェントが動作確認
+    /// する). A server in another worktree is another worktree's.
+    #[test]
+    fn url_answers_for_this_worktree_and_no_other() {
+        let mut elsewhere = running("https://main.blog.localhost", "/src/blog");
+        elsewhere.place.worktree = Some("/src/blog".into());
+        elsewhere.place.repo = Some("blog".into());
+        let servers = Servers {
+            running: vec![running("https://main.shop.localhost", "/src/shop"), elsewhere],
+            ..Servers::default()
+        };
+
+        assert_eq!(
+            url(&servers, &here("/src/shop"), false),
+            UrlChoice::Urls(vec!["https://main.shop.localhost".into()])
+        );
+
+        let mut in_blog = here("/src/blog");
+        in_blog.worktree = Some(PathBuf::from("/src/blog"));
+        assert_eq!(
+            url(&servers, &in_blog, false),
+            UrlChoice::Urls(vec!["https://main.blog.localhost".into()])
+        );
+    }
+
+    /// Outside Git there is no worktree to match on, so the working
+    /// directory is the whole of what says which server is this one. A dev
+    /// server in a plain directory is named all the same (`Origin::Plain`).
+    #[test]
+    fn url_outside_git_answers_for_this_directory() {
+        let plain = |url: &str, dir: &str| {
+            let mut server = running(url, dir);
+            server.place.worktree = None;
+            server.place.repo = None;
+            server.place.branch = None;
+            server
+        };
+        let servers = Servers {
+            running: vec![
+                plain("https://site.localhost", "/tmp/site"),
+                plain("https://other.localhost", "/tmp/other"),
+            ],
+            ..Servers::default()
+        };
+        let here = |dir: &str| Placement {
+            worktree: None,
+            branch: None,
+            dir: PathBuf::from(dir),
+            origin: Origin::Plain {
+                dir: dir.rsplit('/').next().unwrap_or(dir).to_owned(),
+            },
+            device: None,
+        };
+
+        assert_eq!(
+            url(&servers, &here("/tmp/site"), false),
+            UrlChoice::Urls(vec!["https://site.localhost".into()])
+        );
+        assert_eq!(
+            url(&servers, &here("/tmp/other"), false),
+            UrlChoice::Urls(vec!["https://other.localhost".into()])
+        );
+        assert_eq!(url(&servers, &here("/tmp/neither"), false), UrlChoice::Nothing);
+    }
+
+    /// `--all` is what shows the names kept for servers that are not
+    /// running, and opening one of those is how a user gets back to a
+    /// stopped dev server (`jiyu open`, ADR 0018).
+    #[test]
+    fn stopped_names_are_listed_under_all_and_not_otherwise() {
+        let servers = Servers {
+            running: vec![running("https://main.shop.localhost", "/src/shop")],
+            stopped: vec![StoppedName {
+                url: "https://old.shop.localhost".into(),
+                place: place("/src/shop"),
+                last_used: 0,
+            }],
+            ..Servers::default()
+        };
+
+        let plain = ls(&servers, false);
+        assert!(!plain.contains("Stopped"), "{plain}");
+        assert!(!plain.contains("old.shop.localhost"), "{plain}");
+
+        let all = ls(&servers, true);
+        assert!(all.contains("Stopped:"), "{all}");
+        assert!(all.contains("https://old.shop.localhost"), "{all}");
+    }
+
+    /// The number beside a URL is what the user types to copy or open it,
+    /// so a line for a URL that has one has to carry it — in the list and
+    /// in the events that arrive after it.
+    #[test]
+    fn watch_numbers_every_url_it_offers() {
+        let mut picks = Picks::default();
+        let listed = watch_list(&monorepo(), &mut picks);
+        assert!(listed.contains("[1]"), "{listed}");
+        assert!(listed.contains("[2]"), "{listed}");
+        assert!(listed.contains("https://main.shop.localhost"), "{listed}");
+
+        // A URL already listed keeps the number it was given.
+        let line = watch_event_line(
+            &jiyu_api::Event::Assigned {
+                url: "https://main.shop.localhost".into(),
+                first: false,
+            },
+            &mut picks,
+        );
+        assert_eq!(
+            line,
+            format!(
+                "[{}] + https://main.shop.localhost",
+                picks.number("https://main.shop.localhost")
+            )
+        );
+        assert!(line.starts_with("[1] "), "{line}");
+
+        // An event about no URL of its own is not numbered.
+        let problem = watch_event_line(
+            &jiyu_api::Event::Problem {
+                item: "trust".into(),
+                cause: "gone".into(),
+            },
+            &mut picks,
+        );
+        assert_eq!(problem, "! trust: gone");
+    }
 }

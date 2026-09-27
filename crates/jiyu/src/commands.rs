@@ -393,7 +393,13 @@ async fn daemon_takes_up_the_new_ca() -> String {
     let Ok(socket) = jiyu_platform::paths::control_socket() else {
         return "It is used by the next daemon that starts.".to_owned();
     };
-    match client::status(&socket).await {
+    takes_up_the_new_ca(&socket).await
+}
+
+/// The same, asked of the daemon on `socket`, so that each of the three
+/// answers can be driven from a test.
+pub async fn takes_up_the_new_ca(socket: &std::path::Path) -> String {
+    match client::status(socket).await {
         Ok(status) if status.daemon_version == env!("CARGO_PKG_VERSION") => {
             "The running daemon takes it up within a few seconds; nothing else to do.".to_owned()
         }
