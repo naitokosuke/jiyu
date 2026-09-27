@@ -804,3 +804,25 @@ async fn the_missing_ports_row_carries_why_when_asked() {
 
     daemon.stop().await;
 }
+
+/// `jiyu trust --renew` says what is left to do, and what that is depends
+/// on the daemon it finds. Saying "restart the daemon" when nothing is
+/// running, or when the daemon takes the CA up by itself, is how the
+/// command came to ask for a restart nobody performed (#72).
+#[tokio::test]
+async fn what_is_left_to_do_after_a_new_ca_depends_on_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+
+    let none = jiyu::commands::takes_up_the_new_ca(&path).await;
+    assert!(none.contains("No daemon is running"), "{none}");
+
+    let daemon = Running::start(&path).await;
+    let running = jiyu::commands::takes_up_the_new_ca(&path).await;
+    assert!(
+        running.contains("takes it up within a few seconds"),
+        "a daemon of this version needs nothing doing: {running}"
+    );
+    assert!(!running.contains("restart"), "{running}");
+    daemon.stop().await;
+}

@@ -1,7 +1,7 @@
-# 検証の道具の試行（2026-09-25）
+# 検証の道具の試行（2026-09-25〜27）
 
 [設計の外枠](../design/README.md#検証の方針)が定める道具のうち、Kani と cargo-mutants をこのリポジトリで実際に動かした記録である
-確度はいずれも「確認できた（ローカル実機で確認）」で、機械は macOS 27.0 の Apple Silicon、`nix develop` の中である
+確度はいずれも「確認できた」で、断りのないものはローカル実機（macOS 27.0 の Apple Silicon、`nix develop` の中）、CI と書いたものは GitHub Actions の runner である
 
 ## Kani
 
