@@ -21,17 +21,9 @@ use super::state::{Incoming, Msg};
 
 /// Time between scans (ADR 0007), and how far it stretches where a scan is
 /// slow, so that scanning stays a small share of the processor.
-///
-/// The stretch is public because it is the longest the loop may leave a
-/// dev server waiting of its own accord, which is what the measurement of
-/// URL arrival in `crates/jiyu/tests/detection.rs` holds the machine to:
-/// scans further apart than this were not the loop's doing.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 pub const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
-/// What the loop has done since this daemon started: how many scans it has
-/// made, and how many of them listed the listeners in full.
-///
 /// Taking the cheap path instead of listing is the whole of how the daemon
 /// stays under its processor target
 /// (docs/tech-notes/performance-2026-09.md), and this is that in a form a
@@ -41,15 +33,12 @@ pub const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// either way. It is what #94 broke — a window that never closed, so every
 /// scan listed — and the measurement in `crates/jiyu/tests/scale.rs` holds
 /// the loop to it whatever the machine was doing.
-///
-/// Two relaxed adds once a second, read by nothing but that measurement.
 pub mod counts {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     pub(super) static SCANS: AtomicU64 = AtomicU64::new(0);
     pub(super) static LISTINGS: AtomicU64 = AtomicU64::new(0);
 
-    /// The scans so far, and how many of them listed in full.
     pub fn taken() -> (u64, u64) {
         (SCANS.load(Ordering::Relaxed), LISTINGS.load(Ordering::Relaxed))
     }
@@ -59,8 +48,6 @@ pub mod counts {
 /// (ADR 0007).
 const SCAN_SHARE: u32 = 20;
 
-/// The interval after a scan that took `elapsed`: long enough that scanning
-/// stays under a twentieth of the time, within the bounds above.
 fn next_interval(current: Duration, elapsed: Duration) -> Duration {
     let wanted = elapsed * SCAN_SHARE;
     let interval = wanted.clamp(SCAN_INTERVAL, MAX_SCAN_INTERVAL);
@@ -74,11 +61,6 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
 /// are listed in full anyway. The summary misses a process that was already
 /// running and opens a listener without touching anything else, so a full
 /// listing every ten seconds bounds how long such a server stays unseen.
-///
-/// Public because it is also the shape of the daemon's own idle cost: one
-/// cheap summary a scan and one listing in this many. The measurement in
-/// `crates/jiyu/tests/scale.rs` builds what that work costs on the machine
-/// it is running on out of the same two numbers.
 pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
 /// How many scans a process is watched for after it appears, which is the
@@ -87,78 +69,34 @@ pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 /// found by the listing that happens anyway every ten scans.
 const YOUNG_SCANS: u32 = 30;
 
-/// How many scans the processes already running at the first scan are
-/// watched for.
-///
 /// They are a weaker signal than a process the daemon watched appear: that
 /// one is known to be at most a scan old, so [`YOUNG_SCANS`] are that many
 /// seconds of its own life, while these have been up for a time the daemon
 /// cannot know and are mostly hours old. They are also the expensive case,
 /// being every process this user runs at once, which is what a full listing
 /// costs.
-///
-/// [`MAX_TRUSTED_SUMMARIES`] scans is where what the first scan knows runs
-/// out. By then the listing that happens anyway has run once, so every
-/// process that listens is known and the summary watches it. One that was
-/// still building at the daemon's start and binds later than that is no
-/// different from a process that has sat idle for hours and suddenly binds,
-/// which is the gap [`MAX_TRUSTED_SUMMARIES`] is there to bound.
 const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
 
-/// How long the processes of the first scan stay young, at worst: that many
-/// scans, plus the one that ages the last of them out, each of them
-/// possibly stretched to [`MAX_SCAN_INTERVAL`].
-///
-/// Until it has passed, the daemon is still taking stock of what was
-/// running before it started. What it does after is its idle behaviour,
-/// which is what the resource targets are about (requirements: 常駐時の資源),
-/// so the test that measures them waits this out first.
 pub const FIRST_SCAN_YOUNG_WINDOW: Duration = MAX_SCAN_INTERVAL.saturating_mul(FIRST_SCAN_YOUNG_SCANS + 1);
 
-/// The listeners of the last scan, what says whether they can have changed
-/// since, and the state each scan decides them against.
 struct Listing {
-    /// The listeners themselves, sorted, to skip the work when a listing
-    /// finds what the last one found.
     sockets: Vec<listen::ListeningSocket>,
-    /// The summary that held when those listeners were listed.
     summary: Option<u64>,
-    /// How many scans in a row have trusted that summary.
     trusted: u32,
-    /// The ports tied to a directory by hand (ADR 0024), as they were at
-    /// the last scan.
     registered: registered::Ports,
-    /// The core's copy, which every `jiyu register` goes through.
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
-    /// Where `jiyu run` says which process it started (ADR 0025), for the
-    /// dev servers that lose the environment marker.
     marks: crate::runmark::Marks,
-    /// Ports whose tie was made, moved, or undone since the last scan.
     ties_changed: Vec<u16>,
-    /// Servers to report again, because the tie decided them differently
-    /// than the last scan did, or because another process wears their pid
-    /// now. Drained by the caller after each scan.
     reconsider: Vec<ServerId>,
-    /// The microsecond each listening process started, at the last scan:
-    /// what says whether a pid still names the process it did
-    /// (docs/design/README.md, 観測の写真).
     starts: BTreeMap<u32, Option<u64>>,
-    /// The processes this user ran at the last scan, and how many scans
-    /// each recent one is still watched for.
     seen_pids: Option<BTreeSet<u32>>,
     young: HashMap<u32, u32>,
 }
 
 impl Listing {
-    /// Whether listing the listeners in full is worth its cost now.
-    ///
     /// The daemon's own process is left out: it opens and closes a socket
     /// for every request it proxies and every server it probes, which says
     /// nothing about what others listen on.
-    ///
-    /// A tie made or undone since the last scan is worth a listing whatever
-    /// the summary says: the sockets have not changed, what jiyu makes of
-    /// them has.
     fn worth_listing(&mut self, own_pid: u32) -> bool {
         let registered = registered::Ports::clone(&self.ties.borrow_and_update());
         if registered != self.registered {
@@ -170,26 +108,16 @@ impl Listing {
         // first — and nothing about the process is different until it does:
         // it was already there, and opening the socket is all that changes.
         // So the processes that recently appeared are held against the
-        // summary alongside the ones that already listen. The summary asks
-        // what everything it is given listens on, so it sees the socket a
-        // young process opens, and a scan where nothing moved still costs
-        // the cheap path rather than a full listing.
-        //
-        // Listing in full for as long as anything is young would not be a
-        // startup cost: a machine at rest starts and ends processes every
         // few seconds, so something is nearly always within its window and
         // the cheap path would almost never be taken (#94).
         if !self.watch_young() {
             // Without a process list there is nothing cheaper than listing.
             return true;
         }
-        // The listeners are sorted by process, so this holds each once.
         let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
         watched.dedup();
         watched.extend(self.young.keys().copied());
         watched.retain(|pid| *pid != own_pid);
-        // The summary hashes what it is given in order, so the same set has
-        // to read the same whichever side each pid came from.
         watched.sort_unstable();
         watched.dedup();
         let summary = listen::activity_summary(&watched);
@@ -202,20 +130,8 @@ impl Listing {
         true
     }
 
-    /// Takes in the processes that appeared since the last scan and ages
-    /// the ones already being watched, so that [`Listing::young`] holds the
-    /// ones that may still be about to listen.
-    ///
     /// `false` where the platform has no process list: nothing there can be
     /// told apart, and the caller has nothing cheaper than a full listing.
-    ///
-    /// On the first scan every process is taken in. The daemon has just
-    /// started and has nothing to compare against, so it cannot tell a
-    /// process that has been up for hours from one launched a second ago
-    /// and still building — and the second is the case that matters, since
-    /// a daemon starts at login and after every upgrade, exactly when dev
-    /// servers are starting too. They are watched for fewer scans than one
-    /// the daemon saw appear, for the reason on [`FIRST_SCAN_YOUNG_SCANS`].
     fn watch_young(&mut self) -> bool {
         let Some(pids) = listen::processes_of_this_user() else {
             return false;
@@ -242,27 +158,18 @@ impl Listing {
     }
 }
 
-/// How many command lines to show when a server was not registered.
 const MAX_SHOWN_COMMANDS: usize = 3;
 
-/// How much of each command line to show.
 const MAX_COMMAND_CHARS: usize = 80;
 
 struct ProbeResult {
     id: ServerId,
-    /// The check so far: how many connections came back with nothing.
-    /// What to do with the next answer is `jiyu_core::probe::step`.
     pending: Pending,
     classification: Classification,
     upstream_addr: std::net::SocketAddr,
     placement: Option<Placement>,
 }
 
-/// `ties` carries the ports tied to a directory by hand (ADR 0024) as the
-/// core holds them; it is read at every scan, so a tie takes effect at once.
-///
-/// `marks` is where `jiyu run` says which process it started, for the dev
-/// servers that lose the environment marker (`crate::runmark`).
 pub async fn run(
     core: mpsc::Sender<Incoming>,
     config: std::sync::Arc<crate::config::Live>,
@@ -272,11 +179,8 @@ pub async fn run(
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Some(Processes::new());
-    // What the command lines said about each server, so they are read once.
     let mut decided = Some(HashMap::new());
-    // The owner and working directory of each listening process.
     let mut known_processes = Some(BTreeMap::new());
-    // The listeners of the last scan, to skip the work when nothing changed.
     let mut listing = Some(Listing {
         sockets: Vec::new(),
         summary: None,
@@ -321,9 +225,6 @@ pub async fn run(
         }
 
         let now = Instant::now();
-        // Listing the listeners is the costly part of a round, so it only
-        // happens when a scan is due. Waking for a settling deadline reports
-        // what the last scan already found.
         if now >= next_scan {
             let mut owned = processes.take().expect("processes are returned after each scan");
             let mut known = decided.take().expect("decisions are returned after each scan");
@@ -360,7 +261,6 @@ pub async fn run(
             next_scan = now + interval;
 
             match scanned {
-                // Nothing changed since the last scan; `latest` still holds.
                 Ok(None) => {}
                 Ok(Some(found)) => {
                     latest = found;
@@ -413,15 +313,10 @@ pub async fn run(
     }
 }
 
-/// What a scan decided about one listening process.
 #[derive(Clone, Debug)]
 struct Decision {
-    /// Why it gets no URL; `None` when it is a dev server.
     exclusion: Option<Exclusion>,
-    /// Where it runs, for naming it (ADR 0017).
     placement: Option<Placement>,
-    /// The mark of the `jiyu run` that started it, where one did
-    /// (ADR 0025): the name held for that run is waiting under it (#148).
     run: Option<Process>,
 }
 
@@ -437,18 +332,12 @@ fn scan(
     listing: &mut Listing,
 ) -> Result<Option<Scanned>, listen::ListError> {
     counts::SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // Listing the listeners costs several milliseconds, so a cheap summary
-    // decides first whether anything can have changed. This is the usual
-    // case at rest, and what keeps the daemon's share of the processor low.
     if !listing.worth_listing(own_pid) {
         return Ok(None);
     }
     counts::LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
-    // Nothing listens differently than a moment ago, the ties are the same,
-    // and every pid is worn by the process it was: the last answer still
-    // holds, and the work below can be skipped.
     let ties_changed = std::mem::take(&mut listing.ties_changed);
     if sockets == listing.sockets
         && ties_changed.is_empty()
@@ -462,10 +351,6 @@ fn scan(
 
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.dedup();
-    // Which process wears each pid right now, by the microsecond it
-    // started. A pid comes round again, and everything read about a
-    // process is kept only while the process it was read from is the one
-    // listening (docs/design/README.md, 観測の写真).
     let starts: BTreeMap<u32, Option<u64>> = pids.iter().map(|&pid| (pid, listen::started_at(pid))).collect();
     let restarted: Vec<u32> = starts
         .iter()
@@ -473,7 +358,6 @@ fn scan(
         .map(|(pid, _)| *pid)
         .collect();
     listing.starts = starts;
-    // The owner and the working directory are read once per process: a dev
     // server keeps both, and a process that ends takes its sockets with it.
     let unknown: Vec<u32> = pids
         .iter()

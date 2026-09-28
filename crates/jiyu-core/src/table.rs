@@ -178,7 +178,6 @@ impl Holders {
         }
     }
 
-    /// Whether no process is recorded twice.
     fn each_once(&self) -> bool {
         // Over the array itself, so that the proofs do not have to model
         // a heap allocation of a symbolic size.
@@ -217,70 +216,39 @@ impl<'de> Deserialize<'de> for Holders {
     deserialize = "B: Deserialize<'de>, B::Host: Deserialize<'de>, C: Deserialize<'de>"
 ))]
 pub struct Entry<B: Base = Name, C = String> {
-    /// The name as built from the origin, before collisions were resolved.
     pub base: B,
-    /// The name actually assigned.
     pub name: B::Host,
     pub running: bool,
-    /// Last time the name was assigned or stopped, in seconds since the Unix epoch.
     pub last_used: u64,
     /// The processes seen listening for this name, kept so that a daemon
     /// starting again can tell a dev server that is new to it from one that
     /// is new.
-    ///
     /// A daemon starts with nothing running and reads the branch each
     /// worktree is on now, which is not the branch its dev servers were
     /// started on; naming by that would rename a server that never stopped,
     /// and since ADR 0019 the daemon replaces itself at every upgrade. A
     /// process that is in here is a process this name was already given to,
     /// whatever the key says about the branch.
-    ///
-    /// It lives in the row rather than in a file of its own so that the two
-    /// cannot drift: reclaiming a name takes its processes with it in the
-    /// same step, and a row written by a daemon before this one is read with
-    /// the name it belongs to. It means nothing after the machine restarts —
-    /// pids and start times are gone with it — and then it simply matches
-    /// nothing, leaving the names themselves, which do survive.
-    ///
-    /// Several processes can hold one port, a reloader and the worker it
-    /// forked, and they are one server under one name, so they are all in
-    /// here: whichever of them a new daemon happens to see first finds the
-    /// name.
     #[serde(default, skip_serializing_if = "Holders::is_empty")]
     pub processes: Holders,
     /// The command of the `jiyu run` this name was last given to, where one
     /// started it (ADR 0025).
-    ///
     /// It is what tells two dev servers in one directory apart before
     /// either has a port. The port does it afterwards, and nothing else
     /// can: they are in the same worktree, on the same branch, in the same
     /// directory, and their names are built from all three, so a name held
-    /// for one of them would otherwise be the name the other has been
-    /// answering on — a URL in a bookmark, moved to another application
-    /// (ADR 0017). The command is what the user typed to start this server
-    /// and what they will type again, and `jiyu run` already writes it into
-    /// the mark it leaves.
-    ///
-    /// In the row rather than in a file of its own, for the reason above:
-    /// reclaiming a name takes this with it in the same step, and the two
-    /// cannot drift. A row from before it was recorded has none and is
-    /// matched by its port, as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<C>,
     /// The file system the place was on when the name was assigned, as the
     /// kernel numbers devices, where the platform can say.
-    ///
     /// It is what tells a place that was deleted from one that is only out
     /// of reach: when the directory is not there, the nearest ancestor that
     /// is says which file system it is on now, and a different number
     /// means the mount went away with the directory on it (ADR 0017,
-    /// `jiyu_core::registry::Presence`). A row from before it was recorded
-    /// has none, and a missing directory counts as deleted, as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<u64>,
 }
 
-/// One row of the table, as persisted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(
     serialize = "P: Serialize, B: Serialize, B::Host: Serialize, C: Serialize",
@@ -294,16 +262,11 @@ pub struct Record<P = Place, B: Base = Name, C = String> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Assigned<P = Place, B: Base = Name, C = String> {
     pub name: B::Host,
-    /// True when this key had no name before. Only first assignments are announced (ADR 0018).
     pub first: bool,
-    /// Stopped names reclaimed to make room.
     pub reclaimed: Vec<Record<P, B, C>>,
 }
 
 /// The table has no room for another name: every row is a running dev
-/// server. The requirements allow fifty of those and five hundred names,
-/// so this is a table something else has filled, and the daemon reports
-/// it rather than renaming what is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
@@ -315,7 +278,6 @@ impl fmt::Display for Full {
 
 impl std::error::Error for Full {}
 
-/// The names, in an array of `N` rows.
 #[derive(Clone, Debug)]
 pub struct Table<P = Place, B: Base = Name, C = String, const N: usize = DEFAULT_LIMIT> {
     rows: Box<[Option<Record<P, B, C>>; N]>,
@@ -334,9 +296,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// A table holding `records`. Past `N` of them, the least recently used
-    /// stopped rows are left out, and past that the least recently used of
-    /// the rest.
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
         let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
         let excess = records.len().saturating_sub(N);
@@ -357,13 +316,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.rows.iter().flatten().cloned().collect()
     }
 
-    /// The rows that outlive this daemon: every row but the names held for
-    /// a run that has not listened yet ([`Slot::Run`]).
-    ///
-    /// This is what is written to disk and what the shell hook's list of
-    /// repositories is built from. A reservation is not a dev server that
-    /// ran; it is a promise made to a process this daemon can still see,
-    /// and the next daemon has no way to keep it.
     pub fn kept_records(&self) -> Vec<Record<P, B, C>> {
         self.rows
             .iter()
@@ -392,12 +344,10 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.rows.iter().all(Option::is_none)
     }
 
-    /// How many rows the table can hold.
     pub fn capacity(&self) -> usize {
         N
     }
 
-    /// The key of the name `process` was last seen listening for on `port`.
     ///
     /// This is how a daemon recognises a dev server it has already named
     /// after starting again with nothing running. The pair names one

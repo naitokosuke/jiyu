@@ -43,8 +43,6 @@ use crate::routes::{Route, SharedRoutes};
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
-/// Counts how many times a request passed through jiyu, to stop a dev
-/// server whose own proxy sends requests back to jiyu (portless does the same).
 const HOPS_HEADER: &str = "x-jiyu-hops";
 const MAX_HOPS: u32 = 5;
 
@@ -64,7 +62,6 @@ const HOP_BY_HOP: &[&str] = &[
 /// not listening would hold the request for the OS default (75 s on macOS).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long a client may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a request waits for a dev server that stopped answering to come
@@ -80,9 +77,7 @@ pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
 
-/// A dev server that refused a connection, and what jiyu knew at the time.
 struct Suspect {
-    /// The address that refused. Another address is another server.
     addr: SocketAddr,
     /// The routes as they stood, so that anything detection publishes
     /// afterwards is taken as the newer word.
@@ -108,11 +103,8 @@ impl Default for Timeouts {
 pub struct Proxy {
     routes: SharedRoutes,
     http: Client<HttpConnector, Body>,
-    /// For dev servers that listen with HTTPS. Their certificates are not
-    /// verified; see `jiyu_pki::loopback`.
     https: Client<HttpsConnector<HttpConnector>, Body>,
     restart_grace: Duration,
-    /// Names whose dev server refused a connection just now.
     suspects: Mutex<HashMap<String, Suspect>>,
     /// Names whose dev server turned them away at its host check, for
     /// whoever asks the daemon rather than opening the URL (#104).
@@ -120,8 +112,6 @@ pub struct Proxy {
     /// Names whose dev server refused a WebSocket handshake for them,
     /// which nobody learns of from the browser (#129).
     refusals: Arc<compat::Refusals>,
-    /// What each project's requests present to their upstream. Replaced
-    /// whole when the settings change, and read without locking.
     rewrites: arc_swap::ArcSwap<Rewrites>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
@@ -131,13 +121,9 @@ pub struct Proxy {
     /// rather than only the ones that did not work (requirements: 観測性).
     /// Off until the settings turn it on.
     log_requests: AtomicBool,
-    /// The rewrites already written about, so that the line saying a
-    /// rewrite is in effect costs one line and not one per stylesheet.
     announced: Mutex<HashSet<Shape>>,
 }
 
-/// How many shapes of rewrite are remembered as already written about.
-///
 /// The set holds one entry per name and pair of origins, so a project with
 /// a rewrite contributes one or two and a machine running fifty dev servers
 /// (requirements: 規模) cannot reach this. Past it the set is emptied
@@ -176,8 +162,6 @@ impl Proxy {
         }
     }
 
-    /// Takes the origins projects present to their upstream from the
-    /// settings. Called again whenever the settings change.
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
         // What was written about the rewrites that stood before says
@@ -189,22 +173,14 @@ impl Proxy {
             .clear();
     }
 
-    /// Turns the line-per-request log of rewritten requests on or off.
-    /// Called again whenever the settings change, so the user sees the next
-    /// request without restarting the daemon.
     pub fn set_log_rewrites(&self, on: bool) {
         self.log_rewrites.store(on, Ordering::Relaxed);
     }
 
-    /// Turns the line-per-request log of everything the proxy carries on or
-    /// off, the same way.
     pub fn set_log_requests(&self, on: bool) {
         self.log_requests.store(on, Ordering::Relaxed);
     }
 
-    /// What dev servers have turned away, for the control API to put beside
-    /// the servers it lists (#104).
-    ///
     /// The proxy holds this rather than reporting it to the core, because
     /// it is the proxy that sees both halves: the rejection, and the
     /// request that ends it. Reporting would mean the same knowledge in two
@@ -214,8 +190,6 @@ impl Proxy {
         Arc::clone(&self.rejections)
     }
 
-    /// What dev servers refused a WebSocket handshake for, for the control
-    /// API to put beside the servers it lists (#129).
     #[must_use]
     pub fn refusals(&self) -> Arc<compat::Refusals> {
         Arc::clone(&self.refusals)
@@ -255,17 +229,12 @@ impl Proxy {
         self.routes.load().running(host)
     }
 
-    /// Whether `origin` is a name jiyu itself serves, running or stopped.
-    ///
     /// An origin jiyu does not serve belongs to someone else, however much
     /// it looks like a local name.
     fn serves(&self, origin: &str) -> bool {
         decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
-    /// Whether the address behind `host` refused a connection just now and
-    /// nothing has happened since that would suggest otherwise.
-    ///
     /// The suspicion ends by itself: on a route jiyu publishes afterwards,
     /// on a different address, or after [`SUSPECT_FOR`]. A dev server that
     /// closes its listener and opens it again keeps its process and its
@@ -304,7 +273,6 @@ impl Proxy {
         suspects.insert(host.to_owned(), suspect);
     }
 
-    /// A request that got through says more than the refusal before it.
     fn clear_suspect(&self, host: &str) {
         self.suspects
             .lock()
@@ -312,9 +280,6 @@ impl Proxy {
             .remove(host);
     }
 
-    /// Waits for the dev server on `host` to be worth trying again: a route
-    /// to another address, or the end of the pause after a refusal.
-    ///
     /// `None` only when the name has no running server at all. Waiting ends
     /// in trying: refusing without a connection is what kept a name down
     /// for as long as its server lived.
@@ -347,8 +312,6 @@ impl Proxy {
         }
     }
 
-    /// What the browser gets when the dev server cannot be reached: the
-    /// guide page for a page navigation, a short status for anything else.
     fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
             return guide::page(host, situation, self.routes.load().running_hosts());
@@ -370,7 +333,6 @@ impl Proxy {
     }
 }
 
-/// Answers the paths jiyu reserves on every name.
 fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Body> {
     if guide::is_cross_site(req.headers()) {
         return text(
@@ -384,8 +346,6 @@ fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Bo
     text(StatusCode::NOT_FOUND, "Not found.\n")
 }
 
-/// The parts of a forwarded request that do not depend on which dev server
-/// it goes to, so it can be sent again after a restart.
 struct Template {
     method: Method,
     path: String,
@@ -458,17 +418,13 @@ pub fn tls_config(resolver: Arc<dyn ResolvesServerCert>) -> Arc<ServerConfig> {
     Arc::new(config)
 }
 
-/// What the handler knows about the connection a request came on.
 #[derive(Clone)]
 struct Conn {
     peer: SocketAddr,
-    /// `http` or `https`, for `X-Forwarded-Proto`.
     scheme: &'static str,
-    /// Server name from the TLS handshake.
     sni: Option<Arc<str>>,
 }
 
-/// Serves plain HTTP on `listener` until the task is dropped.
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
     loop {
         let Some((stream, peer)) = accept(&listener).await else {
@@ -487,9 +443,6 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
     }
 }
 
-/// Answers every request on `listener` (port 80) with a redirect to the same
-/// name and path over HTTPS, without a port (requirements: 使用ポート).
-///
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
@@ -530,7 +483,6 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     res
 }
 
-/// Serves HTTPS on `listener` until the task is dropped.
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
     loop {
@@ -593,9 +545,6 @@ async fn serve_connection(
     }
 }
 
-/// Carries one request and writes the line that says what became of it
-/// (requirements: 観測性).
-///
 /// The line is written here rather than at each of the dozen places a
 /// request can end, so that none of them can be the one that says nothing.
 /// What it costs every request, whether or not anything is written, is one
@@ -628,10 +577,6 @@ async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>, conn: Conn) -> Result
     Ok(res)
 }
 
-/// Answers one request, and reports through `carried` what the dev server
-/// itself answered, when the request reached one at all. Everything the
-/// caller needs for its line is that and the answer, so none of the ways
-/// out of here has to remember to say anything.
 async fn forward(
     proxy: &Proxy,
     mut req: Request<Incoming>,
@@ -672,9 +617,6 @@ async fn forward(
         };
         return proxy.unavailable(host, situation, navigation);
     };
-    // Just after a refusal, wait a moment rather than pile more requests on
-    // an address that is not answering: a page asks for dozens of things at
-    // once, and a dev server restarting after a save is back in a moment.
     if proxy.is_suspect(host, upstream.addr) {
         match proxy.wait_for_server(host, upstream.addr).await {
             Some((server, server_pid)) => {
@@ -687,17 +629,7 @@ async fn forward(
 
     let upgrade = wants_upgrade(req.headers());
     let origin = req.headers().get(header::ORIGIN).cloned();
-    // What the browser really sent, to put back in the answer. Only a real
-    // `Origin`: there is nothing to reflect to a browser that sent none.
-    // The WebSocket upgrade that carries a dev server's own reload channel
-    // is left alone entirely.
     let browser_origin = (!upgrade).then(|| origin.clone()).flatten();
-    // Which rewrite this request gets, if any. Held against the `Origin`
-    // when the request carries one and the `Referer` when it does not: a
-    // stylesheet, a font, an image, a plain script or an ordinary
-    // navigation sends only the latter, and those are exactly the requests
-    // an API that allow-lists by `Referer` sees. A request carrying
-    // neither — curl, server-to-server — passes through as it is.
     let rewrite = (!upgrade)
         .then(|| {
             let rewrites = proxy.rewrites.load();
@@ -722,11 +654,6 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     if let Some(rewrite) = &rewrite {
-        // What the browser sent, as text: the core decides what to present
-        // from that and hands back the values with the record of what
-        // changed, which is the only way to get at them
-        // (`jiyu_core::proxy::Presented`). Every request no rewrite
-        // applies to — which is most of them — does not get this far.
         let text = |name: HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
         let presented = decide::present(rewrite, text(header::ORIGIN), text(header::REFERER));
         if let Some(presented) = presented {
@@ -746,9 +673,6 @@ async fn forward(
 
     let mut result = proxy.send(template.request(upstream, body.boxed())).await;
     if retryable && matches!(&result, Err(err) if err.is_connect()) {
-        // Most often the dev server is restarting after a file was saved.
-        // It may come back where it was, with the same process, so the
-        // same address is tried again rather than only another one.
         proxy.mark_suspect(host, upstream.addr);
         if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
             upstream = next;
@@ -760,9 +684,6 @@ async fn forward(
     let mut res = match result {
         Ok(res) => res,
         Err(err) => {
-            // Why it failed, beside the line `handle` writes for the
-            // request itself: that one says the request was not carried,
-            // this one says what hyper made of the attempt.
             tracing::debug!(%host, %err, "forwarding failed");
             if err.is_connect() {
                 proxy.mark_suspect(host, upstream.addr);
@@ -777,7 +698,6 @@ async fn forward(
         port: upstream.addr.port(),
         status: res.status(),
     });
-    // Whatever was thought of this address, it answers.
     proxy.clear_suspect(host);
     // And whatever it answers with, a status no host check rejects with is
     // proof that the name reaches it. That is the event a held rejection
@@ -834,9 +754,6 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    // Only where the rewrite fired, and only to a browser that sent an
-    // origin of its own: a `Referer`-only request has no origin waiting for
-    // an answer.
     if rewrite.is_some()
         && let Some(origin) = &browser_origin
     {
@@ -880,9 +797,6 @@ async fn forward(
     res.map(BodyExt::boxed)
 }
 
-/// What a request asked for, as the log says it: the method and the path,
-/// and no more.
-///
 /// The query is left out. It is where a login sends its `code` and `state`
 /// back, where an API takes its key, and where a dev server puts a session
 /// it has no cookie for — and this line lands in a file on disk that stays
@@ -917,23 +831,18 @@ impl std::fmt::Display for Asked {
     }
 }
 
-/// What a dev server answered, and where from.
 #[derive(Clone, Copy)]
 struct Carried {
     port: u16,
     status: StatusCode,
 }
 
-/// What became of a request: the dev server's own answer, or the one jiyu
-/// wrote in its place because the request reached no dev server.
 struct Outcome {
     carried: Option<Carried>,
     answered: StatusCode,
 }
 
 impl Outcome {
-    /// Whether this request is written whatever the settings say.
-    ///
     /// The ones that did not work, which is every question the log is
     /// opened with: an API call refused after its `Origin` was replaced, a
     /// 404 the framework returned to jiyu's name, a request that reached no
@@ -962,10 +871,6 @@ impl std::fmt::Display for Outcome {
     }
 }
 
-/// How long a request took, in milliseconds to a tenth: the proxy is
-/// allowed 5 ms on top of the round trip (requirements: 応答性), so tenths
-/// are the scale a reader is judging against, and a float printed in full
-/// would bury the line's own numbers.
 struct Millis(Duration);
 
 impl std::fmt::Display for Millis {
@@ -974,30 +879,11 @@ impl std::fmt::Display for Millis {
     }
 }
 
-/// Whether a response could be a host check rejection worth reading: a 403
-/// or 400 small enough to hold. A streamed body is passed through untouched.
-/// What came of reading an answer that may be a host check rejection.
 enum Read {
-    /// The whole body, which was within the cap.
     Whole(Bytes),
-    /// More than the cap.
-    Streaming {
-        /// What was read before the cap was passed, so the caller can look
-        /// for a rejection in it without holding the rest.
-        prefix: Bytes,
-        /// The same bytes again, followed by the rest as it comes, so
-        /// nothing is lost if this turns out not to be a rejection.
-        body: Body,
-    },
+    Streaming { prefix: Bytes, body: Body },
 }
 
-/// Reads a body while it stays under `cap`, without holding a larger one
-/// in memory or losing what was already read.
-///
-/// A body longer than the cap is handed on rather than buffered — the bytes
-/// already read go first, then the rest of the stream — and the caller gets
-/// those bytes as well, because a framework that turns a name away says so
-/// at the top of a page whose length says nothing about the message.
 async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
     let mut stream = http_body_util::BodyStream::new(body);
     let mut frames: Vec<Frame<Bytes>> = Vec::new();
@@ -1030,26 +916,15 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
     Ok(Read::Whole(Bytes::from(whole)))
 }
 
-/// Whether this answer is worth reading to see if it is a host check
-/// turning the name away (ADR 0014).
-///
 /// The status is the whole of it. A `Content-Length` is not required: Node
 /// sends `res.end(body)` as chunked unless the length is set by hand, which
 /// is how the frameworks this is for answer. Requiring one meant the guide
 /// page never appeared for them, while the tests — whose fake server always
 /// sets a length — stayed green.
-///
-/// Nor is a length a reason to pass an answer over. A long one used to be,
-/// which quietly ruled Django out: the page it turns a name away with is
-/// its technical error page, tens of kilobytes of stylesheet, traceback and
-/// settings around one line that names `ALLOWED_HOSTS`. Reading stops at
-/// the cap either way, so length costs nothing to allow.
 fn might_be_rejection<B>(res: &Response<B>) -> bool {
     compat::could_be_a_rejection(res.status().as_u16())
 }
 
-/// The host name the request was sent to, lowercased, without a port or a
-/// trailing dot. HTTP/1.1 carries it in `Host`, HTTP/2 in the URI.
 fn request_host<B>(req: &Request<B>) -> Option<String> {
     let raw = match req.headers().get(header::HOST) {
         Some(value) => value.to_str().ok()?.to_owned(),
@@ -1065,43 +940,9 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
 }
 
 impl Proxy {
-    /// Writes the one line that says this request was changed, with what
-    /// the browser sent beside what the upstream was given (requirements:
-    /// 設定と可視化, 観測性).
-    ///
-    /// The first request of each shape is written whatever the settings
-    /// say, and `logs.rewrites` turns it into a line for every request.
-    /// 設定と可視化 asks that a feature which makes a dev server behave
-    /// unlike production be confirmable in `jiyu logs` 常に, and a setting
-    /// nobody has heard of does not meet that. What made the line a
-    /// setting was its volume — the rewrite fires for every stylesheet,
-    /// font, image and navigation of a project that has one, and a line
-    /// each fills the log in minutes — and a shape written once costs a
-    /// line or two for as long as the rewrite stands. The setting is then
-    /// for the other question: not whether the rewrite is in effect, but
-    /// whether it reached one particular request.
-    ///
-    /// `info`, because the daemon runs under launchd with the default
-    /// filter and no shell environment of the user's: `RUST_LOG` is not
-    /// something they can set for it, so a `debug` line would be
-    /// unreachable without editing the `LaunchAgent` by hand.
-    ///
-    /// Nothing is written when the rewrite left both headers as they were:
-    /// a project may pin only the `Referer`, and then a request carrying
-    /// only an `Origin` goes to the upstream exactly as the browser sent
-    /// it. The line is about requests that were changed.
-    ///
-    /// The `Referer` is written whole, unlike the headers the request log
-    /// never writes at all: it is the page the request came from, which is
-    /// the answer the reader is here for, and the rewrite only fires for a
-    /// page jiyu itself serves, so it is one of the user's own names.
     fn note_rewrite(&self, host: &str, record: &decide::Record) {
         let origin = Shown(&record.origin);
         let referer = Shown(&record.referer);
-        // The cheap question first: with the setting on there is no shape
-        // to work out, and with it off the work is a handful of short
-        // strings for a request that was already having its headers
-        // rewritten.
         if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, record) {
             return;
         }
@@ -1113,8 +954,6 @@ impl Proxy {
         );
     }
 
-    /// Whether this is the first request of its shape since the rewrites
-    /// were last set, and records it as written about.
     fn first_of_its_shape(&self, host: &str, record: &decide::Record) -> bool {
         let origins = |outcome: &decide::Outcome| match outcome {
             decide::Outcome::NotSent => None,
@@ -1137,9 +976,6 @@ impl Proxy {
     }
 }
 
-/// One kind of change a rewrite makes, so that the line saying it is in
-/// effect is written once rather than for every request of that kind.
-///
 /// The `Referer` counts by its origin and not by its whole value: it
 /// carries the page the request came from, so a whole one would be a
 /// different shape for every page of the site, and what differs between
@@ -1151,9 +987,6 @@ struct Shape {
     referer: Option<(String, String)>,
 }
 
-/// Everything in a URL before its path, which is the part a rewrite is
-/// about. What is not a URL — anything a browser would not have sent — is
-/// its own shape, as it stands.
 fn origin_of(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) => {
@@ -1164,9 +997,6 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-/// One header's outcome in the line that says a rewrite fired, so that a
-/// request where only one of the two changed reads as such, and a header
-/// the browser never sent reads as that rather than as one left alone.
 struct Shown<'a>(&'a decide::Outcome);
 
 impl std::fmt::Display for Shown<'_> {
@@ -1179,9 +1009,6 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-/// Puts the browser's own origin back into the answer, so that the browser
-/// accepts it although the upstream replied to another origin
-/// (`jiyu_core::proxy::reflect`).
 fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
     const ALLOW_ORIGIN: HeaderName = header::ACCESS_CONTROL_ALLOW_ORIGIN;
     let Ok(browser) = origin.to_str() else {
@@ -1226,9 +1053,6 @@ fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
-/// Removes hop-by-hop headers, including any named in `Connection`. For an
-/// upgrade, `Connection: upgrade` and `Upgrade` are kept, since they are
-/// what asks the dev server to switch protocols.
 fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
