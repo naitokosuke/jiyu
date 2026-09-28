@@ -21,36 +21,15 @@ use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use tokio::sync::watch;
 
 const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
-/// The port the helper binds; any free one when it is not set.
 const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
-/// Seconds the helper waits before it binds.
 const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
-/// Ports the helper takes one after another, comma separated, serving each
-/// as it takes it. A dev server with several of them is what the arrival
-/// measurement samples against.
 const SERVE_PORTS: &str = "JIYU_TEST_SERVE_PORTS";
-/// Milliseconds between the ports of [`SERVE_PORTS`].
 const SERVE_STAGGER: &str = "JIYU_TEST_SERVE_STAGGER";
-/// Seconds the helper holds the port with nothing behind it: it accepts
-/// every connection and closes it without answering, the way Nuxt's Nitro
-/// does for the nine seconds it builds (#144).
 const SERVE_DEAF: &str = "JIYU_TEST_SERVE_DEAF";
-/// A directory below this one to serve from: the helper starts another of
-/// itself there and only waits, the way `php artisan serve` runs the PHP
-/// built-in server with its working directory set to `public/` (#147).
 const SERVE_BELOW: &str = "JIYU_TEST_SERVE_BELOW";
-/// A title the helper writes over its own command line before it binds,
-/// the way Puma does (#127).
-///
-/// macOS only, and so are the tests that use it: the command line and the
-/// environment share one region there, which is what makes a rewrite take
-/// both, and reading around that is what the fix is about.
 #[cfg(target_os = "macos")]
 const SERVE_TITLE: &str = "JIYU_TEST_SERVE_TITLE";
 
-/// Not a test on its own: when the variable is set, this runs as a child
-/// process that answers HTTP until it is killed. The detector ignores its
-/// own process, so the server has to be a separate one.
 #[test]
 fn helper_http_server() {
     if std::env::var_os(SERVE_ENV).is_none() {
@@ -136,8 +115,6 @@ fn helper_http_server() {
     answer_http(&listener, Instant::now() + Duration::from_secs(deaf));
 }
 
-/// Answers HTTP on `listener` until the process ends, dropping every
-/// connection until `serves_from`.
 fn answer_http(listener: &TcpListener, serves_from: Instant) {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
@@ -152,15 +129,6 @@ fn answer_http(listener: &TcpListener, serves_from: Instant) {
     }
 }
 
-/// Writes `title` over this process's command line, as `setproctitle` does
-/// and as Puma does at startup (#127).
-///
-/// On macOS the command line and the environment sit one after another in
-/// one region at the top of the stack, and this is what a server renaming
-/// itself does to it: the whole region is cleared and the title written at
-/// the front. Nothing of the command line or the environment is left, for
-/// this process or for anyone reading it from outside — which is why the
-/// helper reads every variable it needs before calling this.
 #[cfg(target_os = "macos")]
 fn rename_this_process(title: &str) {
     use std::ffi::{c_char, c_int};
@@ -173,10 +141,6 @@ fn rename_this_process(title: &str) {
         fn _NSGetEnviron() -> *mut *mut *mut c_char;
     }
 
-    /// One past the NUL of the string at `start`.
-    ///
-    /// # Safety
-    /// `start` points at a NUL-terminated string.
     unsafe fn end_of(start: *mut c_char) -> *mut c_char {
         let mut at = start;
         // SAFETY: the string ends in a NUL, which stops this.
@@ -215,14 +179,6 @@ fn rename_this_process(title: &str) {
     }
 }
 
-/// A helper server that is killed when the test is done with it, whether
-/// the test ended by returning or by panicking.
-///
-/// Killing it at the end of the test body is not enough: an assertion that
-/// fails panics before the kill, and the helper then listens for as long as
-/// the machine is up — detected, given a URL, and kept in the user's own
-/// table. Five of them accumulated on this machine in a day of failing
-/// timing tests.
 struct Helper(Child);
 
 impl Helper {
@@ -230,7 +186,6 @@ impl Helper {
         self.0.id()
     }
 
-    /// Kills it now, for a test about what happens when a dev server stops.
     fn stop(&mut self) {
         self.0.kill().unwrap();
         self.0.wait().unwrap();
@@ -246,9 +201,6 @@ impl Drop for Helper {
     }
 }
 
-/// Starts a helper in `cwd`, with or without the marker `jiyu run` sets:
-/// with it the helper is a dev server whatever command started it
-/// (ADR 0023), and without it nothing says so.
 fn spawn_server_marked(cwd: &Path, marked: bool) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     if marked {
@@ -257,7 +209,6 @@ fn spawn_server_marked(cwd: &Path, marked: bool) -> Helper {
     helper(&mut command, cwd)
 }
 
-/// Starts `command` as a helper server in `cwd`.
 fn helper(command: &mut Command, cwd: &Path) -> Helper {
     Helper(
         command
@@ -273,14 +224,6 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
     )
 }
 
-/// Starts a helper in `cwd` that serves from `below`, so that the process
-/// holding the socket runs in a directory the user never chose (#147).
-///
-/// [`STARTS_THE_SERVER`] is what tells the two command lines apart: a
-/// registered command carrying it matches this process and not the one it
-/// starts, which is the shape `php artisan serve` has — the child's own
-/// command line is `php -S 127.0.0.1:8001 …/server.php` and matches
-/// nothing.
 fn spawn_server_serving_below(cwd: &Path, below: &Path, port: u16) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -290,18 +233,12 @@ fn spawn_server_serving_below(cwd: &Path, below: &Path, port: u16) -> Helper {
     helper(&mut command, cwd)
 }
 
-/// An argument libtest takes and the helper ignores, given only to the
-/// process that starts the server, and in front of the rest so that a
-/// registered command holding it is no prefix of the child's command line.
 const STARTS_THE_SERVER: &str = "--test-threads=1";
 
-/// A detector with no mark from `jiyu run` to find: a directory that does
-/// not exist stands for a machine where nothing was started that way.
 fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
-/// A detector with nothing tied to a directory by hand.
 fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
     // The sender lives as long as the test, so the receiver stays open.
@@ -309,14 +246,6 @@ fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
     rx
 }
 
-/// A repository name nothing else on this machine is holding.
-///
-/// The detector looks at the whole machine, so two dev servers in
-/// repositories of the same name on the same branch are two servers under
-/// one base name, and one of them is told it is the second (ADR 0017).
-/// Two runs of these tests at once are exactly that, and so is a developer
-/// whose own `shop` is running while they type `cargo test`. The process
-/// is what no other run shares.
 fn repo_name(stem: &str) -> String {
     format!("{stem}-{}", std::process::id())
 }
@@ -344,7 +273,6 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success());
 }
 
-/// Sends a plain HTTP/1.1 request with `host` to the proxy and returns the raw answer.
 async fn get_through_proxy(proxy: std::net::SocketAddr, host: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
@@ -439,20 +367,6 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     );
 }
 
-/// A real repository moved underneath a real dev server, which is what
-/// `git worktree move`, an `mv ~/src/shop ~/work/shop`, and one rename of a
-/// `ghq` root all are: the URL is the one it had, and not that URL with a
-/// `-2` it would then keep for good (#190).
-///
-/// The daemon is given Git's own answer about the places its rows name,
-/// because that is what it runs with. The only places it is asked about are
-/// this test's own temporary directories: its table starts empty.
-///
-/// The repository is named for this test and not `shop`, because the
-/// detector looks at the whole machine: the tests in this file run beside
-/// each other, so two of them in a repository of the same name on the same
-/// branch would each see the other's dev server and one would be told it is
-/// the second in that name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     let tmp = tempfile::tempdir().unwrap();
@@ -503,7 +417,6 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     again.stop();
 }
 
-/// A repository where nothing registers the command that starts the server.
 fn started_in_a_worktree(
     config_dir: &Path,
     root: &Path,
@@ -519,28 +432,16 @@ fn started_in_a_worktree(
     (view, server)
 }
 
-/// A dev server builds before it listens, and nothing else on a quiet
-/// machine changes meanwhile. The URL must still arrive within the three
-/// seconds the requirements name, counted from when it starts listening.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_binds_long_after_it_starts_is_still_found_at_once() {
     binds_late_and_is_found_at_once(Order::DaemonFirst).await;
 }
 
-/// The same server, already building when the daemon starts.
-///
-/// This is what a login or an upgrade looks like: the daemon comes up
-/// beside dev servers that are part-way through starting. It cannot tell
-/// them from processes that have been up for hours, so it has to treat
-/// everything it finds on its first scan as something that may be about to
-/// listen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_already_starting_when_the_daemon_does_is_found_at_once_too() {
     binds_late_and_is_found_at_once(Order::ServerFirst).await;
 }
 
-/// Which of the two was there first. The daemon's first scan is the whole
-/// difference, so the two orders are different tests.
 enum Order {
     DaemonFirst,
     ServerFirst,
@@ -621,14 +522,6 @@ async fn binds_late_and_is_found_at_once(order: Order) {
     );
 }
 
-/// A dev server that opens its port before its request handler is ready.
-///
-/// This is #144: Nuxt's Nitro logged `built in 9337ms` on the run it was
-/// found on, and every connection until then was accepted and dropped
-/// without a byte. That shape used to be classified `NotHttp` on the first
-/// probe and never revisited, so the server got no URL for the life of the
-/// process and `jiyu ls --all` said "answered, but not with HTTP" about a
-/// server that was serving HTTP.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     let tmp = tempfile::tempdir().unwrap();
@@ -665,8 +558,6 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     assert_eq!(running.port, port, "the URL names another server's port");
 }
 
-/// A monorepo says which of its servers is which, instead of leaving the
-/// label to the directory each was started from (ADR 0017).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_declares_the_label_of_each_of_its_servers() {
     let tmp = tempfile::tempdir().unwrap();
@@ -705,9 +596,6 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     assert_eq!(running.url, format!("https://api.main.{name}.localhost"));
 }
 
-/// A port tied to a directory by hand gets a URL although no registered
-/// command started the server (ADR 0024) — the way out for a dev server in
-/// a container, or one jiyu cannot see for any other reason.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -795,14 +683,6 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// Two dev servers in one directory, which is where a numbered suffix
-/// comes from (requirements: URL の割り当て).
-///
-/// The second of them is suffixed from the moment it is named: it never
-/// answered on the plain name, which the first one is answering on the
-/// whole time. The list used to call that a rename, in the same words it
-/// used when a URL really had moved, so a user checking whether their URL
-/// had held was told it had not (#163).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -859,13 +739,6 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
     assert!(!line.contains("renamed"), "{line}");
 }
 
-/// A framework that serves from a directory of its own: the name comes
-/// from the project the command was started in, not from the directory the
-/// framework moved the listening process into (ADR 0017, #147).
-///
-/// Measured in `playground/laravel`: `php artisan serve --port=8001` runs
-/// in the project and the PHP built-in server it starts listens from
-/// `public/`, so every Laravel application used to be `public.<branch>.<repo>`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_project() {
     let tmp = tempfile::tempdir().unwrap();
@@ -907,15 +780,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
 }
 
-/// Puma renames itself at startup, which on macOS writes over the command
-/// line and the environment together — so a Rails dev server loses the
-/// command it was started by *and* the marker `jiyu run` set, and `jiyu run`
-/// could not help the one case it exists for (#127).
-///
-/// What is left to go on is the mark `jiyu run` leaves outside the process.
-///
-/// macOS only: elsewhere a rewrite does not take the environment with it,
-/// and the marker `jiyu run` sets is still there to be read.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
@@ -964,12 +828,6 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     );
 }
 
-/// The same server without the mark: it gets no URL, and what `jiyu ls
-/// --all` says of it is that it does not say what it ran — never the bytes
-/// lying where its command line was, which used to be read as though they
-/// were still a command line (#127).
-///
-/// macOS only, for the same reason as the test above.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
@@ -1004,37 +862,6 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
     assert!(servers.running.iter().all(|r| r.pid != pid));
 }
 
-/// How long a URL takes to arrive after the dev server can answer, taken
-/// at the sizes 規模 names and often enough to say something about 95 in a
-/// hundred (requirements: 応答性, 規模).
-///
-/// Until this, the 3 seconds were checked by one sample against a bound of
-/// 5 (#168). Three things had to be decided to measure them:
-///
-/// **Where the samples come from.** Fifty dev servers started and stopped
-/// one at a time is minutes of wall clock, and a percentile wants samples,
-/// so the samples are many assignments against one daemon rather than many
-/// daemons. What varies between them is the only thing that varies in the
-/// answer: where the dev server became ready within the daemon's scan
-/// cycle. One helper takes [`SAMPLES`] ports, one every [`STAGGER`], which
-/// walks that phase across the cycle, and each port is a dev server of its
-/// own to the daemon — the port is what tells two dev servers in one
-/// directory apart (ADR 0017).
-///
-/// **Where the clock stops.** The requirement says 通知が出る, and the last
-/// thing in jiyu's hands before the OS is the announcement the core makes
-/// on a first assignment (ADR 0018); the notifier hands that straight to
-/// the desktop, and on macOS to the app bundle, which no test can stand
-/// in for. So the clock stops at the announcement, which is one channel
-/// send from the notification and a step past the registry view the other
-/// tests wait on.
-///
-/// **When not to judge.** A run on a machine too busy to keep the
-/// daemon's own cadence is measuring the machine. The loop is allowed to
-/// stretch to [`detector::MAX_SCAN_INTERVAL`] by itself (ADR 0007), so
-/// scans further apart than that are the runtime being starved and not the
-/// daemon's doing, and the run says so and judges nothing — the same
-/// refusal the idle and latency measurements make (#113, #139).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn urls_arrive_within_the_requirement_at_size() {
@@ -1192,45 +1019,23 @@ async fn urls_arrive_within_the_requirement_at_size() {
     );
 }
 
-/// The requirement: the URL arrives within this of the dev server being
-/// able to answer, in 95 of every 100 (requirements: 応答性).
-///
-/// It is the requirement and not what this Mac gave on the day.
 const ARRIVAL_BUDGET: Duration = Duration::from_secs(3);
 
-/// The requirement: a restarted dev server's guide page is back to the
-/// original screen within this (requirements: 応答性).
 const RESTART_BUDGET: Duration = Duration::from_secs(3);
 
-/// What the proxy's half of [`RESTART_BUDGET`] is measured against in
-/// `crates/jiyu-proxy/tests/guide.rs`: from the route being published to
-/// the browser being told.
 const GUIDE_BUDGET: Duration = Duration::from_millis(500);
 
-/// Dev servers running while the samples are taken (requirements: 規模).
 const SERVERS: usize = 50;
 
-/// Arrivals measured. Enough that the 95th of them is a sample and not the
-/// worst one, and few enough that the whole measurement is seconds:
-/// `cargo xtask measure` runs it on every push.
 const SAMPLES: usize = 40;
 
-/// Time between the dev servers whose arrival is measured.
-///
-/// It is not a divisor of the scan interval, so the samples walk the phase
-/// of the scan cycle instead of landing on the same point of it: 40 of
-/// them at 130 ms cover the second the loop scans in, five times over.
 const STAGGER: Duration = Duration::from_millis(130);
 
-/// The sample at `percent` of a sorted list, rounding up, so that the p95
-/// of twenty samples is the slowest of them and not the second slowest.
 fn at(sorted: &[Duration], percent: usize) -> Duration {
     let index = (sorted.len() * percent).div_ceil(100).saturating_sub(1);
     sorted[index]
 }
 
-/// `count` URLs that were assigned and whose dev servers have stopped,
-/// which is what most of a full table is.
 fn stopped_urls(registry: &mut Registry, count: usize) {
     for i in 0..count {
         let id = jiyu_core::server::ServerId {
@@ -1269,7 +1074,6 @@ fn stopped_urls(registry: &mut Registry, count: usize) {
     }
 }
 
-/// Ports nothing is listening on, for a helper to take.
 fn free_ports(count: usize) -> Vec<u16> {
     let held: Vec<TcpListener> = (0..count)
         .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
@@ -1277,7 +1081,6 @@ fn free_ports(count: usize) -> Vec<u16> {
     held.iter().map(|l| l.local_addr().unwrap().port()).collect()
 }
 
-/// A helper that takes `ports` in order, `stagger` apart, and serves each.
 fn spawn_ports(cwd: &Path, ports: &[u16], stagger: Duration) -> Helper {
     let list: Vec<String> = ports.iter().map(u16::to_string).collect();
     helper(

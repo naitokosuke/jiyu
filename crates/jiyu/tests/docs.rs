@@ -37,8 +37,6 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(root().join(path)).unwrap_or_else(|err| panic!("reading {path}: {err}"))
 }
 
-/// The lines under the heading `title` at `level`, up to the next heading
-/// of that level or a higher one.
 fn section<'a>(text: &'a str, level: usize, title: &str) -> &'a str {
     let heading = format!("{} {title}", "#".repeat(level));
     let start = text
@@ -82,34 +80,21 @@ fn assert_none(what: &str, mismatches: &[String]) {
 // ---------------------------------------------------------------------------
 // The CLI
 
-/// A command as a document's heading states it: `jiyu logs [-f] [-n <lines>]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Documented {
     path: Vec<String>,
     flags: Vec<DocFlag>,
     positionals: usize,
-    /// Whether the document says it works now, rather than being written
-    /// there as one that is not built yet.
     built: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DocFlag {
-    /// `all` for `--all`, `f` for `-f`.
     name: String,
     short: bool,
-    /// Whether the heading writes a value after it, as in `-n <lines>`.
     value: bool,
 }
 
-/// The command headings of a document, in order. A heading that lists
-/// alternatives (`jiyu daemon run / start / stop`) or two commands
-/// (`jiyu register [<port>] / jiyu unregister [<port>] [--all]`) is every
-/// one of them.
-///
-/// A command is not built when the document says so in the first line
-/// under its heading (the requirements' form), or when the whole section
-/// it is under is the one for commands that are not built (the guide's).
 fn documented(text: &str) -> Vec<Documented> {
     let lines: Vec<&str> = text.lines().collect();
     let mut section_title = "";
@@ -170,7 +155,6 @@ fn parse_heading(heading: &str, built: bool) -> Vec<Documented> {
     commands
 }
 
-/// The words outside brackets, and the text of each bracketed group.
 fn words_and_groups(part: &str) -> (Vec<String>, Vec<String>) {
     let mut words = Vec::new();
     let mut groups = Vec::new();
@@ -185,7 +169,6 @@ fn words_and_groups(part: &str) -> (Vec<String>, Vec<String>) {
     (words, groups)
 }
 
-/// A flag, or `None` for a positional (`<port>`, `-- <command>`).
 fn parse_group(group: &str) -> Option<DocFlag> {
     let mut tokens = group.split_whitespace();
     let first = tokens.next()?;
@@ -208,7 +191,6 @@ fn parse_group(group: &str) -> Option<DocFlag> {
     })
 }
 
-/// A command as clap has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Built {
     path: Vec<String>,
@@ -241,9 +223,6 @@ impl BuiltFlag {
     }
 }
 
-/// Every command a user can type, from clap: the leaves of the subcommand
-/// tree, less the hidden ones, which the requirements keep out of the
-/// documents by name.
 fn built() -> Vec<Built> {
     fn walk(command: &clap::Command, path: &[String], out: &mut Vec<Built>) {
         for sub in command.get_subcommands() {
@@ -347,9 +326,6 @@ fn cli_mismatches(doc: &str, documented: &[Documented], built: &[Built]) -> Vec<
     out
 }
 
-/// The requirements' CLI section and the guide's command list both say
-/// exactly the commands and arguments clap parses, and say which of the
-/// commands are not built.
 #[test]
 fn the_cli_is_what_the_documents_say() {
     let built = built();
@@ -413,9 +389,6 @@ fn a_heading_is_read_as_its_commands() {
 // ---------------------------------------------------------------------------
 // The settings files
 
-/// The paths of the leaves of a settings table: `ports.http`,
-/// `projects.*.rewrite.origin`. A project is named by the user, so the
-/// name is folded to `*`.
 fn key_paths(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
         toml::Value::Table(table) => {
@@ -439,7 +412,6 @@ fn key_paths(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Every fenced `toml` block of a document, as written.
 fn toml_blocks(text: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<String> = None;
@@ -460,8 +432,6 @@ fn toml_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
-/// The keys this build reads: a settings table with every optional value
-/// present, written out and read back as paths.
 fn read_keys() -> BTreeSet<String> {
     let mut config = Config::default();
     config.projects.insert(
@@ -481,8 +451,6 @@ fn read_keys() -> BTreeSet<String> {
     keys
 }
 
-/// The keys the guide's examples write, each example being a file jiyu
-/// reads whole without skipping a key.
 fn documented_keys() -> BTreeSet<String> {
     let guide = read(CONFIG_GUIDE);
     let blocks = toml_blocks(&guide);
@@ -505,8 +473,6 @@ fn documented_keys() -> BTreeSet<String> {
     keys
 }
 
-/// The guide's examples write every key the global settings read, and no
-/// other.
 #[test]
 fn the_global_settings_are_what_the_guide_writes() {
     let read = read_keys();
@@ -523,8 +489,6 @@ fn the_global_settings_are_what_the_guide_writes() {
     assert_none("the global settings and the guide", &mismatches);
 }
 
-/// The guide's list of what a project file can hold is the project
-/// settings' keys.
 #[test]
 fn the_project_settings_are_what_the_guide_lists() {
     let guide = read(PROJECT_CONFIG_GUIDE);
@@ -551,9 +515,6 @@ fn the_project_settings_are_what_the_guide_lists() {
 // ---------------------------------------------------------------------------
 // The frameworks
 
-/// What each item of the guide's list of verified frameworks is run from in
-/// `playground/`. The last item is a behaviour rather than a framework, and
-/// is verified with any of them.
 const VERIFIED: &[(&str, &[&str])] = &[
     ("Vite", &["node/apps/web"]),
     ("Next.js", &["node/apps/nextjs"]),
@@ -578,8 +539,6 @@ const VERIFIED: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The dev servers in `playground/`: each directory but the Node
-/// workspace, and each app in it.
 fn playground_servers() -> BTreeSet<String> {
     fn dirs(path: &Path) -> impl Iterator<Item = String> {
         let mut names: Vec<String> = std::fs::read_dir(path)
@@ -598,10 +557,6 @@ fn playground_servers() -> BTreeSet<String> {
     servers
 }
 
-/// The guide's list of verified frameworks is the list of dev servers in
-/// `playground/`, through the table above: every item of the list is in
-/// the table, every row of the table is in the list, and the directories
-/// the table names are exactly the playground's.
 #[test]
 fn the_verified_frameworks_are_the_playground() {
     let guide = read(FRAMEWORKS_GUIDE);
@@ -648,16 +603,12 @@ fn the_verified_frameworks_are_the_playground() {
 // ---------------------------------------------------------------------------
 // Compatibility
 
-/// One machine something was verified on: the macOS version and build,
-/// and the architecture, as the records write them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Machine {
     macos: String,
     build: String,
 }
 
-/// The machines a text names with a build number: `macOS 27.0（ビルド 26A428）`.
-/// A version without a build is a claim about the version, not a machine.
 fn machines(text: &str) -> BTreeSet<Machine> {
     let mut out = BTreeSet::new();
     for (at, _) in text.match_indices("macOS ") {
@@ -686,9 +637,6 @@ fn architectures(text: &str) -> BTreeSet<&'static str> {
     ARCHITECTURES.into_iter().filter(|a| text.contains(a)).collect()
 }
 
-/// The verification records: the tech notes written as
-/// `verification-<year>-<month>.md`, which is the form the outline asks the
-/// human layer's records to keep.
 fn records() -> Vec<(String, String)> {
     let dir = root().join(TECH_NOTES);
     let mut records: Vec<(String, String)> = std::fs::read_dir(&dir)
@@ -714,9 +662,6 @@ fn records() -> Vec<(String, String)> {
     records
 }
 
-/// The machines the requirements say jiyu was verified on are the machines
-/// the verification records were written on: the same versions and builds,
-/// the same architectures, and as many as the requirements count.
 #[test]
 fn the_verified_machines_are_the_records() {
     let requirements = read(REQUIREMENTS);

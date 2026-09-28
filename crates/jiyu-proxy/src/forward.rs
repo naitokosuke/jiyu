@@ -1295,8 +1295,6 @@ mod tests {
         assert_eq!(request_host(&req).as_deref(), Some("main.shop.localhost"));
     }
 
-    /// The line has to say which of the two headers was changed, and to
-    /// what, for a reader who is asking why the upstream saw what it saw.
     #[test]
     fn a_changed_header_reads_as_before_and_after_and_an_unchanged_one_says_so() {
         let changed = decide::Outcome::Changed {
@@ -1355,9 +1353,6 @@ mod tests {
         assert_eq!(headers[header::CONNECTION], "upgrade");
     }
 
-    /// What a rewrite presents to the upstream, and what the log line
-    /// shows: everything before the path, and anything that is not a URL
-    /// as it stands.
     #[test]
     fn an_origin_is_the_url_up_to_its_path() {
         assert_eq!(
@@ -1372,9 +1367,6 @@ mod tests {
         assert_eq!(origin_of(""), "");
     }
 
-    /// Both halves are required: a `Connection` naming something else, or
-    /// an `Upgrade` nothing points at, is an ordinary request. Forwarding
-    /// one as an upgrade would hand the connection over and never answer.
     #[test]
     fn an_upgrade_needs_both_headers_to_agree() {
         let headers = |pairs: &[(HeaderName, &str)]| {
@@ -1419,10 +1411,6 @@ mod tests {
         (crate::routes::shared(routes), addr)
     }
 
-    /// A refused address is held against the name only while nothing has
-    /// happened to suggest otherwise. Each of the three things that says
-    /// otherwise ends it on its own, and a suspicion that outlived them
-    /// would leave the name refused for as long as its server ran.
     #[test]
     fn a_refusal_is_held_against_one_address_under_one_snapshot() {
         let host = "main.shop.localhost";
@@ -1450,8 +1438,6 @@ mod tests {
         assert!(!proxy.is_suspect(host, addr));
     }
 
-    /// Marking one name must not drop what is held against another: the
-    /// sweep is there to bound the map, not to keep one entry at a time.
     #[test]
     fn marking_one_name_keeps_what_is_held_against_another() {
         let (routes, addr) = hub("main.shop.localhost", 5173);
@@ -1465,12 +1451,6 @@ mod tests {
         assert!(proxy.is_suspect("api.shop.localhost", other));
     }
 
-    /// Waiting is for a name whose address refused just now. A name with
-    /// nothing held against it is tried at once — waiting out the grace
-    /// first would put it on every request to a healthy dev server.
-    ///
-    /// The clock is paused, so what is asserted is the time the wait asked
-    /// for and not how long the test took.
     #[tokio::test(start_paused = true)]
     async fn a_name_with_no_refusal_against_it_is_tried_at_once() {
         let host = "main.shop.localhost";

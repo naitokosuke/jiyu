@@ -103,9 +103,6 @@ mod tests {
         assert_eq!(path, Path::new("/run/user/1000/jiyu/run/jiyu.sock"));
     }
 
-    /// `XDG_RUNTIME_DIR=` set to nothing is the variable not set: taking
-    /// it at its word would put the socket under `/jiyu/run`, which is
-    /// not the user's to write in.
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_ignores_an_empty_runtime_directory() {

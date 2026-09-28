@@ -50,43 +50,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-/// The requirement: on loopback, the proxy adds no more than this to a
-/// round trip, in 99 of every 100 (requirements: 応答性).
-///
-/// It is the requirement and not what this Mac gave on the day: a
-/// measurement whose bound is yesterday's result reports the machine's mood
-/// rather than a regression.
 const BUDGET: Duration = Duration::from_millis(5);
 
-/// How far the straight-through 99th percentile may sit above its own
-/// median before the run is taken as having happened on a machine that was
-/// busy with something else.
-///
-/// The baseline is the same request to the same dev server with nothing of
-/// jiyu's in the way, so its own spread is the machine talking and not the
-/// proxy: whatever stalls it stalls the proxied samples taken between them
-/// just the same. Half a millisecond, a tenth of the budget, is a line
-/// that neither side of it comes near: on this Mac with nothing else
-/// running, the baseline's p99 sits 24 to 293 microseconds above its
-/// median, and beside another build it sits 0.6 to 11.6 milliseconds above
-/// it.
 const QUIET: Duration = Duration::from_micros(500);
 
-/// Round trips measured on a connection that stays open, which is what a
-/// browser holds while a page loads.
 const SAMPLES: usize = 1000;
 
-/// Round trips measured on a connection opened for the request. Fewer,
-/// because each pays for a handshake as well.
 const CONNECTIONS: usize = 300;
 
-/// Requests made before the measurement starts, to keep the first-time
-/// costs out of it: the pool to the upstream is empty until the first
-/// request, the leaf certificate is minted on the first handshake, and both
-/// ends fault in their pages as they go.
 const WARMUP: usize = 100;
 
-/// The same, for the paths that pay a handshake per sample.
 const CONNECT_WARMUP: usize = 30;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -154,9 +127,6 @@ async fn https_on_a_held_connection_stays_within_the_budget() {
     ));
 }
 
-/// What a connection costs, as against a request on one already open: the
-/// browser's first request to a name, and every request after it that finds
-/// no connection to reuse.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn a_new_https_connection_stays_within_the_budget() {
@@ -195,13 +165,6 @@ async fn a_new_https_connection_stays_within_the_budget() {
     }
 }
 
-/// What the origin rewrite costs, which is what #85 and #101 left open: the
-/// rewrite fires for far more requests than it used to, and each request it
-/// changes may have what the browser sent copied for the log.
-///
-/// The daemon's subscriber is not here, so `tracing` never formats the
-/// line; what this measures is that copy and the rewriting itself, which
-/// happen whether anything is listening or not.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
@@ -227,16 +190,6 @@ async fn rewriting_the_origin_and_logging_it_stays_within_the_budget() {
     ));
 }
 
-/// What the request log costs, which is the other half of what #156 left
-/// open. Every request pays for it whether or not a line is written: the
-/// ones that did not work are written whatever the settings say, so the
-/// clock has to start and the request has to be remembered before the
-/// answer is known.
-///
-/// The daemon's subscriber is not here, so `tracing` never formats the
-/// line; what this measures is what every request pays. What a line costs
-/// once it is written is a size and not a delay, and
-/// `crates/jiyu/tests/log_volume.rs` measures it there.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn carrying_a_request_and_logging_it_stays_within_the_budget() {
@@ -262,10 +215,6 @@ async fn carrying_a_request_and_logging_it_stays_within_the_budget() {
     ));
 }
 
-/// A streamed answer has to reach the browser as the dev server writes it,
-/// so what counts is when the first chunk arrives and not when the body
-/// ends. `streamed_responses_are_not_held_back` shows that as a behaviour;
-/// this says what the waiting costs.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
@@ -289,38 +238,6 @@ async fn a_streamed_response_is_not_held_back_by_more_than_the_budget() {
     ));
 }
 
-/// The verdict: the median every time, and the 99th percentile the
-/// requirement is written in whenever this run was in a position to say
-/// anything about it.
-///
-/// These run wherever `cargo xtask measure` runs: on a developer's Mac with
-/// builds in other windows, and on GitHub's shared Linux runner, where two
-/// cores are handed out between whoever else is on the machine. The work
-/// the proxy adds is real work, so when the machine is oversubscribed it
-/// queues behind everything else: the same measurement that gives an added
-/// p99 of 0.2 ms on a quiet Mac gives 6 ms beside a `cargo build`, and
-/// nothing about jiyu changed between the two. A test that fails then says
-/// only that the machine was busy, and a measurement people learn to re-run
-/// is a measurement nobody reads — which is how #94 happened.
-///
-/// So the median is judged every time: a stall cannot move it without half
-/// the samples being stalled. On this Mac it runs from 0.04 ms to 0.4 ms
-/// depending on the path, so a change that costs an order of magnitude
-/// fails here whatever else the machine is doing.
-///
-/// The p99 is judged on the runs where the machine was quiet, and the run
-/// itself says which those are: the straight-through baseline is the same
-/// request with nothing of jiyu's in the way, and when its own p99 sits
-/// close to its own median, nothing was stalling while the proxied samples
-/// were taken between them. That is the state in which the requirement's
-/// 99 in 100 can be held against the proxy rather than against the machine,
-/// and it is the ordinary state of a developer's Mac — so this is not a
-/// verdict that only ever runs by hand (#113). On the runs where the
-/// baseline is spread out, the numbers are printed and the p99 is left
-/// alone, which is all a busy machine has earned the right to say.
-///
-/// The threshold is the requirement itself either way, never what the
-/// machine gave today.
 fn judge(measured: &Measured) {
     let added = &measured.added;
     assert!(
@@ -346,26 +263,6 @@ fn judge(measured: &Measured) {
     );
 }
 
-/// The verdict for the paths whose cost is a TLS handshake, which is judged
-/// only in an optimized build.
-///
-/// A handshake is arithmetic, and arithmetic is what a debug build is worst
-/// at. On this Mac the handshake alone is 0.7 ms built with optimizations
-/// and 2 ms in the debug build the measurements stage runs; beside another
-/// build it has been seen at 5.2 ms, which is the whole budget before jiyu
-/// has forwarded anything. Judging that would be judging the build profile
-/// and the machine's load, not the proxy, and it is the optimized build
-/// that a user runs and the requirement is about.
-///
-/// The numbers are printed in either build, and the release run is written
-/// down in `docs/tech-notes/performance-2026-09.md`; taking it again is
-/// `cargo test --release -p jiyu-proxy --test latency -- --ignored
-/// --nocapture` on a machine with nothing else on it.
-///
-/// What would make this path cost more — a leaf minted per handshake
-/// instead of per name, a session that stops resuming, a connection that
-/// shakes hands twice — is checked as a count in `tests/reuse.rs`, which
-/// the ordinary test run runs in either build.
 fn judge_what_a_handshake_costs(measured: &Measured) {
     if cfg!(debug_assertions) {
         println!(
@@ -377,21 +274,12 @@ fn judge_what_a_handshake_costs(measured: &Measured) {
     judge(measured);
 }
 
-/// The measurements take the machine one at a time. The harness would
-/// otherwise run all five at once, and each would be measuring the load of
-/// the other four: run that way, every p99 here roughly doubles.
 async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
     ONE_AT_A_TIME.lock().await
 }
 
-/// Prints both shapes and what the proxy added to each round trip.
-///
-/// The addition is each proxied round trip less the median straight-through
-/// one: the median is what this request costs the machine with nothing in
-/// the way, and a stall while the baseline was being taken must not buy the
-/// proxy room. Stalls on the proxied side count in full.
 fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> Measured {
     let straight = Shape::of(straight);
     let mut added: Vec<Duration> = proxied
@@ -407,16 +295,11 @@ fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> 
     Measured { straight, added }
 }
 
-/// One path measured: what the proxy added, and the baseline it was taken
-/// against, which is the only witness the run has to how busy the machine
-/// was while it ran.
 struct Measured {
     straight: Shape,
     added: Shape,
 }
 
-/// The shape of a set of timings: what a round trip usually costs, what the
-/// slowest in a hundred costs, and the slowest of all.
 struct Shape {
     samples: usize,
     median: Duration,
@@ -446,14 +329,11 @@ impl std::fmt::Display for Shape {
     }
 }
 
-/// The sample at `percent` of a sorted list, rounding up, so that the p99 of
-/// a hundred samples is the slowest of them and not the second slowest.
 fn at(sorted: &[Duration], percent: usize) -> Duration {
     let index = (sorted.len() * percent).div_ceil(100).saturating_sub(1);
     sorted[index]
 }
 
-/// The proxy, serving plain HTTP for `HOST_NAME` in front of `dev`.
 async fn http_proxy_to(dev: SocketAddr) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -464,8 +344,6 @@ async fn http_proxy_to(dev: SocketAddr) -> SocketAddr {
     addr
 }
 
-/// The same proxy, writing a line for every request it carries, as
-/// `requests = true` under `[logs]` asks it to.
 async fn logging_proxy_to(dev: SocketAddr) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -475,9 +353,6 @@ async fn logging_proxy_to(dev: SocketAddr) -> SocketAddr {
     addr
 }
 
-/// The same proxy, presenting `http://localhost:1111` to the upstream for
-/// this project and writing a line for every request it changes, as the
-/// settings of a project that needs both ask it to.
 async fn rewriting_proxy_to(dev: SocketAddr) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -499,16 +374,6 @@ async fn rewriting_proxy_to(dev: SocketAddr) -> SocketAddr {
     addr
 }
 
-/// The routes table at the size 規模 names: 500 names kept, 50 of them
-/// running, and the one this file measures among them.
-///
-/// The budget is a per-request one, so the size has to be here rather than
-/// in a test of its own: what the proxy does on every request is look the
-/// Host up, and a lookup that had become linear in the names kept would
-/// cost nothing at one name and everything at five hundred. Filling the
-/// table is free — it is built once, before the measurement — so this
-/// costs the run nothing and makes what it judges the number 規模 asks
-/// for rather than the number at size one.
 fn routes_to(dev: SocketAddr) -> Routes {
     let upstream = Upstream {
         addr: dev,
@@ -531,19 +396,13 @@ fn routes_to(dev: SocketAddr) -> Routes {
         .collect()
 }
 
-/// URLs kept, running and stopped (requirements: 規模).
 const KEPT: usize = 500;
 
-/// Dev servers running at once (requirements: 規模).
 const RUNNING: usize = 50;
 
-/// The proxy's HTTPS listener, with jiyu's own authority behind it, and
-/// clients that trust that authority and nothing else.
 struct Https {
     addr: SocketAddr,
-    /// Keeps what it needs to resume a session, as a browser does.
     resuming: Arc<rustls::ClientConfig>,
-    /// Never resumes, so every handshake it makes is a full one.
     cold: Arc<rustls::ClientConfig>,
     _dir: tempfile::TempDir,
 }
@@ -588,7 +447,6 @@ fn client_config(roots: &RootCertStore) -> rustls::ClientConfig {
 }
 
 impl Https {
-    /// Opens TLS to the proxy the way a browser would.
     async fn connect(&self, client: &Arc<rustls::ClientConfig>) -> std::io::Result<TlsStream<TcpStream>> {
         let stream = TcpStream::connect(self.addr).await?;
         stream.set_nodelay(true)?;
@@ -598,21 +456,12 @@ impl Https {
     }
 }
 
-/// A connection to `addr` that stays open, with Nagle off on this side too,
-/// so that what is measured is the proxy and not the client's own delay.
 async fn keepalive(what: &'static str, addr: SocketAddr) -> Held {
     let stream = TcpStream::connect(addr).await.unwrap();
     stream.set_nodelay(true).unwrap();
     Held::open(what, stream).await
 }
 
-/// A connection held open across round trips, keeping the reason it ended
-/// if it ends.
-///
-/// A connection that closes in the middle of a measurement has to say so
-/// plainly: every timing after it would be measuring a reconnection instead
-/// of a round trip, and `send_request` reports only that the connection is
-/// gone, never why.
 struct Held {
     what: &'static str,
     sender: SendRequest<Empty<Bytes>>,
@@ -636,16 +485,6 @@ impl Held {
         Self { what, sender, ended }
     }
 
-    /// One round trip: the request out, the whole answer back.
-    ///
-    /// hyper's client takes a request only once the task driving the
-    /// connection has said it wants one, and after a response that signal
-    /// comes from a task like any other. On a machine with no core to
-    /// spare it can lag behind the client's next request, and then
-    /// `send_request` refuses it as "not ready" — which is what happened
-    /// on GitHub's two-core runner, and here under ten spinning
-    /// processes. Waiting for it is this client's own scheduling and not
-    /// the proxy's doing, so the clock starts after the wait.
     async fn round_trip(&mut self, req: Request<Empty<Bytes>>) -> Duration {
         self.ready().await;
         let started = Instant::now();
@@ -668,9 +507,6 @@ impl Held {
         started.elapsed()
     }
 
-    /// Waits until the connection will take a request, and says what became
-    /// of it if it will not: `send_request` reports only that it is gone,
-    /// never why.
     async fn ready(&mut self) {
         if let Err(err) = self.sender.ready().await {
             let ended = self
@@ -694,9 +530,6 @@ fn echo() -> Request<Empty<Bytes>> {
         .unwrap()
 }
 
-/// What a page jiyu serves sends when it calls its own dev API: the request
-/// a rewrite is held against. The straight baseline sends the same headers,
-/// so the two differ only in what is in the way.
 fn from_a_page() -> Request<Empty<Bytes>> {
     Request::get("/api")
         .header(HOST, HOST_NAME)
@@ -710,7 +543,6 @@ async fn drain(res: Response<Incoming>) {
     res.into_body().collect().await.unwrap();
 }
 
-/// A connection opened for one round trip, straight to the dev server.
 async fn fresh_straight(dev: SocketAddr) -> Duration {
     let started = Instant::now();
     let mut held = keepalive("straight", dev).await;
@@ -720,9 +552,6 @@ async fn fresh_straight(dev: SocketAddr) -> Duration {
     started.elapsed()
 }
 
-/// The same through the proxy over HTTPS: connect, handshake, request. The
-/// handshake is timed on its own as well, because a browser pays it once
-/// for the connection rather than once for each request on it.
 struct Opened {
     round_trip: Duration,
     handshake: Duration,
@@ -745,9 +574,6 @@ async fn fresh_proxied(setup: &Https, client: &Arc<rustls::ClientConfig>) -> Ope
     }
 }
 
-/// How long the first chunk of a streamed answer takes to arrive. The dev
-/// server writes it at once and then waits, so anything the proxy held back
-/// shows up here rather than in the total.
 async fn first_chunk(addr: SocketAddr) -> Duration {
     let mut held = keepalive("streaming", addr).await;
     held.ready().await;

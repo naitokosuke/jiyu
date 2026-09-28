@@ -596,7 +596,6 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A repository at `<tmp>/shop`, on `main`, with one commit.
     fn repo(tmp: &Path) -> PathBuf {
         let root = tmp.join("shop");
         std::fs::create_dir_all(&root).unwrap();
@@ -607,8 +606,6 @@ mod tests {
         std::fs::canonicalize(&root).unwrap()
     }
 
-    /// One running dev server, named while `branch` was checked out in
-    /// `worktree`.
     fn running(worktree: Option<&Path>, branch: Option<&str>) -> Servers {
         let dir = worktree.map_or_else(|| PathBuf::from("/src/scratch"), Path::to_path_buf);
         Servers {
@@ -639,8 +636,6 @@ mod tests {
         servers.running[0].branch_now.clone()
     }
 
-    /// The URL keeps the branch it was named for, so the worktree can move
-    /// out from under it; that is what the answer has to show (#95).
     #[test]
     fn the_answer_says_which_branch_the_worktree_is_on_now() {
         let tmp = tempfile::tempdir().unwrap();
@@ -665,8 +660,6 @@ mod tests {
         assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
     }
 
-    /// A detached HEAD, a worktree that is gone, and a server outside Git
-    /// each have no branch to differ, and none of them is a branch switch.
     #[test]
     fn nothing_is_said_when_there_is_no_branch_to_compare() {
         let tmp = tempfile::tempdir().unwrap();

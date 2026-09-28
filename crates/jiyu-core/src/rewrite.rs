@@ -116,9 +116,6 @@ mod tests {
         assert_eq!(rewrites.for_host("blog.localhost"), None);
     }
 
-    /// What the proxy reads before it looks at a request's headers.
-    /// `Rewrites::new` drops entries that say nothing, so a table of only
-    /// those is no table.
     #[test]
     fn a_table_is_empty_when_no_project_pins_anything() {
         assert!(Rewrites::default().is_empty());

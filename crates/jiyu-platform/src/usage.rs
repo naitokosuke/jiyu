@@ -144,35 +144,12 @@ mod tests {
         assert!(after.peak_memory > 0);
     }
 
-    /// How far past its own high-water mark the process is pushed: enough
-    /// that both readings move well clear of the tens of kilobytes a test
-    /// binary drifts by while it warms up.
     const GROWTH: u64 = 8 * 1024 * 1024;
 
-    /// How much of that a reading has to show. Half, so a page the kernel
-    /// accounts for on its own schedule cannot fail the test.
     const GROWTH_SEEN: u64 = GROWTH / 2;
 
-    /// A ceiling on what the test will map, so that a peak left behind by
-    /// something else in this binary becomes a readable failure rather than
-    /// a mapping of that size.
     const MOST: u64 = 512 * 1024 * 1024;
 
-    /// Each reading is held to its own question, not to the other one. They
-    /// are taken at two instants from two kernel counters, so
-    /// `resident <= peak` is not a fact about one snapshot: reading the peak
-    /// second only made a growing process's 49–80 KB disagreement rarer, and
-    /// a test resting on that came back as the flake that teaches people to
-    /// re-run rather than to read (#196).
-    ///
-    /// What is true of the pair is what this module claims of it: both are
-    /// answered here, the resident set is what the process holds now, and
-    /// the peak keeps the busiest moment after the pages have gone back to
-    /// the machine. So this fails if `resident_memory` were the peak
-    /// repeated, or `peak_memory` the resident set under another name.
-    ///
-    /// Every claim it makes is about one reading or about two readings of
-    /// the same counter, never one counter against the other.
     #[test]
     fn each_memory_reading_answers_its_own_question() {
         let idle = of_this_process();
@@ -224,17 +201,12 @@ mod tests {
         );
     }
 
-    /// Pages the kernel really hands out and really takes back, so that a
-    /// test can watch the resident set come down again. A `Vec` will not do:
-    /// whether the allocator returns freed pages to the machine is its own
-    /// business, and it usually keeps them.
     struct MappedPages {
         base: *mut libc::c_void,
         len: usize,
     }
 
     impl MappedPages {
-        /// `len` bytes, every page written to so the kernel has to back it.
         fn touched(len: usize) -> Self {
             // SAFETY: a private anonymous mapping at an address the kernel
             // picks, so it overlaps nothing this process already holds.

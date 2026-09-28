@@ -106,21 +106,17 @@ mod tests {
 
     use super::*;
 
-    /// Stands in for launchd: a descriptor opened once, appending, and kept
-    /// across the rotation.
     fn appending(path: &Path) -> std::fs::File {
         let mut open = std::fs::OpenOptions::new();
         open.create(true).append(true);
         open.open(path).unwrap()
     }
 
-    /// How long the file beside the log is, or `None` when there is none.
     fn previous_len(path: &Path) -> Option<u64> {
         let meta = std::fs::metadata(crate::logs::previous_path(path));
         meta.ok().map(|it| it.len())
     }
 
-    /// What the file beside the log holds.
     fn previous(path: &Path) -> String {
         std::fs::read_to_string(crate::logs::previous_path(path)).unwrap()
     }
@@ -181,8 +177,6 @@ mod tests {
         assert!(!dir.path().join("daemon.log.2").exists());
     }
 
-    /// The limit the watcher works to is the one in the settings, so a log
-    /// under the user's own number is left alone and one past it is not.
     #[test]
     fn the_limit_comes_from_the_settings() {
         let dir = tempfile::tempdir().unwrap();

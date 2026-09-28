@@ -427,12 +427,6 @@ mod tests {
         assert_eq!(args[policy + 1], "ssl");
     }
 
-    /// The check has to ask about the policy the registration granted. A
-    /// trust setting scoped to TLS does not answer a question asked about
-    /// certificates in general: `verify-cert` then says
-    /// `CSSMERR_TP_NOT_TRUSTED` about a root every browser accepts, and
-    /// jiyu tells the user their certificates are warned about when they
-    /// are not.
     #[test]
     fn the_check_asks_about_the_policy_the_registration_granted() {
         let root = Path::new("/data/ca/root.pem");
@@ -444,7 +438,6 @@ mod tests {
         assert_eq!(named(&verify_command(root)), named(&register_command(root)));
     }
 
-    /// The certificates `security` finds are printed to stderr.
     #[test]
     fn reads_the_fingerprints_security_prints() {
         assert_eq!(
@@ -507,10 +500,6 @@ mod tests {
         );
     }
 
-    /// The line handed to a user whose keychain refused jiyu has to be the
-    /// command jiyu ran, or it asks them for a different trust than the one
-    /// jiyu wanted — and nothing would notice, because the line is only
-    /// ever read by a person.
     #[test]
     fn the_line_offered_by_hand_is_the_command_jiyu_runs() {
         let root = Path::new("/data/ca/root.pem");
@@ -528,15 +517,6 @@ mod tests {
         );
     }
 
-    /// Runs the real `security` call, and pins that it is not satisfied by
-    /// any certificate the machine happens to accept.
-    ///
-    /// A root the system ships with is trusted for the web, and under a
-    /// check that named no policy it answered yes — which is how a check
-    /// that had stopped answering jiyu's question went unnoticed. The
-    /// question here is narrower: has an administrator granted this root a
-    /// TLS trust setting in the System keychain? A built-in root has none,
-    /// so the answer is no, however trusted it is for browsing.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_root_the_system_trusts_for_the_web_is_not_what_this_check_asks_about() {
@@ -555,9 +535,6 @@ mod tests {
     const ONE: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
     const TWO: &str = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----";
 
-    /// `security find-certificate` prints a label line before some
-    /// certificates and none before others, so the blocks are taken by
-    /// their own delimiters rather than by splitting on blank lines.
     #[test]
     fn the_blocks_are_read_whatever_surrounds_them() {
         let text = format!("label \"x\"\n{ONE}\n\n{TWO}\ntrailing noise\n");
@@ -566,9 +543,6 @@ mod tests {
         assert_eq!(certificates("nothing here\n").count(), 0);
     }
 
-    /// jiyu's root reached the bundle twice, once from the System keychain
-    /// `jiyu trust` registered it in and once appended by the caller, and a
-    /// duplicated anchor is a second thing to find when trust has to go.
     #[test]
     fn the_same_certificate_counts_once_however_it_is_wrapped() {
         let mut anchors = Anchors::default();
@@ -582,9 +556,6 @@ mod tests {
         assert!(!anchors.holds("-----BEGIN CERTIFICATE-----\nCCCC\n-----END CERTIFICATE-----"));
     }
 
-    /// jiyu's root is named separately from the OS's anchors because SSR has
-    /// to work before `jiyu trust` runs, and is not concatenated because
-    /// after it runs the OS hands the same root back.
     #[test]
     fn jiyus_root_is_in_the_bundle_once_whether_the_os_knows_it_or_not() {
         assert_eq!(bundle(TWO, ONE), format!("{TWO}\n{ONE}\n"));
@@ -592,11 +563,6 @@ mod tests {
         assert_eq!(bundle("", ONE), format!("{ONE}\n"));
     }
 
-    /// The bundle every tool reading `SSL_CERT_FILE` follows must hold
-    /// trust anchors and nothing else. On this Mac the keychain search list
-    /// offered two `System Identity` certificates that are not CAs —
-    /// `com.apple.systemdefault` and `com.apple.kerberos.kdc` — and the
-    /// bundle took them, 162 certificates where the OS trusts 158 as roots.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "reads this machine's keychains"]

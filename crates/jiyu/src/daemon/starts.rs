@@ -230,8 +230,6 @@ mod tests {
         Start { at, planned: true }
     }
 
-    /// The failure this exists for: launchd starts the daemon, it dies, and
-    /// ten seconds later the same thing happens again, forever.
     #[test]
     fn three_starts_within_the_window_are_a_crash_loop() {
         assert_eq!(
@@ -244,8 +242,6 @@ mod tests {
         );
     }
 
-    /// One crash after a daemon that ran is what the requirement asks
-    /// launchd to restart, so nothing here may stop it.
     #[test]
     fn starts_spread_out_are_not_a_loop() {
         assert_eq!(crashing(&[crash(0), crash(1_000), crash(2_000)]), None);
@@ -257,18 +253,11 @@ mod tests {
         assert_eq!(crashing(&[crash(0), crash(1), crash(WINDOW + 1)]), None);
     }
 
-    /// The loop is read from the end, so a daemon that crashed three times
-    /// an hour ago and has been up since is not still called crashing.
     #[test]
     fn only_the_most_recent_starts_are_weighed() {
         assert_eq!(crashing(&[crash(0), crash(5), crash(10), crash(9_000)]), None);
     }
 
-    /// #109 makes the daemon replace itself when the binary behind it
-    /// changes, and launchd restarts only after a failed exit — so a
-    /// handover has to exit the way a panic does. Without this, a few
-    /// upgrades in a row would read here as a daemon that cannot stay up,
-    /// and jiyu would stop starting a daemon that is perfectly well.
     #[test]
     fn a_deliberate_handover_is_not_a_crash() {
         assert_eq!(
@@ -285,16 +274,11 @@ mod tests {
         );
     }
 
-    /// A clock that moved backwards between two starts says nothing about
-    /// how often the daemon is dying, and must not be read as saying that
-    /// they happened at the same instant.
     #[test]
     fn a_clock_that_went_backwards_is_not_evidence() {
         assert_eq!(crashing(&[crash(1_000), crash(1_010), crash(900)]), None);
     }
 
-    /// The record has to cross the process boundary, because every one of
-    /// these starts is a different process.
     #[test]
     fn the_record_survives_the_process_that_wrote_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -310,8 +294,6 @@ mod tests {
         assert_eq!(record_at(&path), None);
     }
 
-    /// The seam #109 hangs its handover on, across the process boundary it
-    /// has to cross: one daemon notes it and exits, the next one reads it.
     #[test]
     fn a_noted_handover_reaches_the_daemon_that_follows_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -327,8 +309,6 @@ mod tests {
         assert!(record.starts.iter().all(|start| start.planned));
     }
 
-    /// The record is bounded: the daemon writes it at every start, for as
-    /// long as the machine is up.
     #[test]
     fn the_record_does_not_grow_without_bound() {
         let dir = tempfile::tempdir().unwrap();

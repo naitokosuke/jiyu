@@ -960,8 +960,6 @@ mod tests {
         name.host("localhost")
     }
 
-    /// Assigning a name with no process behind it, which is what these
-    /// tests are about unless they say otherwise.
     fn assign(table: &mut Table, key: Key, base: &Name, now: u64) -> Assigned {
         table.assign(key, base, None, now).expect("room")
     }
@@ -1007,8 +1005,6 @@ mod tests {
         assert_eq!(table.get(&key("fix_cart", "/src/shop", 0)).unwrap().base, a.name);
     }
 
-    /// `release-2` with no suffix and `release` with the suffix `2` are one
-    /// host name, so the second of them to arrive is numbered past it.
     #[test]
     fn a_base_that_looks_suffixed_still_gets_a_name_of_its_own() {
         let mut table: Table = Table::new();
@@ -1113,10 +1109,6 @@ mod tests {
         assert_eq!(table.len(), 1);
     }
 
-    /// The processes holding a name are what a daemon starting again looks
-    /// the name up by. They are recorded as each process appears, forgotten
-    /// as each stops, and they survive being written out and read back,
-    /// which is the whole point of keeping them in the row.
     #[test]
     fn a_name_is_found_again_by_any_process_that_holds_it() {
         let reloader = Process {
@@ -1153,9 +1145,6 @@ mod tests {
         assert_eq!(table.held_by(reloader, 8100), Some(&at));
     }
 
-    /// One process can listen on two ports, and two ports are two dev
-    /// servers with two names (ADR 0017). Finding a name by the process
-    /// alone would hand both of them the first name.
     #[test]
     fn one_process_on_two_ports_holds_two_names() {
         let both = Process {
@@ -1177,7 +1166,6 @@ mod tests {
         assert_eq!(table.held_by(both, 9999), None);
     }
 
-    /// A process that ended while no daemon was watching holds nothing.
     #[test]
     fn processes_that_ended_are_forgotten() {
         let alive = Process {
@@ -1201,10 +1189,6 @@ mod tests {
         assert_eq!(table.get(&at).unwrap().processes, Holders::from(vec![alive]));
     }
 
-    /// A name held for a run is in the table, where it blocks a collision
-    /// and shows in the list, and nowhere else. Writing it would put a slot
-    /// an older jiyu cannot read in `assignments.json`, and an unreadable
-    /// file costs the user every name they have (`jiyu::store`).
     #[test]
     fn a_name_held_for_a_run_is_not_among_the_rows_that_are_kept() {
         let mut table: Table = Table::new();
@@ -1246,9 +1230,6 @@ mod tests {
         assert_eq!(restored.records(), table.records());
     }
 
-    /// The JSON a row is written as is the one every jiyu so far has
-    /// written: the place's fields flat in the key, the processes as a
-    /// list, and nothing for what is unset.
     #[test]
     fn records_keep_their_shape_on_disk() {
         let mut table: Table = Table::new();
@@ -1273,8 +1254,6 @@ mod tests {
         assert_eq!(restored, table.records());
     }
 
-    /// More records than rows: the least recently used stopped ones are
-    /// left out first, and running ones last.
     #[test]
     fn loading_past_the_capacity_keeps_the_running_and_the_recent() {
         let mut full: Table = Table::new();
@@ -1298,9 +1277,6 @@ mod tests {
         assert!(two.invariant());
     }
 
-    /// The invariant says no when it should: rows written with one name,
-    /// and a process recorded twice, are what the proofs rule out and what
-    /// a file edited by hand could bring.
     #[test]
     fn the_invariant_rejects_a_shared_name_and_a_repeated_process() {
         let mut one: Table = Table::new();

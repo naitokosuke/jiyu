@@ -296,8 +296,6 @@ async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) ->
 mod tests {
     use super::*;
 
-    /// The shell hook was checked by `jiyu doctor` and never reported to
-    /// the core, so `jiyu ls` could not show it however broken it was.
     #[test]
     fn the_setup_checks_cover_starting_at_login_and_the_shell_hook() {
         let items: Vec<Item> = setup_checks().into_iter().map(|(item, _)| item).collect();
@@ -307,14 +305,6 @@ mod tests {
         }
     }
 
-    /// Which part of the daemon reports each row of the degradation table,
-    /// and `None` for a row nothing reports.
-    ///
-    /// The match is exhaustive, so a variant added to [`Item`] stops this
-    /// file compiling until whoever added it says where its check lives.
-    /// `None` is there to be written rather than arrived at by forgetting:
-    /// that is what happened to name resolution, which had a display name
-    /// and a fix and no check at all, and so could never be a row (#171).
     #[allow(
         clippy::unnecessary_wraps,
         reason = "the empty answer is the one this exists to make someone write"
@@ -345,11 +335,6 @@ mod tests {
         }
     }
 
-    /// `*.localhost` resolving to loopback with no resolver file anywhere
-    /// is the ordinary case on macOS 26 and later (ADR 0003), and the row
-    /// says nothing about it: what is watched is whether the names
-    /// resolve, not whether the file that makes them resolve elsewhere is
-    /// present.
     #[tokio::test(start_paused = true)]
     async fn a_machine_that_resolves_its_names_is_quiet_whatever_is_under_etc() {
         fn yes() -> bool {
@@ -363,10 +348,6 @@ mod tests {
         );
     }
 
-    /// `mDNSResponder` is restarted by VPN clients and by network changes,
-    /// and while it is down every name fails. That must not become a fall
-    /// from working, because every fall is announced and the requirement
-    /// says once (OS をアップデートした).
     #[tokio::test(start_paused = true)]
     async fn a_name_that_fails_once_and_answers_again_never_reaches_the_table() {
         fn flicker() -> bool {
@@ -376,8 +357,6 @@ mod tests {
         assert_eq!(resolution(None, flicker).await, Some(Check::Ok));
     }
 
-    /// A machine that has really lost its names says so, whatever is or is
-    /// not under `/etc/resolver` here.
     #[tokio::test(start_paused = true)]
     async fn a_name_that_keeps_failing_becomes_a_row() {
         fn no() -> bool {
@@ -389,7 +368,6 @@ mod tests {
         assert!(cause.contains("does not resolve to loopback"), "{cause}");
     }
 
-    /// The daemon reports the row itself, and stops when the core does.
     #[tokio::test(start_paused = true)]
     async fn the_watcher_reports_the_row_and_ends_with_the_core() {
         fn no() -> bool {
@@ -408,10 +386,6 @@ mod tests {
             .expect("the watcher ends rather than spinning on a closed core");
     }
 
-    /// What the user is told, on each of the machines the ADR names. The
-    /// states are given rather than asked of the machine: this one
-    /// resolves its names natively and the CI's Linux answers differently
-    /// again, which is how #162 broke there.
     #[test]
     fn the_cause_names_what_would_make_the_names_resolve_again() {
         let file = jiyu_platform::resolver::path(state::TLD);
@@ -440,11 +414,6 @@ mod tests {
         assert!(!cause.contains(&file), "nothing to write here: {cause}");
     }
 
-    /// jiyu's DNS failing to take 8453 is this row and not one of its own:
-    /// the user meets it as names that do not resolve, and a row for the
-    /// socket would be a row that says nothing on the machines where the
-    /// socket is never bound. The port is in the cause, because it is the
-    /// one thing `jiyu doctor --fix` cannot write its way out of.
     #[test]
     fn the_dns_failing_to_take_its_port_is_the_same_row_and_names_it() {
         let Check::Failing { cause } = resolution_check(true, true, Some("Address already in use")) else {

@@ -195,9 +195,6 @@ mod tests {
 
     use super::*;
 
-    /// The core, driven the way [`run`] drives it, for the two tests below
-    /// that are about what `jiyu ls` prints rather than about the step: the
-    /// rest live with the step, in `jiyu_core::state`.
     fn state() -> State {
         State::new(
             Registry::new(Table::new()),
@@ -238,20 +235,6 @@ mod tests {
         }
     }
 
-    /// A name that has carried its suffix since it was made, and a URL that
-    /// really did move, told apart — the list used to say the same words
-    /// about both (#163).
-    ///
-    /// Two dev servers run in one directory, so the second is `main-2` from
-    /// the moment it exists; the view taken before it appeared shows the
-    /// plain name already on the other server's port, which is where it
-    /// stays. Then both stop and one comes back on a port neither had. It
-    /// takes the row last used here, which is the other one's, so whichever
-    /// server this is, one of the two URLs a user had for them now leads to
-    /// the guide page instead. Nothing says that happened, because nothing
-    /// in the table can: a row keeps the name it was given (ADR 0017), and
-    /// which of two servers in a directory this one is was the port's to
-    /// say. Every line says only what is true of its own URL now.
     #[test]
     fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
         let mut state = state();
@@ -307,13 +290,6 @@ mod tests {
         assert!(!out.contains("renamed"), "{out}");
     }
 
-    /// A plain name nothing holds any more is not called taken.
-    ///
-    /// The suffix stays, because the URL the user has stays (ADR 0017), but
-    /// what it was given for has gone with the row that had the plain name.
-    /// The difference between a row's name and the name it was built from
-    /// never goes, so a line derived from it went on naming that URL for as
-    /// long as the suffixed one existed (#163).
     #[test]
     fn a_suffixed_url_says_nothing_once_the_plain_name_is_free_again() {
         let mut state = state();

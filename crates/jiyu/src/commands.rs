@@ -681,9 +681,6 @@ mod tests {
         }
     }
 
-    /// A worktree whose dev server is stopped: the name is kept, and jiyu
-    /// answers it with the guide page, so `jiyu open` opens it instead of
-    /// saying nothing runs (#192).
     #[test]
     fn open_reaches_the_url_this_worktree_keeps_while_it_is_stopped() {
         let url = "https://ruby.worktree-shop.localhost";
@@ -703,9 +700,6 @@ mod tests {
         );
     }
 
-    /// With nothing kept here, `jiyu open` used to offer every running URL
-    /// on the machine — other repositories, other agents' worktrees — none
-    /// of which is what the user asked about (#192).
     #[test]
     fn open_offers_no_other_worktrees_url() {
         // Built here rather than read from the machine this runs on: a test

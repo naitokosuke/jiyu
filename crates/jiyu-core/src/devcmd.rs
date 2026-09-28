@@ -320,7 +320,6 @@ mod tests {
         assert_eq!(presets().find(&lineage), Some("vp run dev"));
     }
 
-    /// Found on a real Mac: the python3 of macOS runs as `.../MacOS/Python`.
     #[test]
     fn python_is_matched_by_name_whatever_its_path_and_version() {
         let lineage = [argv(
@@ -333,7 +332,6 @@ mod tests {
         );
     }
 
-    /// Found on a real Mac: the test servers `cargo test` starts.
     #[test]
     fn test_servers_do_not_match() {
         let lineage = [
@@ -351,7 +349,6 @@ mod tests {
         assert_eq!(presets().find(&[argv("cargo runner")]), None);
     }
 
-    /// Found on a real Mac: resident apps run with no dev command around them.
     #[test]
     fn apps_do_not_match() {
         let lineage = [argv("/Applications/Orca.app/Contents/MacOS/Orca")];
@@ -387,10 +384,6 @@ mod tests {
         );
     }
 
-    /// Taken from a real Mac: `uvicorn main:app --reload --host 127.0.0.1
-    /// --port 8100` in `playground/fastapi`, read back with `ps -o command=`.
-    /// The console script is what a shebang makes the process, so the
-    /// interpreter and the script's path stand in front of the name.
     #[test]
     fn uvicorn_started_as_fastapis_documentation_says_matches() {
         let lineage = [argv(
@@ -410,9 +403,6 @@ mod tests {
         assert_eq!(presets().find(&module), Some("python -m uvicorn"));
     }
 
-    /// Taken from the same run: `--reload` puts the server in a worker that
-    /// multiprocessing starts, and its own command line says nothing about
-    /// uvicorn. It is the reloader above it that matches.
     #[test]
     fn the_reload_worker_matches_through_its_parent() {
         let worker = vec![
@@ -433,10 +423,6 @@ mod tests {
         assert_eq!(presets().find(&lineage), Some("uvicorn"));
     }
 
-    /// `-m` and `-c` say the word after them is not a script, so the
-    /// interpreter stays in front of it: a module keeps the `python -m`
-    /// that names it, and a line of code is not read for the path it
-    /// happens to contain.
     #[test]
     fn a_module_or_a_string_of_code_is_not_a_script() {
         assert_eq!(
@@ -451,10 +437,6 @@ mod tests {
         assert_eq!(normalize(&code), ["python", "-c", &code[2]]);
     }
 
-    /// The same folding reaches every Python entry point, so one line in
-    /// `dev_commands` is the command the user types rather than a path.
-    /// Django's `manage.py` is a script in the project rather than in `bin`,
-    /// and keeps its extension because that is the name it is known by.
     #[test]
     fn a_python_entry_point_is_named_by_the_script() {
         let commands = DevCommands::new(
@@ -493,11 +475,6 @@ mod tests {
         );
     }
 
-    /// Taken from a real Mac: `python manage.py runserver 8200` in
-    /// `playground/django`, read back from `jiyu ls --all`, which showed
-    /// `ran: manage.py runserver 8200, under: manage.py runserver 8200` —
-    /// the reloader and the child that holds the socket, both spelled the
-    /// same way, and both matching the preset.
     #[test]
     fn django_started_as_its_own_documentation_says_matches() {
         let lineage = [argv(
@@ -513,10 +490,6 @@ mod tests {
         );
     }
 
-    /// Taken from a real Mac: `php artisan serve --port=8001` in
-    /// `playground/laravel`, read back with `ps -o command=`. What listens is
-    /// the PHP built-in server, started as a child with a path to Laravel's
-    /// own `server.php`, and it is the parent that names the command.
     #[test]
     fn laravel_started_as_its_own_documentation_says_matches() {
         let lineage = [
@@ -535,8 +508,6 @@ mod tests {
         assert_eq!(presets().find(&[argv("php artisan migrate")]), None);
     }
 
-    /// Folding decides what a registered command is compared against, so it
-    /// must not make one script stand for another.
     #[test]
     fn folding_a_python_script_does_not_widen_what_matches() {
         let commands = DevCommands::new(&[], &["manage.py runserver".to_owned()]);
@@ -556,8 +527,6 @@ mod tests {
         assert_eq!(presets().find(&[argv("/usr/bin/python3 /src/shop/app.py")]), None);
     }
 
-    /// What #191 was: the user adds a flag to the command they have been
-    /// starting a dev server with, and it stops being that dev server.
     #[test]
     fn a_command_with_a_flag_added_is_the_same_command() {
         for (before, after) in [
@@ -578,12 +547,6 @@ mod tests {
         }
     }
 
-    /// A port does not have to arrive as an option, and two of [`PRESETS`]
-    /// take it as a plain argument in the spelling their own documentation
-    /// uses. Reading every word before the first option left #191 untouched
-    /// for them: `python -m http.server 8000` to `8001` earned a new URL, as
-    /// did `manage.py runserver 8200` to `8300`. Both are presets, so both
-    /// belong here rather than in a comment.
     #[test]
     fn a_port_given_as_a_plain_argument_is_not_part_of_which_server_it_is() {
         for (before, after) in [
@@ -613,9 +576,6 @@ mod tests {
         );
     }
 
-    /// And the commands that must stay two commands, because they are the
-    /// two dev servers of one project and the name is settled between them
-    /// before either has a port ([`crate::table::Entry::run`]).
     #[test]
     fn the_commands_of_two_dev_servers_stay_two_commands() {
         for (one, other) in [
@@ -631,11 +591,6 @@ mod tests {
         }
     }
 
-    /// What the rule wrongly calls the same, written down because there is
-    /// no rule that calls nothing wrongly the same: two dev servers whose
-    /// commands differ only inside an option, or only in a number. The port
-    /// tells them apart from the moment either listens (ADR 0017), so the
-    /// cost is one run's `JIYU_URL` before it does.
     #[test]
     fn two_servers_that_differ_only_in_an_option_or_a_number_are_one_command() {
         assert_eq!(
@@ -651,15 +606,6 @@ mod tests {
         assert_eq!(identity("node app.js 1"), identity("node app.js 2"));
     }
 
-    /// And the other side, which the review of the first attempt could not
-    /// see because it was not written down: the commands this rule wrongly
-    /// calls *different*, so that the same dev server gets a second URL.
-    ///
-    /// Each of these is a first assignment — a new URL, announced, with the
-    /// old one kept as stopped — and each is something a user really does.
-    /// It is the cheaper mistake, and it only reaches a dev server started
-    /// under `jiyu run`: one started without it keeps its URL through any of
-    /// these, because its row is found by its place and its name.
     #[test]
     fn a_command_respelled_for_the_same_server_is_a_different_command() {
         for (before, after) in [

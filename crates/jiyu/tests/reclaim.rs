@@ -17,8 +17,6 @@ use jiyu_core::state::{Msg, Seen, State};
 use jiyu_core::table::{Record, Table};
 use tokio::sync::{mpsc, watch};
 
-/// One stopped row for a dev server that ran in `dir`, as the core would
-/// have written it.
 fn stopped_row(dir: &Path) -> Vec<Record> {
     let mut state = State::new(
         Registry::new(Table::new()),
@@ -84,9 +82,6 @@ async fn a_deleted_worktree_has_its_name_asked_for() {
     }
 }
 
-/// A place that is still there is not asked about. A round that asked
-/// anyway would hand the core an empty list every five minutes, and the
-/// core would answer it by walking its whole table for nothing.
 #[tokio::test(start_paused = true)]
 async fn a_worktree_that_is_still_there_is_not_asked_about() {
     let tmp = tempfile::tempdir().unwrap();

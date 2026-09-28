@@ -10,8 +10,6 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 
-/// 307 keeps the method and is not cached, so nothing lingers in the
-/// browser if jiyu is removed and something else takes port 80.
 #[tokio::test]
 async fn http_is_answered_with_the_same_name_over_https() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

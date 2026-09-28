@@ -7,7 +7,6 @@ use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
 use crate::table::{Assigned, Entry, Full, Key, Place, Process, Record, Slot, Table};
 
-/// A dev server that is running and has a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
     pub key: Key,
@@ -15,13 +14,7 @@ pub struct Running {
     pub origin: Origin,
     pub upstream: Upstream,
     pub process_name: String,
-    /// Which process this is, where the platform can say; the table records
-    /// it beside the name so that the next daemon knows this server by it
-    /// (#135).
     pub process: Option<Process>,
-    /// When this process was first seen listening, in seconds since the
-    /// Unix epoch.
-    ///
     /// Several processes can hold one port — a reloader and the worker it
     /// forked — and this is what tells the supervisor from its workers:
     /// the supervisor was there first and is still there after a reload
@@ -29,15 +22,9 @@ pub struct Running {
     pub since: u64,
 }
 
-/// What came of a dev server being seen listening.
 pub struct Up {
     pub assigned: Assigned,
-    /// Another process of the same server was already listening on this
-    /// port, so its URL was serving before this one appeared and nothing
-    /// changed for the user.
     pub joined: bool,
-    /// The table moved, so what is kept on disk has to be written again.
-    ///
     /// False for the one path that answers without touching anything: a
     /// process already recorded as listening on this port, reported a
     /// second time. That is not the everyday path — the detector reports a
@@ -48,7 +35,6 @@ pub struct Up {
     pub changed: bool,
 }
 
-/// What came of a listening process going away.
 pub struct Stopped {
     pub running: Running,
     /// No other process of the same server is left listening, so the URL
@@ -56,11 +42,8 @@ pub struct Stopped {
     pub last: bool,
 }
 
-/// A name held for a run that has not listened yet (#148).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reservation {
-    /// The row holding the name: the one this command used last time, or
-    /// the one made for this run.
     key: Key,
     /// A name was made for this run rather than found. It is the first time
     /// this URL exists, and the dev server that comes to wear it is what is
@@ -73,16 +56,8 @@ struct Reservation {
     command: String,
 }
 
-/// What is behind a listening dev server: which process it is, and which
-/// `jiyu run` put it there.
-///
-/// The two are read from the same lineage at the same moment, and both say
-/// which server this is rather than what it is, so they travel together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
-    /// The listening process, where the platform can say which it is. The
-    /// table records it beside the name, so that the next daemon knows this
-    /// server by it (#135).
     pub process: Option<Process>,
     /// The mark of the `jiyu run` that started it, where one did
     /// (ADR 0025). The name that run was promised waits under this mark
@@ -90,15 +65,11 @@ pub struct Behind {
     pub run: Option<Process>,
 }
 
-/// What came of `jiyu run` asking for a name before it started a command.
 pub struct Reserved {
     pub name: Name,
-    /// Stopped names reclaimed to stay within the limit.
     pub reclaimed: Vec<Record>,
 }
 
-/// Whether the place a row was assigned to is still there (ADR 0017).
-///
 /// An unmounted drive, a network volume that dropped, a container's bind
 /// mount that is not there right now: the directory answers "no" to
 /// `exists()`, and so would a directory that was deleted. They are not the
@@ -106,17 +77,11 @@ pub struct Reserved {
 /// reclaims and nothing takes over; a place that is gone gives them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
-    /// The directory, the worktree and the branch are all there.
     Present,
-    /// The directory is not there, but neither is the file system it was
-    /// on: what it was assigned on has been unmounted, not deleted.
     Unreachable,
-    /// The directory, the worktree or the branch was deleted.
     Gone,
 }
 
-/// The question the registry asks about a row's place, answered by whoever
-/// can look at the file system and at Git ([`Registry::asking`]).
 pub type Ask = fn(&Key, &Entry) -> Presence;
 
 #[derive(Debug)]
@@ -131,15 +96,10 @@ pub struct Registry {
     /// holds are in the table, where everything else that decides a name
     /// can see them.
     reserved: BTreeMap<Process, Reservation>,
-    /// Whether the place a row was assigned to is still there
-    /// ([`Registry::asking`]).
     presence: Ask,
 }
 
 impl Registry {
-    /// Starts from a table loaded from disk. Nothing is running yet, whatever
-    /// the table says, because the servers it saw belong to a previous run.
-    ///
     /// The processes each row records are kept: a dev server that outlived
     /// the daemon before this one is still listening, and that is how it is
     /// recognised rather than named again ([`Registry::up`], #135).
@@ -147,22 +107,12 @@ impl Registry {
         Self::asking(table, |_, _| Presence::Present)
     }
 
-    /// The same, asking `presence` whether the place a row was assigned to
-    /// is still there, out of reach, or gone.
-    ///
     /// A worktree that moved is the same worktree, and the absolute paths in
     /// a key are the only thing that says otherwise: the same repository on
     /// the same branch in a new place has the same name and a different key,
     /// so the row it left behind held the plain name and the new one earned
     /// a `-2` that never came off (#190). The rows left behind are what this
     /// question is for.
-    ///
-    /// It is asked and not worked out here because the answer is a look at
-    /// the file system and at Git, and this crate does no I/O. The daemon
-    /// gives `jiyu_detect::git::presence`; [`Registry::new`] answers
-    /// "still there" for every row, which is what a table on its own can
-    /// know, and a test names the places it made gone itself — a test that
-    /// read the real environment is what broke #162 on Linux.
     pub fn asking(mut table: Table, presence: Ask) -> Self {
         table.stop_all();
         Self {
@@ -181,8 +131,6 @@ impl Registry {
         self.running.iter()
     }
 
-    /// Records that `id` answers HTTP and gives it a name. Calling this again
-    /// for a server that is already running changes nothing.
     pub fn up(
         &mut self,
         id: ServerId,
@@ -215,23 +163,6 @@ impl Registry {
         };
         let base = placement.origin.base_name();
         let device = placement.device;
-        // A dev server that was already listening when this daemon started
-        // is not a dev server that started. The branch above is the one its
-        // worktree is on at this moment, which is not the one it was on when
-        // the server started, and the URL changes when the dev server is
-        // started again, not when the daemon is (requirements: URL の割り当て,
-        // ADR 0017, #135). The table knows this process, so its row is that
-        // server's row and is taken as it stands — the branch in the key is
-        // still the one the server started on, and `jiyu ls` says which
-        // branch the worktree is on now.
-        //
-        // What it does not reach is a process no daemon ever recorded: a
-        // forking server that replaced its worker while no daemon was
-        // watching brings back a process jiyu has never seen. That worker
-        // takes a row of its own, so the port shows twice in the list until
-        // its supervisor stops — but the supervisor is recognised, so the
-        // URL the user has goes on reaching the server, which is what the
-        // requirement is about.
         let key = match process.and_then(|process| self.table.held_by(process, id.port)) {
             Some(known) => known.clone(),
             None => here,
@@ -585,10 +516,6 @@ mod tests {
         on_branch(dir, "main")
     }
 
-    /// The same worktree after it moved: `git worktree move`, an
-    /// `mv ~/src/shop ~/work/shop`, or one rename of a `ghq` root. The
-    /// repository and the branch are what they were, so the name is, and
-    /// only the paths differ (#190).
     fn moved(dir: &str) -> Placement {
         Placement {
             worktree: Some(PathBuf::from("/work/shop")),
@@ -604,12 +531,6 @@ mod tests {
         }
     }
 
-    /// Git's answer for the tests that move a worktree: `/src/shop` is the
-    /// place they moved away from, and every other place is where it was.
-    ///
-    /// Written out rather than read from the machine — a test that read the
-    /// real environment is what broke #162 on Linux — and a `fn` so that it
-    /// fits where the daemon's own answer fits.
     fn the_old_place_is_gone(key: &Key, _: &Entry) -> Presence {
         if key.place.worktree.as_deref() == Some(Path::new("/src/shop")) {
             Presence::Gone
@@ -618,8 +539,6 @@ mod tests {
         }
     }
 
-    /// The old place is on a drive that is unplugged right now: not there,
-    /// and not deleted either.
     fn the_old_place_is_unreachable(key: &Key, _: &Entry) -> Presence {
         if key.place.worktree.as_deref() == Some(Path::new("/src/shop")) {
             Presence::Unreachable
@@ -628,8 +547,6 @@ mod tests {
         }
     }
 
-    /// Where a server runs, as the detector reads it: `branch` is whatever
-    /// the worktree has checked out at that moment.
     fn on_branch(dir: &str, branch: &str) -> Placement {
         Placement {
             worktree: Some(PathBuf::from("/src/shop")),
@@ -645,8 +562,6 @@ mod tests {
         }
     }
 
-    /// A process, as the platform reads it: the pid and the microsecond it
-    /// started.
     fn process(pid: u32, started_at: u64) -> Process {
         Process { pid, started_at }
     }
@@ -662,13 +577,10 @@ mod tests {
         ServerId { pid, port }
     }
 
-    /// A dev server with no `jiyu run` behind it, which is what these tests
-    /// are about unless they say otherwise.
     fn alone(process: Option<Process>) -> Behind {
         Behind { process, run: None }
     }
 
-    /// A dev server the `jiyu run` wearing `mark` started.
     fn under(mark: Process, process: Process) -> Behind {
         Behind {
             process: Some(process),
@@ -690,8 +602,6 @@ mod tests {
             .assigned
     }
 
-    /// The same as [`up`], for a place the helper above cannot make: a
-    /// worktree somewhere else.
     fn at(registry: &mut Registry, id: ServerId, placement: Placement, now: u64) -> Assigned {
         registry
             .up(
@@ -706,16 +616,12 @@ mod tests {
             .assigned
     }
 
-    /// `jiyu run -- <command>` in `dir`, asking for the name of the dev
-    /// server it is about to start.
     fn reserve(registry: &mut Registry, mark: Process, command: &str, dir: &str, now: u64) -> Reserved {
         registry
             .reserve(mark, command.to_owned(), placement(dir), now)
             .unwrap()
     }
 
-    /// A dev server that a `jiyu run` wearing `mark` started, however far
-    /// below that run it turns out to be.
     fn up_under(registry: &mut Registry, id: ServerId, mark: Process, dir: &str, now: u64) -> Up {
         registry
             .up(
@@ -754,10 +660,6 @@ mod tests {
         assert_eq!(host(&b.name), "api-2.main.shop.localhost");
     }
 
-    /// Two servers in one directory used to be told apart by which came up
-    /// first, so starting them again in the other order swapped their URLs
-    /// — the API answering on the web app's name, with the cookies that go
-    /// with it, and no notice because neither name was new.
     #[test]
     fn two_servers_in_one_directory_keep_their_own_names_whatever_the_order() {
         let mut registry = Registry::new(Table::new());
@@ -776,8 +678,6 @@ mod tests {
         assert!(!api_again.first && !web_again.first);
     }
 
-    /// A dev server whose port was taken moves to the next one. It is the
-    /// same server in the same place, so it keeps its URL.
     #[test]
     fn a_server_that_comes_back_on_another_port_keeps_its_name() {
         let mut registry = Registry::new(Table::new());
@@ -794,10 +694,6 @@ mod tests {
         );
     }
 
-    /// A reloader and the worker it forked hold one port between them, so
-    /// they are one server: the second process to appear joins the first
-    /// rather than getting its own name, and the name is only stopped when
-    /// the last of them goes (#130).
     #[test]
     fn a_forking_dev_server_is_one_server_until_its_last_process_stops() {
         let mut registry = Registry::new(Table::new());
@@ -850,10 +746,6 @@ mod tests {
         assert!(registry.table().iter().all(|(_, entry)| !entry.running));
     }
 
-    /// The daemon restarting is not the dev server restarting. A server that
-    /// never stopped keeps its URL, even though its worktree has moved to
-    /// another branch since and the new daemon reads that branch — which is
-    /// what gave one Python server three names in a morning (#135).
     #[test]
     fn a_server_that_never_stopped_keeps_its_url_across_a_daemon_restart() {
         let mut registry = Registry::new(Table::new());
@@ -890,10 +782,6 @@ mod tests {
         assert_eq!(next.table().len(), 1, "no second row was left behind");
     }
 
-    /// The other half of the rule: a dev server that really is started again,
-    /// on a worktree that has moved to another branch, is named for the
-    /// branch it started on (requirements: URL の割り当て). The pid comes
-    /// round again here, which is why the start time is recorded with it.
     #[test]
     fn a_server_started_again_on_another_branch_gets_that_branch() {
         let mut registry = Registry::new(Table::new());
@@ -928,10 +816,6 @@ mod tests {
         assert_eq!(next.table().len(), 2, "the old name is kept as stopped");
     }
 
-    /// A forking dev server holds its port with several processes, and which
-    /// of them a new daemon sees first is not decided by anything. Whichever
-    /// it is finds the name, and the other joins it rather than taking a
-    /// second name for the same port (#130, #135).
     #[test]
     fn a_forking_server_keeps_one_url_across_a_daemon_restart_whichever_process_is_seen_first() {
         let mut registry = Registry::new(Table::new());
@@ -969,10 +853,6 @@ mod tests {
         assert_eq!(next.table().len(), 1);
     }
 
-    /// Two dev servers that used one port at different times are two
-    /// servers. Handing the first one's name to the second would be worse
-    /// than a name that changes, so the row is found by the process that
-    /// holds it and not by the port it holds.
     #[test]
     fn a_stopped_servers_name_is_not_handed_to_the_next_server_on_its_port() {
         let mut registry = Registry::new(Table::new());
@@ -1018,9 +898,6 @@ mod tests {
         );
     }
 
-    /// Where the platform cannot say when a process started, nothing is
-    /// recorded and nothing is recognised: the branch read now names the
-    /// server, as it did before.
     #[test]
     fn without_a_start_time_nothing_is_recorded_beside_the_name() {
         let mut registry = Registry::new(Table::new());
@@ -1073,10 +950,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1);
     }
 
-    /// The whole of #148: the name a run is told before it starts is the
-    /// name its dev server answers on, and it is still the first assignment
-    /// when that server finally listens — the page that publishes the URL
-    /// has it from the start, and the notification still arrives.
     #[test]
     fn the_name_a_run_is_told_is_the_one_its_dev_server_gets() {
         let mut registry = Registry::new(Table::new());
@@ -1092,10 +965,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1, "the held row moved to its port");
     }
 
-    /// The reason the name cannot be worked out before the port is seen:
-    /// two servers in one directory differ by nothing else, and the second
-    /// gets a suffix. Holding the name is what settles it in advance, so
-    /// two runs started before either listens cannot be told the same URL.
     #[test]
     fn two_runs_in_one_directory_are_told_two_names() {
         let mut registry = Registry::new(Table::new());
@@ -1120,9 +989,6 @@ mod tests {
         assert_eq!(registry.table().len(), 2);
     }
 
-    /// A run that starts two dev servers has one name to give. The first to
-    /// listen wears it; the second is named the way any other server is,
-    /// rather than being handed a URL another server already answers on.
     #[test]
     fn a_run_that_starts_two_servers_gives_its_name_to_the_first() {
         let mut registry = Registry::new(Table::new());
@@ -1136,10 +1002,6 @@ mod tests {
         assert_eq!(host(&second.assigned.name), "main-2.shop.localhost");
     }
 
-    /// Starting the same dev server again is what keeps a URL (ADR 0017),
-    /// and asking for its name in advance must not be what breaks that: the
-    /// second run of a command is told the name the first one answered on,
-    /// not a numbered one.
     #[test]
     fn the_next_run_of_a_command_is_told_the_name_the_last_one_answered_on() {
         let mut registry = Registry::new(Table::new());
@@ -1160,13 +1022,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1, "one row, moved to the new port");
     }
 
-    /// Measured on a real Mac while reviewing #148. A Laravel application's
-    /// two dev servers are in one directory, under one name before
-    /// collisions are resolved, and one of them had been answering on
-    /// `laravel.…` on port 8001. Holding a name for the other on a guess
-    /// took that row with it, and the URL in the bookmark started answering
-    /// the other application — the one thing ADR 0017 promises will not
-    /// happen.
     #[test]
     fn a_held_name_leaves_the_url_another_port_answers_on_where_it_is() {
         let mut registry = Registry::new(Table::new());
@@ -1220,10 +1075,6 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "no name was made for either");
     }
 
-    /// A reservation that borrowed an existing row, whose server then
-    /// turns up on another port that has a row of its own: the borrowed
-    /// row is a stopped URL the user may have written down, so only a row
-    /// made for the run — the one under a `Run` slot — is dropped.
     #[test]
     fn a_borrowed_row_is_left_where_it_is_when_the_run_lands_somewhere_else() {
         let mut registry = Registry::new(Table::new());
@@ -1265,10 +1116,6 @@ mod tests {
         );
     }
 
-    /// A promise lives as long as the mark it was made against (ADR 0025).
-    /// A build that fails leaves a name behind for no server, so the next
-    /// reservation sweeps it — and a name the run only borrowed stays where
-    /// it was, because that one is the user's from before.
     #[test]
     fn a_name_held_for_a_run_that_never_listened_goes_with_the_run() {
         let mut registry = Registry::new(Table::new());
@@ -1297,8 +1144,6 @@ mod tests {
         );
     }
 
-    /// A server nobody promised anything to must not walk off with a name a
-    /// run is carrying in its environment, even from the same directory.
     #[test]
     fn a_server_started_outside_a_run_does_not_take_a_held_name() {
         let mut registry = Registry::new(Table::new());
@@ -1320,11 +1165,6 @@ mod tests {
         assert_eq!(promised.assigned.name, kept.name);
     }
 
-    /// The regression this file exists to hold: a name is never held on a
-    /// guess. A stopped row answering on `main.…` came from somewhere —
-    /// another dev server in the same directory, or the same one before
-    /// `jiyu run` was put in front of it — and a run that cannot show it
-    /// started that server takes a number instead.
     #[test]
     fn a_held_name_is_never_one_a_kept_row_already_has() {
         let mut registry = Registry::new(Table::new());
@@ -1341,11 +1181,6 @@ mod tests {
         );
     }
 
-    /// The whole of #191: the user adds `--port=8001` to the command they
-    /// have been starting this dev server with for weeks, and it is the same
-    /// dev server. The stored line was compared character for character, so
-    /// it was a new one — a new URL, a new tab, a notification — while the
-    /// URL in the bookmark sat in the stopped list.
     #[test]
     fn a_flag_added_to_a_command_does_not_make_it_another_dev_server() {
         let mut registry = Registry::new(Table::new());
@@ -1370,15 +1205,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1, "no second name was made");
     }
 
-    /// The half of #191 the first attempt missed, found by running it: a dev
-    /// server whose port arrives as a plain argument and not as an option.
-    /// Reading every word before the first option put the port in the
-    /// identity, so `portsrv` went to `portsrv-2` and then `portsrv-3`, one
-    /// new URL per restart, exactly as before the fix.
-    ///
-    /// Two of [`devcmd::PRESETS`] are spelled this way in their own
-    /// documentation, which is why this is not a corner, and why both of them
-    /// are here: `python -m http.server 8000` and `manage.py runserver 8200`.
     #[test]
     fn a_port_given_as_a_plain_argument_does_not_make_another_dev_server() {
         for (before, after) in [
@@ -1404,10 +1230,6 @@ mod tests {
         }
     }
 
-    /// The other half of the same rule, and what keeps loosening the compare
-    /// from undoing #148: the two dev servers of one Laravel application are
-    /// in one directory under one name, and each keeps its own URL across a
-    /// restart in which both commands gained a flag.
     #[test]
     fn two_dev_servers_in_one_directory_each_keep_their_own_name_when_their_flags_change() {
         let mut registry = Registry::new(Table::new());
@@ -1447,10 +1269,6 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "no third name was made");
     }
 
-    /// The whole of #190: the worktree moved, so the paths in the key are
-    /// new and the name is not. The row left behind held the plain name and
-    /// the dev server that came back earned a `-2` it then kept for good,
-    /// five minutes later with nothing left to explain it.
     #[test]
     fn a_worktree_that_moved_keeps_the_url_it_had() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
@@ -1469,11 +1287,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1, "the row moved, it was not left behind");
     }
 
-    /// One rename of a `ghq` root does this to every repository at once, so
-    /// a name uniqued against rows jiyu already knows are dead put a suffix
-    /// on every URL on the machine. Both of the dev servers in this
-    /// directory keep their own, and the port is what says which is which:
-    /// a move does not change it.
     #[test]
     fn rows_a_move_left_behind_do_not_make_a_name_a_suffixed_one() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
@@ -1493,10 +1306,6 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "two rows moved, none was added");
     }
 
-    /// A place that is out of reach is not a place that moved: its rows
-    /// stay where they are, and a place of the same name elsewhere gets a
-    /// name of its own rather than the URLs that will come back with the
-    /// drive (ADR 0017: 回収の条件).
     #[test]
     fn rows_of_a_place_that_is_only_unreachable_are_not_taken_over() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_unreachable);
@@ -1516,9 +1325,6 @@ mod tests {
         assert_eq!(registry.table().len(), 2, "the row on the drive is still there");
     }
 
-    /// A moved worktree under `jiyu run`, where the name is settled before
-    /// any port exists: the row left behind is what it is settled on, or the
-    /// run is told a `-2` and then keeps it.
     #[test]
     fn a_run_in_a_worktree_that_moved_is_told_the_url_it_had() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
@@ -1549,10 +1355,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1);
     }
 
-    /// The row was earned before `jiyu run` was put in front of the command,
-    /// so it says nothing about one. The run in the moved worktree takes it
-    /// anyway: no dev server can come back to a directory that is gone, so
-    /// this is not the kept row #148 is about.
     #[test]
     fn a_run_takes_a_row_left_behind_even_where_no_command_was_recorded() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
@@ -1566,10 +1368,6 @@ mod tests {
         assert_eq!(registry.table().len(), 1, "the row was borrowed, not made beside");
     }
 
-    /// And the line that keeps the two doors apart: a row in a place that is
-    /// still there is the user's, and a run that cannot show it started that
-    /// server takes a number, exactly as #148 settled. Only a place that is
-    /// gone is taken over.
     #[test]
     fn a_kept_row_in_a_place_that_is_still_there_is_not_taken_by_another_command() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);

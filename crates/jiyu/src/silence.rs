@@ -141,10 +141,6 @@ mod tests {
         }
     }
 
-    /// Nothing here reads the machine it runs on: the three answers are
-    /// passed in. A test that asked this Mac for its own `LaunchAgent`
-    /// would say something else on the CI's Linux, which is how #162 broke
-    /// there.
     fn causes() -> [Cause; 4] {
         [
             cause(Some(crashing()), true, || unreachable!()),
@@ -154,8 +150,6 @@ mod tests {
         ]
     }
 
-    /// The bug: one sentence for three states with three different ways
-    /// back, so two of every three users were sent the wrong way (#188).
     #[test]
     fn each_state_of_the_machine_has_its_own_sentence() {
         assert_eq!(
@@ -180,8 +174,6 @@ mod tests {
         }
     }
 
-    /// The crash loop is the state a user has least to go on with, so its
-    /// sentence carries how often it happened and where the panic is.
     #[test]
     fn the_crash_loop_says_how_often_and_where_the_reason_is() {
         let said = Cause::CrashLoop(crashing()).say();
@@ -191,9 +183,6 @@ mod tests {
         assert!(!said.contains("`jiyu daemon start`"), "{said}");
     }
 
-    /// What the user reads: the cause first, and the socket the command
-    /// could not reach under it, because the path is all there is for a
-    /// failure none of the four states covers.
     #[test]
     fn the_cause_is_said_above_the_socket_that_did_not_answer() {
         let socket = std::path::Path::new("/Users/a/.local/state/jiyu/run/jiyu.sock");
@@ -212,10 +201,6 @@ mod tests {
         );
     }
 
-    /// A daemon one version out answers, and says so. Telling that user
-    /// their `LaunchAgent` is missing would be a second wrong answer on top
-    /// of the one #188 is about — and would spend a `launchctl print` to
-    /// arrive at it.
     #[test]
     fn a_daemon_that_answered_something_unwelcome_is_left_as_it_is() {
         let answered = anyhow::anyhow!("the jiyu daemon answered 404 to /v1/servers");
@@ -229,8 +214,6 @@ mod tests {
         assert!(!said.contains("jiyu doctor --fix"), "{said}");
     }
 
-    /// The order the questions are asked in is the whole of what keeps this
-    /// off `launchctl` on the two states the filesystem already answers.
     #[test]
     fn launchd_is_asked_only_when_the_files_have_not_answered() {
         let asked = Cell::new(0);

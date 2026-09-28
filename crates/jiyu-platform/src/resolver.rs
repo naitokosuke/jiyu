@@ -219,9 +219,6 @@ mod tests {
             .collect()
     }
 
-    /// resolver(5): one name server, and the port it answers on. The
-    /// address has to be loopback — the whole point is that these names
-    /// never leave the machine.
     #[test]
     fn names_one_loopback_server_and_its_port() {
         let file = contents("localhost", 8453);
@@ -230,9 +227,6 @@ mod tests {
         assert!(file.starts_with('#'), "the file says who wrote it: {file}");
     }
 
-    /// What is in the file decides whether jiyu's DNS is being asked
-    /// anything, so a file pointing at something else — another tool's
-    /// resolver, or a jiyu that listened on another port — is not jiyu's.
     #[test]
     fn a_resolver_file_pointing_elsewhere_is_not_jiyus() {
         assert!(names_jiyu(&contents("localhost", 8453), 8453));
@@ -261,9 +255,6 @@ mod tests {
         assert_eq!(args(&remove), ["/bin/rm", "-f", "/etc/resolver/localhost"]);
     }
 
-    /// The name decides a path written as root. The only caller passes a
-    /// constant today, and the requirements have that constant becoming a
-    /// setting, so what is refused is refused here rather than there.
     #[test]
     fn only_a_domain_name_may_name_a_file_under_etc() {
         for domain in ["localhost", "test", "jiyu-dev.localhost", "a.b.c"] {

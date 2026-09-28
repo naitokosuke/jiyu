@@ -16,23 +16,18 @@ use jiyu_core::table::{Process, Table};
 use jiyu_detect::candidate;
 use jiyu_platform::listen::{self, Processes};
 
-/// A detector with no mark from `jiyu run` to find: a directory that does
-/// not exist stands for a machine where nothing was started that way.
 fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
-/// A detector with nothing tied to a directory by hand.
 fn no_ties() -> tokio::sync::watch::Receiver<std::sync::Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(std::sync::Arc::new(jiyu::registered::Ports::default()));
     Box::leak(Box::new(tx));
     rx
 }
 
-/// Dev servers running at once (requirements: 規模).
 const SERVERS: usize = 50;
 
-/// URLs kept, running and stopped (requirements: 規模).
 const URLS: usize = 500;
 
 #[test]
@@ -69,7 +64,6 @@ fn a_round_of_detection_with_fifty_listeners_is_quick() {
     drop(listeners);
 }
 
-/// One round: list the listeners, read their processes, and sort them.
 fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, usize) {
     let started = Instant::now();
     let sockets = listen::listening_tcp().expect("listing listeners");
@@ -99,14 +93,10 @@ fn keeping_five_hundred_urls_stays_quick() {
     assert!(repeat < Duration::from_millis(100), "the same again: {repeat:?}");
 }
 
-/// Reports [`URLS`] dev servers up, each in a worktree of its own, which is
-/// the table at the size 規模 names.
 fn fill(registry: &mut Registry) {
     report(registry, std::path::Path::new("/src"), 1000, 0);
 }
 
-/// The same, under `root`, with pids from `pids_from` and one second per
-/// server from `since`.
 fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since: u64) {
     for i in 0..URLS {
         let id = ServerId {
@@ -132,24 +122,6 @@ fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since
     }
 }
 
-/// What a root that moved costs, at the size 規模 names.
-///
-/// A name is chosen against the rows already in the table, and a row under
-/// this very name in a place that is no longer there is this place from
-/// before it moved, so the row moves here rather than leaving behind a
-/// suffix that never comes off (#190). Finding it asks Git about that row,
-/// on the path 応答性 holds to three seconds, so it is asked only for a row
-/// wearing the name this place wants. Here every one of the [`URLS`] rows is
-/// such a row, because one rename of a `ghq` root moves every repository on
-/// the machine at once — which is the worst this can be.
-///
-/// Git's real answer is measured, syscall included, and the places it is
-/// asked about are directories this test made and then moved: what comes
-/// back cannot depend on the machine, which is what broke #162 on Linux.
-///
-/// On the Mac this was written on, best of three: 67.3 ms to take over all
-/// [`URLS`] of them, against 53.9 ms for the same [`URLS`] first
-/// assignments above.
 #[test]
 fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     let tmp = tempfile::tempdir().expect("a temporary directory");
@@ -212,32 +184,6 @@ fn upstream() -> Upstream {
     }
 }
 
-/// What reading the branch of every worktree costs the answer it now rides
-/// on, at the size 規模 names (#185).
-///
-/// It moved out of the CLI and into the daemon's `/v1/servers` handler, which
-/// is on the response path of `jiyu ls` — something a person waits for, and
-/// something agents run in a loop. The reason the doc comment gave for not
-/// doing it was the cost, so the cost is measured against the one the caller
-/// cannot avoid: the connection and round trip over the control socket it has
-/// already paid for by the time the handler runs.
-///
-/// Both shapes of `.git` a user of jiyu has: a repository's own directory,
-/// and the file `git worktree add` leaves behind, which is what 想定する利用者
-/// works in when they let agents loose in several worktrees at once. The
-/// worktrees are this test's own, written by hand rather than by `git`, so
-/// what comes back cannot depend on the machine — that is what broke #162 on
-/// Linux.
-///
-/// On the Mac this was written on, best of three of each: 2.35 ms to read all
-/// [`SERVERS`] worktrees, against a 3.4 ms round trip — two thirds of a cost
-/// the caller cannot avoid, and not one byte of it new, because the CLI made
-/// these very reads on the other side of the socket until #185.
-///
-/// The bound below is absolute and loose, in the way the rest of this file's
-/// are: the round trip is the machine's, so failing against it would make this
-/// test about the machine. The ratio is printed instead, because it is what
-/// says whether a cache is worth having.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
     let tmp = tempfile::tempdir().expect("a temporary directory");
@@ -300,12 +246,6 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
     );
 }
 
-/// A worktree at `<root>/shop-<i>` on `branch-<i>`, so that every row the
-/// measurement builds has a branch to read and none of them matches.
-///
-/// Every other one is a linked worktree, whose `.git` is a file pointing at a
-/// directory under the main repository's — one more read than a repository of
-/// its own, which is the shape that costs more.
 fn worktree(root: &std::path::Path, i: usize) -> std::path::PathBuf {
     let dir = root.join(format!("shop-{i}"));
     let head = format!("ref: refs/heads/branch-{i}\n");
@@ -327,8 +267,6 @@ fn worktree(root: &std::path::Path, i: usize) -> std::path::PathBuf {
     dir
 }
 
-/// A running dev server in `worktree`, named for a branch it is no longer on,
-/// which is the row the reading has something to say about.
 fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
     jiyu_api::RunningServer {
         url: format!(
@@ -352,8 +290,6 @@ fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
     }
 }
 
-/// The quickest of three runs, so that another process getting the processor
-/// mid-measurement does not decide the number.
 fn best_of_three(mut work: impl FnMut()) -> Duration {
     (0..3)
         .map(|_| {
@@ -365,7 +301,6 @@ fn best_of_three(mut work: impl FnMut()) -> Duration {
         .expect("three runs")
 }
 
-/// Where a round spends its time, to aim any work at the right part.
 #[test]
 fn where_a_round_spends_its_time() {
     let _listeners: Vec<TcpListener> = (0..SERVERS)
@@ -402,11 +337,6 @@ fn where_a_round_spends_its_time() {
     );
 }
 
-/// What the cheap summary saves: how much it costs, how often it changes on
-/// a machine at rest, and what a full listing costs beside it.
-///
-/// Ignored by default: it takes 20 seconds. Run it with
-/// `cargo test -p jiyu --test scale -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "takes 20 seconds"]
 async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
@@ -452,14 +382,6 @@ async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
     );
 }
 
-/// What the daemon's detection costs while nothing changes, which is what
-/// the resource targets are about (requirements: 常駐時の資源).
-///
-/// Ignored by default: it takes about a minute, because it waits out the
-/// daemon's first scans before it starts measuring and takes the floor
-/// below at either end of the window. `cargo xtask measure` runs it with the
-/// rest of the ignored tests; by hand it is
-/// `cargo test -p jiyu --test scale -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "takes about a minute"]
 async fn idle_detection_stays_under_the_processor_target() {
@@ -592,89 +514,29 @@ async fn idle_detection_stays_under_the_processor_target() {
     );
 }
 
-/// The requirement: a daemon at rest stays under this share of one core
-/// (requirements: 常駐時の資源).
-///
-/// It is the requirement and not what this Mac gave on the day.
 const TARGET: f64 = 0.5;
 
-/// How much of that share the machine may already be charging for the work
-/// the daemon cannot avoid, before this run stops judging what it measured.
-///
-/// Half leaves the other half of the budget for what jiyu does with the
-/// answers, which is the part a change to jiyu can move.
-///
-/// It is placed so that it is reached before a false failure would be. On
-/// this Mac the measured share runs about a tenth of a core's percent above
-/// the floor — 0.27% against a floor of 0.14% with nothing else running,
-/// 0.25% against 0.21% beside three workspace builds and four spinners, the
-/// floor staying that low because processor time is charged for work done
-/// and not for waiting. A machine where the share came near the 0.5% would
-/// therefore have a floor well past this line, and would say so instead of
-/// failing.
 const ROOM: f64 = 0.5;
 
-/// Time between scans (ADR 0007), which is the cadence the floor below is
-/// taken at.
 const SCAN: Duration = jiyu::daemon::detector::SCAN_INTERVAL;
 
-/// Scans of the floor. Enough that the young processes a busy machine makes
-/// gather in it the way they gather in the daemon's own watched set, and
-/// few enough to keep the measurement to a minute.
 const FLOOR_SCANS: u32 = 5;
 
-/// Full listings taken for the floor, averaged: one alone is noisy, and
-/// they cost milliseconds.
 const FLOOR_LISTINGS: u32 = 3;
 
-/// What the machine charges for the work a daemon at rest has to do
-/// whatever jiyu's own code does.
-///
-/// This is the idle measurement's equivalent of what the proxy's latency
-/// measurement holds its percentile against (#113): the same work with
-/// nothing of jiyu's own in it. Every scan asks the kernel for this user's
-/// processes and asks the watched ones what they listen on, and every tenth
-/// scan lists every listener in full. None of that is jiyu's code being
-/// quick or slow — it is what the kernel charges for the question, and on a
-/// machine with three builds on it the same question costs several times
-/// what it costs on a quiet one, because there are several times the
-/// processes to walk. When the charge alone fills the target, the share the
-/// measurement takes is the machine's answer and not jiyu's.
 struct Floor {
-    /// One scan's cheap path.
     probe: Duration,
-    /// One full listing.
     listing: Duration,
-    /// How many of its scans found something listening differently than the
-    /// scan before, which is what a dev server coming or going looks like
-    /// and what tells the daemon to list in full.
     changes: u32,
 }
 
 impl Floor {
-    /// The share of one core the daemon's own cadence spends on it: the
-    /// cheap path every scan, and a listing every
-    /// [`MAX_TRUSTED_SUMMARIES`](jiyu::daemon::detector::MAX_TRUSTED_SUMMARIES)
-    /// scans.
     fn share(&self) -> f64 {
         let per_scan = self.probe + self.listing / jiyu::daemon::detector::MAX_TRUSTED_SUMMARIES;
         per_scan.as_secs_f64() / SCAN.as_secs_f64() * 100.0
     }
 }
 
-/// Takes the floor, with no daemon running.
-///
-/// The watched set is the daemon's at rest: the processes that listen, and
-/// the ones that have appeared since — a dev server builds before it binds,
-/// so both are asked every scan. Which is also why the floor is taken at
-/// the daemon's own cadence rather than as fast as the calls will go: on a
-/// busy machine what makes the question expensive is the processes that
-/// appear while it is being asked, and asking it back to back would not
-/// meet them.
-///
-/// Taking the daemon's own summary also answers the other half of what the
-/// run needs to know about the machine, at no extra cost: whether anything
-/// was coming or going while this ran.
 async fn floor(own_pid: u32) -> Floor {
     let listeners: Vec<u32> = listen::listening_tcp()
         .map(|sockets| sockets.iter().map(|s| s.pid).collect())
@@ -725,51 +587,12 @@ async fn floor(own_pid: u32) -> Floor {
     }
 }
 
-/// The measurements take the machine one at a time, as the proxy's do.
-///
-/// `getrusage` answers for the whole process, so two measurements running
-/// side by side in this binary each read the other's work as their own: the
-/// summary above costs what a scan costs, twenty times over, and all of it
-/// lands in the idle share below. The harness runs them together by
-/// default, and this is what keeps them apart.
 async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
     ONE_AT_A_TIME.lock().await
 }
 
-/// What jiyu holds in memory at the sizes 規模 names, against the 50 MB
-/// 常駐時の資源 allows (requirements: 常駐時の資源, 規模).
-///
-/// What this is not is the daemon's own resident set, and it cannot be:
-/// nothing in the suite starts a daemon. One wants the standard ports, the
-/// control socket under the user's home, and a data directory of its own,
-/// and on the machine this runs on the daemon the user is working with
-/// already holds all three. The daemon's own reading is the daemon's to
-/// take — a process reads its own usage without privileges where it cannot
-/// read another's — and it answers with it on `/v1/status`, which is the
-/// line `jiyu doctor` prints: 18.1 MB of the 50 on the Mac this was
-/// written on, with `/bin/ps -o rss=` agreeing.
-///
-/// What this process holds instead is every part of jiyu's that grows with
-/// the sizes: the table at its 500-URL limit, the route snapshot the proxy
-/// reads on every request, the proxy itself, the process tables a scan
-/// builds out of 50 listeners, and a leaf certificate per name, which is
-/// what a browser that has opened all 500 URLs leaves in the resolver's
-/// cache. Those are the parts the requirement was written to bound, and at
-/// size one none of them is visible.
-///
-/// It holds them in a process that also holds the test harness and this
-/// binary's other measurements, so the reading is larger than the same
-/// state in a daemon; the bound is the requirement's 50 MB all the same,
-/// which makes passing it the stricter promise and failing it a real
-/// finding.
-///
-/// The reading is the resident set and not `ru_maxrss`: a high-water mark
-/// answers what the most expensive moment since startup cost and never
-/// comes back down, where 常駐セットサイズ asks what is held now. The peak
-/// is printed beside it, because the difference between them is what says
-/// whether a number came from the state or from building it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement; `cargo xtask measure` runs it"]
 async fn the_state_at_size_stays_within_the_memory_target() {
@@ -845,10 +668,6 @@ async fn the_state_at_size_stays_within_the_memory_target() {
     drop((listeners, processes, proxy, resolver, handles));
 }
 
-/// The requirement: an idle daemon's resident set stays under this many
-/// megabytes (requirements: 常駐時の資源).
-///
-/// It is the requirement and not what this Mac gave on the day.
 const TARGET_MEMORY_MB: u64 = 50;
 
 fn megabytes(bytes: u64) -> u64 {

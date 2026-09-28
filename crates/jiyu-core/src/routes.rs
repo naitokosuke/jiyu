@@ -102,8 +102,6 @@ mod tests {
         assert!(!routes.is_empty());
     }
 
-    /// The proxy forwards only where this answers, so a stopped name and
-    /// an unassigned one both have to answer nothing.
     #[test]
     fn a_running_name_answers_with_its_dev_server_and_the_process_behind_it() {
         let routes: Routes = [

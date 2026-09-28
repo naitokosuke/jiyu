@@ -293,7 +293,6 @@ fn count(n: usize) -> [u8; 2] {
 mod tests {
     use super::*;
 
-    /// A query for `name`, as a resolver sends it.
     fn query(name: &str, kind: u16) -> Vec<u8> {
         let mut out = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
         for label in name.split('.') {
@@ -314,7 +313,6 @@ mod tests {
         u16::from_be_bytes([reply[6], reply[7]])
     }
 
-    /// The addresses in the answer records, whatever their type.
     fn addresses(reply: &[u8]) -> Vec<IpAddr> {
         let question = parse_question(reply).expect("the question is echoed back");
         let mut at = question.end;
@@ -334,8 +332,6 @@ mod tests {
         found
     }
 
-    /// The whole zone: any depth of name under the TLD, and the TLD
-    /// itself, is loopback.
     #[test]
     fn every_name_under_the_tld_is_loopback() {
         for name in [
@@ -355,9 +351,6 @@ mod tests {
         }
     }
 
-    /// jiyu answers for its own TLD and for nothing else. There is no
-    /// forwarding to fall back to, so a name it does not own is refused
-    /// rather than looked up.
     #[test]
     fn a_name_outside_the_tld_is_refused_and_never_looked_up() {
         for name in ["example.com", "localhost.example.com", "notlocalhost", "local"] {
@@ -371,10 +364,6 @@ mod tests {
         assert_eq!(rcode(&reply), NOERROR);
     }
 
-    /// macOS asks for the HTTPS record beside every address, and a mail
-    /// client may ask for MX. The name exists and has neither, which is an
-    /// answer with no records — not a refusal, which would send the asker
-    /// looking somewhere else.
     #[test]
     fn a_type_the_zone_has_nothing_for_is_answered_with_no_records() {
         const TYPE_HTTPS: u16 = 65;
@@ -388,9 +377,6 @@ mod tests {
         assert_eq!(answers(&reply), 2);
     }
 
-    /// The header a resolver reads back: its own id, an answer to a
-    /// question of the same shape, authoritative, and recursion not
-    /// available — jiyu asks nobody anything.
     #[test]
     fn the_reply_carries_the_query_back_with_recursion_unavailable() {
         let asked = query("main.shop.localhost", TYPE_A);
@@ -406,8 +392,6 @@ mod tests {
         assert_eq!(question, &asked[HEADER..]);
     }
 
-    /// Nothing answers a datagram that is not a question: a truncated
-    /// name, a header alone, or another server's reply.
     #[test]
     fn what_is_not_a_question_is_dropped_or_called_malformed() {
         assert!(answer(&[], "localhost").is_none());
@@ -435,8 +419,6 @@ mod tests {
         assert_eq!(rcode(&answer(&update, "localhost").expect("a reply")), NOTIMP);
     }
 
-    /// A class jiyu knows nothing about is refused like a name it does not
-    /// own; the internet is the only class these names live in.
     #[test]
     fn a_question_in_another_class_is_refused() {
         let mut chaos = query("shop.localhost", TYPE_A);
@@ -445,9 +427,6 @@ mod tests {
         assert_eq!(rcode(&answer(&chaos, "localhost").expect("a reply")), REFUSED);
     }
 
-    /// The port is in the resolver file, so it cannot move without a write
-    /// under `/etc`, and the address is loopback because these names must
-    /// never be answered over the network.
     #[test]
     fn it_answers_on_loopback_at_the_port_the_resolver_file_names() {
         assert!(addr().ip().is_loopback());

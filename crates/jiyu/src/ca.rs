@@ -203,9 +203,6 @@ mod tests {
         outcome(Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))), || false)
     }
 
-    /// The three ways `trust::register` says no, each turned into the answer
-    /// the setup carries on from. None of them is reachable for real without
-    /// writing to the System keychain, so this is where they are made.
     #[test]
     fn every_refusal_becomes_an_answer_rather_than_an_error() {
         assert_eq!(
@@ -229,8 +226,6 @@ mod tests {
         assert!(!Trusted::NotYet.is_trusted());
     }
 
-    /// A password typed wrong is the one of these the user can undo on the
-    /// spot; the rest would only put the same dialog up again.
     #[test]
     fn only_a_refusal_is_worth_asking_the_os_twice() {
         assert!(refused().worth_asking_again());
@@ -244,10 +239,6 @@ mod tests {
         }
     }
 
-    /// Every answer but "trusted" leaves a user who has to do it by hand,
-    /// and the requirement is that they are told how. The path has to be in
-    /// it: the certificate is somewhere under the data directory that
-    /// nobody types from memory.
     #[test]
     fn every_untrusted_answer_carries_the_way_to_do_it_by_hand() {
         let root = Path::new(ROOT);
@@ -277,8 +268,6 @@ mod tests {
         assert!(!report(&Trusted::NotYet, root).contains("MDM"));
     }
 
-    /// Linux has no keychain to send anyone to, and no URLs to promise
-    /// either. What it must not do is read as something that went wrong.
     #[test]
     fn an_os_without_a_trust_store_does_not_read_as_a_failure() {
         let said = report(&Trusted::Unsupported, Path::new(ROOT));
@@ -288,9 +277,6 @@ mod tests {
         assert!(said.contains(ROOT), "{said}");
     }
 
-    /// `jiyu doctor` indents everything under a finding's first line by two
-    /// spaces, and prints the detail as it is given. A step that is one
-    /// command has to survive that as one command.
     #[test]
     fn the_steps_are_lines_a_report_can_indent() {
         let steps = manual_steps(Path::new(ROOT));

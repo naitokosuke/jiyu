@@ -1046,10 +1046,6 @@ mod tests {
         assert_eq!(ours.pid, std::process::id());
     }
 
-    /// jiyu reads the kernel's socket structures by offsets it spells out
-    /// itself. The `listeners` crate reads the same sockets its own way, so
-    /// it stands in for the header: a field in the wrong place, or a layout
-    /// that changed under a new macOS, fails here.
     #[cfg(target_os = "macos")]
     #[test]
     fn every_listener_matches_the_reference_crate() {
@@ -1095,19 +1091,6 @@ mod tests {
         );
     }
 
-    /// A listening socket as the test above compares them: which process
-    /// holds it, which address, and which port — except that "every
-    /// address" is left as that rather than as a particular one.
-    ///
-    /// A dev server that binds every interface, as Bun and Next.js do, has
-    /// one dual-stack socket, and the kernel marks it as both an IPv4 and
-    /// an IPv6 socket. jiyu reads the IPv4 slot first, because an `AF_INET6`
-    /// socket bound to an IPv4-mapped address keeps its address there; the
-    /// reference crate reads the IPv6 one. So the same socket comes back as
-    /// `0.0.0.0:3000` from one and `[::]:3000` from the other, and neither
-    /// is wrong — jiyu reaches such a server on loopback either way. What
-    /// this test is for is whether the fields are being read from the right
-    /// offsets, and they are being read from the right offsets in both.
     #[cfg(target_os = "macos")]
     type Socket = (u32, Option<std::net::IpAddr>, u16);
 
@@ -1117,8 +1100,6 @@ mod tests {
         (pid, ip, addr.port())
     }
 
-    /// What the reference crate finds, other than this process's own
-    /// sockets: the tests here open and close listeners as they go.
     #[cfg(target_os = "macos")]
     fn theirs() -> std::collections::BTreeSet<Socket> {
         listeners::get_all()
@@ -1150,10 +1131,6 @@ mod tests {
         drop(listener);
     }
 
-    /// What keeps the daemon's share of the processor low: a machine at
-    /// rest starts and ends processes every few seconds, and none of that
-    /// says anything about the watched processes' sockets, so none of it
-    /// may cost a full listing (#94).
     #[test]
     fn a_process_the_summary_was_not_given_does_not_change_it() {
         if activity_summary(&[]).is_none() {
@@ -1183,9 +1160,6 @@ mod tests {
         watched_child.wait().unwrap();
     }
 
-    /// The summary is read from the kernel's own table, by offsets this
-    /// crate spells out; this checks it against the full listing, which
-    /// reads the same sockets a different way.
     #[test]
     fn reads_the_command_lines_of_this_process_and_its_ancestors() {
         let lineage = Processes::new().lineage(std::process::id());

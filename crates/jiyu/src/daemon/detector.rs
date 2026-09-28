@@ -867,8 +867,6 @@ mod tests {
         line.split_whitespace().map(str::to_owned).collect()
     }
 
-    /// Found on a real Mac: Visual Studio Code's helpers pass hundreds of
-    /// flags, and their path is long before the first one.
     #[test]
     fn a_long_command_line_keeps_the_program_name_and_the_first_arguments() {
         let mut long = vec!["/Applications/Visual Studio Code.app/Contents/MacOS/Code Helper".to_owned()];
@@ -885,13 +883,6 @@ mod tests {
         assert_eq!(shown, "ruby server.rb --port 4567");
     }
 
-    /// The one way past a name-based exclusion (ADR 0024, #151).
-    ///
-    /// `candidate::sort` decides the known-service lists before this file
-    /// reads anything, so neither the `jiyu run` mark nor a registered
-    /// command reaches a process called `redis-server`. A tie replaces what
-    /// detection made of the port whatever that was, which is why it is the
-    /// way out `Exclusion::KnownService` names.
     #[test]
     fn a_tie_gets_a_known_service_port_past_its_exclusion() {
         let dir = tempfile::tempdir().expect("a temporary directory");
@@ -931,8 +922,6 @@ mod tests {
         );
     }
 
-    /// Taken from a real Mac: uvicorn's own path is longer than the whole
-    /// line may be, so without folding the user is told to register `…`.
     #[test]
     fn a_script_a_runtime_runs_is_shown_by_its_own_name() {
         let shown = shorten(&words(

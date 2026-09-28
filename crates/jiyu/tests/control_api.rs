@@ -57,9 +57,6 @@ async fn answers_status_with_its_versions() {
     daemon.stop().await;
 }
 
-/// The CLI and the daemon are versioned together, but a CLI from another
-/// version may ask for a path this daemon does not serve, or ask the wrong
-/// way. Both get an answer rather than a hung connection.
 #[tokio::test]
 async fn answers_an_unknown_path_and_a_wrong_method() {
     use http_body_util::Empty;
@@ -95,8 +92,6 @@ async fn answers_an_unknown_path_and_a_wrong_method() {
     daemon.stop().await;
 }
 
-/// Ties go through the daemon, so that two `jiyu register` commands at
-/// once cannot each write over what the other wrote (ADR 0024).
 #[tokio::test]
 async fn ties_are_made_and_undone_through_the_daemon() {
     use jiyu_api::PortChange;
@@ -150,9 +145,6 @@ async fn ties_are_made_and_undone_through_the_daemon() {
     daemon.stop().await;
 }
 
-/// `jiyu run` cannot work the name out for itself — it is settled when a
-/// port is seen, and nothing has opened one yet — so it asks the daemon to
-/// hold one against the mark it is about to leave (#148).
 #[tokio::test]
 async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,8 +194,6 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
     daemon.stop().await;
 }
 
-/// A part the user turns down stops being announced at once, rather than
-/// at the next restart.
 #[tokio::test]
 async fn a_part_turned_down_is_told_to_the_running_daemon() {
     use jiyu_core::health::Item;
@@ -332,9 +322,6 @@ async fn serves_the_latest_view_of_servers() {
     daemon.stop().await;
 }
 
-/// A dev server that turns jiyu's name away is shown wherever a server is
-/// shown, not only on the guide page in a browser, so the control API puts
-/// what the proxy saw beside the server it belongs to (#104).
 #[tokio::test]
 async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     use jiyu_proxy::compat;
@@ -387,8 +374,6 @@ async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     daemon.stop().await;
 }
 
-/// A refused WebSocket handshake has no guide page behind it at all, so
-/// the control API is the only route it has to anyone (#129).
 #[tokio::test]
 async fn a_refused_websocket_rides_along_with_its_dev_server() {
     use jiyu_proxy::compat;
@@ -437,14 +422,6 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     daemon.stop().await;
 }
 
-/// The branch a worktree is on now reaches every client of the control API,
-/// because the daemon reads it as it answers (#185). Asked over the socket,
-/// not through `jiyu ls`: whoever writes the second UI gets the warning #95
-/// exists for, and `null` from the daemon meant they could not tell "the
-/// branches agree" from "nobody looked".
-///
-/// The worktree is this test's own, so what comes back cannot depend on the
-/// machine — that is what broke #162 on Linux.
 #[tokio::test]
 async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
@@ -564,17 +541,6 @@ async fn streams_events_as_they_happen() {
     daemon.stop().await;
 }
 
-/// The whole way from the watcher to what `jiyu ls` prints.
-///
-/// Name resolution had a name in the table's enum and a fix, and nothing
-/// in the daemon ever reported it, so the row could not exist however
-/// broken the machine was (#171). The unit tests say what the check
-/// decides; this says that what it decides arrives where the user reads
-/// it.
-///
-/// It asserts that the row is there, not what it says: this Mac resolves
-/// `*.localhost` natively and the CI's Linux answers for itself again, and
-/// neither can be made to lose a name (#162).
 #[tokio::test]
 async fn name_resolution_reaches_the_table_the_cli_reads() {
     use jiyu_core::health::Item;
@@ -624,14 +590,6 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     daemon.stop().await;
 }
 
-/// A machine whose names have stopped resolving, from the daemon's table
-/// through the control API to what the CLI decides: `jiyu url` gets the
-/// reason and a failure rather than a URL and a zero exit (#193).
-///
-/// The failure is reported to the core rather than asked of the machine.
-/// This Mac resolves `*.localhost` natively and could only be stopped by
-/// writing `/etc/resolver`, and the CI's Linux answers for itself again —
-/// which is how #162 broke there.
 #[tokio::test]
 async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
     use jiyu_core::health::{Check, Item, Reach};
@@ -689,8 +647,6 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
     daemon.stop().await;
 }
 
-/// The daemon's own log is on the API, so that `jiyu logs` opens nothing
-/// (#202): the end of it on request, and what is written next as a stream.
 #[tokio::test]
 async fn the_log_is_read_and_followed_through_the_daemon() {
     use std::io::Write as _;
@@ -742,8 +698,6 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
     daemon.stop().await;
 }
 
-/// A daemon started by hand writes to its terminal, and says so rather
-/// than answering with someone else's file.
 #[tokio::test]
 async fn a_daemon_without_a_log_file_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -758,9 +712,6 @@ async fn a_daemon_without_a_log_file_says_so() {
     daemon.stop().await;
 }
 
-/// launchd's own words about the standard ports ride on the row that says
-/// they are missing, put there by the daemon when asked (#202), so that
-/// `jiyu doctor` and any other UI read them off the API and not off disk.
 #[tokio::test]
 async fn the_missing_ports_row_carries_why_when_asked() {
     fn why() -> String {
@@ -805,10 +756,6 @@ async fn the_missing_ports_row_carries_why_when_asked() {
     daemon.stop().await;
 }
 
-/// `jiyu trust --renew` says what is left to do, and what that is depends
-/// on the daemon it finds. Saying "restart the daemon" when nothing is
-/// running, or when the daemon takes the CA up by itself, is how the
-/// command came to ask for a restart nobody performed (#72).
 #[tokio::test]
 async fn what_is_left_to_do_after_a_new_ca_depends_on_the_daemon() {
     let dir = tempfile::tempdir().unwrap();

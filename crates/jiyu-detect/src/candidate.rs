@@ -160,8 +160,6 @@ mod tests {
         assert_eq!(candidates[0].connect_addr(), "127.0.0.1:5173".parse().unwrap());
     }
 
-    /// `node --inspect` answers HTTP on 9229 beside the dev server's own
-    /// port, so without this the same process would get two URLs.
     #[test]
     fn a_dev_server_started_with_a_debugger_gets_one_url_for_the_application() {
         let sockets = [
@@ -222,10 +220,6 @@ mod tests {
         );
     }
 
-    /// `beam.smp` is the name of a runtime, not of a service, so what
-    /// started the process decides (ADR 0023) — as it does for `node` and
-    /// `ruby`. Phoenix listening on 4000 never reached that question while
-    /// the name was excluded here (#146).
     #[test]
     fn a_beam_process_is_left_to_what_started_it() {
         let sockets = [socket(1, "beam.smp", "127.0.0.1:4000")];
@@ -234,9 +228,6 @@ mod tests {
         assert!(excluded.is_empty());
     }
 
-    /// What keeps the broker out once `beam.smp` means only "a BEAM
-    /// process": its own ports. The management plugin on 15672 is the one
-    /// that would otherwise pass a probe, because it does answer HTTP.
     #[test]
     fn rabbitmqs_own_ports_are_excluded_whatever_the_process_is_called() {
         let sockets = [
@@ -260,11 +251,6 @@ mod tests {
         );
     }
 
-    /// The list decides before the registered command and the `jiyu run`
-    /// mark are read, and only `jiyu register` gets past it (#151), so a
-    /// name that means a runtime rather than a service rules out every dev
-    /// server written for that runtime. `beam.smp` did, and the whole of
-    /// Elixir and Erlang went with it (#146).
     #[test]
     fn a_runtimes_name_is_never_a_known_service() {
         for runtime in [
@@ -279,10 +265,6 @@ mod tests {
         }
     }
 
-    /// The dead end is signposted: `jiyu run` is what the user reaches for
-    /// first and it changes nothing here, so the reason says so and names
-    /// the one way out (ADR 0024). Without that, #146 read as jiyu ignoring
-    /// an explicit start for no stated reason.
     #[test]
     fn a_known_service_says_that_only_a_tie_gets_past_it() {
         let reason = Exclusion::KnownService {
@@ -295,9 +277,6 @@ mod tests {
         );
     }
 
-    /// Apps and processes running from `/` are no longer excluded here:
-    /// whether a registered command started them decides (ADR 0023), and
-    /// that is read later, for the candidates that get this far.
     #[test]
     fn where_a_process_runs_from_no_longer_excludes_it() {
         let mut control_center = socket(737, "ControlCenter", "0.0.0.0:7000");
@@ -326,10 +305,6 @@ mod tests {
         );
     }
 
-    /// A process whose command line is gone is never described by whatever
-    /// bytes lie where it used to be: the environment used to be read as
-    /// though it were the command line, and `jiyu ls --all` printed it
-    /// (#127).
     #[test]
     fn a_renamed_process_says_it_cannot_say_what_it_ran() {
         let reason = Exclusion::Renamed {

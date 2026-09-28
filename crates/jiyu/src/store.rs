@@ -182,8 +182,6 @@ mod tests {
         assert!(store(&dir).load().unwrap().is_empty());
     }
 
-    /// The names an older jiyu wrote are the URLs the user has in open tabs.
-    /// They are read, not set aside.
     #[test]
     fn names_written_by_an_older_jiyu_are_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -204,12 +202,6 @@ mod tests {
         assert!(!store.path.with_extension("json.unreadable").exists());
     }
 
-    /// The processes a row records were added without a new schema version,
-    /// because a row without them reads as a row whose server was last held
-    /// by nothing — which is what it is (#135). Bumping the version would
-    /// have thrown every name away the first time a user ran an older jiyu
-    /// again, and since ADR 0019 the binary behind the daemon changes by
-    /// itself.
     #[test]
     fn names_written_before_processes_were_recorded_still_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -230,8 +222,6 @@ mod tests {
         assert!(!store.path.with_extension("json.unreadable").exists());
     }
 
-    /// A row with no process to record is written exactly as it was before,
-    /// so an older jiyu reads the file it always read.
     #[test]
     fn a_row_holding_no_process_is_written_as_it_always_was() {
         let dir = tempfile::tempdir().unwrap();
@@ -241,11 +231,6 @@ mod tests {
         assert!(!written.contains("\"run\""), "{written}");
     }
 
-    /// The command that started a server was added the same way the
-    /// processes were, and for the same reason: a row without it reads as a
-    /// row no `jiyu run` is known to have started, which is what it is
-    /// (#148). The version is not bumped, so a user who runs an older jiyu
-    /// again keeps every name.
     #[test]
     fn the_command_a_run_was_given_survives_the_file_and_is_read_by_an_older_jiyu() {
         let dir = tempfile::tempdir().unwrap();

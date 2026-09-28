@@ -183,8 +183,6 @@ mod tests {
         assert_eq!(Mark::parse("run-marks"), None);
     }
 
-    /// The mark is left for the process that writes it, because `jiyu run`
-    /// replaces itself with the command it was given and keeps its pid.
     #[test]
     fn this_process_is_marked_and_recognised_by_its_own_mark() {
         let tmp = tempfile::tempdir().unwrap();
@@ -211,8 +209,6 @@ mod tests {
         );
     }
 
-    /// The whole point of the start time: the pid alone would hand the URL
-    /// of a dev server that ended to whatever process wears its pid next.
     #[test]
     fn a_mark_left_for_a_process_that_ended_matches_nothing() {
         let tmp = tempfile::tempdir().unwrap();

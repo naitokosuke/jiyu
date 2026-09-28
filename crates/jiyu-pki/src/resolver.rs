@@ -253,9 +253,6 @@ mod tests {
         assert_eq!(r.cached(), 1);
     }
 
-    /// The rule is about the certificate's own dates, not about how long
-    /// jiyu has held it. A machine that slept for a week wakes with a leaf
-    /// that expired while it slept.
     #[test]
     fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
         let now = OffsetDateTime::now_utc();
@@ -284,9 +281,6 @@ mod tests {
         assert!(left <= LEAF_LIFETIME && left > LEAF_LIFETIME - time::Duration::minutes(1));
     }
 
-    /// What `jiyu trust --renew` leaves behind: the CA in the directory is
-    /// another one, and the leaf handed out before it was replaced was
-    /// signed by a root that has just left the System keychain.
     #[test]
     fn a_new_ca_takes_over_and_its_leaves_replace_the_old_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -306,9 +300,6 @@ mod tests {
         assert_ne!(before.cert[1], after.cert[1]);
     }
 
-    /// The daemon looks at the CA on a timer, so the ordinary case is that
-    /// nothing changed; finding the same CA again must not throw away the
-    /// leaves that are still perfectly good.
     #[test]
     fn the_same_ca_loaded_again_is_not_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -328,10 +319,6 @@ mod tests {
         assert_eq!(r.cached(), 0);
     }
 
-    /// The cache is bounded because a page can start a handshake for any
-    /// name it likes, and the memory budget of 常駐時の資源 is what bounds
-    /// it. At the limit the least recently used leaf goes, and the one
-    /// just asked for stays.
     #[test]
     fn the_cache_stops_at_its_limit_and_drops_the_oldest() {
         let dir = tempfile::tempdir().unwrap();

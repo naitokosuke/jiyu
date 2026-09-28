@@ -247,14 +247,6 @@ mod tests {
         }
     }
 
-    /// The fix that fails used to end `jiyu doctor --fix`, and Trust is the
-    /// fourth of the fixes: the shell hook, the resolver file and the
-    /// notifications never got their turn on a machine whose keychain
-    /// refused — the machine that needs them most, because they are what is
-    /// left of jiyu without trust (#186).
-    ///
-    /// The order here is the order `diagnose` builds, so what this asks is
-    /// what a user with a refusing keychain gets.
     #[tokio::test]
     async fn a_fix_that_fails_does_not_take_the_ones_after_it_with_it() {
         let findings = [
@@ -313,9 +305,6 @@ mod tests {
         assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
     }
 
-    /// The change to make in a project's own config is a diff, and jiyu
-    /// cannot apply it, so the report shows it under the line rather than
-    /// sending the user somewhere else for it (ADR 0014).
     #[test]
     fn a_finding_that_needs_more_than_a_line_keeps_the_rest_under_it() {
         let out = report(&[Finding {

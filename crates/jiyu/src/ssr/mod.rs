@@ -588,8 +588,6 @@ mod tests {
         assert_eq!(roots, [PathBuf::from("/src/shop"), PathBuf::from("/tmp/site")]);
     }
 
-    /// The environment is stated here rather than read: a test that reads
-    /// the real one passes on macOS and fails in CI (#162).
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |name| {
             pairs
@@ -612,10 +610,6 @@ mod tests {
             .as_deref()
     }
 
-    /// `export` is for the whole shell, so the variables that replace the
-    /// CA list go only where jiyu has a URL — otherwise every tool the
-    /// shell starts stops following the OS's CAs, wherever it is run
-    /// (ADR 0009, #187). Outside, the adding kind is the whole answer.
     #[test]
     fn the_replacing_variables_go_only_where_jiyu_has_a_url() {
         let files = Files::new(Path::new("/d"));
@@ -629,9 +623,6 @@ mod tests {
         }
     }
 
-    /// The reason anyone has `NODE_EXTRA_CA_CERTS` set is a corporate root,
-    /// and Node reads one file: writing jiyu's path over it would stop the
-    /// company's own dev API verifying, which is a name that is not jiyu's.
     #[test]
     fn a_value_the_user_already_had_is_left_alone() {
         let files = Files::new(Path::new("/d"));
@@ -642,10 +633,6 @@ mod tests {
         assert_eq!(value(&empty, "DENO_CERT"), Some("/d/ca/root.pem"));
     }
 
-    /// A replacing variable is overwritten, so what it held is recorded for
-    /// the hook to put back — `jiyu ca-env` cannot undo its own `export`,
-    /// and the guard that saves a shell from a bundle that is gone restores
-    /// from this record (#173, #187).
     #[test]
     fn what_a_replacing_variable_held_is_recorded_before_it_goes() {
         let files = Files::new(Path::new("/d"));
@@ -670,9 +657,6 @@ mod tests {
         assert!(!named(&again).contains(&"SSL_CERT_FILE"), "{again:?}");
     }
 
-    /// A shell that inherited jiyu's bundle from a parent inside a
-    /// repository is outside one now, so it gets its own value back — the
-    /// same undoing the hook does on leaving, from the same record.
     #[test]
     fn a_bundle_inherited_from_inside_a_repository_is_given_back() {
         let files = Files::new(Path::new("/d"));
@@ -694,8 +678,6 @@ mod tests {
         assert!(!named(&theirs).contains(&"CURL_CA_BUNDLE"), "{theirs:?}");
     }
 
-    /// The list the hook reads, read the same way: whole components, so a
-    /// sibling directory whose name starts with a repository's is outside it.
     #[test]
     fn the_list_of_repositories_decides_and_a_sibling_is_not_inside() {
         let tmp = tempfile::tempdir().unwrap();
@@ -734,9 +716,6 @@ mod tests {
         assert_eq!(outside.lines().count(), ADDING.len() + proxy::BYPASS.len());
     }
 
-    /// The bypass list is the caller's answer, not this function's, so a
-    /// shell whose names already skip the proxy gets no line for it and
-    /// one whose do not gets both spellings of the same value (ADR 0026).
     #[test]
     fn ca_env_carries_the_proxy_bypass_list_when_there_is_one() {
         let files = Files::new(Path::new("/d"));
@@ -763,9 +742,6 @@ mod tests {
         }
     }
 
-    /// The environments a `jiyu run` can find itself in: nothing of the
-    /// user's, a corporate root and bundle, and jiyu's own bundle inherited
-    /// from a parent. Each answers `Files::changes` differently.
     const FOUND: [&[(&str, &str)]; 3] = [
         &[],
         &[
@@ -778,8 +754,6 @@ mod tests {
         ],
     ];
 
-    /// Every variable `jiyu run` may put in the child's environment, over
-    /// every combination of answers it can get.
     fn every_name() -> std::collections::BTreeSet<String> {
         let files = Files::new(Path::new("/d"));
         let mut names = std::collections::BTreeSet::new();
@@ -804,11 +778,6 @@ mod tests {
         names
     }
 
-    /// 起動への非介在 states what `jiyu run` may put in the child's
-    /// environment as a closed list, and the list is the only thing that
-    /// decides the next variable. So it is held here rather than by whoever
-    /// reads the diff: a name that is not in it has to go through the door
-    /// ADR 0026 and ADR 0027 went through first (#184).
     #[test]
     fn run_puts_only_the_variables_the_requirements_name_in_the_child() {
         let names = every_name();
@@ -835,10 +804,6 @@ mod tests {
         assert!(!admitted("_JIYU_SAVED_NODE_EXTRA_CA_CERTS"));
     }
 
-    /// The name is set from the daemon's answer and taken out when there is
-    /// none, never left as it came: a `jiyu run` inside a `jiyu run` would
-    /// otherwise hand the inner server the outer one's name, and a config
-    /// reading it cannot tell a stale name from its own (ADR 0027).
     #[test]
     fn the_name_is_either_this_runs_own_or_taken_out() {
         let with = child_env(None, Some(&reserved()), Vec::new());

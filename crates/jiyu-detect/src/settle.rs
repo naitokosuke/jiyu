@@ -178,8 +178,6 @@ mod tests {
         assert!(!s.is_reported(A));
     }
 
-    /// Tying a port by hand changes what jiyu makes of a server without
-    /// the server changing, so the settler is told to forget it (ADR 0024).
     #[test]
     fn a_forgotten_server_is_reported_as_appearing_again() {
         let t = Instant::now();

@@ -3,8 +3,9 @@ name: Kani
 # The bounded proofs in jiyu-core (docs/design/README.md, 検証の方針). Kani
 # takes minutes where the tests take seconds, and this repository is
 # private and billed by the minute, so the proofs run in a job of their
-# own: on changes that can reach jiyu-core, and once a day so that a
-# toolchain moving under them is noticed before a change is blamed.
+# own: on the two files that carry harnesses, and once a day so that
+# a change reaching them from elsewhere, or a toolchain moving under them,
+# is noticed within the day.
 #
 # The harnesses are split into groups of a few minutes each and run side
 # by side, so that the wall-clock time is the slowest group's rather than
@@ -12,17 +13,14 @@ name: Kani
 on:
   push:
     branches: [main]
-    paths:
-      - "crates/jiyu-core/**"
+    paths: &proved
+      - "crates/jiyu-core/src/label.rs"
+      - "crates/jiyu-core/src/table.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
   pull_request:
-    paths:
-      - "crates/jiyu-core/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/kani.yml"
+    paths: *proved
   schedule:
     - cron: "17 3 * * *"
 

@@ -18,8 +18,6 @@ use jiyu_core::server::{Placement, Scheme, ServerId, Upstream};
 use jiyu_core::table::{Key, Place, Process, Slot, Table};
 use proptest::prelude::*;
 
-/// Branches chosen so that some bases collide as names: `release-2` with
-/// no suffix is `release` with the suffix `2`.
 const BRANCHES: [&str; 4] = ["main", "fix/cart", "release", "release-2"];
 const WORKTREES: [&str; 2] = ["/src/shop", "/work/shop"];
 const SUBDIRS: [Option<&str>; 2] = [None, Some("api")];
@@ -139,8 +137,6 @@ fn table_op() -> impl Strategy<Value = TableOp> {
     ]
 }
 
-/// The key of the `n`th row, in the order the table lists them, so that an
-/// operation can name a row that exists.
 fn nth_key(table: &Table, n: usize) -> Option<Key> {
     table.iter().map(|(key, _)| key.clone()).nth(n)
 }
@@ -155,9 +151,6 @@ fn key_with_port(place: Place, port: u16) -> Key {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
-    /// Every operation keeps the invariant and the names of the rows it
-    /// leaves in place; a key that had a name gets it again; a reserved
-    /// name is never one another row has.
     #[test]
     fn the_table_keeps_its_promise(ops in proptest::collection::vec(table_op(), 0..40)) {
         let mut table: Table = Table::new();
@@ -295,8 +288,6 @@ fn registry_op() -> impl Strategy<Value = RegistryOp> {
     ]
 }
 
-/// What the test remembers about each running server: enough to bring it
-/// back after a daemon restart exactly as it was.
 #[derive(Clone, Debug)]
 struct Live {
     process: Process,
@@ -307,10 +298,6 @@ struct Live {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
-    /// Over the registry: a server that comes back to its place and port is
-    /// not renamed; a daemon restart renames nothing that is still running
-    /// and announces nothing; a run is never told a name another row is
-    /// answering on unless that row ran this very command here.
     #[test]
     fn the_registry_keeps_its_promise(ops in proptest::collection::vec(registry_op(), 0..40)) {
         let mut registry = Registry::new(Table::new());

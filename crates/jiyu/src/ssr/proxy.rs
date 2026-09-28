@@ -146,8 +146,6 @@ mod tests {
         assert_eq!(bypass(None, "test").as_deref(), Some(".test"));
     }
 
-    /// Running the hook twice, or a `jiyu run` inside a shell that already
-    /// has the entry, must not grow the list without end.
     #[test]
     fn a_list_that_already_lets_jiyus_names_past_is_left_as_it_is() {
         assert_eq!(bypass(Some(".localhost"), "localhost"), None);
@@ -164,8 +162,6 @@ mod tests {
         );
     }
 
-    /// Which variable decides an https URL was measured, not assumed:
-    /// `HTTP_PROXY` alone left every client reaching jiyu.
     #[test]
     fn only_the_variables_that_decide_an_https_url_count_as_a_proxy() {
         assert_eq!(
@@ -187,8 +183,6 @@ mod tests {
         assert_eq!(found(env(&[]), "localhost"), None);
     }
 
-    /// A proxy jiyu's names already skip is not standing in the way, so
-    /// the report has nothing to say about it.
     #[test]
     fn a_proxy_the_bypass_list_already_excuses_is_not_in_the_way() {
         let proxied: &'static [(&'static str, &'static str)] = &[("HTTPS_PROXY", "http://127.0.0.1:9")];

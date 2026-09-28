@@ -669,10 +669,6 @@ mod tests {
 
     const ROOT: &str = "/data/ca/root.pem";
 
-    /// An unattended run: `jiyu init --yes`, and any run whose stdin is not
-    /// a terminal. The trust question is answered yes by the default, and
-    /// there is nobody to type a password — which is `jiyu init --yes` in a
-    /// container, one of the cases ADR 0005 names.
     fn unattended() -> Asker {
         Asker { assume_yes: true }
     }
@@ -688,15 +684,6 @@ mod tests {
         (step, String::from_utf8(said).expect("the report is text"), asked)
     }
 
-    /// Every way the OS says no used to end `jiyu init` at its first step,
-    /// taking the resolver file, the shell hook, the `LaunchAgent` with
-    /// ports 80 and 443 and the notifications with it — so a cancelled
-    /// dialog or three wrong passwords left a machine with a CA on disk and
-    /// no daemon, which is less jiyu than answering `n` would have given
-    /// (#186).
-    ///
-    /// These are made here rather than met: the real ones need a write to
-    /// the System keychain, which is the one thing no test may do.
     #[test]
     fn no_refusal_from_the_os_ends_the_setup() {
         let store = TrustStore {
@@ -731,10 +718,6 @@ mod tests {
         }
     }
 
-    /// Linux, where `trust::register` answers "not supported on this OS"
-    /// (requirements: 動作環境). Nothing is asked, because there is no
-    /// keychain to ask about and no password to ask for, and nothing reads
-    /// as a failure.
     #[test]
     fn an_os_without_a_trust_store_is_not_asked_and_does_not_fail() {
         let store = TrustStore {
@@ -755,7 +738,6 @@ mod tests {
         assert!(said.contains(ROOT), "{said}");
     }
 
-    /// A machine already set up: the OS is not asked again.
     #[test]
     fn a_root_the_os_already_trusts_is_not_registered_again() {
         let store = TrustStore {
@@ -768,11 +750,6 @@ mod tests {
         assert!(said.starts_with('✓'), "{said}");
     }
 
-    /// `jiyu daemon stop` followed at once by `jiyu daemon start` made the
-    /// second one bail with `Boot-out failed: 3: No such process`, leaving
-    /// the daemon stopped — the command that exists to bring it back was
-    /// the one that could not. What is asked for is that launchd no longer
-    /// holds the job, and it did not.
     #[test]
     fn a_job_launchd_no_longer_holds_is_stopped_however_it_says_so() {
         let gone = Err("Boot-out failed: 3: No such process".to_owned());
@@ -785,11 +762,6 @@ mod tests {
         assert!(booted_out(Ok(()), false).is_ok());
     }
 
-    /// The prompt is what the user answers; `ca/permitted` is what the CA
-    /// they are being asked about can actually do, and it is written before
-    /// the prompt but read by nobody until afterwards. Every name the
-    /// prompt offers has to be in that file — the sentence that offered
-    /// `.local` until now fails here.
     #[test]
     fn the_trust_prompt_offers_nothing_the_ca_cannot_vouch_for() {
         let dir = tempfile::tempdir().unwrap();

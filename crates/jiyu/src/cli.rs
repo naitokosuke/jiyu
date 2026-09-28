@@ -495,8 +495,6 @@ mod tests {
         }
     }
 
-    /// The monorepo of the test above with every dev server stopped, which
-    /// is the shape of a worktree the user was in yesterday.
     fn monorepo_stopped() -> Servers {
         Servers {
             stopped: vec![
@@ -507,9 +505,6 @@ mod tests {
         }
     }
 
-    /// An agent in `apps/api` used to be handed every package's stopped URL
-    /// and no way to tell which was its own, while the same command one dev
-    /// server later answered with one (#192).
     #[test]
     fn url_prefers_the_stopped_name_of_the_working_directory() {
         assert_eq!(
@@ -529,8 +524,6 @@ mod tests {
         assert_eq!(all.len(), 2);
     }
 
-    /// Nothing to prefer is still worth saying in full: the user asked what
-    /// this worktree keeps, and these are the names it keeps.
     #[test]
     fn url_names_every_stopped_url_when_none_is_this_directorys() {
         let servers = Servers {
@@ -581,10 +574,6 @@ mod tests {
         assert!(!out.contains("start at login"));
     }
 
-    /// One failing row of the degradation table, as the control API sends
-    /// it. The causes are the ones the daemon writes
-    /// (`daemon::serve_http`, `daemon::health::resolution_check`), so that
-    /// what the tests below read is what a user reads.
     fn broken(item: Item, declined: bool) -> jiyu_api::HealthStatus {
         let cause = match item {
             Item::StandardPorts => "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs",
@@ -604,8 +593,6 @@ mod tests {
         }
     }
 
-    /// Names that resolve to nothing are worse than no list at all, so the
-    /// list says why there is none (#106).
     #[test]
     fn ls_says_jiyu_has_no_url_to_give_while_the_standard_ports_are_missing() {
         let out = ls(
@@ -638,12 +625,6 @@ mod tests {
         assert!(ls(&monorepo(), false).contains("https://"));
     }
 
-    /// `jiyu ls` used to print every URL of a machine that resolved none
-    /// of them, because the one row it asked about was the ports (#193).
-    ///
-    /// The list stays, because Chrome, Firefox and Edge resolve these
-    /// names themselves and the URLs are real there (ADR 0003) — but it
-    /// no longer reads like the list on a healthy machine.
     #[test]
     fn ls_says_who_reaches_the_urls_while_the_names_do_not_resolve() {
         let out = ls(
@@ -667,15 +648,6 @@ mod tests {
         assert_eq!(out.matches("Safari, curl, and SSR").count(), 1, "{out}");
     }
 
-    /// Which degradations take the URLs away and which leave them,
-    /// answered for every row there is: the bug was a row whose failure
-    /// cost the URLs their reach and which nothing asked about, so the
-    /// test walks the table rather than naming the rows it expects (#193).
-    ///
-    /// It drives the failure from the table and not from the machine. This
-    /// Mac resolves `*.localhost` natively and could only be made to stop
-    /// by writing `/etc/resolver`, and the CI's Linux answers differently
-    /// again, which is how #162 broke there.
     #[test]
     fn every_row_that_costs_the_urls_their_reach_stops_jiyu_handing_one_out() {
         assert_eq!(unreachable(&monorepo()), None, "a healthy table hands out URLs");
@@ -706,9 +678,6 @@ mod tests {
         }
     }
 
-    /// Two rows failing at once are one thing to say, and it is the worse
-    /// of the two: a machine with neither its ports nor its names has no
-    /// URL for anyone, not a URL for Chrome.
     #[test]
     fn the_worst_failing_row_is_the_one_the_list_speaks_for() {
         let servers = Servers {
@@ -724,9 +693,6 @@ mod tests {
         assert!(!ls(&servers, false).contains("https://"));
     }
 
-    /// A row a newer daemon reports and this jiyu has no name for is not
-    /// read as a reason to stop handing out URLs: it is read as nothing,
-    /// which is what it was before that daemon existed.
     #[test]
     fn a_row_this_jiyu_does_not_know_takes_no_url_away() {
         let servers = Servers {
@@ -784,10 +750,6 @@ mod tests {
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
     }
 
-    /// A numbered suffix is something that is true of the URL now — another
-    /// name here has the plain one — and not something that happened to it.
-    /// The line used to read `(renamed from https://api.main.shop.localhost)`
-    /// on a URL that had never been anything else (#163).
     #[test]
     fn ls_says_which_name_a_suffixed_url_could_not_have() {
         let mut servers = monorepo();
@@ -808,9 +770,6 @@ mod tests {
         assert!(!ls(&monorepo(), false).contains("is taken"));
     }
 
-    /// One dev server is one line even when it holds its port with several
-    /// processes, and the line says how many there are, so that the pid is
-    /// not read as the only process under that port (#130).
     #[test]
     fn ls_says_when_several_processes_hold_one_port() {
         let mut servers = monorepo();
@@ -825,9 +784,6 @@ mod tests {
         assert!(!ls(&monorepo(), false).contains("more process"));
     }
 
-    /// A URL that is listed and does not work has to say so where it is
-    /// listed; the change to make is several lines and lives in `jiyu
-    /// doctor` (requirements: フレームワーク互換).
     #[test]
     fn ls_says_when_the_dev_server_turned_the_name_away() {
         let mut servers = monorepo();
@@ -847,9 +803,6 @@ mod tests {
         );
     }
 
-    /// Here the URL works and every WebSocket under it does not, which is
-    /// a thing nobody notices from outside, so the listing says it even
-    /// though there is no framework to name (#129).
     #[test]
     fn ls_says_when_the_dev_server_refused_a_websocket() {
         let mut servers = monorepo();
@@ -861,8 +814,6 @@ mod tests {
         );
     }
 
-    /// The URL keeps the branch it was named for, so the line has to say
-    /// when the worktree has moved on (requirements: URL の割り当て).
     #[test]
     fn ls_says_when_the_worktree_is_on_another_branch() {
         let mut servers = monorepo();
@@ -900,9 +851,6 @@ mod tests {
         assert_eq!(watch_command(""), None);
     }
 
-    /// `jiyu url` answers for the worktree the caller is in, which is the
-    /// whole of what an agent asks it (requirements: エージェントが動作確認
-    /// する). A server in another worktree is another worktree's.
     #[test]
     fn url_answers_for_this_worktree_and_no_other() {
         let mut elsewhere = running("https://main.blog.localhost", "/src/blog");
@@ -926,9 +874,6 @@ mod tests {
         );
     }
 
-    /// Outside Git there is no worktree to match on, so the working
-    /// directory is the whole of what says which server is this one. A dev
-    /// server in a plain directory is named all the same (`Origin::Plain`).
     #[test]
     fn url_outside_git_answers_for_this_directory() {
         let plain = |url: &str, dir: &str| {
@@ -966,9 +911,6 @@ mod tests {
         assert_eq!(url(&servers, &here("/tmp/neither"), false), UrlChoice::Nothing);
     }
 
-    /// `--all` is what shows the names kept for servers that are not
-    /// running, and opening one of those is how a user gets back to a
-    /// stopped dev server (`jiyu open`, ADR 0018).
     #[test]
     fn stopped_names_are_listed_under_all_and_not_otherwise() {
         let servers = Servers {
@@ -990,9 +932,6 @@ mod tests {
         assert!(all.contains("https://old.shop.localhost"), "{all}");
     }
 
-    /// The number beside a URL is what the user types to copy or open it,
-    /// so a line for a URL that has one has to carry it — in the list and
-    /// in the events that arrive after it.
     #[test]
     fn watch_numbers_every_url_it_offers() {
         let mut picks = Picks::default();

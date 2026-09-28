@@ -250,8 +250,6 @@ mod tests {
         }
     }
 
-    /// The daemon reads the path out of the plist to know what to watch,
-    /// so a path that had to be escaped going in has to come back whole.
     #[test]
     fn the_recorded_path_survives_the_plist() {
         let dir = tempfile::tempdir().unwrap();
@@ -265,8 +263,6 @@ mod tests {
         assert_eq!(source(dir.path()).unwrap(), Some(recorded));
     }
 
-    /// Nothing is recorded before there is a bundle, and a bundle that
-    /// names no source is one to build again rather than one to trust.
     #[test]
     fn a_bundle_without_a_recorded_source_has_none() {
         let dir = tempfile::tempdir().unwrap();
@@ -309,10 +305,6 @@ mod tests {
         assert!(!bundle.with_extension("app.old").exists());
     }
 
-    /// The daemon runs the copy inside the bundle, so replacing the jiyu
-    /// binary reaches it only if the bundle is built again. It must be
-    /// built again exactly then: a start that has nothing to bring stays a
-    /// start.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_bundle_is_built_again_only_when_the_binary_behind_it_changed() {

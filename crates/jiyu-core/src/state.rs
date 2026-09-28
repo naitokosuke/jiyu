@@ -624,8 +624,6 @@ mod tests {
 
     use super::*;
 
-    /// Every mark a test makes is one of its own, so nothing a test holds
-    /// a name for is ever swept for having died.
     pub(super) fn state() -> State {
         State::new(
             Registry::new(Table::new()),
@@ -635,8 +633,6 @@ mod tests {
         )
     }
 
-    /// The effects of several steps, gathered as they went: what a test
-    /// that watches a sequence compares against.
     #[derive(Default)]
     struct Log {
         events: Vec<Event>,
@@ -754,9 +750,6 @@ mod tests {
         up_on(pid, 3000 + u16::try_from(pid).unwrap(), branch)
     }
 
-    /// The whole of #148 through the core: `jiyu run` is told a URL before
-    /// it starts anything, that URL is in the list from that moment, and
-    /// the dev server that turns up wearing the run's mark answers on it.
     #[test]
     fn a_url_held_for_a_run_is_listed_and_then_answered_by_its_dev_server() {
         let mut state = state();
@@ -800,7 +793,6 @@ mod tests {
         );
     }
 
-    /// `jiyu run` asking for its name, and what the step did besides answer.
     fn reserve(
         state: &mut State,
         mark: Process,
@@ -864,11 +856,6 @@ mod tests {
         assert_eq!(view.excluded[0].process_name, "postgres");
     }
 
-    /// `uvicorn --reload` holds its port with a reloader and the worker it
-    /// forked, and both are the user's processes listening on it. They are
-    /// one dev server under one URL, so the list says it once, with the pid
-    /// of the process that has held the port longest and the rest beside it
-    /// for a machine reader (#130).
     #[test]
     fn a_dev_server_whose_processes_share_one_port_is_listed_once() {
         let mut state = state();
@@ -933,9 +920,6 @@ mod tests {
         assert_eq!(view.stopped.len(), 1);
     }
 
-    /// Two dev servers in one directory are two servers, told apart by their
-    /// ports (ADR 0017), and collapsing the processes of one server must not
-    /// collapse them (#130).
     #[test]
     fn two_dev_servers_on_two_ports_stay_two_rows() {
         let mut state = state();
@@ -948,8 +932,6 @@ mod tests {
         assert_eq!(view.running[1].pids, [2]);
     }
 
-    /// A dev server that restarts for real is one row before and after, with
-    /// the pid that is there now.
     #[test]
     fn a_restarted_dev_server_is_one_row_with_the_pid_it_has_now() {
         let mut state = state();
@@ -969,10 +951,6 @@ mod tests {
         assert!(view.stopped.is_empty());
     }
 
-    /// One dev server on `port`, held by `pid`, whose worktree has `branch`
-    /// checked out at the moment it is seen.
-    /// One worktree of one repository, on `branch`: what every test here
-    /// names its dev servers from.
     pub(super) fn placement(branch: &str) -> Placement {
         Placement {
             worktree: Some(PathBuf::from("/src/shop")),
@@ -1010,9 +988,6 @@ mod tests {
         }
     }
 
-    /// A URL without a port number reaches nothing while jiyu is on the
-    /// fallback ports, so it is not given out, opened, or announced — and
-    /// the names already in the table are left where they are (#106).
     #[test]
     fn no_url_is_given_out_while_the_standard_ports_are_missing() {
         let mut state = state();
@@ -1049,8 +1024,6 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
     }
 
-    /// Whoever frees the ports does not then have to restart the dev
-    /// servers: the core names them itself (#106).
     #[test]
     fn the_ports_coming_back_names_the_servers_held_back() {
         let mut state = state();
@@ -1097,10 +1070,6 @@ mod tests {
         );
     }
 
-    /// The ports being reported broken *again* is not the ports coming
-    /// back. The watch re-checks them on its own interval (`Item::watch`),
-    /// so a machine that lost them says so over and over, and every one of
-    /// those reports reaches this arm while servers are held.
     #[test]
     fn the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
@@ -1120,9 +1089,6 @@ mod tests {
         );
     }
 
-    /// Only the standard ports coming back releases the servers held while
-    /// they were gone; another part recovering says nothing about whether
-    /// a URL would reach anything (ADR 0006).
     #[test]
     fn another_part_recovering_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
@@ -1150,8 +1116,6 @@ mod tests {
         assert_eq!(state.view().running.len(), 1);
     }
 
-    /// A row that got the plain name holds it, so it collides with nothing
-    /// — saying otherwise points every unsuffixed URL at itself (#163).
     #[test]
     fn a_url_that_got_the_plain_name_collides_with_nothing() {
         let mut state = state();
@@ -1179,8 +1143,6 @@ mod tests {
         assert_eq!(plain.collides_with, None);
     }
 
-    /// Every change answers with the ties that remain, which is what the
-    /// CLI prints (ADR 0024).
     #[test]
     fn tying_and_untying_ports_answers_with_what_remains() {
         let mut state = state();
@@ -1238,8 +1200,6 @@ mod tests {
         assert_eq!(ties(effects), []);
     }
 
-    /// Read while the place is there, because it is what "deleted, or
-    /// unmounted?" is answered against once it is not (#209).
     #[test]
     fn the_device_a_place_is_on_is_recorded_with_its_name() {
         let mut state = state();
@@ -1263,10 +1223,6 @@ mod tests {
         );
     }
 
-    /// A part the user turned down is their choice: the table shows it as
-    /// declined, and it is not pushed to be fixed (requirements: 縮退と修復).
-    /// Taking the choice back puts it among the problems again, and both
-    /// take effect while jiyu runs rather than at the next start.
     #[test]
     fn turning_a_part_down_and_taking_it_back_shows_at_once() {
         let mut state = state();
@@ -1345,60 +1301,20 @@ mod properties {
     use super::tests::{health_failing, placement, standard_ports, up_on};
     use super::*;
 
-    /// Few enough that a generated sequence revisits rows it has already
-    /// made, which is what the properties below are about.
     const BRANCHES: [&str; 3] = ["main", "dev", "fix"];
 
     #[derive(Clone, Debug)]
     enum Op {
-        Up {
-            pid: u32,
-            port: u16,
-            branch: usize,
-        },
-        Down {
-            pid: u32,
-            port: u16,
-        },
-        Excluded {
-            pid: u32,
-            port: u16,
-        },
-        /// The key of the `nth` row the table keeps, so that a sequence
-        /// reclaims rows that exist rather than made-up ones.
-        Reclaim {
-            nth: usize,
-        },
-        StandardPorts {
-            ok: bool,
-        },
-        /// A degradation that is not the standard ports, so that a
-        /// sequence can report health without changing whether URLs may
-        /// be handed out.
-        Trust {
-            ok: bool,
-        },
-        /// `jiyu run` holding a name before its dev server listens
-        /// (#148), and the port it then turns up on.
-        Reserve {
-            pid: u32,
-            branch: usize,
-        },
-        /// Tying a port to a directory by hand, and untying it (ADR 0024).
-        Tie {
-            port: u16,
-            dir: usize,
-        },
-        Untie {
-            port: u16,
-        },
-        /// A part of jiyu the user turned down, or took back
-        /// (`jiyu init`, `jiyu doctor`). A part turned down stops being
-        /// announced at once rather than at the next restart.
-        Declined {
-            trust: bool,
-            declined: bool,
-        },
+        Up { pid: u32, port: u16, branch: usize },
+        Down { pid: u32, port: u16 },
+        Excluded { pid: u32, port: u16 },
+        Reclaim { nth: usize },
+        StandardPorts { ok: bool },
+        Trust { ok: bool },
+        Reserve { pid: u32, branch: usize },
+        Tie { port: u16, dir: usize },
+        Untie { port: u16 },
+        Declined { trust: bool, declined: bool },
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1426,8 +1342,6 @@ mod properties {
         ]
     }
 
-    /// Turns one `Op` into the message for it, reading the table where the
-    /// message names a row that has to exist.
     fn msg(op: &Op, state: &State) -> Msg {
         match *op {
             Op::Up { pid, port, branch } => up_on(pid, port, BRANCHES[branch]),
@@ -1486,11 +1400,6 @@ mod properties {
     }
 
     proptest! {
-        /// A step that changed a kept row and did not say so loses it at
-        /// the next restart, and 「デーモンの再起動で名前は変わらない」
-        /// (ADR 0017) is only as good as this flag. An equivalence, not an
-        /// implication, and checked after every step: stating it this way
-        /// is what found #219.
         #[test]
         fn persist_says_exactly_when_the_kept_rows_changed(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();
@@ -1515,12 +1424,6 @@ mod properties {
             }
         }
 
-        /// 「一名一行」 (ADR 0017), driven through the core rather than
-        /// against the table alone.
-        ///
-        /// Stated of the name, not the key: 「枠の付け替えは行を動かすが、
-        /// 名前は保つ」, so a server back on another port carries its row,
-        /// and keying this on place-and-slot reads that move as a rename.
         #[test]
         fn no_two_rows_hold_one_name(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();

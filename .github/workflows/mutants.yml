@@ -18,14 +18,14 @@ on:
 permissions:
   contents: read
 
-# `--test-workspace` is what makes the answer mean anything. Without it
+# `--test-workspace` is what makes the answer mean anything: without it
 # cargo-mutants runs only the mutated crate's own tests, so a function
-# `jiyu-core` exposes and `crates/jiyu` exercises is reported as unchecked
-# when it is checked. `-p` chooses what to mutate, not what to run.
-#
-# `--timeout` goes with it: cargo-mutants sets one from the baseline, and
-# the baseline it measures is short enough that the workspace's own tests
-# run past it and are recorded as hangs.
+# `jiyu-core` exposes and `crates/jiyu` exercises reads as unchecked when
+# it is checked. It costs a run of the whole suite per mutant — 21 minutes
+# against 4 on the pull request that measured both — so the nightly run
+# pays for it and a pull request gets the cheap answer, with the survivors
+# it over-reports. `--timeout` goes with it: the one cargo-mutants sets
+# from its own baseline is too short for that suite.
 jobs:
   mutants:
     runs-on: ubuntu-latest
@@ -46,7 +46,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
-          cargo mutants -p jiyu-core --in-diff pr.diff --test-workspace=true --timeout 120 -j 2
+          cargo mutants -p jiyu-core --in-diff pr.diff -j 2
       - name: Mutants in the whole crate
         if: github.event_name == 'schedule'
         run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2

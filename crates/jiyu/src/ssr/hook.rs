@@ -473,11 +473,6 @@ mod tests {
         }
     }
 
-    /// A shell that was sitting in a repository when `jiyu uninstall`
-    /// removed the bundle never changes directory, so nothing would run the
-    /// hook again — and `CURL_CA_BUNDLE` on a file that is gone makes curl
-    /// refuse every HTTPS request, jiyu's names or not (#173). The prompt is
-    /// what the shell does next, so the prompt is where it is noticed.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_prompt_puts_the_variables_back_when_the_bundle_goes() {
@@ -534,12 +529,6 @@ mod tests {
         }
     }
 
-    /// The shell an agent runs `curl` in is the one that has to carry the
-    /// bypass entry, so the hook sets it in every directory, keeps what
-    /// the user already had, and writes both spellings (ADR 0026, #172).
-    /// The environment each shell sees is stated by the test — `run` clears
-    /// it — so a machine that happens to have a proxy configured cannot
-    /// change the answer.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_puts_jiyus_tld_in_the_proxy_bypass_list() {
@@ -593,16 +582,6 @@ mod tests {
         }
     }
 
-    /// The hook, `jiyu run` and `jiyu ca-env` answer the same question, so
-    /// they have to answer it the same way: a user who moves between them
-    /// otherwise keeps whichever answer came last, and the one that was
-    /// wrong is the one nothing undoes (#187).
-    ///
-    /// The hook is the reference, because it is the route that can put back
-    /// what it replaced. So the hook is run for real, and what
-    /// `Files::changes` — which is all `jiyu run` and `jiyu ca-env` do —
-    /// makes of the same directory and the same environment is compared
-    /// against it, variable by variable.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_and_the_other_two_routes_agree_about_every_variable() {
@@ -718,7 +697,6 @@ mod tests {
         assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
     }
 
-    /// `conf.d/jiyu.fish` holds nothing but jiyu's line, so it goes too.
     #[test]
     fn uninstalling_removes_the_file_jiyu_owns() {
         let tmp = tempfile::tempdir().unwrap();
@@ -744,8 +722,6 @@ mod tests {
         assert!(fs::read_to_string(&managed).unwrap().contains(MARKER));
     }
 
-    /// Found on a real Mac: home-manager links ~/.zshenv into the read-only
-    /// Nix store.
     #[test]
     fn a_startup_file_managed_by_another_tool_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -758,7 +734,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&managed).unwrap(), "export EDITOR=vi\n");
     }
 
-    /// GNU Stow links a whole directory into the dotfiles repository.
     #[test]
     fn a_linked_config_directory_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();

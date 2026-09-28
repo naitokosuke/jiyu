@@ -403,7 +403,6 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A repository at `<tmp>/shop` with one commit.
     fn repo(tmp: &Path) -> PathBuf {
         let root = tmp.join("shop");
         fs::create_dir_all(root.join("apps/api")).unwrap();
@@ -448,9 +447,6 @@ mod tests {
         assert_eq!(placement.worktree.as_deref(), Some(root.as_path()));
     }
 
-    /// Measured on a real Mac in `playground/laravel`: `php artisan serve
-    /// --port=8001` runs in the project, and the PHP built-in server it
-    /// starts listens from `public/` (#147).
     #[test]
     fn a_server_a_framework_moved_into_public_is_named_by_the_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -465,8 +461,6 @@ mod tests {
         assert_eq!(placement.dir, project);
     }
 
-    /// The name of the directory alone does not decide: a package called
-    /// `www` is where its own server is started, and keeps its name.
     #[test]
     fn a_package_that_serves_is_only_renamed_when_it_was_not_chosen() {
         let tmp = tempfile::tempdir().unwrap();
@@ -487,8 +481,6 @@ mod tests {
         assert_eq!(host(&from_root), "www.main.shop.localhost");
     }
 
-    /// A directory the command was not run above at all says nothing about
-    /// the server, so nothing moves.
     #[test]
     fn the_climb_stays_inside_the_directory_the_command_ran_in() {
         let tmp = tempfile::tempdir().unwrap();
@@ -508,9 +500,6 @@ mod tests {
         assert_eq!(host(&plain), "site.localhost");
     }
 
-    /// Two serving directories in a row, and a project that is the worktree
-    /// root: the first label goes away rather than becoming the root's own
-    /// directory name, which is what a server at the root gets.
     #[test]
     fn climbing_to_the_worktree_root_leaves_the_branch_and_the_repository() {
         let tmp = tempfile::tempdir().unwrap();
@@ -557,8 +546,6 @@ mod tests {
         assert_eq!(host(&placement), "shop.shop.localhost");
     }
 
-    /// Git writes the remote in a section header with the name quoted, and
-    /// people write the file by hand too.
     #[test]
     fn the_origin_url_is_found_among_other_sections_and_remotes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -575,8 +562,6 @@ mod tests {
         assert_eq!(host(&place(&root)), "main.shop-web.localhost");
     }
 
-    /// A worktree inside the repository, which `git worktree` points at with
-    /// a relative path.
     #[test]
     fn a_worktree_beside_the_repository_is_followed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -591,8 +576,6 @@ mod tests {
         assert_eq!(placement.branch.as_deref(), Some("fix"));
     }
 
-    /// A bare repository has no worktree; a server started inside one is
-    /// named after its directory, as it was with gix.
     #[test]
     fn inside_a_bare_repository_there_is_no_worktree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -648,8 +631,6 @@ mod tests {
         assert!(is_gone(Some(&linked), Some("fix/cart"), &linked));
     }
 
-    /// The branch a running server was named for can stop being the branch
-    /// checked out, and only a fresh read of `HEAD` says so (#95).
     #[test]
     fn the_checked_out_branch_is_read_again_every_time() {
         let tmp = tempfile::tempdir().unwrap();
@@ -672,10 +653,6 @@ mod tests {
         assert!(is_gone(None, None, &tmp.path().join("missing")));
     }
 
-    /// A directory that is not there was deleted when the file system it
-    /// was on is the one still there, and unmounted when it is not. Without
-    /// a record of which it was on, deleted, as every row was taken to be
-    /// before the file system was recorded (ADR 0017: 場所の在り方).
     #[test]
     fn a_missing_directory_is_unreachable_only_when_its_file_system_went_with_it() {
         assert_eq!(
@@ -692,10 +669,6 @@ mod tests {
         assert_eq!(missing(Some(7), None), Presence::Gone, "no ancestor answers");
     }
 
-    /// The same, against the file system: a directory deleted under the
-    /// temporary directory is on the file system it was on, so it is gone
-    /// and not out of reach, and the device recorded for it is the one its
-    /// parent is on.
     #[test]
     fn a_deleted_directory_under_a_live_mount_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -723,8 +696,6 @@ mod tests {
         );
     }
 
-    /// Both halves matter: the name has to be a serving directory, and it
-    /// has to be below the worktree rather than the worktree itself (#147).
     #[test]
     fn only_a_serving_directory_below_the_worktree_is_worth_looking_past() {
         let placement = |worktree: &str, dir: &str| Placement {
@@ -756,8 +727,6 @@ mod tests {
         );
     }
 
-    /// Git takes both `#` and `;` as a comment, so a commented remote is
-    /// not a remote.
     #[test]
     fn a_commented_out_remote_is_not_the_remote() {
         let tmp = tempfile::tempdir().unwrap();
@@ -793,8 +762,6 @@ mod tests {
         );
     }
 
-    /// A fresh clone keeps no `packed-refs`, so "no such file" has to read
-    /// as "not packed either", not as "cannot tell".
     #[test]
     fn a_branch_with_no_ref_anywhere_is_gone_even_without_packed_refs() {
         let tmp = tempfile::tempdir().unwrap();

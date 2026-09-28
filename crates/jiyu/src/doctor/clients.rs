@@ -627,11 +627,6 @@ mod tests {
         }
     }
 
-    /// A machine stated in full, so that none of these tests asks the
-    /// machine it is running on anything. `variables_set` empty is the
-    /// case a Mac happens to be in and a Nix-built CI runner is not:
-    /// reading it from the environment made this suite pass on one and
-    /// fail on the other.
     fn surroundings() -> Surroundings {
         Surroundings {
             trusted: true,
@@ -644,10 +639,6 @@ mod tests {
         }
     }
 
-    /// A proxy that answers, which is what a company proxy does and what
-    /// the predicate this replaced could not see: the listener the issue
-    /// was reproduced against logged the `CONNECT` and replied `403`
-    /// (#183).
     fn behind_a_proxy() -> Surroundings {
         Surroundings {
             proxy: Some(Proxy {
@@ -658,9 +649,6 @@ mod tests {
         }
     }
 
-    /// The words the runtimes actually print, measured on macOS 27 against
-    /// a jiyu name whose CA was not in reach: Node 26.9.0 and Bun 1.4.2
-    /// disagree on the wording of the same refusal.
     #[test]
     fn a_refused_certificate_is_recognised_in_each_runtimes_own_words() {
         assert_eq!(
@@ -683,8 +671,6 @@ mod tests {
         assert!(matches!(reach(Some(CURL_CERT_EXIT), ""), Reach::Untrusted(_)));
     }
 
-    /// An answer jiyu does not recognise must not become a verdict: the
-    /// whole point of asking is that the report stops guessing.
     #[test]
     fn an_answer_jiyu_does_not_recognise_is_not_called_untrusted() {
         assert_eq!(reach(Some(0), ""), Reach::Trusted);
@@ -710,9 +696,6 @@ mod tests {
         }
     }
 
-    /// What jiyu tells the processes it starts, checked without starting
-    /// one. Both spellings, never one: a client that read the spelling jiyu
-    /// left alone would see a list without jiyu's TLD in it (ADR 0026).
     #[test]
     fn the_clients_jiyu_starts_are_told_both_spellings_of_the_bypass_list() {
         assert_eq!(
@@ -727,10 +710,6 @@ mod tests {
         assert_eq!(bypass_env(None), Vec::new());
     }
 
-    /// The symptom the issue was filed for: `✓ Trust` beside a Node that
-    /// cannot open the URL. The line has to name the client, quote what it
-    /// said, and give a way out that edits no startup file — the hook is
-    /// `SSR trust`'s question, not this one's (#155).
     #[test]
     fn a_runtime_that_refused_is_named_with_what_it_said_and_a_way_out() {
         let asked = [
@@ -759,9 +738,6 @@ mod tests {
         assert!(!detail.contains(".zshenv"), "{detail}");
     }
 
-    /// Outside a repository jiyu has given a URL to, the replacing
-    /// variables are unset on purpose (ADR 0009). That is the design
-    /// speaking, so the line says so rather than calling it a defect.
     #[test]
     fn a_client_left_out_by_the_per_repository_rule_is_told_that_that_is_the_rule() {
         let asked = [asked(
@@ -809,13 +785,6 @@ mod tests {
         );
     }
 
-    /// The state a company machine is in, and the one the old predicate
-    /// could not see: the proxy answered, so every client reached jiyu past
-    /// the entry jiyu set for them and none of them failed. The proxy is
-    /// still there, and the line names it, the variable, the address and the
-    /// entry (#183). The state is a failure whatever the user turned down in
-    /// `jiyu init`, because a company's proxy is not something they chose
-    /// there.
     #[test]
     fn a_proxy_that_answers_is_named_even_though_no_client_failed() {
         let asked = [
@@ -852,8 +821,6 @@ mod tests {
         assert!(!detail.contains("could not ask"), "{detail}");
     }
 
-    /// Nothing about the proxy is said on a machine that has none, so the
-    /// line the proxy costs is not a line every reader pays.
     #[test]
     fn a_machine_with_no_proxy_hears_nothing_about_one() {
         let asked = [asked("curl", "CURL_CA_BUNDLE", Reach::Trusted)];
@@ -863,9 +830,6 @@ mod tests {
         assert!(!finding.detail.contains("proxy"), "{}", finding.detail);
     }
 
-    /// A refused certificate and a swallowed name are different failures
-    /// and the head line names both, so neither is hidden behind the
-    /// other.
     #[test]
     fn a_certificate_refusal_and_a_proxy_are_both_named() {
         let asked = [
@@ -892,8 +856,6 @@ mod tests {
         assert!(detail.contains("HTTPS_PROXY"), "{detail}");
     }
 
-    /// Nothing to ask is not the same as a failure, and a report that says
-    /// "✗" for a machine with no HTTP client would be wrong about it.
     #[test]
     fn nothing_to_ask_is_unknown_and_says_what_was_looked_for() {
         let empty = finding("https://x.localhost", &[], false, &surroundings());
@@ -934,8 +896,6 @@ mod tests {
         assert!(down.detail.contains("daemon is not running"), "{}", down.detail);
     }
 
-    /// A machine where everything works says so in one line, and says which
-    /// clients were behind that answer.
     #[test]
     fn a_machine_where_every_client_reaches_jiyu_says_so_in_one_line() {
         let asked = [
@@ -950,8 +910,6 @@ mod tests {
         );
     }
 
-    /// Turned down in `jiyu init` is the user's choice, not a fault, and
-    /// the rest of the report treats it that way.
     #[test]
     fn a_refusal_the_user_chose_is_shown_as_a_choice() {
         let asked = [asked(
@@ -963,10 +921,6 @@ mod tests {
         assert_eq!(finding.state, State::Declined);
     }
 
-    /// Playwright's browsers are the clients this check will not start, so
-    /// the line has to hand over the steps instead — including the one
-    /// `--fix` could never take, since Firefox's NSS database lives in a
-    /// profile jiyu does not own.
     #[test]
     fn installed_browsers_are_named_with_the_steps_rather_than_started() {
         let asked = [asked("node", "NODE_EXTRA_CA_CERTS", Reach::Trusted)];
@@ -984,9 +938,6 @@ mod tests {
         assert!(finding.detail.contains("/d/ca/root.pem"), "{}", finding.detail);
     }
 
-    /// `PLAYWRIGHT_BROWSERS_PATH` is stated rather than read, so this says
-    /// the same thing on a machine that has it set as on one that does
-    /// not.
     #[test]
     fn browsers_are_found_where_playwright_keeps_them() {
         let home = tempfile::tempdir().unwrap();
@@ -1001,8 +952,6 @@ mod tests {
         assert!(!browsers_at(home.path(), Some(&elsewhere.path().join("missing"))));
     }
 
-    /// The same list the shell hook reads, read the same way: a directory
-    /// counts when it is the root or under it.
     #[test]
     fn the_repository_list_is_read_as_the_hook_reads_it() {
         let dir = tempfile::tempdir().unwrap();

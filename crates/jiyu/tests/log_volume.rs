@@ -35,23 +35,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 const HOST_NAME: &str = "main.shop.localhost";
 
-/// Requests in one page load of a dev server.
-///
-/// A framework's dev server answers a navigation with the document, its
-/// own client runtime, the modules of the page it is on, and every
-/// stylesheet, font and image they name — each as its own request, because
-/// a dev server serves modules unbundled so that a save can replace one of
-/// them. A hundred is what a small project's first load comes to; a real
-/// application is several times that, and every save adds more.
 const PAGE_LOAD: usize = 100;
 
-/// What one line may cost, in bytes as the file holds them.
-///
-/// The daemon's own lines average 177 bytes on the machine in the report
-/// (`jiyu logs -n 40`), escape codes and all — the subscriber colours its
-/// output whether it is writing to a terminal or to launchd's file. A
-/// request line reads beside those, so it is held to the same order: past
-/// this it is no longer one line about one request.
 const BYTES_PER_LINE: usize = 256;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -104,10 +89,6 @@ async fn a_page_load_of_request_lines_against_the_limit_the_log_is_held_to() {
     );
 }
 
-/// The daemon's own subscriber, writing where the test can read it back.
-///
-/// It is what `jiyu::main` installs, so the bytes counted here are the
-/// bytes launchd's file would hold, colour codes and all.
 #[derive(Clone)]
 struct Kept(Arc<Mutex<Vec<u8>>>);
 
@@ -133,8 +114,6 @@ impl Kept {
             .count()
     }
 
-    /// One line as the file holds it, so that a run says what a reader of
-    /// `jiyu logs` would see and not only how long it is.
     fn first_line_about(&self, what: &str) -> String {
         let held = self.0.lock().expect("the buffer lock is not poisoned");
         String::from_utf8_lossy(&held)
@@ -167,8 +146,6 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for Kept {
     }
 }
 
-/// A dev server that answers everything, as one does for the assets of a
-/// page it has.
 async fn dev_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let addr = listener.local_addr().expect("an address");
@@ -207,8 +184,6 @@ async fn proxy_to(dev: SocketAddr) -> (SocketAddr, Arc<Proxy>) {
     (addr, proxy)
 }
 
-/// One request, on a connection of its own, as a page's requests are
-/// spread over the handful of connections a browser holds.
 async fn get(proxy: SocketAddr, path: &str) {
     let stream = TcpStream::connect(proxy).await.expect("the proxy listens");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

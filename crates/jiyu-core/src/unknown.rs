@@ -75,8 +75,6 @@ mod tests {
         unknown: Unknown,
     }
 
-    /// Flattening buffers the whole table before any field is read, so the
-    /// numbers and the nested tables have to survive the round trip.
     #[test]
     fn a_key_no_field_claimed_is_kept_by_name() {
         let table: Table = serde_json::from_str(r#"{"port": 8443, "lan": {"enabled": true}}"#).unwrap();

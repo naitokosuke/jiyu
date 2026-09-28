@@ -760,11 +760,6 @@ mod tests {
         }
     }
 
-    /// An untrusted root sent the user to `jiyu doctor --fix` and nowhere
-    /// else, which on the machines where the asking itself fails is the
-    /// command that just failed. The row carries the steps by hand as well,
-    /// with the path to the certificate in them (#186, requirements:
-    /// 手で直す手順もあわせて示す).
     #[test]
     fn an_untrusted_root_says_how_to_trust_it_by_hand() {
         let root = std::path::Path::new("/data/ca/root.pem");
@@ -780,11 +775,6 @@ mod tests {
         assert_eq!(ok.fix, None);
     }
 
-    /// Linux: no trust store to register with, so no `security` command to
-    /// offer and no fix to offer either — `jiyu doctor --fix` there would
-    /// ask for something this OS has never had (requirements: 動作環境).
-    /// Said from a test on either OS, because reading the machine is what
-    /// broke this suite on the CI's Linux once (#162).
     #[test]
     fn an_os_without_a_trust_store_is_offered_no_fix() {
         let root = std::path::Path::new("/data/ca/root.pem");
@@ -795,8 +785,6 @@ mod tests {
         assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
     }
 
-    /// Upgrading replaces the binary, but launchd keeps running the daemon
-    /// it started. Nothing else notices, so doctor has to.
     #[test]
     fn a_daemon_from_another_version_is_named() {
         let mine = env!("CARGO_PKG_VERSION");
@@ -813,11 +801,6 @@ mod tests {
         assert!(api.detail.contains("control API"), "{}", api.detail);
     }
 
-    /// "not running" and "running" are both wrong for a daemon that is
-    /// dying as fast as launchd starts it, and both send the user the wrong
-    /// way. The line has to say that it is crashing, how often, and where
-    /// the reason is — and, since jiyu has stopped starting it, how to get
-    /// it back (#110).
     #[test]
     fn a_daemon_that_keeps_dying_is_called_crashing_rather_than_stopped() {
         let crashing = crate::daemon::starts::Crashing {
@@ -839,9 +822,6 @@ mod tests {
         assert!(!report.contains("not running"), "stopped is a different problem");
     }
 
-    /// Both sides of a working tree call themselves the same version, so
-    /// the files have to be compared as well; otherwise a daemon left over
-    /// from an earlier build looks healthy, which is how this went unseen.
     #[test]
     fn a_daemon_from_another_build_of_the_same_version_is_named_too() {
         let mine = env!("CARGO_PKG_VERSION");
@@ -851,9 +831,6 @@ mod tests {
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
     }
 
-    /// The user this is for is the one who never opened the URL in a
-    /// browser, so the report has to carry the whole answer: which
-    /// framework, which URL, which file, and the change to make.
     #[test]
     fn a_dev_server_that_turned_the_name_away_is_named_with_the_change_to_make() {
         let mut servers = jiyu_api::Servers {
@@ -882,9 +859,6 @@ mod tests {
         assert!(detail.contains("allowedHosts: [..., '.localhost']"), "{detail}");
     }
 
-    /// Here there is no browser to fall back on at all: a refused
-    /// handshake shows the user a closed socket and nothing else, so what
-    /// this report says is all there is (#129).
     #[test]
     fn a_dev_server_that_refused_a_websocket_is_named_with_what_to_look_at() {
         let mut servers = jiyu_api::Servers {
@@ -949,10 +923,6 @@ mod tests {
         }
     }
 
-    /// What has the ports is the reason this line is failing, so it rides
-    /// on the same line rather than becoming one of its own (#107). The
-    /// daemon puts it on the row's cause (#202); this line shows the cause
-    /// as it came.
     #[test]
     fn the_standard_ports_line_carries_what_has_them() {
         let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours";
@@ -971,10 +941,6 @@ mod tests {
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
     }
 
-    /// Where the names do not resolve, this line used to end at `fix:
-    /// None`: jiyu told the user it could not work and offered nothing to
-    /// do about it (#121). It now names the file that would make them
-    /// resolve, and `--fix` writes it.
     #[test]
     fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {
         let finding = name_resolution_finding(false, false, false);
@@ -997,10 +963,6 @@ mod tests {
         }
     }
 
-    /// The resolver file is in place and the names still do not resolve,
-    /// which is what a daemon that started before the file was written
-    /// looks like: its DNS is not listening. The line has to say that,
-    /// because "write the file" is not the thing left to do.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_resolver_file_with_nothing_answering_is_called_out_as_that() {
@@ -1016,8 +978,6 @@ mod tests {
         assert!(super::super::report(&[declined]).contains("you turned this down"));
     }
 
-    /// When jiyu's own DNS is what makes the names resolve, the line says
-    /// so: the user has a file under `/etc` that nothing else explains.
     #[test]
     fn a_working_machine_says_whether_jiyu_is_what_makes_it_work() {
         let native = name_resolution_finding(true, false, false);
@@ -1034,9 +994,6 @@ mod tests {
         );
     }
 
-    /// A user who has a rewrite has to be told from here that the requests
-    /// it changes can be put in the log; they will not go looking for a
-    /// setting nobody has mentioned.
     #[test]
     fn a_configured_rewrite_is_reported_with_the_way_to_see_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1063,10 +1020,6 @@ mod tests {
         assert!(!on.detail.contains("rewrites = true"), "{}", on.detail);
     }
 
-    /// The report is where a key jiyu does not read stops being silent, and
-    /// it has to say which key and where that setting stands — the daemon
-    /// went on with the rest of the file, so nothing else will say it
-    /// (#169).
     #[test]
     fn a_key_the_config_carries_and_jiyu_does_not_read_is_named_here() {
         let dir = tempfile::tempdir().unwrap();

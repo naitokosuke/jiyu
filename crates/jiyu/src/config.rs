@@ -616,8 +616,6 @@ mod tests {
         assert_eq!(service_label(&project_config(dir.path()), 5173), None);
     }
 
-    /// A project config also carries settings for features that came later;
-    /// reading the commands must not fail on them.
     #[test]
     fn unknown_keys_in_a_project_config_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -629,10 +627,6 @@ mod tests {
         assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
     }
 
-    /// Neither of the line-per-request logs is on until it is asked for,
-    /// and asking is one key each: a line for every stylesheet, font and
-    /// image would fill the limit below in an afternoon
-    /// (`crates/jiyu/tests/log_volume.rs`).
     #[test]
     fn a_line_for_every_request_is_off_until_it_is_asked_for() {
         assert!(!Config::default().logs.rewrites);
@@ -657,9 +651,6 @@ mod tests {
         assert_eq!("2GB".parse::<Size>().unwrap().bytes(), 2 * 1024 * 1024 * 1024);
     }
 
-    /// A size that cannot be read is an error naming it, which the daemon
-    /// reports while keeping the last good config, rather than a number
-    /// nobody meant.
     #[test]
     fn a_size_without_a_unit_or_past_a_disk_is_an_error() {
         for text in ["1048576", "1.5 MB", "MB", "", "0 MB", "99999999999 GB"] {
@@ -668,9 +659,6 @@ mod tests {
         assert!(toml::from_str::<Config>("[logs]\nmax_size = 1048576\n").is_err());
     }
 
-    /// The file the user typed the key into holds every other setting they
-    /// rely on, and a daemon that refuses the file turns all of them off
-    /// at once. The key is skipped and named instead (#169).
     #[test]
     fn a_key_jiyu_does_not_read_costs_only_that_key() {
         let config: Config = toml::from_str(
@@ -692,9 +680,6 @@ mod tests {
         );
     }
 
-    /// A key the requirements list is not the same mistake as a
-    /// misspelling: the user read it in jiyu's own documents, so the answer
-    /// is where the setting stands, not that no such setting exists.
     #[test]
     fn a_key_the_requirements_list_says_it_is_not_built_yet() {
         let config: Config =
@@ -709,9 +694,6 @@ mod tests {
         assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
     }
 
-    /// Every table of the file, not only its top level: a key inside
-    /// `[logs]` or `[projects.<name>.rewrite]` used to fail the whole file
-    /// just as `tld` did.
     #[test]
     fn an_unknown_key_in_a_nested_table_is_named_with_its_path() {
         let config: Config = toml::from_str(
@@ -799,9 +781,6 @@ mod tests {
         assert!(config.notifications && !config.open_in_browser);
     }
 
-    /// Keeping the last good config is for a file that cannot be read at
-    /// all. A key jiyu does not read is not that: the edit beside it takes
-    /// effect, and the key is named in the log and in `jiyu doctor`.
     #[test]
     fn a_key_jiyu_does_not_read_does_not_send_the_daemon_back_to_the_last_config() {
         let dir = tempfile::tempdir().unwrap();
@@ -824,8 +803,6 @@ mod tests {
         );
     }
 
-    /// home-manager switches a config by pointing the link at another file in
-    /// the Nix store, where every file has the same mtime.
     #[test]
     fn a_relinked_config_is_read_again_even_with_the_same_mtime() {
         let dir = tempfile::tempdir().unwrap();
@@ -857,8 +834,6 @@ mod tests {
         assert!(live.get().notifications);
     }
 
-    /// Filesystems with coarse timestamps may not see two quick writes as
-    /// different.
     fn bump_mtime(path: &Path) {
         let file = std::fs::File::options().write(true).open(path).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(rand_secs());

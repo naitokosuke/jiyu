@@ -216,7 +216,6 @@ mod tests {
         answer: Duration::from_millis(300),
     };
 
-    /// Starts a server that handles each connection with `handle`.
     async fn serve<F, Fut>(handle: F) -> SocketAddr
     where
         F: Fn(TcpStream) -> Fut + Send + Sync + 'static,
@@ -293,17 +292,12 @@ mod tests {
         assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
     }
 
-    /// Nuxt's Nitro holds its port for the nine seconds it builds and drops
-    /// every connection meanwhile (#144). The verdict has to stay open, or
-    /// the dev server gets no URL for the life of the process.
     #[tokio::test]
     async fn server_that_closes_before_it_is_asked_anything() {
         let addr = serve(|s| async move { drop(s) }).await;
         assert_eq!(classify(addr, FAST).await, Classification::Closed);
     }
 
-    /// The same shape one step later: the connection survives long enough to
-    /// take the request, and goes away without a byte of an answer.
     #[tokio::test]
     async fn server_that_closes_after_reading_the_request() {
         let addr = serve(|mut s| async move {

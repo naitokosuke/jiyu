@@ -301,7 +301,6 @@ mod tests {
         Authority::load(dir.path()).unwrap()
     }
 
-    /// Verifies `cert` for `name` the way a client trusting only our root would.
     fn verify(authority: &Authority, cert: &CertifiedKey, name: &str) -> Result<(), rustls::Error> {
         let mut roots = RootCertStore::empty();
         roots.add(authority.root().clone()).unwrap();
@@ -349,9 +348,6 @@ mod tests {
     }
 
     #[test]
-    /// The CA vouches for jiyu's own names and nothing else. `.local` is
-    /// the Bonjour namespace — the NAS, the printer, the machine across
-    /// the desk — and this CA must not be able to speak for any of it.
     fn nothing_outside_jiyus_own_names_can_be_vouched_for() {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
@@ -376,11 +372,6 @@ mod tests {
         assert!(!permits_only(dir.path(), &["localhost"]));
     }
 
-    /// Every name the consent prompts claim, and only those names, and the
-    /// CA is asked rather than the sentence re-read: a leaf under each
-    /// claimed name has to verify, and the list the CA writes down about
-    /// itself has to hold exactly the same names. A sentence that named
-    /// `.local` again would fail here on both counts.
     #[test]
     fn the_scope_the_prompts_name_is_the_scope_the_ca_was_issued_with() {
         for tlds in [&["localhost"][..], &["localhost", "test"][..]] {
@@ -454,8 +445,6 @@ mod tests {
         assert!(matches!(Authority::load(dir.path()), Err(CaError::Missing(_))));
     }
 
-    /// `jiyu ca-cert`, `jiyu trust` and the SSR variables all name the
-    /// root by this, and `exists` asks after the same file.
     #[test]
     fn the_root_is_named_where_it_is_written() {
         let dir = tempfile::tempdir().unwrap();

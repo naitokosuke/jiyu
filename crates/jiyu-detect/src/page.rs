@@ -176,8 +176,6 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    /// Vite 6's answer for a name outside `server.allowedHosts`, as the
-    /// proxy reads it (#189).
     const VITE_403: &str = "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\n\
                             To allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js.";
 
@@ -282,8 +280,6 @@ mod tests {
         );
     }
 
-    /// The two dev servers that showed a screen and were never opened: one
-    /// behind a login, one with an `allowedHosts` list of its own (#189).
     #[tokio::test]
     async fn a_root_that_redirects_and_a_name_turned_away_are_both_opened() {
         let login = server("HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n").await;
@@ -304,8 +300,6 @@ mod tests {
         );
     }
 
-    /// Nothing at the address, and something that is not HTTP, are both
-    /// silence rather than a judgement about a page.
     #[tokio::test]
     async fn a_service_that_does_not_speak_http_is_silence() {
         let babble = server("+PONG\r\n").await;

@@ -384,10 +384,6 @@ mod tests {
         assert!(status.declined && !status.ok && status.fix.is_none());
     }
 
-    /// Every row's name round-trips, so that a client holding the string
-    /// the control API sent can ask the item itself what its failure
-    /// costs instead of matching the string against a list of its own
-    /// (#193).
     #[test]
     fn a_rows_name_leads_back_to_the_item_it_names() {
         for item in Item::ALL {
@@ -397,10 +393,6 @@ mod tests {
         assert_eq!(Item::from_name("quantum entanglement"), None);
     }
 
-    /// Which degradations cost the URLs their reach. The match in
-    /// [`Item::reach_when_broken`] is exhaustive, so a row added later
-    /// must answer; this says that the answers standing now are the ones
-    /// the requirements and the ADRs give.
     #[test]
     fn only_the_ports_and_the_names_take_the_urls_away() {
         // 「一つの機能の縮退がほかの機能の稼働を妨げない」: the URL works,
@@ -418,9 +410,6 @@ mod tests {
         );
     }
 
-    /// Two rows failing at once are one thing to say, and it is the worse
-    /// of the two: a machine that has lost both its ports and its names
-    /// hands out no URL, not a URL for Chrome.
     #[test]
     fn the_worse_reach_is_the_greater() {
         assert!(Reach::Nobody > Reach::OwnResolverBrowsers);
@@ -432,9 +421,6 @@ mod tests {
         assert_eq!(worst, Some(Reach::Nobody));
     }
 
-    /// Every row is watched, on an interval or on the event, and no
-    /// interval is zero: the match is exhaustive, so this says what the
-    /// answers standing now are.
     #[test]
     fn every_row_is_watched() {
         for item in Item::ALL {
@@ -445,8 +431,6 @@ mod tests {
         }
     }
 
-    /// The interval a watcher asks at is the row's own, and a row reported
-    /// on the event has none to ask at.
     #[test]
     fn the_interval_is_the_rows_own() {
         for item in Item::ALL {

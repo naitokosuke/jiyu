@@ -222,8 +222,6 @@ mod tests {
         }
     }
 
-    /// The case jiyu can settle on its own: the user left something of
-    /// their own on the ports, so the report names it instead of guessing.
     #[test]
     fn a_holder_of_this_users_own_is_named_with_its_pid() {
         let holders = [
@@ -249,9 +247,6 @@ mod tests {
         );
     }
 
-    /// The case the requirement calls out by name: another user's jiyu, or
-    /// anything else of theirs, which macOS will not show this user. Saying
-    /// so is worth a line, because the next step is to ask an administrator.
     #[test]
     fn a_holder_this_user_cannot_see_is_said_to_belong_to_another_user() {
         let detail = explain(Some(IN_USE), &[]);
@@ -264,9 +259,6 @@ mod tests {
         assert!(!detail.contains("may be"), "no hedge is left: {detail}");
     }
 
-    /// A refusal that is not a busy port is quoted rather than read as one:
-    /// launchd turns a plist or a session down for reasons of its own, and
-    /// blaming another user for those would be a new guess.
     #[test]
     fn another_refusal_is_quoted_as_launchd_gave_it() {
         let detail = explain(
@@ -278,9 +270,6 @@ mod tests {
         assert!(!detail.contains("another user"), "{detail}");
     }
 
-    /// Nothing of this user's, and no reason kept, which is what a plist
-    /// installed by an older jiyu leaves behind. The report says both, and
-    /// what would get an answer, rather than guessing at a program.
     #[test]
     fn with_nothing_to_go_on_the_report_says_so_and_says_why() {
         let detail = explain(None, &[]);
@@ -292,8 +281,6 @@ mod tests {
         );
     }
 
-    /// One port named and one not, which is what a stray container that
-    /// publishes only 443 looks like.
     #[test]
     fn a_port_with_a_holder_and_one_without_are_both_reported() {
         let detail = explain(Some(IN_USE), &[socket(12, "caddy", "127.0.0.1:80")]);
@@ -308,8 +295,6 @@ mod tests {
         assert!(detail.contains("-iTCP:443 -sTCP:LISTEN"), "{detail}");
     }
 
-    /// launchd binds the loopbacks, and a wildcard bind takes those with
-    /// it, so only those are in jiyu's way.
     #[test]
     fn only_a_listener_that_is_in_jiyus_way_counts_as_a_holder() {
         let sockets = vec![
@@ -322,7 +307,6 @@ mod tests {
         assert_eq!(kept, vec![1, 2]);
     }
 
-    /// A process macOS would not name is still worth a pid and a path.
     #[test]
     fn a_holder_without_a_name_falls_back_to_its_executable() {
         let mut nameless = socket(7, "podman", "127.0.0.1:443");

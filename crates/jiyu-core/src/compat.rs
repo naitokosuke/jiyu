@@ -139,8 +139,6 @@ mod tests {
         assert_eq!(detect(404, b"Invalid Host header"), None);
     }
 
-    /// Whoever holds a body back to look at it has to hold back exactly the
-    /// statuses this can recognize, and no more.
     #[test]
     fn the_statuses_worth_reading_a_body_for_are_the_ones_recognized() {
         for status in 100..600u16 {

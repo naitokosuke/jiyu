@@ -362,10 +362,6 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// A user who turned down starting at login followed `jiyu init`'s own
-    /// advice and ran `jiyu daemon run`. launchd holds nothing of jiyu's,
-    /// so the step used to say "nothing to remove" while the daemon kept
-    /// serving on 8480, 8443 and 8453 (#173).
     #[test]
     fn a_daemon_started_by_hand_is_offered_by_its_pid() {
         let found = Daemon {
@@ -380,9 +376,6 @@ mod tests {
         assert!(agent_kept(found).contains("still running"));
     }
 
-    /// A daemon from before jiyu reported its pid answers the socket and
-    /// says nothing else. It is still offered, because the only thing worse
-    /// than not stopping it is reporting it as absent.
     #[test]
     fn a_daemon_that_does_not_say_which_process_it_is_is_still_offered() {
         let found = Daemon {
@@ -396,8 +389,6 @@ mod tests {
         );
     }
 
-    /// Both at once: the plist waits for the next login, and the user
-    /// started a daemon by hand in the meantime.
     #[test]
     fn a_daemon_by_hand_and_one_at_login_are_both_named() {
         let found = Daemon {
@@ -432,9 +423,6 @@ mod tests {
         assert_eq!(agent_question(Daemon::default()), None);
     }
 
-    /// The note names every variable it is about, and gives the command
-    /// that clears them — which is why the names appear a second time,
-    /// separated by spaces rather than by commas.
     #[test]
     fn the_note_names_every_variable_and_a_command_that_clears_them() {
         let note = open_shells_note();
