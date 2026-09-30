@@ -31,33 +31,21 @@ type Body = BoxBody<Bytes, Infallible>;
 /// that went away is noticed rather than held forever.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// What the control API reads from the core, and how it asks the core to
-/// change what it owns.
 #[derive(Clone)]
 pub struct Api {
     pub servers: watch::Receiver<Arc<Servers>>,
     pub events: broadcast::Sender<Event>,
-    /// The ports tied by hand, as the core holds them.
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
-    /// `None` in tests that only read.
     pub core: Option<mpsc::Sender<super::state::Incoming>>,
-    /// What the proxy has seen dev servers turn away at their host check.
-    /// `None` in a test with no proxy behind it.
     pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
-    /// What the proxy has seen dev servers refuse a WebSocket handshake
-    /// for. `None` in a test with no proxy behind it.
     pub refusals: Option<Arc<jiyu_proxy::compat::Refusals>>,
-    /// What the daemon can say about itself.
     pub own: Own,
 }
 
-/// What the daemon knows about itself and nothing else does: where its
 /// output goes, and why it lacks the standard ports. Both used to be read
 /// off disk by the CLI, which is a path a second UI would not have (#202).
 #[derive(Clone, Default)]
 pub struct Own {
-    /// Where the daemon's stdout and stderr go, or `None` while they go to
-    /// the terminal it was started from.
     pub log: Option<PathBuf>,
     /// How to explain, on request, why the daemon does not have ports 80
     /// and 443: launchd's own words, written down when they were heard,
@@ -67,7 +55,6 @@ pub struct Own {
 }
 
 impl Api {
-    /// An API with nothing detected, for tests.
     pub fn empty() -> Self {
         let (_tx, servers) = watch::channel(Arc::new(Servers::default()));
         let (events, _) = broadcast::channel(16);
@@ -84,17 +71,12 @@ impl Api {
     }
 }
 
-/// The control API bound to its Unix domain socket.
 pub struct ControlServer {
     listener: UnixListener,
     path: PathBuf,
 }
 
 impl ControlServer {
-    /// Binds the socket at `path`, creating its directory with mode 0700 and
-    /// the socket with mode 0600.
-    ///
-    /// A leftover socket from a daemon that is no longer running is replaced.
     /// Binding fails if another daemon is still answering on the socket.
     pub async fn bind(path: &Path) -> anyhow::Result<Self> {
         let dir = path
@@ -118,12 +100,6 @@ impl ControlServer {
         })
     }
 
-    /// Serves requests until `shutdown` resolves, then removes the socket.
-    ///
-    /// Connections still open when the daemon stops are dropped with it:
-    /// the client is this user's own CLI, which sees the stream end and
-    /// says so. Waiting for them would mean waiting for `jiyu watch`, which
-    /// holds its event stream open for as long as the user leaves it up.
     pub async fn serve(
         self,
         api: Api,
@@ -167,8 +143,6 @@ impl ControlServer {
     }
 }
 
-/// Answers one request. Connections from another user are refused whatever
-/// they ask for.
 async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Response<Body> {
     if peer != Some(jiyu_platform::current_uid()) {
         return empty(StatusCode::FORBIDDEN);
@@ -200,9 +174,6 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
     }
 }
 
-/// Why the daemon lacks the standard ports, read when someone asks and only
-/// while the row says they are missing: the reading lists this user's
-/// listeners, which is not something to do on every answer.
 async fn ports_explanation(api: &Api) -> Option<String> {
     let explain = api.own.ports_explanation?;
     let missing = api
@@ -217,10 +188,8 @@ async fn ports_explanation(api: &Api) -> Option<String> {
     tokio::task::spawn_blocking(explain).await.ok()
 }
 
-/// How many lines `GET /v1/log` shows when it is not told.
 const LAST_LINES: usize = 200;
 
-/// The end of the daemon's own log (#202).
 async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
     let lines = query
         .into_iter()
@@ -255,7 +224,6 @@ async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
     })
 }
 
-/// What the daemon writes to its log from now on, as it writes it.
 fn follow_log(api: &Api) -> Response<Body> {
     let Some(path) = api.own.log.clone() else {
         return empty(StatusCode::NOT_FOUND);
@@ -268,16 +236,10 @@ fn follow_log(api: &Api) -> Response<Body> {
     sse(lines)
 }
 
-/// The core's view of the servers, with what the proxy saw and what the
-/// worktrees have checked out added to it.
-///
 /// Neither a host check rejection nor a refused WebSocket handshake is in
 /// the view the core publishes, because the core never learns of them: the
 /// proxy sees both the refusal and the request that ends it, so it keeps
 /// them, and this reads them as the answer is written. That also makes the
-/// answer as fresh as the last request rather than as fresh as the last
-/// message the core handled. [`note_branch_switches`] is here for the same
-/// reason.
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
@@ -300,10 +262,6 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
         let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
         let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
         let refused = api.refusals.as_ref().and_then(|seen| seen.get(host));
-        // A dev server started since is not the one that turned anything
-        // away, and has not been asked anything yet. A server that holds
-        // its port with several processes answers from any of them, so any
-        // of its pids is itself (#130).
         if let Some(turned) = turned
             && server.pids.contains(&turned.pid)
         {
@@ -324,10 +282,6 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     servers
 }
 
-/// Says, for each running dev server, which branch its worktree has checked
-/// out when that is no longer the branch its URL was named for
-/// (requirements: URL の割り当て).
-///
 /// Nothing is polled. A branch switched under a running dev server is not
 /// something jiyu can see happening — no process starts or stops, no port
 /// changes, and the server keeps serving because HMR handles the files — so
@@ -336,11 +290,6 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
 /// one `HEAD` per running server at the same freshness the CLI got by doing
 /// it itself. What UI の分離 and 常駐時の資源 together rule out is a
 /// background poll, and answering on request is not one (#185).
-///
-/// It is here rather than in the CLI so that every client of the control API
-/// gets the warning #95 exists for. A UI that read `branch_now: null` could
-/// not tell "the branches agree" from "nobody looked", so the warning simply
-/// was not there for anyone but `jiyu ls`.
 ///
 /// What it costs one answer, at the size 規模 names: 2.35 ms to read all 50
 /// worktrees, against the 3.4 ms round trip the caller has already paid by
