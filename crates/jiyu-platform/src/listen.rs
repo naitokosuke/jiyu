@@ -607,7 +607,6 @@ mod macos {
     mod tests {
         use super::*;
 
-        /// Builds what `KERN_PROCARGS2` answers.
         fn answer(argc: i32, exec_path: &str, strings: &[&str], padding: usize) -> Vec<u8> {
             let mut buf = argc.to_ne_bytes().to_vec();
             buf.extend_from_slice(exec_path.as_bytes());
@@ -764,7 +763,6 @@ mod macos {
     }
 }
 
-/// Owner, working directory, and start time of a process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub uid: Option<u32>,
@@ -804,7 +802,6 @@ pub fn started_at(pid: u32) -> Option<u64> {
     }
 }
 
-/// A process's command line and those of its ancestors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     /// The process itself first, then its ancestors. A process that does
@@ -817,7 +814,6 @@ pub struct Lineage {
     /// The process itself first, then its ancestors, whether or not each
     /// said what it ran. What a mark from `jiyu run` is looked up by.
     pub pids: Vec<u32>,
-    /// Started under `jiyu run`.
     pub marked: bool,
     /// The process wrote a title of its own over the region that held its
     /// command line, so there is nothing left to read; this is the title
@@ -825,7 +821,6 @@ pub struct Lineage {
     pub renamed: Option<String>,
 }
 
-/// Reads process details, reusing buffers between calls.
 pub struct Processes {
     system: System,
 }
