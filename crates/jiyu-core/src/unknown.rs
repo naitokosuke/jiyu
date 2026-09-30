@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-/// Keys a table carried that no field claimed, in the order they sort.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unknown(BTreeSet<String>);
 
@@ -20,7 +19,6 @@ impl Unknown {
         self.0.is_empty()
     }
 
-    /// The keys, each as it was written in the file.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }

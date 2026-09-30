@@ -135,7 +135,6 @@ pub struct RunningServer {
 pub struct StoppedName {
     pub url: String,
     pub place: Place,
-    /// Seconds since the Unix epoch.
     pub last_used: u64,
 }
 

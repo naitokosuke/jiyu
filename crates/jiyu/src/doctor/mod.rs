@@ -29,13 +29,11 @@ use jiyu_platform::service::Ports;
 use crate::init::{Asker, install_agent};
 use crate::{ca, notifications, ssr};
 
-/// One line of the report.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub title: &'static str,
     pub state: State,
     pub detail: String,
-    /// What `--fix` would do, if anything.
     pub fix: Option<Fix>,
 }
 
@@ -43,7 +41,6 @@ pub struct Finding {
 pub enum State {
     Ok,
     Failing,
-    /// Not working because the user turned it down in `jiyu init`.
     Declined,
     Unknown,
 }
@@ -51,11 +48,8 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fix {
     Trust,
-    /// Install or reload the `LaunchAgent`, which also brings back ports 80 and 443.
     Agent,
-    /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
     Notifications,
-    /// Add the hook line to the shells that lack it.
     ShellHook,
     /// Write the resolver file that sends jiyu's TLD to its own DNS, and
     /// restart the daemon so that the DNS is there to answer (ADR 0003).
@@ -121,7 +115,6 @@ where
     Ok(())
 }
 
-/// Applies one fix. An error is this fix failing, not the run.
 async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     match what {
         Fix::Trust => {

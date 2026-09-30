@@ -9,12 +9,9 @@ use std::collections::HashMap;
 
 use crate::server::Upstream;
 
-/// What a name leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// A running dev server, and the process detection saw listening.
     Running { upstream: Upstream, pid: u32 },
-    /// A kept name whose dev server is not running.
     Stopped,
 }
 
@@ -24,7 +21,6 @@ pub enum Route {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
     hosts: HashMap<String, Route>,
-    /// Hosts of running dev servers, sorted, for the guide page.
     running: Vec<String>,
 }
 
@@ -33,7 +29,6 @@ impl Routes {
         self.hosts.get(host).copied()
     }
 
-    /// The running dev server for `host`, if there is one.
     pub fn running(&self, host: &str) -> Option<(Upstream, u32)> {
         match self.get(host)? {
             Route::Running { upstream, pid } => Some((upstream, pid)),

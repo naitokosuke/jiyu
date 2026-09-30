@@ -250,11 +250,8 @@ async fn serve_http(
     .await;
     for listener in http {
         if standard {
-            // Port 80 sends browsers to the HTTPS URL.
             tokio::spawn(jiyu_proxy::serve_redirect(listener));
         } else {
-            // The fallback port forwards plain HTTP until the standard ports
-            // are available.
             tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
         }
     }
@@ -364,8 +361,6 @@ async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::confi
     }
 }
 
-/// What the settings file has to say to the proxy: the origins to present,
-/// and which of the two request logs are asked for.
 #[derive(PartialEq)]
 struct ProxySettings {
     rewrites: jiyu_core::rewrite::Rewrites,

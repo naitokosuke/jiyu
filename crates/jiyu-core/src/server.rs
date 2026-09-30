@@ -22,7 +22,6 @@ pub enum Scheme {
     Https,
 }
 
-/// Where the proxy connects to reach a dev server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Upstream {
     pub addr: SocketAddr,
@@ -37,7 +36,6 @@ pub struct Placement {
     pub worktree: Option<PathBuf>,
     /// Checked-out branch; `None` outside Git or on a detached HEAD.
     pub branch: Option<String>,
-    /// Working directory of the process.
     pub dir: PathBuf,
     pub origin: Origin,
     /// The file system `dir` is on, as the kernel numbers devices, where

@@ -111,7 +111,6 @@ impl Store {
         }
     }
 
-    /// Replaces the file with `records`.
     pub fn save(&self, records: Vec<Record>) -> io::Result<()> {
         let file = AssignmentsFile {
             version: SCHEMA_VERSION,

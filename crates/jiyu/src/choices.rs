@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{read_json_or_default, write_json};
 
-/// Items the user turned down in `jiyu init` (requirements: 縮退と修復).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Choices {
     pub declined: BTreeSet<Item>,
@@ -55,7 +54,6 @@ pub async fn record(items: &[Item], declined: bool) -> anyhow::Result<()> {
     Choices::set(items, declined)
 }
 
-/// Writes the whole set, for the daemon's one writer.
 pub fn save(declined: &BTreeSet<Item>) -> anyhow::Result<()> {
     let choices = Choices {
         declined: declined.clone(),

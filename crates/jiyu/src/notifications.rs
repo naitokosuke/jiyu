@@ -18,10 +18,8 @@ use anyhow::{Context, bail};
 use jiyu_platform::bundle;
 use jiyu_platform::notify::{self, Permission};
 
-/// How long `jiyu init` waits for the user to answer macOS's prompt.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Where System Settings shows the notification settings.
 const SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 pub fn bundle_path() -> anyhow::Result<PathBuf> {
@@ -52,8 +50,6 @@ fn source_binary() -> anyhow::Result<PathBuf> {
     })
 }
 
-/// Builds the bundle from this binary and returns the executable that
-/// launchd should run.
 pub fn install_bundle() -> anyhow::Result<PathBuf> {
     let binary = source_binary()?;
     let path = bundle_path()?;
@@ -112,15 +108,11 @@ pub fn query(request: bool) -> anyhow::Result<Option<Permission>> {
     }
 }
 
-/// Opens the notification settings, for turning jiyu's notifications on
-/// after they were turned off.
 pub fn open_settings() -> anyhow::Result<()> {
     jiyu_platform::desktop::open(SETTINGS_URL)?;
     Ok(())
 }
 
-/// `jiyu notification-permission [--request]`, run from the bundle: prints
-/// `allowed`, `denied`, or `not-determined`.
 pub fn permission_command(request: bool) -> anyhow::Result<ExitCode> {
     if !notify::available() {
         bail!("this command only works in jiyu.app");

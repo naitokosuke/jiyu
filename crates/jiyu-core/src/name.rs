@@ -14,7 +14,6 @@ impl Name {
         &self.0
     }
 
-    /// The host name under `tld` (`api.fix-cart.shop.localhost`).
     pub fn host(&self, tld: &str) -> String {
         let mut host = self.0.join(".");
         host.push('.');
@@ -22,7 +21,6 @@ impl Name {
         host
     }
 
-    /// The same name with `-{n}` appended to the first label.
     #[must_use]
     pub fn with_suffix(&self, n: u32) -> Name {
         let mut labels = self.0.clone();
@@ -31,10 +29,8 @@ impl Name {
     }
 }
 
-/// Where a dev server runs, as far as its name is concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// A process inside a Git worktree.
     Git {
         /// Repository name, from the `origin` remote or the main worktree's directory.
         repo: String,
@@ -45,7 +41,6 @@ pub enum Origin {
         /// Name of the working directory when it is not the worktree root.
         subdir: Option<String>,
     },
-    /// A process outside any Git repository.
     Plain {
         /// Name of the working directory.
         dir: String,
@@ -53,7 +48,6 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// The name before collisions with other assignments are resolved.
     pub fn base_name(&self) -> Name {
         match self {
             Origin::Git {

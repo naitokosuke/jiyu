@@ -6,7 +6,6 @@
 //! characters; a non-ASCII character's bytes all become hyphens, and the
 //! run collapses into one, which is what the character would have become.
 
-/// Longest DNS label, in bytes.
 pub const MAX_LABEL_LEN: usize = 63;
 
 /// Label used when normalization leaves nothing (a branch named only with
@@ -29,8 +28,6 @@ pub fn normalize(raw: &str) -> String {
     }
 }
 
-/// Appends `-{n}` to `label`, cutting the label first so that the result
-/// stays within 63 bytes.
 pub fn with_suffix(label: &str, n: u32) -> String {
     let mut out = [0u8; MAX_LABEL_LEN];
     let len = with_suffix_into(label.as_bytes(), n, &mut out);
@@ -60,8 +57,6 @@ fn normalize_into(raw: &[u8], out: &mut [u8; MAX_LABEL_LEN]) -> usize {
     trim_hyphens(out, len)
 }
 
-/// Writes `label` cut to leave room for `-{n}`, then `-{n}`, into `out`,
-/// and returns the length.
 fn with_suffix_into(label: &[u8], n: u32, out: &mut [u8; MAX_LABEL_LEN]) -> usize {
     let mut digits = [0u8; 10];
     let digits = decimal(n, &mut digits);
@@ -77,7 +72,6 @@ fn with_suffix_into(label: &[u8], n: u32, out: &mut [u8; MAX_LABEL_LEN]) -> usiz
     len + digits.len()
 }
 
-/// Drops the hyphens at the end of `out[..len]` and returns the new length.
 fn trim_hyphens(out: &[u8; MAX_LABEL_LEN], mut len: usize) -> usize {
     while len > 0 && out[len - 1] == b'-' {
         len -= 1;
@@ -85,7 +79,6 @@ fn trim_hyphens(out: &[u8; MAX_LABEL_LEN], mut len: usize) -> usize {
     len
 }
 
-/// The decimal digits of `n`, most significant first.
 fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
     let mut start = buf.len();
     loop {
@@ -99,7 +92,6 @@ fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
     &buf[start..]
 }
 
-/// A `String` from bytes this module wrote, which are all ASCII.
 fn ascii_string(bytes: &[u8]) -> String {
     debug_assert!(bytes.is_ascii());
     String::from_utf8_lossy(bytes).into_owned()

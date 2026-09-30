@@ -109,32 +109,22 @@ pub struct Started<'a> {
     pub commands: &'a [String],
 }
 
-/// Everything a judgement is made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts<'a> {
-    /// The listening process is the daemon itself.
     pub own_process: bool,
-    /// The listening process belongs to the user running the daemon.
     pub own_user: bool,
-    /// Its working directory, where it could be read.
     pub cwd: Option<&'a Path>,
     pub process_name: &'a str,
     pub port: u16,
-    /// The port is tied to a directory by hand (ADR 0024).
     pub tied: bool,
-    /// The ignore rule from the config that matches this process, if one.
     pub ignored: Option<&'a str>,
-    /// What started it, once read; `None` before it has been.
     pub started: Option<Started<'a>>,
 }
 
-/// What the facts say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgement {
-    /// A dev server: it gets a URL.
     DevServer,
     Excluded(Exclusion),
-    /// The cheap facts do not decide it; read what started it and ask again.
     AskWhatStartedIt,
 }
 
@@ -175,8 +165,6 @@ pub fn judge(facts: &Facts<'_>) -> Judgement {
     })
 }
 
-/// The exclusions that need nothing but a name, a port, a uid and a
-/// directory, in the order they are asked.
 fn cheap_exclusion(facts: &Facts<'_>) -> Option<Exclusion> {
     if facts.own_process {
         return Some(Exclusion::OwnProcess);

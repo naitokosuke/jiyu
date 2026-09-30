@@ -27,7 +27,6 @@ pub struct Ports {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub port: u16,
-    /// The directory the user ran `jiyu register` in.
     pub dir: PathBuf,
 }
 
@@ -36,8 +35,6 @@ impl Ports {
         self.ports.iter().find(|entry| entry.port == port)
     }
 
-    /// Ties `port` to `dir`. Returns the directory it was tied to before,
-    /// when it was tied to another one.
     pub fn add(&mut self, port: u16, dir: PathBuf) -> Option<PathBuf> {
         if let Some(entry) = self.ports.iter_mut().find(|entry| entry.port == port) {
             let was = std::mem::replace(&mut entry.dir, dir);
@@ -48,13 +45,11 @@ impl Ports {
         None
     }
 
-    /// Unties `port`, whichever directory it was tied to.
     pub fn remove(&mut self, port: u16) -> Option<Entry> {
         let at = self.ports.iter().position(|entry| entry.port == port)?;
         Some(self.ports.remove(at))
     }
 
-    /// Unties every port tied to `dir`.
     pub fn remove_all_in(&mut self, dir: &Path) -> Vec<Entry> {
         let (gone, kept) = std::mem::take(&mut self.ports)
             .into_iter()

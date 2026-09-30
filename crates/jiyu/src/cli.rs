@@ -13,7 +13,6 @@ pub fn ls(servers: &Servers, all: bool) -> String {
 
 fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> String {
     let mut out = String::new();
-    // Problems first, with the command that fixes each (requirements: 状態の確かめ方).
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
     for problem in &problems {
         let cause = problem.cause.as_deref().unwrap_or("not working");
@@ -542,7 +541,6 @@ mod tests {
         assert!(!declined.contains("https://"), "{declined}");
         assert!(declined.contains("ports 80 and 443"), "{declined}");
 
-        // Nothing changes while the ports are there.
         assert!(ls(&monorepo(), false).contains("https://"));
     }
 
@@ -687,7 +685,6 @@ mod tests {
             !out.contains("(https://api.main.shop.localhost is taken)"),
             "{out}"
         );
-        // The plain name is the ordinary case and says nothing extra.
         assert!(!ls(&monorepo(), false).contains("is taken"));
     }
 
@@ -701,7 +698,6 @@ mod tests {
         let out = ls(&servers, false);
         assert!(out.contains("port 5173  pid 8519  (+1 more process)\n"), "{out}");
         assert!(out.contains("(+2 more processes)\n"), "{out}");
-        // One process is the ordinary case and says nothing extra.
         assert!(!ls(&monorepo(), false).contains("more process"));
     }
 
@@ -861,7 +857,6 @@ mod tests {
         assert!(listed.contains("[2]"), "{listed}");
         assert!(listed.contains("https://main.shop.localhost"), "{listed}");
 
-        // A URL already listed keeps the number it was given.
         let line = watch_event_line(
             &jiyu_api::Event::Assigned {
                 url: "https://main.shop.localhost".into(),
@@ -878,7 +873,6 @@ mod tests {
         );
         assert!(line.starts_with("[1] "), "{line}");
 
-        // An event about no URL of its own is not numbered.
         let problem = watch_event_line(
             &jiyu_api::Event::Problem {
                 item: "trust".into(),

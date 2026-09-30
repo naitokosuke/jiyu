@@ -234,12 +234,10 @@ impl Health {
         notice
     }
 
-    /// Whether `item` worked at its last check; `None` before any check.
     pub fn is_ok(&self, item: Item) -> Option<bool> {
         self.current.get(&item).map(|s| s.ok)
     }
 
-    /// Every checked item, in a fixed order.
     pub fn statuses(&self) -> Vec<Status> {
         self.current.values().cloned().collect()
     }
@@ -313,7 +311,6 @@ mod tests {
         for item in Item::ALL {
             assert_eq!(Item::from_name(item.name()), Some(item), "{}", item.name());
         }
-        // A row from a daemon newer than this client names nothing here.
         assert_eq!(Item::from_name("quantum entanglement"), None);
     }
 

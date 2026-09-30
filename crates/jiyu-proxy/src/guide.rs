@@ -28,11 +28,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Situation {
-    /// The name is kept but its dev server is not running.
     Stopped,
-    /// The dev server is known but did not accept the connection in time.
     NotAnswering,
-    /// jiyu has no dev server under this name.
     Unassigned,
 }
 
@@ -95,7 +92,6 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    // Never inside another page's frame.
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -116,7 +112,6 @@ pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Bod
         .replace("{file}", &escape(rejection.file))
         .replace("{diff}", &escape(rejection.diff));
     let mut res = Response::new(full(html));
-    // The dev server's own status, so tools that look at it still see a refusal.
     *res.status_mut() = StatusCode::FORBIDDEN;
     let headers = res.headers_mut();
     headers.insert(
@@ -132,8 +127,6 @@ pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Bod
     res
 }
 
-/// A Server-Sent Events stream that sends `ready` once `host` has a running
-/// dev server, then ends.
 pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(4);
     tokio::spawn(async move {
@@ -189,7 +182,6 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// A body that yields frames as they arrive on a channel.
 struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, Infallible>>);
 
 impl hyper::body::Body for ChannelBody {

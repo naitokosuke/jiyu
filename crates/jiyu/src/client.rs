@@ -17,12 +17,10 @@ pub async fn servers(socket: &Path) -> anyhow::Result<Servers> {
     get_json(socket, SERVERS_PATH).await
 }
 
-/// The ports tied to a directory by hand, as the daemon holds them.
 pub async fn ports(socket: &Path) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
     get_json(socket, jiyu_api::PORTS_PATH).await
 }
 
-/// Asks the daemon to tie or untie a port, and returns the ties that remain.
 pub async fn tie_ports(
     socket: &Path,
     change: &jiyu_api::PortChange,
@@ -46,26 +44,18 @@ pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyh
     Ok(())
 }
 
-/// Calls `on_event` for each event the daemon sends, until the daemon closes
-/// the stream or `on_event` returns false.
 pub async fn events(socket: &Path, on_event: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
     stream(socket, EVENTS_PATH, on_event).await
 }
 
-/// The end of the daemon's own log: the last `lines` lines (#202).
 pub async fn log(socket: &Path, lines: usize) -> anyhow::Result<jiyu_api::Log> {
     get_json(socket, &format!("{}?lines={lines}", jiyu_api::LOG_PATH)).await
 }
 
-/// Calls `on_line` for each line the daemon writes to its log from now on,
-/// until the daemon closes the stream or `on_line` returns false.
 pub async fn follow_log(socket: &Path, on_line: impl FnMut(String) -> bool) -> anyhow::Result<()> {
     stream(socket, jiyu_api::LOG_FOLLOW_PATH, on_line).await
 }
 
-/// Reads Server-Sent Events from `path` and hands each `data:` line's
-/// JSON to `on_item`, until the daemon closes the stream or `on_item`
-/// returns false.
 async fn stream<T: DeserializeOwned>(
     socket: &Path,
     path: &str,
@@ -80,7 +70,6 @@ async fn stream<T: DeserializeOwned>(
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame?.into_data() else { continue };
         pending.push_str(&String::from_utf8_lossy(&data));
-        // Server-Sent Events end each event with a blank line.
         while let Some(end) = pending.find("\n\n") {
             let block: String = pending.drain(..end + 2).collect();
             for item in parse_sse_block(&block) {
@@ -93,8 +82,6 @@ async fn stream<T: DeserializeOwned>(
     Ok(())
 }
 
-/// The items in one Server-Sent Events block; comments (keep-alives) and
-/// unknown data are skipped.
 fn parse_sse_block<T: DeserializeOwned>(block: &str) -> Vec<T> {
     block
         .lines()
@@ -139,7 +126,6 @@ impl std::error::Error for NoAnswer {
     }
 }
 
-/// A connection to the daemon, ready to carry one request.
 async fn connect<B>(socket: &Path) -> anyhow::Result<hyper::client::conn::http1::SendRequest<B>>
 where
     B: hyper::body::Body + Send + 'static,
@@ -154,8 +140,6 @@ where
     Ok(sender)
 }
 
-/// Sends a request that carries a body and returns the answer whatever its
-/// status; the caller decides what a refusal means.
 async fn send(
     socket: &Path,
     req: Request<http_body_util::Full<Bytes>>,

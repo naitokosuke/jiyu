@@ -127,7 +127,6 @@ async fn ties_are_made_and_undone_through_the_daemon() {
     .unwrap();
     assert_eq!(tied.len(), 1);
     assert_eq!(tied[0].port, 5173);
-    // The core's own copy changed, which is what detection reads.
     assert_eq!(handles.tied_ports.borrow().ports.len(), 1);
     // And reading them back over the API says the same, which is what
     // `jiyu register` with no port prints.
@@ -384,7 +383,6 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     let host = "rails.main.shop.localhost".to_owned();
     refusals.note(
         &host,
-        // What Action Cable answers, measured against Rails 7.2.3.
         compat::RefusedUpgrade { status: 404, pid: 7 },
         std::slice::from_ref(&host),
     );
@@ -407,7 +405,6 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
         .refused_upgrade
         .expect("the refusal is beside the server");
     assert_eq!(refused.status, 404);
-    // The host check is a separate setting and says nothing about this one.
     assert!(listed.running[0].rejected.is_none());
 
     // The dev server was started again, so the process that refused is
@@ -455,7 +452,6 @@ async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
         "the daemon read the worktree as it answered"
     );
 
-    // Switched back to the branch the URL was named for: nothing to show.
     std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/fix/cart\n").unwrap();
     let listed = client::servers(&path).await.unwrap();
     assert_eq!(
@@ -519,7 +515,6 @@ async fn streams_events_as_they_happen() {
             received
         }
     });
-    // Send only once the reader is subscribed.
     while sender.receiver_count() == 0 {
         tokio::task::yield_now().await;
     }

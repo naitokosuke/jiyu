@@ -19,9 +19,7 @@ use jiyu_platform::listen::{ListeningSocket, ProcessInfo};
 pub struct Candidate {
     pub id: ServerId,
     pub process_name: String,
-    /// Path of the executable; empty when it could not be read.
     pub executable: String,
-    /// Addresses the server listens on, sorted.
     pub addrs: BTreeSet<IpAddr>,
     pub cwd: Option<PathBuf>,
     /// When the listening process started, to the microsecond, which is
@@ -32,7 +30,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// The address to connect to (`jiyu_core::proxy::connect_address`).
     pub fn connect_addr(&self) -> SocketAddr {
         jiyu_core::proxy::connect_address(self.id.port, self.addrs.iter().copied())
             .expect("a candidate has at least one address")

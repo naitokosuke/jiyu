@@ -114,8 +114,6 @@ pub fn advice(outcome: &Trusted, root: &Path) -> String {
     )
 }
 
-/// [`Trusted::said`] and [`advice`] together, for the callers that have
-/// nothing to put between them.
 pub fn report(outcome: &Trusted, root: &Path) -> String {
     format!("{}\n{}", outcome.said(), advice(outcome, root))
 }
@@ -214,7 +212,6 @@ mod tests {
             assert!(said.contains("jiyu still works"), "{said}");
         }
 
-        // Nothing to hand over for a root the OS trusts.
         assert_eq!(advice(&Trusted::Yes, root), "");
 
         // A refusal is not flattened into the others: the exit status hides

@@ -260,7 +260,6 @@ pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
     }
 }
 
-/// The Git directory holding refs shared by all worktrees.
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_dir(worktree)?;
     // A linked worktree's own directory holds a `commondir` file pointing
@@ -388,7 +387,6 @@ mod tests {
         let package = root.join("apps/www");
         fs::create_dir_all(&package).unwrap();
 
-        // Started in the package itself, as a monorepo's own command is.
         let mut own = place(&package);
         skip_serving_dir(&mut own, &package);
         assert_eq!(host(&own), "www.main.shop.localhost");
@@ -411,7 +409,6 @@ mod tests {
         skip_serving_dir(&mut elsewhere, &tmp.path().join("somewhere-else"));
         assert_eq!(host(&elsewhere), "public.main.shop.localhost");
 
-        // Outside Git the rule is the same, on the one label there is.
         let site = tmp.path().join("site");
         fs::create_dir_all(site.join("public")).unwrap();
         let mut plain = place(&site.join("public"));
@@ -539,7 +536,6 @@ mod tests {
         assert!(!is_gone(Some(&linked), Some("fix/cart"), &linked));
         assert!(is_gone(Some(&root), Some("main"), &root.join("apps/gone")));
 
-        // A branch that only exists in packed-refs is still present.
         git(&root, &["branch", "-q", "old"]);
         git(&root, &["pack-refs", "--all"]);
         assert!(!is_gone(Some(&root), Some("old"), &root));

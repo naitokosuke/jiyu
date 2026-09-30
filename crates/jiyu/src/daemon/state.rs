@@ -43,21 +43,16 @@ impl From<Msg> for Incoming {
 
 pub struct Handles {
     pub tx: mpsc::Sender<Incoming>,
-    /// Route snapshot the proxy reads on every request.
     pub routes: SharedRoutes,
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
     pub health_history: watch::Receiver<BTreeMap<Item, History>>,
-    /// The ports tied by hand, for detection to read and for one task to
-    /// keep on disk.
     pub tied_ports: watch::Receiver<Arc<Ports>>,
     pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
     /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
     /// events and should read the view again (docs/design/README.md).
     pub events: broadcast::Sender<Event>,
-    /// First assignments, which must not be missed.
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
-    /// Parts of jiyu that worked and stopped, to be notified once.
     pub notices: mpsc::UnboundedReceiver<Notice>,
 }
 
@@ -103,14 +98,11 @@ pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
     }
 }
 
-/// Where the core publishes what it holds.
 struct Publish {
     routes: SharedRoutes,
     view: watch::Sender<Arc<Servers>>,
     records: watch::Sender<Vec<Record>>,
     history: watch::Sender<BTreeMap<Item, History>>,
-    /// The ties and the declined items, for detection to read and for one
-    /// task to write to disk.
     ports: watch::Sender<Arc<Ports>>,
     choices: watch::Sender<std::collections::BTreeSet<Item>>,
     events: broadcast::Sender<Event>,
@@ -141,7 +133,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
             let _ = publish.notices.send(notice);
         }
         for event in effects.events {
-            // No subscriber is fine.
             let _ = publish.events.send(event);
         }
         if effects.persist {
@@ -165,7 +156,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
     }
 }
 
-/// The ties as the control API reports them.
 pub(crate) fn tied(ports: &Ports) -> Vec<jiyu_api::TiedPort> {
     jiyu_core::state::tied(ports)
 }
@@ -259,7 +249,6 @@ mod tests {
         );
         assert!(!out.contains("renamed"), "{out}");
 
-        // Both stop, and one of them comes back on a port neither had.
         state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 5173 },

@@ -45,7 +45,6 @@ pub async fn save_ports_on_change(mut ports: watch::Receiver<std::sync::Arc<crat
     }
 }
 
-/// Keeps what the user turned down on disk.
 pub async fn save_choices_on_change(mut choices: watch::Receiver<std::collections::BTreeSet<Item>>) {
     while choices.changed().await.is_ok() {
         let latest = choices.borrow_and_update().clone();

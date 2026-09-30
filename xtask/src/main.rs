@@ -17,7 +17,6 @@ use std::time::Instant;
 struct Check {
     name: &'static str,
     args: &'static [&'static str],
-    /// A cargo subcommand the check needs that does not ship with Rust.
     needs: Option<Tool>,
 }
 
@@ -26,7 +25,6 @@ struct Tool {
     install: &'static str,
 }
 
-/// The checks, in order; the first failure stops the rest.
 const CI: &[Check] = &[
     Check {
         name: "format",
@@ -46,7 +44,6 @@ const CI: &[Check] = &[
         args: &["test", "--workspace"],
         needs: None,
     },
-    // Advisories, licenses, duplicate crates, and sources (deny.toml).
     Check {
         name: "dependencies",
         args: &["deny", "--log-level", "error", "check"],

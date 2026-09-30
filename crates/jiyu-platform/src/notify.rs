@@ -8,10 +8,8 @@
 use std::io;
 use std::time::Duration;
 
-/// Whether the user lets jiyu post notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
-    /// jiyu has not asked yet.
     NotDetermined,
     Denied,
     Allowed,
@@ -45,10 +43,8 @@ mod macos {
 
     use super::{Duration, Permission, io};
 
-    /// How long to wait for the notification center to answer a query.
     const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
-    /// The `userInfo` key holding the text a click copies.
     const COPY_KEY: &str = "copy";
 
     /// Whether this process runs from jiyu's app bundle, where the
@@ -69,7 +65,6 @@ mod macos {
         Ok(UNUserNotificationCenter::currentNotificationCenter())
     }
 
-    /// Asks the notification center whether jiyu may notify.
     pub fn permission() -> io::Result<Permission> {
         let center = center()?;
         let (tx, rx) = mpsc::channel();

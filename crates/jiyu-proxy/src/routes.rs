@@ -31,7 +31,6 @@ impl RouteHub {
         self.version.send_modify(|v| *v += 1);
     }
 
-    /// A receiver that wakes when the next snapshot is published.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
     }
