@@ -11,10 +11,6 @@ use crate::escape_xml as escape;
 
 pub const LABEL: &str = "dev.jiyu.daemon";
 
-/// The label of the one-shot job that hands the daemon's plist to launchd
-/// again (ADR 0006), which is the only way back to ports 80 and 443 for a
-/// daemon running without them.
-///
 /// launchd binds the sockets of the `Sockets` entry while it loads a job
 /// and never again, and it refuses to bootstrap a job it already holds, so
 /// the way back runs through `bootout` and `bootstrap`. Whoever runs those
@@ -24,16 +20,12 @@ pub const LABEL: &str = "dev.jiyu.daemon";
 /// the daemon again.
 pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 
-/// The status the daemon exits with when it is handing itself over to a
-/// new binary rather than stopping or failing (ADR 0019).
 ///
 /// It has to be a failing status: `KeepAlive` below starts the daemon
 /// again after a failed exit and not after a clean one, so a handover that
 /// exited zero would leave nothing running — and zero is already spoken
 /// for, as what a daemon says when it has found itself in a crash loop and
 /// wants launchd to stop.
-///
-/// It is a status of its own rather than any failure because launchd
 /// cannot otherwise tell a handover from a panic, and reports it as `last
 /// exit code` for as long as the job is loaded. What keeps the handover
 /// out of jiyu's own count of crashes is not this, though — that count is

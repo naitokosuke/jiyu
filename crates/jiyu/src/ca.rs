@@ -11,8 +11,6 @@ pub fn dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("ca"))
 }
 
-/// Creates the CA in `dir` if there is none. Creating it needs no
-/// privileges; trusting it is `jiyu trust`'s job.
 pub fn ensure(dir: &Path) -> anyhow::Result<()> {
     if !jiyu_pki::ca::exists(dir) {
         jiyu_pki::ca::generate(dir, &[TLD])?;
@@ -21,7 +19,6 @@ pub fn ensure(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What came of asking the OS to trust jiyu's root CA.
 ///
 /// Registering is the one step of the setup whose answer can come from
 /// something other than the user — a cancelled authorization dialog, a
@@ -29,26 +26,12 @@ pub fn ensure(dir: &Path) -> anyhow::Result<()> {
 /// store at all — and none of those answers is a reason to stop: jiyu
 /// assigns and serves the URL either way, and an untrusted CA costs a
 /// browser warning, not a URL (requirements: HTTPS と証明書, 縮退と修復).
-///
-/// So the answer is a value to report and carry on from rather than an
-/// error to leave through. The refusals are kept apart because they call
-/// for different sentences, and because a test can make each of them
-/// without writing to the System keychain — which is the only way the real
-/// ones are reachable, and which no test may do (#186).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trusted {
-    /// The OS reports the root as trusted.
     Yes,
-    /// The OS took the change and still does not report the root as
-    /// trusted, which is what a trust setting written under another policy
-    /// looks like.
     NotYet,
-    /// This OS has no trust store jiyu knows how to register with. The
-    /// documented state of Linux, not a fault (requirements: 動作環境).
     Unsupported,
-    /// The OS said no.
     Refused(String),
-    /// `sudo` or `security` could not be run at all.
     Unavailable(String),
 }
 
@@ -57,41 +40,23 @@ impl Trusted {
         *self == Trusted::Yes
     }
 
-    /// Whether asking the OS once more is worth the user's time.
-    ///
     /// Only a refusal. `sudo` has spent its three password attempts by the
     /// time it exits, so a password typed wrong ends the step with the user
     /// still sitting there, and one more dialog is the whole remedy.
-    /// Nothing else here has one: a profile that forbids the System
-    /// keychain forbids it again, an OS without a trust store does not grow
-    /// one, and a `security` that cannot be run will not run.
     pub fn worth_asking_again(&self) -> bool {
         matches!(self, Trusted::Refused(_))
     }
 
-    /// How it went, and why where the reason is not in what the OS said.
-    ///
-    /// This is printed before the user is asked whether to try again, so a
-    /// refusal names what could have caused it here rather than in the
-    /// advice that follows the answer.
     pub fn said(&self) -> String {
         match self {
             Trusted::Yes => "✓ jiyu's root CA is trusted.".to_owned(),
             Trusted::NotYet => {
                 "! macOS took the change but does not report the CA as trusted yet.".to_owned()
             }
-            // Not "!": nothing went wrong here. This OS never had this to
-            // offer, and saying it as a failure would be reporting the
-            // platform as broken (requirements: 動作環境).
             Trusted::Unsupported => {
                 "- This OS has no trust store jiyu can register with, so its root CA stays untrusted."
                     .to_owned()
             }
-            // Three different noes arrive as one exit status — a dialog
-            // answered with Cancel, a password typed wrong, a profile that
-            // decides what the System keychain holds — and they do not have
-            // the same way out, so the line names them rather than deciding
-            // which it was.
             Trusted::Refused(err) => format!(
                 "! The OS did not trust jiyu's root CA: {err}.\n  \
                  A cancelled dialog or a password typed wrong ends here, and so does a Mac whose \
@@ -105,19 +70,12 @@ impl Trusted {
     }
 }
 
-/// Asks the OS to trust the root certificate at `root`, and then asks it
-/// whether it does.
-///
 /// Both questions, because `security` exiting zero is not the same as the
 /// root being trusted: the policy the setting was granted under decides
 /// that, and a setting granted under another one leaves this at
 /// [`Trusted::NotYet`].
 pub fn register(root: &Path) -> Trusted {
-    outcome(trust::register(root), || {
-        // A `security` that cannot be answered is one that does not trust
-        // the root, and it is about to be said in words either way.
-        trust::is_trusted(root).unwrap_or(false)
-    })
+    outcome(trust::register(root), || trust::is_trusted(root).unwrap_or(false))
 }
 
 fn outcome(registered: Result<(), TrustError>, trusted: impl FnOnce() -> bool) -> Trusted {

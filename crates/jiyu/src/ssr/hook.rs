@@ -16,8 +16,6 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
     }
 }
 
-/// The hook script for `shell`, which its startup file sources.
-///
 /// `_jiyu_ca_env` runs when the directory changes, which is the only thing
 /// that can change the answer while jiyu is installed. One thing changes it
 /// without the shell moving: jiyu going away. `jiyu uninstall` removes the
@@ -29,15 +27,7 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// So `_jiyu_ca_stale` runs at each prompt and does the least that can
 /// notice: it looks at the three variables, and only when one of them still
 /// names the bundle does it ask the filesystem whether the bundle is there.
-/// Measured on this Mac with zsh, 5000 runs: 11µs at a prompt outside a
-/// repository, 19µs inside one, against 760µs for `_jiyu_ca_env` itself,
-/// which reads the list of repositories every time. That is why the guard
-/// is a separate function rather than the hook run at every prompt.
 ///
-/// The proxy bypass list sits with the adding variables, set in every
-/// directory (ADR 0026): like them it is a statement about jiyu's names
-/// alone, and the shell an agent runs `curl` in is the one that has to
-/// carry it. The list the user already had is kept and jiyu's entry
 /// appended, once — the guard is a match on the entry, so a shell that
 /// inherited it from its parent and then changed directory does not grow
 /// the list a second time. Nothing has to undo it when jiyu goes away: an

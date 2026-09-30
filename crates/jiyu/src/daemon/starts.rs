@@ -7,21 +7,6 @@
 //! second after starting is started again every ten seconds for as long as
 //! the machine is up, each time scanning every process on it.
 //!
-//! launchd counts the starts itself — `launchctl print` reports `runs` and
-//! the last exit code — but it keeps no times with them, so that counter
-//! cannot tell eighty crashes since login from eighty restarts spread over
-//! a month, and the report has to say how often. It also resets whenever
-//! the job is loaded again, and reading it means being a CLI that someone
-//! has run, while the decision to stop has to be made by the daemon in the
-//! moment, whether or not anyone is watching. So jiyu keeps its own record
-//! of when it started, with the times in it.
-//!
-//! The one argument for launchd's counter was that it is true even of a
-//! daemon too short-lived to write anything down. This record is written in
-//! the first milliseconds of [`crate::daemon::run`], before a socket is
-//! bound or a watcher is spawned, so a daemon that dies immediately has
-//! already left its mark.
-//!
 //! Stopping means exiting cleanly. `KeepAlive` is conditioned on
 //! `SuccessfulExit` being false, so a daemon that finds a loop and returns
 //! zero is one launchd does not start again — while the job stays loaded
