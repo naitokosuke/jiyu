@@ -182,11 +182,6 @@ fn trust_question() -> String {
     )
 }
 
-/// What decides is whether the names resolve here, asked by resolving one
-/// — not which OS this is. macOS 26 and later, a Linux with
-/// systemd-resolved, and anything else that has learned to turn
-/// `*.localhost` into loopback all answer yes, and none of them is asked
-/// for a password (requirements: 権限境界). A version test would have to
 fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
     let tld = crate::daemon::state::TLD;
     let port = crate::daemon::dns::PORT;
@@ -440,9 +435,6 @@ pub async fn start() -> anyhow::Result<ExitCode> {
             println!("The jiyu daemon is already running.");
             return Ok(ExitCode::SUCCESS);
         }
-        // launchd still holds the job and nothing is answering, which is
-        // where a daemon that stopped itself after crashing over and over
-        // ends up (`daemon::starts`), and where any exit that was not a
         stop_agent()?;
     }
     // This is the user saying to try again, so a daemon that stopped itself

@@ -55,9 +55,6 @@ pub fn processes_of_this_user() -> Option<Vec<u32>> {
     }
 }
 
-/// the same question of `watched` alone and hashes the answer, so a summary
-/// equal to the one before means those processes listen on exactly what
-/// they listened on then.
 pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -70,9 +67,6 @@ pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     }
 }
 
-/// header; `every_listener_matches_the_reference_crate` checks them against
-/// the `listeners` crate, which reads the same data its own way, so a wrong
-/// field or a changed layout fails a test rather than a URL.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::struct_field_names,
@@ -210,9 +204,6 @@ mod macos {
         buf.truncate(written);
         String::from_utf8_lossy(&buf).into_owned()
     }
-
-    // are; the rest are here so that the ones that matter sit at the right
-    // offset.
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -458,7 +449,6 @@ mod macos {
             .saturating_add(info.pbi_start_tvusec)
     }
 
-    /// ended up printed as though it were the command line (#127).
     pub(super) fn lineage(pid: u32) -> Lineage {
         let mut lineage = Lineage::default();
         let mut next = i32::try_from(pid).ok();
@@ -493,14 +483,8 @@ mod macos {
 
     #[derive(Debug, PartialEq, Eq)]
     enum Arguments {
-        Read {
-            argv: Vec<String>,
-            marked: bool,
-        },
-        /// line and its environment, and this is the title (#127).
-        Renamed {
-            title: String,
-        },
+        Read { argv: Vec<String>, marked: bool },
+        Renamed { title: String },
         Unknown,
     }
 

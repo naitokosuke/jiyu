@@ -61,10 +61,6 @@ impl Config {
         )
     }
 
-    /// nothing reads yet, so the likeliest unknown key is one the user was
-    /// told about, and losing their working settings is the worst of the
-    /// three answers — worse than skipping the key, and worse than an error
-    /// that names it. Skipping and naming is what is left.
     pub fn unknown_keys(&self) -> Vec<UnknownKey> {
         let nested = [
             ("ports", &self.ports.unknown),
@@ -228,12 +224,7 @@ impl Default for Ports {
 #[serde(default)]
 pub struct Logs {
     pub max_size: Size,
-    /// Off by default, because the rewrite now fires for every stylesheet,
-    /// font, image and ordinary navigation of a project that has one, and
     pub rewrites: bool,
-    /// Off by default, and for what it costs the log rather than for what
-    /// it costs a request: the request pays for the line whether or not it
-    /// is written and the measurement cannot see it
     pub requests: bool,
     #[serde(flatten)]
     pub unknown: Unknown,

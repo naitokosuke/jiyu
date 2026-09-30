@@ -25,8 +25,6 @@ pub struct Running {
 pub struct Up {
     pub assigned: Assigned,
     pub joined: bool,
-    /// False for the one path that answers without touching anything: a
-    /// process already recorded as listening on this port, reported a
     pub changed: bool,
 }
 
@@ -38,7 +36,6 @@ pub struct Stopped {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reservation {
     key: Key,
-    /// A name was made for this run rather than found. It is the first time
     first: bool,
     command: String,
 }
@@ -133,10 +130,7 @@ impl Registry {
             None => here,
         };
         let joined = self.holders(&key).next().is_some();
-        // servers, and only the first of them wears the name: the promise is
-        // taken here and the second is named as any other server is (#148).
         let held = run.and_then(|mark| self.reserved.remove(&mark));
-        // A port that already has a row keeps it. That row is the URL this
         let promised = held.as_ref().filter(|_| self.table.get(&key).is_none());
         if self.table.get(&key).is_none()
             && let Some(old) = promised

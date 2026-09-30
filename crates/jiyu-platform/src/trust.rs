@@ -56,8 +56,6 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     Ok(status.success())
 }
 
-/// root. `sudo` asks for the password on the terminal, so the command
-/// inherits it; macOS may also show its own confirmation dialog.
 pub fn register(root: &Path) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(root.display().to_string()));
@@ -84,7 +82,6 @@ pub fn register_command_line(root: &Path) -> String {
     line
 }
 
-/// directory, which on a Mac whose user name has a space in it has one too.
 fn quoted(word: &str) -> String {
     if word.contains(' ') {
         format!("'{word}'")
@@ -131,7 +128,6 @@ pub fn installed(common_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// without any setting having to say so.
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
 /// On Linux, the distribution's bundle. On macOS there are two sources and
@@ -173,11 +169,6 @@ pub fn system_certificates() -> std::io::Result<String> {
     ))
 }
 
-/// jiyu's own root goes through here, and it is why this is not a
-/// concatenation: `jiyu trust` registers it in the System keychain, so the
-/// OS hands it back among the anchors, and appending it as well put it in
-/// the bundle twice — a second anchor to find on the day trust has to go
-/// (#187).
 pub fn bundle(anchors: &str, extra: &str) -> String {
     let mut bundle = Anchors::default();
     bundle.extend(anchors);

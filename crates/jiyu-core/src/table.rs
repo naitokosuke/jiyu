@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::name::Name;
 
-/// starting from the least recently used.
 pub const DEFAULT_LIMIT: usize = 500;
 
 /// Most processes one row records as listening for its name: a reloader
@@ -176,7 +175,6 @@ pub struct Entry<B: Base = Name, C = String> {
     pub name: B::Host,
     pub running: bool,
     pub last_used: u64,
-    /// A daemon starts with nothing running and reads the branch each
     #[serde(default, skip_serializing_if = "Holders::is_empty")]
     pub processes: Holders,
     #[serde(default, skip_serializing_if = "Option::is_none")]

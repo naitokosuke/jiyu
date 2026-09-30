@@ -35,8 +35,6 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         };
         let _ = writeln!(out, "{said}");
     }
-    // Nothing reaches these URLs, so there is nothing to list and the line
-    // above stands in place of the list (#106). Where some client still
     if blocked.as_ref().is_none_or(|b| b.reach != Reach::Nobody) {
         if blocked.is_some() {
             out.push('\n');

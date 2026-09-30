@@ -46,7 +46,6 @@ struct Daemon {
     pid: Option<u32>,
 }
 
-/// takes the `LaunchAgent` away, so nothing starts at the next login.
 async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     let plist = service::plist_path(home);
     let loaded = service::is_loaded();

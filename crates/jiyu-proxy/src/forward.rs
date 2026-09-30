@@ -1,9 +1,3 @@
-//! Forwarding requests to dev servers.
-//!
-//! Bodies are streamed, so Server-Sent Events and chunked responses reach
-//! the browser as the dev server writes them. The one exception is a small
-//! 403 or 400 answering a page navigation, read whole to recognize a host
-
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -59,11 +53,8 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a request waits for a dev server that stopped answering to come
 pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
-/// How long a refusal stands for, and how often the address is tried again
-/// while it does. A dev server that is restarting is usually back within
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
 
@@ -141,7 +132,6 @@ impl Proxy {
 
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
-        // first request each of them changes.
         self.announced
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -189,8 +179,6 @@ impl Proxy {
             .note(host, refused, self.routes.load().running_hosts());
     }
 
-    /// A handshake that became a `101` is the only answer that says the
-    /// origin check lets this name through. An ordinary request getting an
     fn mark_upgrade_accepted(&self, host: &str) {
         self.refusals.forget(host);
     }
@@ -203,9 +191,6 @@ impl Proxy {
         decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
-    /// closes its listener and opens it again keeps its process and its
-    /// port, so tying this to the process would leave the name refused for
-    /// as long as that server ran.
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
         let mut suspects = self
             .suspects

@@ -109,13 +109,6 @@ fn resolution_check_interval() -> Duration {
     every(Item::NameResolution)
 }
 
-/// flicker. The flicker to expect is real: `mDNSResponder` is restarted by
-/// VPN clients and by network changes, and for the moment it is down
-/// `getaddrinfo` answers for no name at all. Three seconds is past that
-/// and short enough that a machine which has truly lost its names still
-/// hears about it within the tick.
-///
-/// [`Health`]: jiyu_core::health::Health
 const RESOLUTION_CONFIRM_AFTER: Duration = Duration::from_secs(3);
 
 /// Watches whether the names jiyu hands out still resolve, which is the

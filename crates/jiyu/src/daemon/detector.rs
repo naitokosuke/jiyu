@@ -22,8 +22,6 @@ use super::state::{Incoming, Msg};
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 pub const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Taking the cheap path instead of listing is the whole of how the daemon
-/// stays under its processor target
 pub mod counts {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -46,18 +44,12 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
     interval
 }
 
-/// How many scans in a row may trust the cheap summary before the listeners
-/// are listed in full anyway. The summary misses a process that was already
 pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
 /// How many scans a process is watched for after it appears, which is the
 /// window in which a dev server that is still building may start to listen.
 const YOUNG_SCANS: u32 = 30;
 
-/// one is known to be at most a scan old, so [`YOUNG_SCANS`] are that many
-/// seconds of its own life, while these have been up for a time the daemon
-/// cannot know and are mostly hours old. They are also the expensive case,
-/// being every process this user runs at once, which is what a full listing
 const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
 
 pub const FIRST_SCAN_YOUNG_WINDOW: Duration = MAX_SCAN_INTERVAL.saturating_mul(FIRST_SCAN_YOUNG_SCANS + 1);
@@ -84,8 +76,6 @@ impl Listing {
             self.registered = registered;
             return true;
         }
-        // few seconds, so something is nearly always within its window and
-        // the cheap path would almost never be taken (#94).
         if !self.watch_young() {
             return true;
         }

@@ -55,7 +55,6 @@ pub enum Msg {
         item: Item,
         check: Check,
     },
-    /// Tie a port to a directory, or untie one (ADR 0024). The core owns
     Ports {
         change: PortChange,
     },
@@ -63,7 +62,6 @@ pub enum Msg {
         items: Vec<Item>,
         declined: bool,
     },
-    /// `jiyu run` wants the name of the dev server it is about to start
     Reserve {
         mark: Process,
         command: String,
@@ -98,7 +96,6 @@ pub struct Seen {
     pub placement: Placement,
     pub upstream: Upstream,
     pub process_name: String,
-    /// Which process this is: its pid and the microsecond it started, where
     pub process: Option<Process>,
     pub run: Option<Process>,
 }
@@ -164,10 +161,6 @@ impl State {
                 command,
                 placement,
             } => {
-                // A name is held even while jiyu is missing the standard
-                // ports and hands out no URLs (ADR 0006). The dev server
-                // this run starts is named the moment the ports come back
-                // ([`State::assign_withheld`]), and the name it was
                 let dropped = self.registry.sweep_reserved(self.alive);
                 for record in &dropped {
                     tracing::debug!(url = %url_of(record), "the run this URL was held for ended without listening");
@@ -370,10 +363,6 @@ impl State {
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
         }
-        // than derived from the row: a row's name never changes, so the
-        // difference between the two says nothing about what happened to
-        // this URL, only about what else is in the table — and what else is
-        // in the table can go, when the row holding the plain name is
         let taken: HashSet<&Name> = self
             .registry
             .table()

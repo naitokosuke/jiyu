@@ -63,8 +63,6 @@ impl Item {
         Item::ALL.into_iter().find(|item| item.name() == name)
     }
 
-    /// so a new [`Item`] stops this crate compiling until whoever adds it
-    /// says what its failure costs.
     pub fn reach_when_broken(self) -> Reach {
         match self {
             Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook => Reach::Everyone,
@@ -73,9 +71,6 @@ impl Item {
         }
     }
 
-    /// row the moment it changes. Exhaustive, so that a row added without
-    /// anyone to watch it does not compile — which is how name resolution
-    /// once had a name and a fix and never a row (#171).
     pub fn watch(self) -> Watch {
         match self {
             Item::Trust => Watch::Every(Duration::from_hours(1)),
@@ -177,10 +172,6 @@ impl Health {
             } else {
                 self.declined.remove(item);
             }
-            // at that check. Without redoing them here, a part just turned
-            // down goes on being shown as a problem with a command to run
-            // until its next check — an hour away for trust — and that is
-            // the pushing the choice was supposed to stop.
             let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
                 status.declined = declined;

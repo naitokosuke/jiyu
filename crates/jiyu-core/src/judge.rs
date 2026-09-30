@@ -106,7 +106,6 @@ pub struct Started<'a> {
     pub by_run: bool,
     pub registered: Option<&'a str>,
     pub renamed: Option<&'a str>,
-    /// showing, so that the user can see what to register.
     pub commands: &'a [String],
 }
 

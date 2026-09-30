@@ -120,8 +120,6 @@ pub async fn run() -> anyhow::Result<u8> {
     tokio::spawn(health::watch_setup(tx.clone()));
 
     let handover = upgrade::Handover::default();
-    // Only the daemon launchd started runs a copy of jiyu inside jiyu.app,
-    // and only launchd will start a successor; one started by hand is
     if cfg!(target_os = "macos") && started_at_login {
         tokio::spawn(upgrade::watch(
             jiyu_platform::bundle::path(&data_dir),
@@ -137,12 +135,8 @@ pub async fn run() -> anyhow::Result<u8> {
     serve_https(&tx, &routes, &proxy, &ports, &data_dir, ssr).await;
 
     let dns_error = dns::start(state::TLD).await;
-    // Right after it, because whether the socket was taken is half of the
-    // answer and the other half is the machine's. Names that stop
     tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
 
-    // Only a daemon that is missing the standard ports looks for them, and
-    // it looks until it can have them, at which point it asks launchd to
     if retake::wanted(started_at_login, standard) {
         tokio::spawn(retake::watch(
             jiyu_platform::paths::state_dir()?.join("reload.plist"),
@@ -171,8 +165,6 @@ pub async fn run() -> anyhow::Result<u8> {
                 refusals: Some(proxy.refusals()),
                 own: Own {
                     log: started_at_login.then(crate::logs::path).transpose()?,
-                    // Only launchd is ever refused the ports. A daemon the
-                    // user started by hand never asked for them, so there
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                 },
             },
@@ -182,8 +174,6 @@ pub async fn run() -> anyhow::Result<u8> {
     if !handover.wanted() {
         return Ok(0);
     }
-    // The start this exit leads to is one jiyu asked for, so it is not
-    // held against the daemon that takes over: launchd cannot tell a
     starts::note_handover();
     Ok(jiyu_platform::service::HANDOVER_EXIT)
 }

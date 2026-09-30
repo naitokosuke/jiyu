@@ -138,9 +138,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
                 std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
             if opened == Ports::None {
-                // install_agent has just written down launchd's own
-                // reason, so this is the same sentence the report
-                // below carries, not a guess at it (#107).
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
                     ports::explanation()

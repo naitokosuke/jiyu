@@ -1,11 +1,3 @@
-//! Asking the clients an agent uses whether they trust jiyu (ADR 0005).
-//!
-//! `jiyu doctor` said `✓ Trust` while `node -e "fetch('https://…')"` failed
-//! with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (#155): the keychain was right
-//! The clients are started with `.<tld>` in `NO_PROXY`, the same value
-//! `jiyu run` gives the command it starts (ADR 0026). Without it, three of
-//! them put jiyu's own name on the wire: measured against a listener on
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,7 +20,6 @@ struct Client {
 const JS: &str =
     "fetch('{url}').then(()=>{},e=>{console.error((e.cause&&e.cause.code)||e.message);process.exitCode=1})";
 
-/// error is swallowed and only the certificate one is left to exit with.
 const PY: &str = "import urllib.error,urllib.request\n\
                   try:\n    urllib.request.urlopen('{url}',timeout=3)\n\
                   except urllib.error.HTTPError:\n    pass\n";
@@ -234,8 +225,6 @@ pub fn inside_a_repo_with_a_url(repos: &Path, dir: &Path) -> bool {
         .any(|root| dir == Path::new(root) || dir.starts_with(root))
 }
 
-/// the name. Asking anyway would spend six process starts to rediscover
-/// what the first line of the report already says.
 pub fn not_running(url: &str) -> Finding {
     Finding {
         title: "Clients",

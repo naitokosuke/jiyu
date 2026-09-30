@@ -29,7 +29,6 @@ const SETTLED: u32 = 3;
 /// [`super::starts`] watches.
 const COOLDOWN: u64 = 15 * 60;
 
-/// still a listener.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A daemon launchd did not start has no job to load again and no launchd

@@ -5,9 +5,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::rewrite::Rewrite;
 
-/// A wildcard listener (`0.0.0.0`, `::`) is reached through the loopback
-/// address of its family, and IPv4 is preferred, because a dual-stack
-/// `::` accepts IPv4 too where a `0.0.0.0` never accepts IPv6. A server
 pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Option<SocketAddr> {
     let mut v4 = false;
     let mut v6 = false;
@@ -30,11 +27,6 @@ pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Op
     Some(SocketAddr::new(ip, port))
 }
 
-/// guide page. Scripts, `fetch`, and HMR pings get a short status instead:
-/// HTML where they expect JSON or JavaScript fails in confusing ways.
-///
-/// `sec_fetch_mode` decides where the browser sent it; older clients do
-/// not, and then `accept` does.
 pub fn is_navigation(sec_fetch_mode: Option<&str>, accept: Option<&str>) -> bool {
     match sec_fetch_mode {
         Some(mode) => mode == "navigate",

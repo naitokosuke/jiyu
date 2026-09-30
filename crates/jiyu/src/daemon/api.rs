@@ -42,8 +42,6 @@ pub struct Api {
     pub own: Own,
 }
 
-/// output goes, and why it lacks the standard ports. Both used to be read
-/// off disk by the CLI, which is a path a second UI would not have (#202).
 #[derive(Clone, Default)]
 pub struct Own {
     pub log: Option<PathBuf>,
@@ -236,16 +234,9 @@ fn follow_log(api: &Api) -> Response<Body> {
     sse(lines)
 }
 
-/// Neither a host check rejection nor a refused WebSocket handshake is in
-/// the view the core publishes, because the core never learns of them: the
-/// proxy sees both the refusal and the request that ends it, so it keeps
-/// them, and this reads them as the answer is written. That also makes the
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
-    // launchd's own words about the ports, and who holds them now, on the
-    // row that says they are missing: the row is what every UI reads, so
-    // the reason is where the row is (#202).
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
             .health

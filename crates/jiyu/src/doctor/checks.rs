@@ -27,7 +27,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let agent_installed = service::plist_path(&home).exists();
     let agent_loaded = service::is_loaded();
 
-    // A daemon that keeps dying is neither running nor stopped, and both of
     let crashing = match daemon {
         Some(_) => None,
         None => crate::daemon::starts::recorded(),
@@ -69,8 +68,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         }
     });
 
-    // Only the daemon launchd started runs jiyu.app's copy of jiyu; one
-    // started by hand runs the binary it was invoked as, and nothing here
     let stale_bundle = agent_loaded && matches!(notifications::bundle_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
         && let Some(finding) = daemon_binary_finding(status, stale_bundle)
@@ -111,7 +108,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let ca_dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
-    // A CA from an older jiyu can vouch for `.local` and for every address
     let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
     findings.push(trust_finding(
         trusted,

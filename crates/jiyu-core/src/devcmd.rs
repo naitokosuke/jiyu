@@ -22,8 +22,6 @@ pub const PRESETS: &[&str] = &[
 
 const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno", "python"];
 
-/// Interpreter options after which the next word is not a script: `-m`
-/// names a module and `-c` a string of code. Skipping them the way the
 const NOT_FOLLOWED_BY_A_SCRIPT: &[&str] = &["-m", "-c"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,27 +88,6 @@ fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
 
-/// [`crate::table::Entry::run`] records the command a name was given to,
-/// and one run of a dev server is matched against the next by this rather
-/// than by the line itself. A line compared whole makes the same server a
-/// different server the first time anything in it changes: one changed
-/// character in the argv took a new name, opened a tab and posted a
-/// notification, while the URL the user had sat in the stopped list
-/// (#191).
-/// A word that is only digits is dropped, wherever it sits. A port does not
-/// have to arrive as an option: two of the presets above take it as a plain
-/// argument, in the spelling their own documentation uses —
-/// `python -m http.server 8000` and `manage.py runserver 8200` — so keeping
-/// every word before the first option left #191 exactly as it was for them,
-/// with `8000` to `8001` earning a new URL. Nothing else in a dev server's
-/// command line is a bare number.
-/// **What it wrongly calls the same.** Two dev servers in one directory
-/// whose commands differ only inside an option, or only in a number:
-/// `pnpm --filter web dev` and `pnpm --filter api dev` are the web app and
-/// the API of one monorepo and both read as `pnpm`; so do `cargo run -p web`
-/// and `cargo run -p api`; and so do two `python -m http.server`s on two
-/// ports, or two shards started as `node app.js 1` and `node app.js 2`. The
-/// second of them is told the first's name before it listens. The port tells
 pub fn identity(command: &str) -> Vec<String> {
     let words = normalize(&split(command));
     let Some((program, rest)) = words.split_first() else {
@@ -174,7 +151,6 @@ fn program_name(path: &str) -> String {
     }
 }
 
-/// script it runs: `--max-old-space-size` and the like.
 fn is_runtime_option(word: &str) -> bool {
     word.starts_with('-') && !NOT_FOLLOWED_BY_A_SCRIPT.contains(&word)
 }

@@ -12,10 +12,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
 
-/// It is unprivileged on purpose: binding 53 would need root at every
-/// start, which is exactly what the resolver file exists to avoid — that
-/// file takes a port, so the one privileged step stays the one-off write
-/// under `/etc` (ADR 0003). The number follows jiyu's fallback ports, 8480
 pub const PORT: u16 = 8453;
 
 const TTL: u32 = 60;
@@ -42,9 +38,6 @@ pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
 
-/// natively — which is most of them — no socket is bound at all.
-///
-/// carry it into the one row the user reads it in (#171).
 pub async fn start(tld: &'static str) -> Option<String> {
     if !jiyu_platform::resolver::points_at(tld, PORT) {
         tracing::debug!(
