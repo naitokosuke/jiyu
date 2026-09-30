@@ -20,12 +20,8 @@ pub enum TrustError {
     Refused(std::process::ExitStatus),
 }
 
-/// The System keychain, where admin trust settings apply to every user and
-/// every app on the machine.
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
 
-/// Whether this OS has a trust store jiyu knows how to register with.
-///
 /// Only macOS does. On Linux that is the documented state of the platform
 /// rather than a fault, so the answer is asked for before the question is
 /// put to the user (requirements: 動作環境).
@@ -33,8 +29,6 @@ pub fn is_supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// What jiyu's root is trusted for, and the only thing it is asked about.
-///
 /// Registering and checking have to name the same policy. They did not
 /// once, and the cost was silent: the trust setting was granted for TLS
 /// alone while the check asked about certificates in general, so a root
@@ -43,9 +37,6 @@ pub fn is_supported() -> bool {
 /// had just trusted.
 const POLICY: &str = "ssl";
 
-/// Whether the OS trusts the root certificate at `root` for what jiyu
-/// uses it for.
-///
 /// `-l` lets the CA certificate stand in the leaf position; without it,
 /// `verify-cert` fails even for roots the system trusts. `-L` keeps it off
 /// the network. `-p` has to name [`POLICY`], the same policy the trust
@@ -58,10 +49,6 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     if !is_supported() {
         return Ok(false);
     }
-    // `-q` does not cover everything `security` has to say under a policy:
-    // it still reports on certificate transparency, on both streams. Only
-    // the exit status is wanted here, and `jiyu doctor` writes its own
-    // report to the terminal the command would print over.
     let status = verify_command(root)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -69,7 +56,6 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     Ok(status.success())
 }
 
-/// Adds the root certificate at `root` to the System keychain as a trusted
 /// root. `sudo` asks for the password on the terminal, so the command
 /// inherits it; macOS may also show its own confirmation dialog.
 pub fn register(root: &Path) -> Result<(), TrustError> {
@@ -84,9 +70,6 @@ pub fn register(root: &Path) -> Result<(), TrustError> {
     }
 }
 
-/// The registration as a line the user can run themselves, for when jiyu's
-/// own attempt was refused (requirements: 失敗した場合は手で登録する手順を示す).
-///
 /// Built from the command jiyu runs rather than written out beside it: the
 /// two have to stay the same command, and the policy in it has already
 /// moved once — a hand-written copy would have gone on telling users to
@@ -101,7 +84,6 @@ pub fn register_command_line(root: &Path) -> String {
     line
 }
 
-/// A word the user can paste. The certificate lives under the data
 /// directory, which on a Mac whose user name has a space in it has one too.
 fn quoted(word: &str) -> String {
     if word.contains(' ') {
@@ -111,20 +93,12 @@ fn quoted(word: &str) -> String {
     }
 }
 
-/// Takes the root certificate at `root` back out of the System keychain,
-/// with the trust setting that was added beside it.
-///
 /// The trust setting is keyed on the certificate, so it is removed first;
 /// deleting the certificate alone would leave a setting pointing at nothing.
-/// Both steps succeed when there is nothing to remove, so an uninstall after
-/// a partial install still finishes.
 pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
-    // With the certificate to hand, the trust setting goes first: it is
-    // keyed on the certificate. Without it — the file was removed before
-    // the keychain was — the certificates still go.
     if let Some(root) = root.filter(|root| root.exists()) {
         untrust_command(root).status()?;
     }
@@ -137,9 +111,6 @@ pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustErr
     Ok(())
 }
 
-/// The fingerprint of every certificate in the System keychain named
-/// `common_name`.
-///
 /// There can be several: re-making the CA leaves the old ones behind.
 /// Removing by fingerprint takes exactly the certificates that are there,
 /// rather than trusting a name to mean one thing.
@@ -160,44 +131,21 @@ pub fn installed(common_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Apple's own store of TLS roots, the one `Security` treats as trusted
 /// without any setting having to say so.
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
-/// The certificates the OS trusts as a TLS root, as PEM, for runtimes whose
-/// CA variable replaces their default store (ADR 0009).
-///
 /// On Linux, the distribution's bundle. On macOS there are two sources and
-/// they are not asked the same question.
-///
 /// Apple's root store is taken as it stands. The alternative,
 /// `/etc/ssl/cert.pem`, is a narrower file but a stale one: measured on
 /// macOS 27 it held 128 certificates against the store's 158, and the 30 it
 /// lacked were not only Apple's code-signing and S/MIME roots but current
 /// TLS roots — GTS Root R1 to R4, ISRG Root X2, `GlobalSign` Root R46 and
-/// E46, `DigiCert` TLS RSA4096 Root G5, Sectigo Public Server
-/// Authentication Root R46 and E46. A runtime given that file would fail to
-/// verify much of the public web, so jiyu would have broken calls that have
-/// nothing to do with it.
-///
 /// The keychain search list — the login keychain and the System keychain —
 /// is where CAs the user added live, which is why ADR 0009 reads it at all.
-/// But `find-certificate` prints certificates, not trust decisions, and the
-/// search list holds whatever anyone ever imported. Measured on this Mac,
-/// its three entries were jiyu's own root and two `System Identity`
-/// certificates, `com.apple.systemdefault` and `com.apple.kerberos.kdc`,
-/// which carry no basic constraints and are not CAs at all — yet every one
-/// of them became a trust anchor for every tool reading `SSL_CERT_FILE`.
 /// So each of them is put to the OS's own question instead
 /// ([`is_trusted`]), and only what the OS will vouch for as a TLS root is
 /// kept. That answer honours a Never Trust set in Keychain Access, which no
 /// PEM file can carry.
-///
-/// Asking it of Apple's store as well would be both wrong and slow: a root
-/// there is trusted by being there rather than by a setting, so
-/// `verify-cert` refuses all 158 of them, ISRG Root X1 included, and the
-/// 162 questions took 4.7s on this Mac against 0.17s for the search list's
-/// three.
 pub fn system_certificates() -> std::io::Result<String> {
     const BUNDLES: [&str; 3] = [
         "/etc/ssl/certs/ca-certificates.crt",
@@ -207,9 +155,6 @@ pub fn system_certificates() -> std::io::Result<String> {
     if cfg!(target_os = "macos") {
         let mut anchors = Anchors::default();
         anchors.extend(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?);
-        // A certificate already in Apple's store is trusted for being
-        // there, so the keychain the user writes to is only asked about
-        // what it adds.
         for candidate in certificates(&find_certificates(&[])?) {
             if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
                 anchors.add(candidate);
@@ -228,8 +173,6 @@ pub fn system_certificates() -> std::io::Result<String> {
     ))
 }
 
-/// The certificates of `anchors` followed by those of `extra`, each of them
-/// once, for the bundle the replacing CA variables point at (ADR 0009).
 ///
 /// jiyu's own root goes through here, and it is why this is not a
 /// concatenation: `jiyu trust` registers it in the System keychain, so the

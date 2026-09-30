@@ -24,19 +24,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
-    /// Open a newly assigned URL in the browser (ADR 0018).
     pub open_in_browser: bool,
-    /// Show a desktop notification for a newly assigned URL.
     pub notifications: bool,
-    /// Commands that start a dev server, on top of the presets (ADR 0023).
     pub dev_commands: Vec<String>,
-    /// Presets to turn off, written as they appear in `jiyu_core::devcmd::PRESETS`.
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
     pub ignore: Ignore,
     pub logs: Logs,
-    /// Settings that apply to one project, by its name (ADR 0017): the
-    /// last label of its names before the TLD.
     ///
     /// These live in the user's own file rather than the project's,
     /// because ADR 0016 asks for an approval only where the settings
@@ -46,24 +40,19 @@ pub struct Config {
     pub unknown: Unknown,
 }
 
-/// What the user set for one project of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Project {
-    /// What this project's requests present to their upstream, for a dev
-    /// API that only accepts one origin.
     pub rewrite: jiyu_core::rewrite::Rewrite,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
 
 impl Config {
-    /// The commands that make a listening process a dev server.
     pub fn commands(&self) -> DevCommands {
         DevCommands::new(&self.disabled_presets, &self.dev_commands)
     }
 
-    /// What each project's requests present to their upstream.
     pub fn rewrites(&self) -> jiyu_core::rewrite::Rewrites {
         jiyu_core::rewrite::Rewrites::new(
             self.projects
@@ -73,13 +62,6 @@ impl Config {
         )
     }
 
-    /// The keys in the file that this build does not read, each with the
-    /// path a person would write it at.
-    ///
-    /// The global config used to refuse the whole file over one of these
-    /// (`deny_unknown_fields`), and the daemon then kept the last good
-    /// config: every other setting in the file stopped working, silently,
-    /// until the next `jiyu doctor` (#169). The requirements list settings
     /// nothing reads yet, so the likeliest unknown key is one the user was
     /// told about, and losing their working settings is the worst of the
     /// three answers — worse than skipping the key, and worse than an error
@@ -113,13 +95,9 @@ impl Config {
     }
 }
 
-/// A key the config file carried that jiyu does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownKey {
-    /// The key as it would be written, such as `tld` or `ignore.patterns`.
     pub path: String,
-    /// Where the setting stands, when this is one the requirements list
-    /// and nothing reads yet.
     pub not_built: Option<&'static str>,
 }
 
@@ -150,10 +128,6 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Keys the requirements list (設定ファイル) whose name is settled but
-/// whose reader is not written, so that writing one is answered with where
-/// it stands rather than with "no such setting".
-///
 /// Only the two whose spelling the documents already fix are here: `tld` is
 /// the key ADR 0002 promised, and `patterns` is the third member of a table
 /// whose other two ([`Ignore`]) are read. For the rest of the unbuilt
@@ -172,9 +146,6 @@ const NOT_BUILT: [(&str, &str); 2] = [
     ),
 ];
 
-/// A project's own settings, from `jiyu.toml` or `jiyu.json` at the root of
-/// its worktree. Only the keys below are read; the rest of the project
-/// settings belong to features that came later.
 ///
 /// Both files now skip a key they do not read rather than refusing the
 /// file. Only the global one names what it skipped: that file is the one
@@ -186,28 +157,20 @@ const NOT_BUILT: [(&str, &str); 2] = [
 #[serde(default)]
 pub struct ProjectConfig {
     pub dev_commands: Vec<String>,
-    /// The servers this project runs, by the label their URL should take:
-    /// `web = 5173` for the worktree's own name, `api = 3000` for
-    /// `api.<worktree name>` (ADR 0017).
     pub services: std::collections::BTreeMap<String, u16>,
 }
 
-/// The label a server on `port` should take, as the project declared it.
-/// `Some(None)` means the worktree's own name, with no label of its own.
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {
     let (name, _) = project.services.iter().find(|(_, p)| **p == port)?;
     Some((name != WEB_SERVICE).then_some(name.as_str()))
 }
 
-/// The declared service that takes the worktree's own name.
 const WEB_SERVICE: &str = "web";
 
 pub fn project_dev_commands(root: &Path) -> Vec<String> {
     project_config(root).dev_commands
 }
 
-/// The project's own settings, or the defaults when there is no file or it
-/// cannot be read. A project's file must never stop the daemon.
 pub fn project_config(root: &Path) -> ProjectConfig {
     let Located { path: Some(path), .. } = project_file(root) else {
         return ProjectConfig::default();
@@ -244,7 +207,6 @@ impl Default for Config {
     }
 }
 
-/// Where the proxy listens when it does not have ports 80 and 443.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ports {
@@ -264,41 +226,16 @@ impl Default for Ports {
     }
 }
 
-/// What the daemon does with its own log (requirements: 観測性).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Logs {
-    /// How large the log may grow before what it holds is moved aside
-    /// ([`crate::daemon::rotate`]).
     pub max_size: Size,
-    /// Whether every request whose `Origin` or `Referer` was replaced is
-    /// written to the log, with what the browser sent beside what the
-    /// upstream was given (requirements: 設定と可視化).
-    ///
     /// Off by default, because the rewrite now fires for every stylesheet,
     /// font, image and ordinary navigation of a project that has one, and
-    /// a line for each would fill `max_size` in minutes. That a rewrite is
-    /// in effect, and what it turns each header into, is in the log
-    /// whatever this says: the proxy writes the first request of each shape
-    /// by itself. This is for the other question — whether the rewrite
-    /// reached one particular request — and it is answered without
-    /// restarting anything, because the daemon reads the settings again
-    /// while it runs.
     pub rewrites: bool,
-    /// Whether every request the proxy carried is written to the log, one
-    /// line each (requirements: 観測性).
-    ///
     /// Off by default, and for what it costs the log rather than for what
     /// it costs a request: the request pays for the line whether or not it
     /// is written and the measurement cannot see it
-    /// (`carrying_a_request_and_logging_it_stays_within_the_budget`),
-    /// while a page load of a hundred requests writes 20 KB at 199 bytes a
-    /// line, so the default `max_size` is 52 page loads
-    /// (`crates/jiyu/tests/log_volume.rs`). That would take with it the
-    /// days of daemon events that are what `jiyu logs` is usually opened
-    /// for. What a user gets without asking is the requests that did not
-    /// work, which is what they would be looking for; turning this on is
-    /// worth raising `max_size` with it.
     pub requests: bool,
     #[serde(flatten)]
     pub unknown: Unknown,
@@ -315,16 +252,10 @@ impl Default for Logs {
     }
 }
 
-/// The size the log may reach before what it holds is moved aside.
-///
 /// The question this answers is what a person wants to find when they run
 /// `jiyu logs` after something went wrong, not how much disk a megabyte
 /// costs. Ordinary use writes on the order of 70 KB a day (202 KB over
 /// three days on the machine in the report), so a megabyte is
-/// roughly two weeks: a problem noticed days after it started is still
-/// answered by the current file alone, which is the case that matters,
-/// while the file stays small enough to open and search at once. One
-/// previous file is kept, so the log costs at most twice this on disk.
 ///
 /// The requirements give the same megabyte (docs/requirements.md, 観測性,
 /// amended by #88), and say what it is measured against: the daemon's own
