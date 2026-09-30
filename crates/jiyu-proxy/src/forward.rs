@@ -3,10 +3,6 @@
 //! Bodies are streamed, so Server-Sent Events and chunked responses reach
 //! the browser as the dev server writes them. The one exception is a small
 //! 403 or 400 answering a page navigation, read whole to recognize a host
-//! check rejection (see `compat`). Upgrades
-//! (WebSocket for HMR) are relayed byte for byte after both sides switch
-//! protocols; one that never switches is noted rather than read, because
-//! its body reaches no one.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -46,7 +42,6 @@ pub type Body = BoxBody<Bytes, hyper::Error>;
 const HOPS_HEADER: &str = "x-jiyu-hops";
 const MAX_HOPS: u32 = 5;
 
-/// Headers that describe one connection and must not be forwarded (RFC 9110).
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "proxy-connection",
@@ -65,22 +60,15 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a request waits for a dev server that stopped answering to come
-/// back, before the browser gets the guide page. A dev server restarting
-/// after a save is usually back well within this, so the browser never sees
-/// the guide page; detection itself takes up to about 1.5 s to notice.
 pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a refusal stands for, and how often the address is tried again
 /// while it does. A dev server that is restarting is usually back within
-/// this, and trying a loopback port that nothing listens on costs a
-/// refusal in well under a millisecond.
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
 
 struct Suspect {
     addr: SocketAddr,
-    /// The routes as they stood, so that anything detection publishes
-    /// afterwards is taken as the newer word.
     version: u64,
     at: std::time::Instant,
 }
@@ -106,29 +94,18 @@ pub struct Proxy {
     https: Client<HttpsConnector<HttpConnector>, Body>,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
-    /// Names whose dev server turned them away at its host check, for
-    /// whoever asks the daemon rather than opening the URL (#104).
     rejections: Arc<compat::Rejections>,
-    /// Names whose dev server refused a WebSocket handshake for them,
-    /// which nobody learns of from the browser (#129).
     refusals: Arc<compat::Refusals>,
     rewrites: arc_swap::ArcSwap<Rewrites>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
-    /// Off until the settings turn it on.
     log_rewrites: AtomicBool,
     /// Whether every request the proxy carried is written to the log,
     /// rather than only the ones that did not work (requirements: 観測性).
-    /// Off until the settings turn it on.
     log_requests: AtomicBool,
     announced: Mutex<HashSet<Shape>>,
 }
 
-/// The set holds one entry per name and pair of origins, so a project with
-/// a rewrite contributes one or two and a machine running fifty dev servers
-/// (requirements: 規模) cannot reach this. Past it the set is emptied
-/// rather than grown: a few lines written twice is a better answer than a
-/// set that keeps every name a browser ever asked for.
 const MAX_SHAPES: usize = 256;
 
 impl Proxy {
@@ -164,8 +141,6 @@ impl Proxy {
 
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
-        // What was written about the rewrites that stood before says
-        // nothing about these, so the new ones announce themselves on the
         // first request each of them changes.
         self.announced
             .lock()
@@ -201,8 +176,6 @@ impl Proxy {
             .note(host, turned, self.routes.load().running_hosts());
     }
 
-    /// An answer the host check would not have given says the name gets
-    /// through now, whatever it did before.
     fn mark_accepted(&self, host: &str) {
         self.rejections.forget(host);
     }
@@ -218,9 +191,6 @@ impl Proxy {
 
     /// A handshake that became a `101` is the only answer that says the
     /// origin check lets this name through. An ordinary request getting an
-    /// ordinary answer says nothing about it: the two checks are separate
-    /// settings, and fixing the one in front of the pages leaves the
-    /// WebSocket exactly as it was (#129).
     fn mark_upgrade_accepted(&self, host: &str) {
         self.refusals.forget(host);
     }
@@ -229,14 +199,10 @@ impl Proxy {
         self.routes.load().running(host)
     }
 
-    /// An origin jiyu does not serve belongs to someone else, however much
-    /// it looks like a local name.
     fn serves(&self, origin: &str) -> bool {
         decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
-    /// The suspicion ends by itself: on a route jiyu publishes afterwards,
-    /// on a different address, or after [`SUSPECT_FOR`]. A dev server that
     /// closes its listener and opens it again keeps its process and its
     /// port, so tying this to the process would leave the name refused for
     /// as long as that server ran.
@@ -267,8 +233,6 @@ impl Proxy {
             .suspects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Names nobody asks about again would otherwise stay for the life
-        // of the daemon.
         suspects.retain(|_, held| held.at.elapsed() < SUSPECT_FOR);
         suspects.insert(host.to_owned(), suspect);
     }
@@ -280,9 +244,6 @@ impl Proxy {
             .remove(host);
     }
 
-    /// `None` only when the name has no running server at all. Waiting ends
-    /// in trying: refusing without a connection is what kept a name down
-    /// for as long as its server lived.
     async fn wait_for_server(&self, host: &str, refused: SocketAddr) -> Option<(Upstream, u32)> {
         let mut changes = self.routes.subscribe();
         let deadline = tokio::time::Instant::now() + self.restart_grace;
@@ -354,7 +315,6 @@ struct Template {
 
 impl Template {
     fn new(mut parts: hyper::http::request::Parts, upgrade: bool, conn: &Conn, hops: u32) -> Self {
-        // HTTP/2 carries the name in the URI rather than in Host.
         let authority = parts.headers.get(header::HOST).cloned().or_else(|| {
             parts
                 .uri
@@ -394,16 +354,12 @@ impl Template {
         let mut request = Request::new(body);
         *request.method_mut() = self.method.clone();
         *request.uri_mut() = uri;
-        // Dev servers speak HTTP/1.1 to jiyu whatever the browser used.
         *request.version_mut() = Version::HTTP_11;
         *request.headers_mut() = self.headers.clone();
         request
     }
 }
 
-/// TLS settings for the proxy's HTTPS listeners: leaves from `resolver`,
-/// HTTP/2 and HTTP/1.1 over ALPN.
-///
 /// Extended CONNECT (RFC 8441) is not offered, so browsers open `WebSockets`
 /// on a separate HTTP/1.1 connection and one upgrade path is enough
 /// (docs/design/README.md).
@@ -547,9 +503,6 @@ async fn serve_connection(
 
 /// The line is written here rather than at each of the dozen places a
 /// request can end, so that none of them can be the one that says nothing.
-/// What it costs every request, whether or not anything is written, is one
-/// `Instant::now`, the method, and the path: see
-/// `carrying_a_request_and_logging_it_stays_within_the_budget`.
 async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>, conn: Conn) -> Result<Response<Body>, Infallible> {
     let started = Instant::now();
     let asked = Asked::of(&req);

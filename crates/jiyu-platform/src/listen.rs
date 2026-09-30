@@ -18,9 +18,6 @@ pub struct ListeningSocket {
 #[error("listing listening sockets failed: {0}")]
 pub struct ListError(String);
 
-/// Without privileges, only the current user's processes can be inspected,
-/// so this mostly returns the user's own sockets. Callers must still check
-/// the owner with [`Processes::inspect`].
 pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     #[cfg(target_os = "macos")]
     {
@@ -42,8 +39,6 @@ pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     }
 }
 
-/// `None` where it is not implemented, which means the caller cannot tell
-/// a process that just started from one that has been running for hours.
 pub fn processes_of_this_user() -> Option<Vec<u32>> {
     #[cfg(target_os = "macos")]
     {
@@ -60,12 +55,9 @@ pub fn processes_of_this_user() -> Option<Vec<u32>> {
     }
 }
 
-/// [`listening_tcp`] walks the file descriptors of every process and asks
-/// about every socket it finds, which is what makes it costly. This asks
 /// the same question of `watched` alone and hashes the answer, so a summary
 /// equal to the one before means those processes listen on exactly what
 /// they listened on then.
-/// `None` where it is not implemented, which means "list every time".
 pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -78,9 +70,6 @@ pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     }
 }
 
-/// Everything here goes through `libproc` (`sys/proc_info.h`): the list of
-/// this user's processes, the file descriptors each holds, and what a
-/// descriptor is when it is a socket. The structs are transcribed from that
 /// header; `every_listener_matches_the_reference_crate` checks them against
 /// the `listeners` crate, which reads the same data its own way, so a wrong
 /// field or a changed layout fails a test rather than a URL.
@@ -98,16 +87,12 @@ mod macos {
 
     use super::{Lineage, ListeningSocket, MAX_ANCESTORS, RUN_MARKER};
 
-    /// `proc_listpids` selectors (`sys/proc_info.h`).
     const PROC_UID_ONLY: u32 = 4;
 
-    /// `proc_pidfdinfo` flavour for a socket descriptor.
     const PROC_PIDFDSOCKETINFO: c_int = 3;
 
-    /// `soi_kind` of a TCP socket (`SOCKINFO_TCP`).
     const SOCKINFO_TCP: c_int = 2;
 
-    /// `tcpsi_state` of a socket accepting connections (`TSI_S_LISTEN`).
     const LISTEN: c_int = 1;
 
     /// `insi_vflag`: which slot of `insi_laddr` holds the address. The
@@ -116,11 +101,8 @@ mod macos {
     const INI_IPV4: u8 = 0x1;
     const INI_IPV6: u8 = 0x2;
 
-    /// The longest path `proc_pidpath` writes (`PROC_PIDPATHINFO_MAXSIZE`).
     const PATH_MAX: usize = 4096;
 
-    /// Only this user's processes are asked about: the rest cannot be read
-    /// without privileges, and jiyu serves only this user's dev servers.
     pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
         let mut found = Vec::new();
         for pid in pids_of_this_user() {
@@ -229,8 +211,6 @@ mod macos {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
-    // The structs below are `struct socket_fdinfo` and what it holds, from
-    // `sys/proc_info.h`. Only the fields jiyu reads are named for what they
     // are; the rest are here so that the ones that matter sit at the right
     // offset.
 
@@ -392,11 +372,6 @@ mod macos {
         in6_hops: c_short,
     }
 
-    /// Processes that listen on nothing are left out of the hash rather
-    /// than hashed as empty: a machine at rest starts and ends processes
-    /// every few seconds, and the caller watches the recent ones, so the
-    /// set it asks about is never the same twice. Only what those processes
-    /// listen on may move the summary (#94).
     pub(super) fn activity_summary(watched: &[u32]) -> u64 {
         let mut hasher = DefaultHasher::new();
         for pid in watched {
@@ -483,10 +458,6 @@ mod macos {
             .saturating_add(info.pbi_start_tvusec)
     }
 
-    /// Both the parentage and the arguments come from the kernel's own
-    /// tables rather than from `sysinfo`, because what a process says it
-    /// ran needs reading exactly: the count of arguments is the kernel's,
-    /// and jiyu stops at it. Reading on past it is how the environment
     /// ended up printed as though it were the command line (#127).
     pub(super) fn lineage(pid: u32) -> Lineage {
         let mut lineage = Lineage::default();
@@ -500,9 +471,6 @@ mod macos {
             lineage.pids.push(current_u32);
             match arguments(current) {
                 Arguments::Read { argv, marked } => {
-                    // The marker is only read for the process itself;
-                    // children inherit it, so an ancestor cannot add one it
-                    // lacks.
                     if step == 0 {
                         lineage.marked = marked;
                     }
@@ -518,8 +486,6 @@ mod macos {
                 }
                 Arguments::Unknown => {}
             }
-            // Beyond `launchd` there is nothing to read, and a process
-            // whose parent has exited is handed to it.
             next = (info.pbi_ppid > 1).then(|| i32::try_from(info.pbi_ppid).unwrap_or(0));
         }
         lineage
@@ -527,13 +493,14 @@ mod macos {
 
     #[derive(Debug, PartialEq, Eq)]
     enum Arguments {
-        /// `jiyu run` sets.
-        Read { argv: Vec<String>, marked: bool },
-        /// The process wrote a title over the region that held its command
+        Read {
+            argv: Vec<String>,
+            marked: bool,
+        },
         /// line and its environment, and this is the title (#127).
-        Renamed { title: String },
-        /// The kernel would not say: the process has exited, or it belongs
-        /// to another user.
+        Renamed {
+            title: String,
+        },
         Unknown,
     }
 
@@ -544,8 +511,6 @@ mod macos {
         parse_proc_args(&buf)
     }
 
-    /// The raw answer of `KERN_PROCARGS2` for `pid`.
-    ///
     /// This is not a copy the kernel took at `exec`: it reads the region at
     /// the top of the process's own stack, which is why a process that
     /// writes over it leaves nothing for anyone to read (#127).
@@ -589,10 +554,6 @@ mod macos {
         Some(buf)
     }
 
-    /// Splits what `KERN_PROCARGS2` answers: the number of arguments, the
-    /// path the process was executed from, that many arguments, and then
-    /// the environment, each ending in a NUL.
-    ///
     /// Only the kernel's count of arguments is read, and never a byte past
     /// it. Reading on past it is how the environment came to be printed as
     /// though it were the command line (#127).
