@@ -12,23 +12,6 @@
 //! 接続の結果で判断する. Each client found on `PATH` fetches one jiyu name
 //! and the line reports what came back.
 //!
-//! What is asked, and what is not:
-//!
-//! - The clients here are the ones ADR 0009 names as reading a CA variable,
-//!   plus curl, which `docs/requirements.md` names by hand. They are asked
-//!   in parallel and cost one process start each: 56 ms for Bun 1.4.2 and
-//!   227 ms for Node 26.9.0 against loopback, so the whole line lands
-//!   inside the slowest of them. `jiyu doctor` went from 0.06–0.08 s to
-//!   0.18–0.19 s on the machine measured, which is still a command to run
-//!   on a whim rather than one behind a flag.
-//! - Go and Java are not asked. Neither can fetch a URL without a compile,
-//!   which is seconds rather than milliseconds, and both are already on the
-//!   report as `SSR runtimes`, which is a statement about versions.
-//! - No headless browser is started. Playwright's engines live outside
-//!   `PATH` and starting one costs seconds — an order of magnitude more
-//!   than this whole report — so the line names them and the steps instead
-//!   of launching them (ADR 0005 の帰結, amended).
-//!
 //! A client is only called untrusted when it said so: an answer jiyu does
 //! not recognise is reported as "could not ask", never as a verdict.
 //!
@@ -41,23 +24,6 @@
 //! processes, so the entry is the interposition ADR 0026 already settled
 //! rather than a new one — and a diagnosis that sends the name it is
 //! diagnosing off the machine is worse than no diagnosis.
-//!
-//! What that gives up is measuring the proxy by walking into it, and the
-//! answer was never there to begin with. `Surroundings::proxy` is `Some`
-//! exactly when this environment names a proxy for jiyu's URLs and its
-//! bypass list does not excuse them, which jiyu reads in
-//! `ssr::proxy::in_the_way` before any client starts. So the proxy is
-//! stated from the environment, whatever the clients answered, and the
-//! clients' answers are about trust, which is what this line is for.
-//!
-//! Reading it is also the only way to get it right. The first version
-//! inferred the proxy from a client's connection error, so it fired for a
-//! proxy pointed at a closed port and for nothing else: a proxy that
-//! answers `403` to the `CONNECT` — what a company proxy does for a host
-//! it will not tunnel — matched no wording, and the line fell back to
-//! `could not ask curl: curl: (56) CONNECT tunnel failed, response 403`
-//! (#183). A predicate over words jiyu does not own cannot hold; the
-//! environment jiyu does own can.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -67,7 +33,6 @@ use super::{Finding, State};
 use crate::ssr;
 use crate::ssr::proxy::Proxy;
 
-/// How long one client gets before the report goes on without it. Every
 /// client measured answered in under 250 ms against loopback; this is only
 /// here so that one that hangs cannot hold the report.
 const DEADLINE: Duration = Duration::from_secs(3);
@@ -77,12 +42,9 @@ const DEADLINE: Duration = Duration::from_secs(3);
 /// the status says it without depending on the wording.
 const CURL_CERT_EXIT: i32 = 60;
 
-/// A client an agent reaches for, and the program that makes it fetch a
-/// URL and fail loudly if the certificate is refused.
 struct Client {
     name: &'static str,
     program: &'static str,
-    /// `{url}` in any argument is replaced by the URL to fetch.
     args: &'static [&'static str],
     /// The CA variable that reaches this client (ADR 0009).
     variable: &'static str,
@@ -142,44 +104,24 @@ const CLIENTS: &[Client] = &[
     },
 ];
 
-/// What one client said when it was asked.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reach {
-    /// It fetched the URL, so it trusts jiyu.
     Trusted,
-    /// It refused the certificate, in its own words.
     Untrusted(String),
-    /// Something else stopped the fetch, so this says nothing about trust.
     Unasked(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asked {
     pub client: &'static str,
-    /// The CA variable that reaches this client (ADR 0009).
     pub variable: &'static str,
     pub reach: Reach,
 }
 
-/// What jiyu already knows about this machine, for the half of the line
-/// that says why a client said no.
-///
-/// Everything here is read once, by the caller, and passed in as a value.
-/// The line it feeds is the one part of the report that describes the
-/// environment it is running in, so a version of it that reached for that
-/// environment itself would be a check nobody can pin down: the first
-/// attempt read `SSL_CERT_FILE` inside the formatting and passed on macOS
-/// while failing in CI, where Nix sets that variable for every job.
 pub struct Surroundings {
-    /// Whether the System keychain trusts jiyu's root.
     pub trusted: bool,
-    /// Whether the working directory is inside a repository jiyu has given
-    /// a URL to, which is where the replacing variables apply (ADR 0009).
     pub in_repo: bool,
-    /// The CA variables that are set where the clients were asked, which
-    /// is the environment they inherited (`variables_set_here`).
     pub variables_set: Vec<&'static str>,
-    /// Whether Playwright's browsers are on this machine.
     pub browsers: bool,
     pub ca_root: PathBuf,
     /// The proxy this environment would send jiyu's names to, if any
@@ -187,12 +129,9 @@ pub struct Surroundings {
     /// asked above had jiyu's TLD in their bypass list, so this says what a
     /// client started outside jiyu would do, not what one did.
     pub proxy: Option<Proxy>,
-    /// jiyu's TLD, for the entry the line tells the reader to add.
     pub tld: &'static str,
 }
 
-/// The CA variables set in this process, which every client asked from
-/// here inherits. The one place in this module that reads the environment.
 pub fn variables_set_here() -> Vec<&'static str> {
     CLIENTS
         .iter()
@@ -201,14 +140,6 @@ pub fn variables_set_here() -> Vec<&'static str> {
         .collect()
 }
 
-/// Asks every client on `PATH` to fetch `url`, all at once, so the line
-/// costs the slowest client rather than the sum of them.
-///
-/// The clients inherit this process's environment — the CA variables above
-/// all, because what the report is for is what the user's own commands
-/// meet. `bypass` is the one thing added to it: the bypass list that keeps
-/// jiyu's name off the wire, computed once by the caller from this
-/// process's own environment (`ssr::proxy::bypass_here`).
 pub async fn ask_all(url: &str, bypass: Option<&str>) -> Vec<Asked> {
     let handles: Vec<_> = CLIENTS
         .iter()
@@ -227,11 +158,6 @@ pub async fn ask_all(url: &str, bypass: Option<&str>) -> Vec<Asked> {
     out
 }
 
-/// What jiyu tells the clients it starts about the proxy: both spellings of
-/// the bypass list, or nothing when jiyu's names already skip it.
-///
-/// Stated as a value rather than set from inside `ask`, so that what one of
-/// these processes is told can be checked without starting one.
 fn bypass_env(bypass: Option<&str>) -> Vec<(&'static str, String)> {
     let Some(list) = bypass else {
         return Vec::new();
@@ -242,8 +168,6 @@ fn bypass_env(bypass: Option<&str>) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// `None` when the client is not on `PATH`: a machine without Deno is not
-/// a machine with a problem.
 async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
     let args: Vec<String> = client.args.iter().map(|a| a.replace("{url}", url)).collect();
     let run = tokio::process::Command::new(client.program)
@@ -272,18 +196,10 @@ async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option
     }
 }
 
-/// What a client's exit status and message amount to.
-///
 /// The default is "could not ask", not "not trusted": a client that failed
 /// for a reason jiyu does not recognise — the daemon went away mid-report,
 /// a program invoked in a way a newer release changed — must not be
 /// reported as refusing the certificate.
-///
-/// A proxy is not among the reasons weighed here. It was, and the predicate
-/// could only ever be a guess at other people's wording (#183); now the
-/// clients are asked past the proxy and the proxy is read from the
-/// environment, so this question is the one it was always meant to be:
-/// trusted, refused, or no answer jiyu can read.
 fn reach(code: Option<i32>, text: &str) -> Reach {
     if code == Some(0) {
         return Reach::Trusted;
@@ -303,8 +219,6 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
     }
 }
 
-/// The line on which a client said it would not verify the certificate.
-///
 /// Measured: Node 26.9.0 says `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, Bun
 /// 1.4.2 says `unable to get local issuer certificate`. The rest are the
 /// wordings OpenSSL, rustls, and curl print; anything not listed falls
@@ -326,19 +240,11 @@ fn refusal(text: &str) -> Option<&str> {
     })
 }
 
-/// Whether Playwright's browsers are on this machine.
-///
-/// They are not on `PATH` — Playwright keeps them in a cache of its own —
-/// so this is the only way to know they are worth a word. The environment
-/// is read here and nowhere below, so `browsers_at` can be asked a
-/// question with one answer.
 pub fn browsers_installed(home: &Path) -> bool {
     let configured = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").map(PathBuf::from);
     browsers_at(home, configured.as_deref())
 }
 
-/// `configured` is `PLAYWRIGHT_BROWSERS_PATH`, which Playwright honours in
-/// place of its caches rather than alongside them.
 fn browsers_at(home: &Path, configured: Option<&Path>) -> bool {
     match configured {
         Some(dir) => dir.is_dir(),
@@ -348,9 +254,6 @@ fn browsers_at(home: &Path, configured: Option<&Path>) -> bool {
     }
 }
 
-/// Whether `dir` is inside a repository jiyu has given a URL to, which is
-/// where the replacing CA variables apply (ADR 0009). The daemon writes
-/// that list for the shell hook; this reads the same file.
 pub fn inside_a_repo_with_a_url(repos: &Path, dir: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(repos) else {
         return false;
@@ -360,7 +263,6 @@ pub fn inside_a_repo_with_a_url(repos: &Path, dir: &Path) -> bool {
         .any(|root| dir == Path::new(root) || dir.starts_with(root))
 }
 
-/// The line when there is nothing to ask about, because nothing is serving
 /// the name. Asking anyway would spend six process starts to rediscover
 /// what the first line of the report already says.
 pub fn not_running(url: &str) -> Finding {
