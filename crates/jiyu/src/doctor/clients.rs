@@ -2,16 +2,9 @@
 //!
 //! `jiyu doctor` said `✓ Trust` while `node -e "fetch('https://…')"` failed
 //! with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (#155): the keychain was right
-//! and irrelevant, because a runtime carrying its own CA list is reached by
-//! So this asks instead of inferring, which is what ADR 0005 calls for:
-//! 接続の結果で判断する. Each client found on `PATH` fetches one jiyu name
-//! and the line reports what came back.
 //! The clients are started with `.<tld>` in `NO_PROXY`, the same value
 //! `jiyu run` gives the command it starts (ADR 0026). Without it, three of
 //! them put jiyu's own name on the wire: measured against a listener on
-//! loopback standing in for a company proxy, `jiyu doctor` produced
-//! rather than a new one — and a diagnosis that sends the name it is
-//! diagnosing off the machine is worse than no diagnosis.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,30 +14,20 @@ use super::{Finding, State};
 use crate::ssr;
 use crate::ssr::proxy::Proxy;
 
-/// client measured answered in under 250 ms against loopback; this is only
-/// here so that one that hangs cannot hold the report.
 const DEADLINE: Duration = Duration::from_secs(3);
 
-/// `curl`'s exit status for a certificate it would not verify
-/// (`CURLE_PEER_FAILED_VERIFICATION`). Its message is matched as well, but
-/// the status says it without depending on the wording.
 const CURL_CERT_EXIT: i32 = 60;
 
 struct Client {
     name: &'static str,
     program: &'static str,
     args: &'static [&'static str],
-    /// The CA variable that reaches this client (ADR 0009).
     variable: &'static str,
 }
 
-/// `fetch` resolves for any status, so only a refused certificate reaches
-/// the `catch`; a 404 from a name with no dev server behind it is an answer
-/// like any other.
 const JS: &str =
     "fetch('{url}').then(()=>{},e=>{console.error((e.cause&&e.cause.code)||e.message);process.exitCode=1})";
 
-/// `urlopen` raises for a 404 as well as for a certificate, so the status
 /// error is swallowed and only the certificate one is left to exit with.
 const PY: &str = "import urllib.error,urllib.request\n\
                   try:\n    urllib.request.urlopen('{url}',timeout=3)\n\

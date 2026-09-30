@@ -1,8 +1,5 @@
 //! `jiyu uninstall`: takes back what `jiyu init` put on this machine.
 //!
-//! The steps mirror `jiyu init` and run in the reverse order, each asking
-//! first. Anything already gone is reported as nothing to remove, so an
-//! uninstall after a half-finished install still gets to the end.
 //!
 //! The user's settings are kept unless they ask for them to go: they are
 //! theirs, and reinstalling with them in place is the common case.
@@ -19,13 +16,8 @@ use jiyu_platform::trust;
 use crate::init::Asker;
 use crate::{ca, client, ssr};
 
-/// How long a daemon that was asked to stop is given. It closes its
-/// listeners and removes its control socket on SIGTERM: on this Mac a
-/// foreground daemon's socket was gone within the first 50ms poll. Five
-/// seconds leaves room for one finishing a request.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How often the control socket is asked whether the daemon has gone.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
 pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
@@ -33,8 +25,6 @@ pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
     println!("jiyu uninstall takes back what jiyu init set up. Each step asks first.\n");
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
 
-    // The daemon goes first, before `files_step` removes the CA it is
-    // issuing certificates from and the URLs it is serving.
     agent_step(&ask, &home).await?;
     ca_step(&ask)?;
     resolver_step(&ask)?;
@@ -49,22 +39,13 @@ pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What is left of the daemon: what launchd holds, and what answers the
-/// control socket.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Daemon {
-    /// launchd has jiyu's job, or its plist is waiting for the next login.
     at_login: bool,
-    /// A daemon answers the control socket while launchd holds no job of
-    /// jiyu's, which means the user started it themselves with `jiyu daemon
-    /// run` — the way `jiyu init` offers to whoever turns down autostart.
     by_hand: bool,
-    /// Which process that daemon is. A daemon older than the field jiyu
-    /// reports it in leaves this empty, and then it can only be named.
     pid: Option<u32>,
 }
 
-/// Stops the daemon — launchd's, or one the user started by hand — and
 /// takes the `LaunchAgent` away, so nothing starts at the next login.
 async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     let plist = service::plist_path(home);

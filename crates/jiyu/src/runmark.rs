@@ -1,7 +1,5 @@
 //! What `jiyu run` leaves outside the process it starts (ADR 0023, #127).
 //!
-//! `jiyu run` marks what it starts with an environment variable, and
-//! everything below inherits it. That marker lives in the process, and on
 //! macOS a process can lose it: the region holding the command line holds
 //! the environment after it, so a dev server that writes a title of its own
 //! over that region takes both. Puma does this, and Rails runs on Puma. The
@@ -13,11 +11,6 @@
 //! says that process started. Both survive the `exec` that turns `jiyu run`
 //! into the command it was given, so the mark names the dev server itself.
 //!
-//! The start time is what keeps a mark honest. A mark outlives the process
-//! it was left for — nothing is there to remove it when a dev server ends —
-//! and pids come round again. A stale mark matches nothing, because the
-//! process wearing that pid now started at a different microsecond, and the
-//! next `jiyu run` sweeps it away. A URL given to the wrong process would be
 //! worse than no URL at all, and this cannot give one.
 //!
 //! What a mark does not reach is a dev server that puts itself outside the

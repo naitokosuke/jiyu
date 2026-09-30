@@ -1,22 +1,11 @@
 //! Why the daemon is not answering, for the commands a user meets that
 //! through (requirements: 常駐と管理).
 //!
-//! `jiyu ls`, `jiyu url` and `jiyu watch` are the three the requirements
-//! call 日常的に使う, so a daemon that is down is met through one of them
-//! and never through `jiyu doctor`: nobody runs that on a hunch. They used
-//! to answer with one sentence whatever was wrong — `is it running? jiyu
-//! doctor tells` — which asks the user the question they ran the command to
-//! have answered, and points at the command that reports rather than the
-//! one that repairs (#188).
 //!
 //! The states are told apart by the three things that can be read while the
 //! daemon is silent, because each of them has a different way back: the
 //! record of starts the daemon leaves behind ([`crate::daemon::starts`]),
 //! whether launchd was ever given its job, and whether launchd holds it now.
-//! `jiyu doctor` reads the same three ([`crate::doctor::checks::diagnose`])
-//! and then goes on to open the keychain, run `security`, and make five HTTP
-//! clients connect; none of that belongs on the error path of a command an
-//! agent runs in a loop.
 //!
 //! What this costs, in the order the questions are asked: one read of
 //! `starts.json`, one stat of the plist (under 0.1 ms), and — only when

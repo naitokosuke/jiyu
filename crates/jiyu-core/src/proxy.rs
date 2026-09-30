@@ -1,25 +1,14 @@
 //! What the proxy decides about a request and its answer, with nothing of
 //! hyper in it (docs/design/README.md, プロキシ, 転送).
 //!
-//! The proxy applies these: it reads the headers, asks here, and writes
-//! what comes back. What is here is everything that can be asked of a
-//! request and the settings alone — which address a wildcard listener is
-//! reached on, whether a request is a page a person will look at, what
-//! `Origin` and `Referer` to present to an upstream that expects another
-//! origin, and how to put the browser's own origin back into the answer.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::rewrite::Rewrite;
 
-/// The address to connect to a server on, given every address it listens
-/// on for one port.
-///
 /// A wildcard listener (`0.0.0.0`, `::`) is reached through the loopback
 /// address of its family, and IPv4 is preferred, because a dual-stack
 /// `::` accepts IPv4 too where a `0.0.0.0` never accepts IPv6. A server
-/// that listens on one specific address is reached there. Nothing listens
-/// on no address.
 pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Option<SocketAddr> {
     let mut v4 = false;
     let mut v6 = false;
@@ -42,7 +31,6 @@ pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Op
     Some(SocketAddr::new(ip, port))
 }
 
-/// Whether a request is a page navigation, the only kind that gets the
 /// guide page. Scripts, `fetch`, and HMR pings get a short status instead:
 /// HTML where they expect JSON or JavaScript fails in confusing ways.
 ///
