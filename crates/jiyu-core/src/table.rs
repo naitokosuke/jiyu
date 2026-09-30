@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::name::Name;
 
-/// Number of names kept by default. Past this, stopped names are reclaimed
 /// starting from the least recently used.
 pub const DEFAULT_LIMIT: usize = 500;
 
@@ -27,25 +26,14 @@ pub const DEFAULT_LIMIT: usize = 500;
 #[cfg(not(kani))]
 pub const HOLDERS: usize = 8;
 
-/// Under the proofs, two: a reloader and one worker. Every row of every
-/// table the proofs explore carries this many, so the number is the size
-/// of the proof more than anything else, and what the proofs say holds for
-/// tables whose rows record at most two processes.
 #[cfg(kani)]
 pub const HOLDERS: usize = 2;
 
-/// What a name is built from, as far as the table is concerned.
-///
-/// The table never reads a base. It asks whether two are the same, and it
-/// asks each one for the name it makes with a given suffix, so that it can
-/// tell whether that name is taken. The suffix `1` is the plain name; `2`,
-/// `3`, ... are `-2`, `-3`, ... on the first label.
 ///
 /// Two different bases can make one name — `release-2` with no suffix and
 /// `release` with the suffix `2` — which is why the table asks for the
 /// name and compares names, rather than comparing bases and suffixes.
 pub trait Base: Clone + Ord {
-    /// The name a base makes with a suffix.
     type Host: Clone + Ord + fmt::Debug;
 
     fn host(&self, suffix: u32) -> Self::Host;
@@ -63,20 +51,13 @@ impl Base for Name {
     }
 }
 
-/// Where a dev server runs, as far as its name is concerned: the worktree,
-/// the branch checked out when it started, and its working directory.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Place {
-    /// Worktree root; `None` outside Git.
     pub worktree: Option<PathBuf>,
-    /// Branch checked out when the server started; `None` outside Git or on a detached HEAD.
     pub branch: Option<String>,
-    /// Working directory of the process.
     pub dir: PathBuf,
 }
 
-/// What a name is assigned to: a place, and which of the servers in that
-/// place this is.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Key<P = Place> {
@@ -85,13 +66,6 @@ pub struct Key<P = Place> {
     pub slot: Slot,
 }
 
-/// What tells two servers in one working directory apart.
-///
-/// The port is what a server has that its neighbour does not. It is not
-/// perfectly stable — a dev server whose port is taken moves to the next
-/// one — so a server that comes back elsewhere is matched by its name
-/// instead and its row is moved to the new port ([`Table::rekey`]).
-///
 /// It replaces the order in which servers were first seen, which decided
 /// nothing about which server was which: two servers in one directory
 /// swapped URLs whenever they came up in the other order, silently handing
@@ -101,26 +75,14 @@ pub struct Key<P = Place> {
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     Port(u16),
-    /// A row written before jiyu kept the port, kept so that the URLs from
-    /// then still work. The next time that server runs, its row moves to
-    /// its port.
     Nth(u32),
     /// A name held for the process `jiyu run` is about to become, before
     /// anything listens: the run's mark stands in for the port it does not
     /// have yet (ADR 0025). The row moves to its port when that server
     /// turns up ([`Table::rekey`]).
-    ///
-    /// It is the one slot that never reaches `assignments.json`
-    /// ([`Table::kept_records`]): a reservation is one daemon's promise to
-    /// one process, it means nothing to the next daemon, and writing a
-    /// shape an older jiyu cannot read would cost the user every name they
-    /// have the first time they ran one.
     Run(Process),
 }
 
-/// One process, told apart from every other by the microsecond the kernel
-/// says it started.
-///
 /// A pid on its own comes round again, so a pid on its own would hand a
 /// name to whatever process wears it next. The start time is what makes
 /// the pair name one process and no other for as long as the machine is
@@ -130,13 +92,9 @@ pub enum Slot {
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Process {
     pub pid: u32,
-    /// Microseconds since the Unix epoch, as
-    /// `jiyu_platform::listen::started_at` reads them.
     pub started_at: u64,
 }
 
-/// The processes seen listening for one name, at most [`HOLDERS`] of them,
-/// each recorded once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Holders([Option<Process>; HOLDERS]);
@@ -158,7 +116,6 @@ impl Holders {
         self.0.iter().flatten().count()
     }
 
-    /// Records `process`, unless it is recorded already or there is no room.
     fn add(&mut self, process: Process) {
         if self.contains(process) {
             return;
@@ -220,31 +177,11 @@ pub struct Entry<B: Base = Name, C = String> {
     pub name: B::Host,
     pub running: bool,
     pub last_used: u64,
-    /// The processes seen listening for this name, kept so that a daemon
-    /// starting again can tell a dev server that is new to it from one that
-    /// is new.
     /// A daemon starts with nothing running and reads the branch each
-    /// worktree is on now, which is not the branch its dev servers were
-    /// started on; naming by that would rename a server that never stopped,
-    /// and since ADR 0019 the daemon replaces itself at every upgrade. A
-    /// process that is in here is a process this name was already given to,
-    /// whatever the key says about the branch.
     #[serde(default, skip_serializing_if = "Holders::is_empty")]
     pub processes: Holders,
-    /// The command of the `jiyu run` this name was last given to, where one
-    /// started it (ADR 0025).
-    /// It is what tells two dev servers in one directory apart before
-    /// either has a port. The port does it afterwards, and nothing else
-    /// can: they are in the same worktree, on the same branch, in the same
-    /// directory, and their names are built from all three, so a name held
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<C>,
-    /// The file system the place was on when the name was assigned, as the
-    /// kernel numbers devices, where the platform can say.
-    /// It is what tells a place that was deleted from one that is only out
-    /// of reach: when the directory is not there, the nearest ancestor that
-    /// is says which file system it is on now, and a different number
-    /// means the mount went away with the directory on it (ADR 0017,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<u64>,
 }
@@ -266,7 +203,6 @@ pub struct Assigned<P = Place, B: Base = Name, C = String> {
     pub reclaimed: Vec<Record<P, B, C>>,
 }
 
-/// The table has no room for another name: every row is a running dev
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
@@ -348,16 +284,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         N
     }
 
-    ///
-    /// This is how a daemon recognises a dev server it has already named
-    /// after starting again with nothing running. The pair names one
-    /// process, so the answer is that server's row whatever branch its
-    /// worktree is on now.
-    ///
-    /// The port is asked for as well because one process can listen on two
-    /// of them, and two ports are two dev servers with two names (ADR 0017).
-    /// A process cannot move between ports without stopping, so a row that
-    /// this process holds on this port is the one it holds now.
     pub fn held_by(&self, process: Process, port: u16) -> Option<&Key<P>> {
         self.rows
             .iter()
@@ -366,12 +292,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .map(|record| &record.key)
     }
 
-    /// Marks `key` as running and returns its name, assigning a new one if
-    /// the key has none. `process`, where the platform can say which process
-    /// this is, is recorded as one of the processes holding the name.
-    ///
-    /// A new name that collides with any kept name, running or stopped, gets
-    /// `-2`, `-3`, ... on its first label.
     pub fn assign(
         &mut self,
         key: Key<P>,
@@ -382,9 +302,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.take(key, base, process, true, now)
     }
 
-    /// Holds a name for `key` with nothing listening on it yet: the name
-    /// `jiyu run` gives the command it is about to start, before that
-    /// command has opened a socket for anything to find.
     ///
     /// A held name is a stopped name in every way that shows — it is in the
     /// list, it leads to the guide page, it blocks a collision — and it is
