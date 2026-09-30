@@ -27,18 +27,11 @@ pub struct Up {
     pub joined: bool,
     /// False for the one path that answers without touching anything: a
     /// process already recorded as listening on this port, reported a
-    /// second time. That is not the everyday path — the detector reports a
-    /// server once, when it appears (ADR 0007) — but the core says "save
-    /// this" from what comes back here, and a flag that is true whether or
-    /// not anything happened cannot be read to find out whether anything
-    /// did (#219).
     pub changed: bool,
 }
 
 pub struct Stopped {
     pub running: Running,
-    /// No other process of the same server is left listening, so the URL
-    /// has stopped serving and its name is kept as stopped.
     pub last: bool,
 }
 
@@ -46,22 +39,13 @@ pub struct Stopped {
 struct Reservation {
     key: Key,
     /// A name was made for this run rather than found. It is the first time
-    /// this URL exists, and the dev server that comes to wear it is what is
-    /// announced (ADR 0018) — the promise itself is not, because nothing
-    /// answers on it yet.
     first: bool,
-    /// The command the run was given, recorded on whichever row its dev
-    /// server ends up with, so that the next run of it is recognised
-    /// ([`Entry::run`]).
     command: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
     pub process: Option<Process>,
-    /// The mark of the `jiyu run` that started it, where one did
-    /// (ADR 0025). The name that run was promised waits under this mark
-    /// until the port it was made for turns up (#148).
     pub run: Option<Process>,
 }
 
@@ -71,9 +55,6 @@ pub struct Reserved {
 }
 
 /// An unmounted drive, a network volume that dropped, a container's bind
-/// mount that is not there right now: the directory answers "no" to
-/// `exists()`, and so would a directory that was deleted. They are not the
-/// same. A place that is only out of reach keeps its rows, which nothing
 /// reclaims and nothing takes over; a place that is gone gives them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
@@ -88,31 +69,15 @@ pub type Ask = fn(&Key, &Entry) -> Presence;
 pub struct Registry {
     table: Table,
     running: BTreeMap<ServerId, Running>,
-    /// Names promised to a run before its dev server listens, by the mark
-    /// that run left outside its process (ADR 0025, #148).
-    ///
-    /// It lives here rather than in the table because it is this daemon's
-    /// promise to a process this daemon can still ask about. The rows it
-    /// holds are in the table, where everything else that decides a name
-    /// can see them.
     reserved: BTreeMap<Process, Reservation>,
     presence: Ask,
 }
 
 impl Registry {
-    /// The processes each row records are kept: a dev server that outlived
-    /// the daemon before this one is still listening, and that is how it is
-    /// recognised rather than named again ([`Registry::up`], #135).
     pub fn new(table: Table) -> Self {
         Self::asking(table, |_, _| Presence::Present)
     }
 
-    /// A worktree that moved is the same worktree, and the absolute paths in
-    /// a key are the only thing that says otherwise: the same repository on
-    /// the same branch in a new place has the same name and a different key,
-    /// so the row it left behind held the plain name and the new one earned
-    /// a `-2` that never came off (#190). The rows left behind are what this
-    /// question is for.
     pub fn asking(mut table: Table, presence: Ask) -> Self {
         table.stop_all();
         Self {
@@ -167,22 +132,12 @@ impl Registry {
             Some(known) => known.clone(),
             None => here,
         };
-        // A second process on the same port, in the same place, is the same
-        // server seen twice: a reloader and its worker share the socket, so
-        // they share the key and therefore the URL (#130).
         let joined = self.holders(&key).next().is_some();
-        // The name this run was promised is waiting under its mark, and this
-        // is the port that promise was made for. One run can start two dev
         // servers, and only the first of them wears the name: the promise is
         // taken here and the second is named as any other server is (#148).
         let held = run.and_then(|mark| self.reserved.remove(&mark));
         // A port that already has a row keeps it. That row is the URL this
-        // port has been answering on across restarts, which is the promise
-        // ADR 0017 makes to whoever wrote it down, and it outranks a name
-        // held a few seconds ago for a server that had no port yet.
         let promised = held.as_ref().filter(|_| self.table.get(&key).is_none());
-        // The same server on another port, or from before jiyu kept ports,
-        // takes its old row with it rather than a new name.
         if self.table.get(&key).is_none()
             && let Some(old) = promised
                 .map(|held| held.key.clone())
@@ -194,16 +149,8 @@ impl Registry {
         // Read now, while the place is there: it is what the question
         // "deleted, or unmounted?" is answered against later.
         self.table.set_device(&key, device);
-        // A promised row is already in the table, so assigning finds it and
-        // calls the name old. It is new if the promise made it, and this is
-        // the moment ADR 0018 announces — the promise itself was not, with
-        // nothing answering on it yet.
         assigned.first |= promised.is_some_and(|held| held.first);
         if let Some(held) = held {
-            // Whichever row this server ended up with is the row that
-            // command answers on, which is how the next run of it is
-            // recognised — including the run whose promise this port's own
-            // row has just overridden, so that it is right from now on.
             self.table.remember_run(&key, held.command.clone());
             self.drop_unused(&held.key, &key);
         }
@@ -224,19 +171,12 @@ impl Registry {
         })
     }
 
-    /// Holds a name for the process `jiyu run` is about to become, so that
-    /// the command it starts is told its own URL before it listens (#148).
-    ///
     /// The name is the one this command answered on the last time it was
     /// run here, and a new name when it has not been run here before. What
     /// it is never is a name some other row is answering on: the port is
     /// what tells two dev servers in one directory apart, and there is no
     /// port yet, so a name taken on a guess would be a URL in a bookmark
     /// moved to the other application (ADR 0017, [`Entry::run`]).
-    ///
-    /// `mark` is what the run left outside its process (ADR 0025), and it is
-    /// what the dev server is recognised by when it finally listens, however
-    /// far below the run it turns out to be.
     pub fn reserve(
         &mut self,
         mark: Process,
@@ -288,22 +228,12 @@ impl Registry {
         })
     }
 
-    /// Removes a row made to hold a name that was not used after all.
-    ///
-    /// It happens when the port the run turned up on had a row of its own,
-    /// which outranks the promise. What was held is then a name nothing
-    /// will ever answer on, and its run is still going, so nothing would
-    /// sweep it for as long as that dev server lives.
     fn drop_unused(&mut self, held: &Key, used: &Key) {
         if held != used && matches!(held.slot, Slot::Run(_)) {
             self.table.reclaim(|key| key == held);
         }
     }
 
-    /// Drops the promises whose process has ended, and with them the rows
-    /// made to hold their names; the rows they only borrowed are left as the
-    /// stopped names they were.
-    ///
     /// A promise lives exactly as long as the mark it was made against. The
     /// marks are swept by the next `jiyu run` (ADR 0025) and so is this, at
     /// the next reservation: a command that dies while building leaves a
@@ -327,9 +257,6 @@ impl Registry {
         dropped
     }
 
-    /// Records that `id` stopped. Once its last process is gone, its name is
-    /// kept as stopped.
-    ///
     /// A dev server that reloads by forking loses a process at every reload
     /// while its port never stops being held, so the name it answers on is
     /// only stopped when nothing is left listening on it (#130).
@@ -348,35 +275,15 @@ impl Registry {
         Some(Stopped { running, last })
     }
 
-    /// The processes listening for the server at `key`.
     fn holders(&self, key: &Key) -> impl Iterator<Item = (&ServerId, &Running)> {
         self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
-    /// Reclaims the stopped names whose keys match `gone`. Names of running
-    /// servers are kept even if their directory disappeared, because the
-    /// server still answers on them.
     pub fn reclaim(&mut self, mut gone: impl FnMut(&Key) -> bool) -> Vec<Record> {
         let running: Vec<Key> = self.running.values().map(|r| r.key.clone()).collect();
         self.table.reclaim(|key| !running.contains(key) && gone(key))
     }
 
-    /// The row of a server that is this one, seen at another port: the same
-    /// place, or the place this one moved from, under the same name before
-    /// collisions were resolved.
-    ///
-    /// The name is what identifies it. Two servers in one directory that
-    /// answer to the same name are the case the port is there to tell
-    /// apart, so the most recently used row wins and the other keeps its
-    /// own.
-    ///
-    /// A row of this place wins over one left behind, because for that one
-    /// the paths still match and nothing has to be inferred. Among the rows
-    /// left behind, the one that was on this very port wins: a move does not
-    /// change a dev server's port, so without asking, which of two such rows
-    /// the first server to come back takes would be decided by nothing, and
-    /// the API would answer on the web app's URL with the cookies that go
-    /// with it — the swap the port was put in the key to end.
     fn free_row_here(&self, key: &Key, base: &Name) -> Option<Key> {
         let free = self.free_rows(key, base);
         if let Some(here) = latest(free.here.into_iter()) {
@@ -387,26 +294,12 @@ impl Registry {
             .or_else(|| latest(left.into_iter()))
     }
 
-    /// The row the run of `command` is about to become.
-    ///
     /// The command is the one thing that says, before any port exists, which
     /// of the dev servers in a directory a run is about to be: the user
     /// starts each of them with a command of its own, and starts it again
     /// with the same one. A row of this place that no run has been recorded
     /// for is not this run's — it may be the other server's, waiting for the
     /// port it has always had ([`Entry::run`], #148).
-    ///
-    /// "The same one" is the command as [`devcmd::identity`] reads it, and
-    /// not the line character for character. The user adds `--port=8001` to
-    /// a command they have been running for weeks, and it is still that dev
-    /// server; comparing the lines whole made it a new one, with a new URL
-    /// and a new tab (#191).
-    ///
-    /// A row this place left behind when it moved is taken even by a run
-    /// whose command it says nothing about. Nothing will ever come back to
-    /// it — its directory is gone — so it is not the kept row #148 is about,
-    /// and leaving it to block the name would hand this run a `-2` for a
-    /// collision with itself (#190).
     fn row_for_run(&self, key: &Key, base: &Name, command: &str) -> Option<Key> {
         let id = devcmd::identity(command);
         let ran = |(_, entry): &(&Key, &Entry)| {
@@ -423,9 +316,6 @@ impl Registry {
         latest(left.iter().copied().filter(&ran)).or_else(|| latest(left.into_iter()))
     }
 
-    /// The rows under `base` that nothing running and nothing promised is
-    /// using, sorted into the ones of this place and the ones elsewhere.
-    ///
     /// Both come out of one pass. The table holds five hundred names and
     /// every first assignment reads it, so a second pass for the rows
     /// elsewhere took filling one from 81 ms to 111 ms — the same quadratic
