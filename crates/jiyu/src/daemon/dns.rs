@@ -8,40 +8,22 @@
 //! and nothing is ever forwarded. A name outside the TLD is refused, which
 //! is the only honest answer from a server that knows one zone.
 //!
-//! The zone being that small is also why the wire format is written out
-//! here rather than taken from a crate. An answer is one A or one AAAA
-//! record with a constant address, and the code for it is shorter than the
-//! dependency it would replace (docs/tech-notes/dependencies-2026-09.md).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
 
-/// The port jiyu's DNS answers on.
 ///
 /// It is unprivileged on purpose: binding 53 would need root at every
 /// start, which is exactly what the resolver file exists to avoid — that
 /// file takes a port, so the one privileged step stays the one-off write
 /// under `/etc` (ADR 0003). The number follows jiyu's fallback ports, 8480
-/// for 80 and 8443 for 443: 8453 for 53.
-///
-/// It is a constant rather than a setting because the resolver file
-/// records it. A port that could move would have to be written under
-/// `/etc` again every time it did.
 pub const PORT: u16 = 8453;
 
-/// How long an answer may be cached. The answers never change, so this
-/// only decides how long a name keeps resolving after `jiyu uninstall`
-/// takes the resolver file away; a minute costs nothing on loopback.
 const TTL: u32 = 60;
 
-/// Bytes of a DNS message before the question, and the offset the answer
-/// points back to for the name it is answering about.
 const HEADER: usize = 12;
 
-/// Longest query read from the socket. 512 is the limit without EDNS, and
-/// a resolver that announces a larger one still sends questions of a few
-/// dozen bytes; this leaves room for the OPT record and any padding.
 const MAX_QUERY: usize = 1232;
 
 const TYPE_A: u16 = 1;
@@ -55,8 +37,6 @@ const FORMERR: u16 = 1;
 const NOTIMP: u16 = 4;
 const REFUSED: u16 = 5;
 
-/// Where the DNS listens: the IPv4 loopback and nothing else.
-///
 /// The resolver file names `127.0.0.1`, so that is the only address a
 /// query can arrive on, and binding anything wider would open a port to
 /// the network for a server that answers with loopback addresses.
@@ -64,22 +44,8 @@ pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
 
-/// Takes the DNS up, but only where something points at it: the resolver
-/// file is the one thing that sends a query to [`PORT`], so without it the
-/// socket would answer nobody. On the machines that resolve these names
 /// natively — which is most of them — no socket is bound at all.
 ///
-/// That ties the DNS to a file written by `jiyu init` or `jiyu doctor
-/// --fix`, both of which run before the daemon they hand the file to: init
-/// writes it before registering the daemon to start, and the fix restarts
-/// the daemon after writing it.
-///
-/// Answers why the socket is not there, where the resolver file expects it
-/// to be — `None` when the DNS is listening, and also when nothing points
-/// at it and there is nothing for it to answer. Taking the port is decided
-/// once and never tried again, so this is a fact about the whole life of
-/// the daemon, which is what lets
-/// [`health::watch_name_resolution`](super::health::watch_name_resolution)
 /// carry it into the one row the user reads it in (#171).
 pub async fn start(tld: &'static str) -> Option<String> {
     if !jiyu_platform::resolver::points_at(tld, PORT) {

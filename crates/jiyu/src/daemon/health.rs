@@ -18,12 +18,6 @@ fn every(item: Item) -> Duration {
         .unwrap_or_else(|| panic!("{} is reported on the event, not asked", item.name()))
 }
 
-/// Checks whether the OS trusts the root and reports it to the degradation
-/// table. The daemon never registers it: that needs an authorization, which
-/// may only follow a user's command (ADR 0005).
-///
-/// The check repeats, so trust lost to an OS update is noticed while the
-/// daemon runs (docs/design/README.md).
 pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
@@ -41,8 +35,6 @@ pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
     }
 }
 
-/// Checks whether the user lets jiyu notify, repeating so that a change in
-/// System Settings is noticed.
 pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(every(Item::Notifications));
     loop {
@@ -57,15 +49,8 @@ pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
     }
 }
 
-/// Watches the parts of the setup that live outside the daemon: whether it
-/// is registered to start at login, and whether the shells in use source
-/// the hook that gives SSR jiyu's CA. `jiyu doctor --fix` installs the
 /// `LaunchAgent` or adds the shell hook while the daemon runs, and the
 /// table has to catch up without waiting for a restart.
-///
-/// Both were reported once at startup or not at all, so `jiyu ls` could
-/// say a part was broken that had been fixed minutes earlier, and the
-/// shell hook never appeared in the table at all.
 pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     // One cadence for the two rows this reports, so it is the shorter.
     let interval = every(Item::Autostart).min(every(Item::ShellHook));
@@ -83,7 +68,6 @@ pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     }
 }
 
-/// What the OS says about the two parts above, right now.
 fn setup_checks() -> Vec<(Item, Check)> {
     let mut checks = vec![(
         Item::Autostart,
@@ -113,17 +97,6 @@ fn setup_checks() -> Vec<(Item, Check)> {
     checks
 }
 
-/// How often the names jiyu hands out are asked to resolve.
-///
-/// One `getaddrinfo` for a name under the TLD costs this Mac about 0.7 ms
-/// of waiting and 0.1 ms of processor time — nearly all of the waiting is
-/// the mach round trip to `mDNSResponder`, which does the work. A minute
-/// apart, jiyu's own share of that is 0.0002% of a core, against the 0.5%
-/// the requirement allows a resident daemon (常駐時の資源,
-/// `crates/jiyu/tests/scale.rs`), and it is the other process's share that
-/// keeps the cadence here rather than at the detector's one second: there
-/// is no reason to keep `mDNSResponder` awake for an answer that changes
-/// at most a few times in a machine's life.
 ///
 /// A minute is also what makes the check survive the event it exists for.
 /// `tokio::time::interval` counts in [`std::time::Instant`], which on
@@ -133,19 +106,10 @@ fn setup_checks() -> Vec<(Item, Check)> {
 /// a wake. At this cadence the blindness costs at most one minute of
 /// waking time; and an OS update reboots, which starts a new daemon,
 /// whose first tick is immediate.
-///
-/// The number itself is the row's (`Item::NameResolution.watch()`); this
-/// is why it is what it is.
 fn resolution_check_interval() -> Duration {
     every(Item::NameResolution)
 }
 
-/// How long a name that failed to resolve is left before it is asked
-/// again, and the failure believed.
-///
-/// The table is read by a desktop notification that must arrive once
-/// (requirements: OS をアップデートした), and [`Health`] announces every
-/// fall from working — so a check that flickers would announce every
 /// flicker. The flicker to expect is real: `mDNSResponder` is restarted by
 /// VPN clients and by network changes, and for the moment it is down
 /// `getaddrinfo` answers for no name at all. Three seconds is past that
