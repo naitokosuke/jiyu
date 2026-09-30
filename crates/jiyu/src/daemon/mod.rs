@@ -42,16 +42,10 @@ pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
 
-/// Runs the daemon in the foreground until SIGINT, SIGTERM, or a handover
-/// to a new binary, and answers with the status to exit with: zero for a
-/// stop, and [`jiyu_platform::service::HANDOVER_EXIT`] for a handover, so
-/// that launchd starts the successor (ADR 0019).
 ///
 /// Returns zero immediately when this daemon is the third in a minute:
 /// launchd restarts only after a failed exit, so returning zero is how a
 /// daemon that cannot stay up asks not to be started again ([`starts`]).
-/// Nothing is torn down to do it, because at this point nothing has been
-/// set up.
 pub async fn run() -> anyhow::Result<u8> {
     api::mark_start();
     // Before the store, the config, and every watcher, so that a daemon
@@ -88,10 +82,6 @@ pub async fn run() -> anyhow::Result<u8> {
         announcements,
         notices,
     } = state::spawn_with(
-        // The place a row was assigned to is a question for Git, and the
-        // core does no I/O, so it is handed in: a worktree that moved keeps
-        // its URLs instead of earning a suffix against the rows it left
-        // behind (#190).
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
@@ -102,7 +92,6 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let ties = tied_ports.clone();
-    // The core owns these two, so one task writes each of them.
     tokio::spawn(records::save_ports_on_change(tied_ports.clone()));
     tokio::spawn(records::save_choices_on_change(chosen));
     tokio::spawn(records::save_on_change(store, records.clone()));
@@ -129,16 +118,11 @@ pub async fn run() -> anyhow::Result<u8> {
         },
     )
     .await;
-    // That answer is about how this daemon was started, which cannot
-    // change; whether jiyu is registered to start at login can, and so can
-    // the shell hook, so both are looked at again while it runs.
     tokio::spawn(health::watch_setup(tx.clone()));
 
     let handover = upgrade::Handover::default();
     // Only the daemon launchd started runs a copy of jiyu inside jiyu.app,
     // and only launchd will start a successor; one started by hand is
-    // already running the binary that would be watched, and exiting would
-    // leave nothing behind it (ADR 0019).
     if cfg!(target_os = "macos") && started_at_login {
         tokio::spawn(upgrade::watch(
             jiyu_platform::bundle::path(&data_dir),
@@ -153,22 +137,13 @@ pub async fn run() -> anyhow::Result<u8> {
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
     serve_https(&tx, &routes, &proxy, &ports, &data_dir, ssr).await;
 
-    // The names have to resolve before any of the above can be reached,
-    // and on most machines the OS does that by itself. Where it does not,
-    // `jiyu init` has left a resolver file pointing here, and only then is
-    // there anything to answer ([`dns`], ADR 0003).
     let dns_error = dns::start(state::TLD).await;
     // Right after it, because whether the socket was taken is half of the
     // answer and the other half is the machine's. Names that stop
-    // resolving cost the user every URL at once, in Safari, curl, and SSR
-    // alike, with no dialog to click through — and until #171 this was the
-    // one row of the table nothing ever reported.
     tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
 
     // Only a daemon that is missing the standard ports looks for them, and
     // it looks until it can have them, at which point it asks launchd to
-    // load jiyu's job again and so stops itself ([`retake`]). A daemon that
-    // has them spends nothing on this: no task is started at all.
     if retake::wanted(started_at_login, standard) {
         tokio::spawn(retake::watch(
             jiyu_platform::paths::state_dir()?.join("reload.plist"),
@@ -176,10 +151,6 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    // After the ports, because taking them is what answers the question the
-    // core asks of every dev server it is told about: whether a URL handed
-    // out now would reach anything (ADR 0006). Started before them, the
-    // first servers found would be named while that is still unknown.
     tokio::spawn(detector::run(
         tx.clone(),
         config.clone(),
@@ -200,15 +171,9 @@ pub async fn run() -> anyhow::Result<u8> {
                 rejections: Some(proxy.rejections()),
                 refusals: Some(proxy.refusals()),
                 own: Own {
-                    // launchd sends the daemon's output to its log
-                    // (`jiyu_platform::service`); a daemon started by
-                    // hand writes to the terminal, and there is nothing
-                    // to read back.
                     log: started_at_login.then(crate::logs::path).transpose()?,
                     // Only launchd is ever refused the ports. A daemon the
                     // user started by hand never asked for them, so there
-                    // is no holder to name and the reason on file belongs
-                    // to another daemon.
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                 },
             },
@@ -220,10 +185,6 @@ pub async fn run() -> anyhow::Result<u8> {
     }
     // The start this exit leads to is one jiyu asked for, so it is not
     // held against the daemon that takes over: launchd cannot tell a
-    // handover from a panic, and without this the record of starts could
-    // not either ([`starts::note_handover`]). Left to the last moment,
-    // because it is spent by the next start whether or not this one
-    // reaches it.
     starts::note_handover();
     Ok(jiyu_platform::service::HANDOVER_EXIT)
 }

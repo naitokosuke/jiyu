@@ -9,10 +9,6 @@ use jiyu_core::registry::Presence;
 pub use jiyu_core::server::Placement;
 use jiyu_core::table::{Entry, Key};
 
-/// Reads the placement of a process running in `cwd`.
-///
-/// A directory outside any Git worktree (including a bare repository) gets
-/// a plain placement.
 pub fn place(cwd: &Path) -> Placement {
     let dir = canonical(cwd);
     let device = device_of(&dir);
@@ -42,14 +38,11 @@ pub fn place(cwd: &Path) -> Placement {
     }
 }
 
-/// The file system `path` is on, as the kernel numbers devices; `None`
-/// where `path` cannot be read.
 fn device_of(path: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path).ok().map(|metadata| metadata.dev())
 }
 
-/// The file system the nearest ancestor of `path` that does exist is on.
 fn device_under(path: &Path) -> Option<u64> {
     path.ancestors().skip(1).find_map(device_of)
 }
@@ -58,49 +51,22 @@ fn device_under(path: &Path) -> Option<u64> {
 /// they belong to. A server named after one of these says nothing about
 /// which application it is, and a monorepo holding two of them gets
 /// `public`, `public-2` (#147).
-///
-/// The list is short on purpose: a name here only starts the question, and
-/// [`skip_serving_dir`] answers it with where the command was run.
 const SERVING_DIRS: &[&str] = &["public", "dist", "build", "www"];
 
-/// Whether the directory this placement is named after is one a framework
-/// may have chosen, so that [`skip_serving_dir`] is worth the system call
-/// that reads another process's directory. Every other server is named by
-/// its own working directory, as it always was.
 pub fn in_serving_dir(place: &Placement) -> bool {
     place.worktree.as_deref() != Some(place.dir.as_path())
         && SERVING_DIRS.contains(&file_name(&place.dir).as_str())
 }
 
-/// Names the server after `command_dir`, where the user ran the command
-/// that started it, when a framework put the process that listens in a
-/// serving directory below it (#147).
-///
-/// `php artisan serve` runs in the project and starts the PHP built-in
-/// server as a child with its working directory set to `public_path()`, so
-/// the directory ADR 0017 names the server after is one the user never
-/// chose and never sees: every Laravel application, in every repository, is
-/// `public.<branch>.<repo>`.
-///
-/// Both halves of the rule are needed. The directory being below the one
-/// the command was run in is what says the framework chose it rather than
-/// the user — but on its own it would take the name away from every server
-/// a monorepo's single command starts in a package of its own, which is the
-/// case ADR 0017 exists for (`playground/node` starts seven from one
 /// `vp run dev`). The name being one that describes serving is what says
 /// there is nothing to lose by climbing — but on its own it would rename
 /// `apps/www`, which is a package like any other, and whose server is
 /// started there.
 pub fn skip_serving_dir(place: &mut Placement, command_dir: &Path) {
     let command_dir = canonical(command_dir);
-    // Only a directory below the one the command runs in can have been
-    // chosen by anything but the user.
     if !place.dir.starts_with(&command_dir) {
         return;
     }
-    // Where the climb ends: the directory the command runs in, and the
-    // worktree root in any case, because above the root the repository —
-    // and so the name — is another one's.
     let mut dir = place.dir.as_path();
     let top = |dir: &Path| dir == command_dir || Some(dir) == place.worktree.as_deref();
     while !top(dir) && SERVING_DIRS.contains(&file_name(dir).as_str()) {
@@ -115,9 +81,6 @@ pub fn skip_serving_dir(place: &mut Placement, command_dir: &Path) {
         return;
     }
     let dir = dir.to_owned();
-    // The worktree, the branch and the repository are the same all the way
-    // up to the root; only which directory inside it names the server
-    // changes.
     match &mut place.origin {
         Origin::Git { subdir, .. } => {
             *subdir = (Some(dir.as_path()) != place.worktree.as_deref()).then(|| file_name(&dir));
@@ -147,9 +110,6 @@ fn worktree_of(dir: &Path) -> Option<Found> {
     })
 }
 
-/// The worktree `dir` belongs to: the nearest directory at or above it that
-/// holds a `.git` directory or file.
-///
 /// A bare repository has no worktree, and the directories inside it hold no
 /// `.git` of their own, so a process running there gets a plain placement.
 fn worktree_root(dir: &Path) -> Option<PathBuf> {
@@ -163,7 +123,6 @@ fn worktree_root(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The branch checked out in `worktree`, or `None` for a detached HEAD.
 fn checked_out_branch(worktree: &Path) -> Option<String> {
     match checked_out(worktree) {
         CheckedOut::Branch(branch) => Some(branch),
@@ -171,29 +130,13 @@ fn checked_out_branch(worktree: &Path) -> Option<String> {
     }
 }
 
-/// What a worktree has checked out, as [`checked_out`] found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckedOut {
     Branch(String),
-    /// A commit rather than a branch, which is also how a `HEAD` pointing
-    /// anywhere but at a local branch reads: there is no branch name either
-    /// way.
     Detached,
-    /// The worktree is gone, or its `HEAD` could not be read.
     Unknown,
 }
 
-/// What `worktree` has checked out right now.
-///
-/// `HEAD` holds `ref: refs/heads/<branch>` while a branch is checked out,
-/// and the commit's hash while it is not.
-///
-/// The placement of a running dev server is read once, when it is found, and
-/// names its URL from then on. This is the other question: what the worktree
-/// has checked out at the moment someone asks, which `jiyu ls` compares with
-/// the branch in the URL (requirements: URL の割り当て). The user switches
-/// branches whenever they like and nothing tells jiyu, so the answer holds
-/// only for the instant it was read.
 pub fn checked_out(worktree: &Path) -> CheckedOut {
     let Some(git_dir) = git_dir(worktree) else {
         return CheckedOut::Unknown;
@@ -212,8 +155,6 @@ pub fn checked_out(worktree: &Path) -> CheckedOut {
     }
 }
 
-/// The fetch URL of the `origin` remote, read from the repository's config.
-///
 /// The config is read as the plain INI it almost always is. A repository
 /// that keeps the remote somewhere else — behind an `include` directive, or
 /// in a conditional include — reads as having no remote, and the repository
@@ -243,8 +184,6 @@ fn origin_url(common: &Path) -> Option<String> {
     None
 }
 
-/// The Git directory of `worktree` itself: `.git` in the main worktree, and
-/// the directory the `.git` file points at in a linked one.
 fn git_dir(worktree: &Path) -> Option<PathBuf> {
     let dot_git = worktree.join(".git");
     if dot_git.is_dir() {
@@ -252,8 +191,6 @@ fn git_dir(worktree: &Path) -> Option<PathBuf> {
     }
     let pointer = fs::read_to_string(&dot_git).ok()?;
     let path = Path::new(pointer.trim().strip_prefix("gitdir:")?.trim()).to_owned();
-    // The pointer may be relative to the worktree, as `git worktree` writes
-    // it when the worktree sits beside the repository.
     Some(if path.is_absolute() {
         path
     } else {
@@ -261,9 +198,6 @@ fn git_dir(worktree: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Name of the main worktree's directory, from the common Git directory
-/// (`/src/shop/.git` gives `shop`). Linked worktrees share it, so they all
-/// get the same repository name even when placed elsewhere.
 fn main_worktree_name(common_dir: &Path) -> String {
     if common_dir.file_name().is_some_and(|name| name == ".git")
         && let Some(parent) = common_dir.parent()
@@ -274,9 +208,6 @@ fn main_worktree_name(common_dir: &Path) -> String {
     name.strip_suffix(".git").map(str::to_owned).unwrap_or(name)
 }
 
-/// Whether the worktree, branch, or directory a name was assigned to has
-/// been deleted, so the name can be reclaimed.
-///
 /// This only looks at directories and ref files and does not open the
 /// repository, because it runs for every kept name. It answers `true` only
 /// when the deletion is certain; anything it cannot read counts as present.
@@ -284,16 +215,6 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
     presence_of(worktree, branch, dir, None) == Presence::Gone
 }
 
-/// Whether the place a row of the assignment table was assigned to is
-/// still there, out of reach, or gone (ADR 0017).
-///
-/// Two things ask it, and they ask the same function so that they cannot
-/// disagree: the sweep, which reclaims the names of places that are gone,
-/// every five minutes (`jiyu::daemon::records`); and the choosing of a
-/// name, for the one row that would otherwise make this name a suffixed
-/// one, so that a worktree that moved carries its URLs with it instead of
-/// earning a `-2` against the rows it left behind
-/// (`jiyu_core::registry::Registry::asking`).
 ///
 /// A directory that is not there was either deleted or unmounted with the
 /// file system it was on. The row remembers which file system that was
