@@ -20,7 +20,6 @@ pub const LABEL: &str = "dev.jiyu.daemon";
 /// the daemon again.
 pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 
-///
 /// It has to be a failing status: `KeepAlive` below starts the daemon
 /// again after a failed exit and not after a clean one, so a handover that
 /// exited zero would leave nothing running — and zero is already spoken

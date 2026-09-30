@@ -9,15 +9,6 @@
 //! the reason is written down when it is heard, or it is lost. The holder
 //! is read live instead, because the process listening now is the one
 //! worth naming now.
-//!
-//! What can be read live is only this user's own processes: without
-//! privilege macOS says nothing about another user's sockets, and
-//! `listening_tcp` walks the pids of this user for that reason. Binding
-//! the port to find out is no help either, since a bind on 443 fails with
-//! EACCES whether or not anything holds it. Where the holder cannot be
-//! seen, the report says so and says why, because "another user on this
-//! machine has it" tells the user to go and ask an administrator, and a
-//! hedge tells them nothing (#107).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -27,18 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{read_json_or_default, write_json};
 
-/// The ports jiyu asks launchd for (ADR 0006).
 const STANDARD: [u16; 2] = [80, 443];
 
-/// What is known about the standard ports between one asking and the next.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Refusal {
-    /// launchd's own words. Empty when it opened the ports, so that
-    /// freeing a port and fixing it again leaves nothing stale behind.
     message: String,
-    /// When the daemon last loaded the `LaunchAgent` again by itself to ask
-    /// for the ports, in seconds since the Unix epoch, or zero for never.
-    ///
     /// It is written here because it has to outlive the daemon that wrote
     /// it: the asking is what stops that daemon, and the one that takes its
     /// place is the one that must not ask again straight away
@@ -55,8 +39,6 @@ fn load() -> Refusal {
     path().map(|path| read_json_or_default(&path)).unwrap_or_default()
 }
 
-/// Writes down what launchd said when it refused the standard ports, or
-/// clears it when it opened them. For whoever loaded the `LaunchAgent`.
 pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
     let mut kept = load();
     refusal.unwrap_or_default().trim().clone_into(&mut kept.message);
@@ -64,8 +46,6 @@ pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes down that jiyu is about to ask launchd for the ports by itself.
-///
 /// Written before the asking rather than after it, because what it guards
 /// against is asking over and over, and an attempt that ends in a daemon
 /// too broken to write anything down is exactly the attempt that must not
@@ -77,7 +57,6 @@ pub(crate) fn note_ask() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// When jiyu last asked by itself, or zero if it never has.
 pub(crate) fn asked_at() -> u64 {
     load().asked_at
 }
@@ -87,8 +66,6 @@ fn recorded() -> Option<String> {
     (!message.is_empty()).then_some(message)
 }
 
-/// Why jiyu does not have the standard ports, as this machine will tell it.
-///
 /// The full listing of listeners walks every file descriptor of every
 /// process of this user, which is why it runs only here, where the ports
 /// are already known to be missing, and not on every `jiyu doctor`.
@@ -97,8 +74,6 @@ pub(crate) fn explanation() -> String {
     explain(recorded().as_deref(), &holders(sockets))
 }
 
-/// This user's processes that are in jiyu's way on a standard port.
-///
 /// launchd binds 127.0.0.1 and `::1` (ADR 0006), and macOS lets a wildcard
 /// bind take those addresses with them, so a listener on a loopback or on
 /// the wildcard is a holder and one bound to a LAN address of its own is
@@ -113,7 +88,6 @@ fn holders(sockets: Vec<ListeningSocket>) -> Vec<ListeningSocket> {
         .collect()
 }
 
-/// The clause the `Standard ports` finding ends with.
 fn explain(refusal: Option<&str>, holders: &[ListeningSocket]) -> String {
     // One entry per process, so a server holding both ports is named once.
     let mut named: Vec<(u32, String, Vec<u16>)> = Vec::new();
@@ -148,7 +122,6 @@ fn explain(refusal: Option<&str>, holders: &[ListeningSocket]) -> String {
     parts.join("; ")
 }
 
-/// What is left to say about a standard port no process of this user has.
 fn unexplained(refusal: Option<&str>, unseen: &[u16]) -> String {
     let one = unseen.len() == 1;
     let them = if one { "it" } else { "them" };

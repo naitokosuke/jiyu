@@ -7,13 +7,11 @@
 //! is loopback and that is the whole zone, so there is nothing to look up
 //! and nothing is ever forwarded. A name outside the TLD is refused, which
 //! is the only honest answer from a server that knows one zone.
-//!
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
 
-///
 /// It is unprivileged on purpose: binding 53 would need root at every
 /// start, which is exactly what the resolver file exists to avoid — that
 /// file takes a port, so the one privileged step stays the one-off write

@@ -29,7 +29,6 @@ pub const HOLDERS: usize = 8;
 #[cfg(kani)]
 pub const HOLDERS: usize = 2;
 
-///
 /// Two different bases can make one name — `release-2` with no suffix and
 /// `release` with the suffix `2` — which is why the table asks for the
 /// name and compares names, rather than comparing bases and suffixes.
@@ -302,7 +301,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.take(key, base, process, true, now)
     }
 
-    ///
     /// A held name is a stopped name in every way that shows — it is in the
     /// list, it leads to the guide page, it blocks a collision — and it is
     /// where the URL the child was handed points until the dev server turns

@@ -1,9 +1,5 @@
 //! What one round of detection costs, and what the table costs, at the
 //! sizes the requirements name: 50 dev servers running and 500 URLs kept.
-//!
-//! The bounds are loose; they are here to catch a change that makes a
-//! round an order of magnitude slower, not to measure the machine. Run
-//! with `--nocapture` to see the timings.
 #![allow(clippy::print_stdout, reason = "the timings are the point")]
 
 use std::net::TcpListener;
@@ -35,13 +31,10 @@ fn a_round_of_detection_with_fifty_listeners_is_quick() {
     let listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
-    // Not this process: its own listeners are the ones being counted.
     let own_pid = 0;
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Processes::new();
 
-    // The first round reads every process; later rounds are what the daemon
-    // does every second.
     let (first, _) = round(&mut processes, own_pid, own_uid);
     let mut slowest = Duration::ZERO;
     let mut total = Duration::ZERO;
@@ -58,8 +51,6 @@ fn a_round_of_detection_with_fifty_listeners_is_quick() {
     let average = total / rounds;
     println!("detection: first {first:?}, average {average:?}, slowest {slowest:?}");
 
-    // A round runs once a second (ADR 0007); a tenth of that leaves the
-    // machine to the dev servers.
     assert!(slowest < Duration::from_millis(100), "slowest round: {slowest:?}");
     drop(listeners);
 }
@@ -82,7 +73,6 @@ fn keeping_five_hundred_urls_stays_quick() {
     fill(&mut registry);
     let filled = started.elapsed();
 
-    // What every detection round does for a server that is already known.
     let again = Instant::now();
     fill(&mut registry);
     let repeat = again.elapsed();
@@ -134,8 +124,6 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     let mut before = Registry::new(Table::new());
     report(&mut before, &src, 1000, 0);
 
-    // The daemon after the move: nothing is running, and the rows it loaded
-    // all name places the rename took away.
     let mut registry = Registry::asking(
         Table::from_records(before.table().records()),
         jiyu_detect::git::presence,
@@ -156,8 +144,6 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
         registry.table().iter().all(|(_, entry)| entry.name == entry.base),
         "a URL earned a suffix against a row jiyu already knew was dead"
     );
-    // The same bound as the first assignments above: what the move adds is
-    // one `exists()` for the one row wearing each name.
     assert!(moved < Duration::from_secs(1), "after the root moved: {moved:?}");
 }
 
@@ -203,8 +189,6 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
         );
     });
 
-    // The same answer, over the socket, from a daemon that holds exactly
-    // this view: what a caller pays before the reads above can even start.
     let socket = tmp.path().join("run").join("jiyu.sock");
     let (_tx, view) = tokio::sync::watch::channel(std::sync::Arc::new(servers));
     let control = jiyu::daemon::ControlServer::bind(&socket)
@@ -220,8 +204,6 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
             let _ = stopped.await;
         },
     ));
-    // Warm: the first request of a process pays for TLS-free connection setup
-    // and the JSON machinery, which every later one does not.
     let listed = jiyu::client::servers(&socket).await.expect("the list");
     assert_eq!(listed.running.len(), SERVERS);
     let mut round_trip = Duration::MAX;
@@ -238,8 +220,6 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
          the caller has already paid ({:.0}%)",
         reads.as_secs_f64() / round_trip.as_secs_f64() * 100.0,
     );
-    // An order of magnitude over the 2.35 ms measured, which is what catches
-    // a change that starts asking Git rather than reading `HEAD`.
     assert!(
         reads < Duration::from_millis(100),
         "reading {SERVERS} branches took {reads:?}"
@@ -308,7 +288,6 @@ fn where_a_round_spends_its_time() {
         .collect();
     let own_uid = jiyu_platform::current_uid();
     let mut processes = Processes::new();
-    // Warm up: the first round reads every process.
     let _ = round(&mut processes, 0, own_uid);
 
     let rounds = 5;
@@ -386,11 +365,6 @@ async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
 #[ignore = "takes about a minute"]
 async fn idle_detection_stays_under_the_processor_target() {
     let _turn = turn().await;
-    // The cheap path is what keeps the daemon under the target, and it
-    // needs both halves: the process list, to know which processes may
-    // still be about to listen, and the summary, to ask what they listen
-    // on. Where either is missing the daemon lists in full every scan, and
-    // measuring that here would only report the listing's cost.
     if listen::processes_of_this_user().is_none() || listen::activity_summary(&[]).is_none() {
         println!("no cheap path on this platform; every scan lists in full");
         return;
@@ -399,8 +373,6 @@ async fn idle_detection_stays_under_the_processor_target() {
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
     let own_pid = std::process::id();
-    // Before anything of jiyu's is running, so that what it charges is the
-    // machine's alone.
     let floor_before = floor(own_pid).await;
 
     let tmp = tempfile::tempdir().expect("a temporary directory");
@@ -414,13 +386,6 @@ async fn idle_detection_stays_under_the_processor_target() {
         no_marks(),
     ));
 
-    // Idle is what the requirement names: no proxy requests and no dev
-    // server coming or going. A daemon that has just started is not there
-    // yet — every process it finds on its first scan may be a dev server
-    // still building, so it watches them all for a while (#89) — and what
-    // it costs while doing that is a different number from the one the
-    // target is about. So the measurement begins once that window has
-    // closed and what is left is the daemon at rest.
     tokio::time::sleep(jiyu::daemon::detector::FIRST_SCAN_YOUNG_WINDOW).await;
     let before = jiyu_platform::usage::of_this_process();
     let (scans_before, listings_before) = jiyu::daemon::detector::counts::taken();
@@ -430,21 +395,12 @@ async fn idle_detection_stays_under_the_processor_target() {
     let (scans, listings) = jiyu::daemon::detector::counts::taken();
     let (scans, listings) = (scans - scans_before, listings - listings_before);
 
-    // The loop stops here, so the floor at this end measures the machine
-    // and nothing else. A scan already handed to `spawn_blocking` is not
-    // cancelled by this, so the floor starts a scan later.
     detector.abort();
     tokio::time::sleep(SCAN).await;
     let floor_after = floor(own_pid).await;
 
     let cpu = after.cpu.saturating_sub(before.cpu);
     let share = cpu.as_secs_f64() / watched.as_secs_f64() * 100.0;
-    // The memory half of the same requirement is not here: this process
-    // holds the harness and every other measurement in this binary besides
-    // the detector, and what it would report of its own accord is a
-    // high-water mark that never comes down. It is measured on its own in
-    // `the_state_at_size_stays_within_the_memory_target`, where what is
-    // held is known.
     println!("idle detection: {cpu:?} of processor time in {watched:?} ({share:.2}% of one core)");
     println!(
         "  the cheap path was taken in {} of {scans} scans; the work itself costs this machine \
@@ -456,19 +412,6 @@ async fn idle_detection_stays_under_the_processor_target() {
         floor_after.changes,
     );
 
-    // Idle is what the requirement names, and it is about the machine as
-    // much as about the daemon: a dev server coming or going anywhere on
-    // it is work the daemon is right to do and this measurement is not
-    // about. The run knows whether that happened, because the floor takes
-    // the same summary the daemon takes, at either end and with no daemon
-    // running: while it holds still, nothing was coming or going.
-    //
-    // Three builds in other windows do not move it — a compiler opens no
-    // listeners — so the ordinary busy Mac still judges everything below.
-    // What does move it is another jiyu test run on the same machine,
-    // starting and stopping dev servers a second apart, and then this
-    // daemon lists in full every time it should and the number it spent is
-    // not its idle cost.
     if floor_before.changes > 0 || floor_after.changes > 0 {
         println!(
             "  dev servers were coming and going on this machine, so the daemon was not idle \
@@ -477,14 +420,6 @@ async fn idle_detection_stays_under_the_processor_target() {
         return;
     }
 
-    // What a busy machine cannot change: how often the loop listed in full.
-    // Taking the cheap path instead is the whole of how the daemon stays
-    // under the target (ADR 0007,
-    // docs/tech-notes/performance-2026-09.md), and the count says the same
-    // thing whatever the machine was doing, where the share below does not.
-    // A daemon at rest lists once in `MAX_TRUSTED_SUMMARIES` scans, so half
-    // of them is far beyond anything but the shape of #94, where a window
-    // that never closed left the cheap path never taken.
     assert!(
         listings * 2 <= scans,
         "the loop listed the listeners in full in {listings} of {scans} scans, although nothing \
@@ -492,12 +427,6 @@ async fn idle_detection_stays_under_the_processor_target() {
          target was not being taken"
     );
 
-    // And what a busy machine can change: the share itself. The work is the
-    // same work either way, but what the kernel charges for it is not, so
-    // the run asks whether the charge left room for jiyu's own doing to be
-    // visible in the number — the same question #113 asks of the proxy's
-    // latency, where the baseline's own spread says whether a percentile is
-    // the proxy's or the machine's.
     let floor = floor_before.share().max(floor_after.share());
     if floor > TARGET * ROOM {
         println!(
@@ -599,9 +528,6 @@ async fn the_state_at_size_stays_within_the_memory_target() {
     let _turn = turn().await;
     let empty = jiyu_platform::usage::of_this_process().resident_memory;
 
-    // 50 dev servers listening, and the tables a scan builds from them:
-    // one entry per process the daemon has looked at, kept for as long as
-    // the process listens.
     let listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
@@ -609,8 +535,6 @@ async fn the_state_at_size_stays_within_the_memory_target() {
     let mut processes = Processes::new();
     let _ = round(&mut processes, 0, own_uid);
 
-    // 500 URLs kept, the core holding them, and the snapshot it publishes
-    // for the proxy.
     let mut registry = Registry::new(Table::new());
     fill(&mut registry);
     let handles = jiyu::daemon::state::spawn(registry, jiyu_core::health::Health::default());
@@ -618,9 +542,6 @@ async fn the_state_at_size_stays_within_the_memory_target() {
     let proxy = jiyu_proxy::Proxy::new(handles.routes.clone());
     assert_eq!(routes.len(), URLS, "the snapshot holds every URL");
 
-    // One leaf certificate per name, minted the way a handshake mints them
-    // and kept the way the resolver keeps them. Its cache holds 1024, so at
-    // this size nothing is evicted and what is measured is all 500 at once.
     let dir = tempfile::tempdir().expect("a temporary directory");
     jiyu_pki::ca::generate(dir.path(), &[jiyu::daemon::state::TLD]).expect("a CA");
     let authority = jiyu_pki::ca::Authority::load(dir.path()).expect("the CA loads");
@@ -663,8 +584,6 @@ async fn the_state_at_size_stays_within_the_memory_target() {
         names.len(),
     );
 
-    // Held until the reading is taken and no longer, so that what the
-    // number covers is what this test built.
     drop((listeners, processes, proxy, resolver, handles));
 }
 

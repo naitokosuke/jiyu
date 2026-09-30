@@ -7,7 +7,6 @@
 //! CAs plus jiyu's root, and are set only inside repositories where jiyu
 //! assigned a URL, so other tools keep following the OS's CAs. What they
 //! replace is kept, so it can be put back.
-//!
 
 use std::fmt::Write as _;
 use std::fs;

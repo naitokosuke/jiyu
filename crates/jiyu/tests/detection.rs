@@ -1,9 +1,5 @@
 //! End to end: a real process listening in a Git worktree gets a URL, and
 //! loses its running state when it exits.
-//!
-//! The measurement at the end of the file also lives here, because what it
-//! needs is what these tests have: a helper that is a dev server to the
-//! daemon, and a daemon to find it.
 #![allow(clippy::print_stdout, reason = "the measurement's timings are the point")]
 
 use std::io::{Read, Write};
@@ -50,12 +46,9 @@ fn helper_http_server() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
     );
-    // Stands in for the build a dev server does before it listens.
     if let Some(wait) = std::env::var(SERVE_DELAY).ok().and_then(|s| s.parse().ok()) {
         std::thread::sleep(Duration::from_secs(wait));
     }
-    // Stands in for a framework that serves from a directory of its own:
-    // this process holds no socket, and the one that does runs below it.
     if let Some(below) = std::env::var_os(SERVE_BELOW) {
         let mut serving = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "helper_http_server", "--nocapture"])
@@ -68,16 +61,10 @@ fn helper_http_server() {
         let _ = serving.wait();
         return;
     }
-    // Every variable this helper reads is read above, because this takes
-    // the environment with it.
     #[cfg(target_os = "macos")]
     if let Ok(title) = std::env::var(SERVE_TITLE) {
         rename_this_process(&title);
     }
-    // A helper whose kill was lost — the test binary was itself killed, say
-    // — would otherwise listen until the machine is restarted. When the
-    // binary that started it goes, this process is handed to launchd, and
-    // there is nothing left for it to serve.
     let started_by = std::os::unix::process::parent_id();
     std::thread::spawn(move || {
         while std::os::unix::process::parent_id() == started_by {
@@ -90,10 +77,6 @@ fn helper_http_server() {
         std::process::exit(0);
     });
 
-    // One dev server on many ports, taken one after another, which is how
-    // the arrival measurement gets its samples: what differs between them
-    // is where the server became ready within the daemon's scan cycle, and
-    // that is what the requirement's 95% is a 95% of.
     if !ports.is_empty() {
         let serving: Vec<_> = ports
             .split(',')
@@ -118,7 +101,6 @@ fn helper_http_server() {
 fn answer_http(listener: &TcpListener, serves_from: Instant) {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
-        // The port is open and nothing is behind it yet.
         if Instant::now() < serves_from {
             drop(stream);
             continue;
@@ -133,8 +115,6 @@ fn answer_http(listener: &TcpListener, serves_from: Instant) {
 fn rename_this_process(title: &str) {
     use std::ffi::{c_char, c_int};
 
-    // libSystem's own, from `crt_externs.h`: where this process's command
-    // line and environment actually live.
     unsafe extern "C" {
         fn _NSGetArgc() -> *mut c_int;
         fn _NSGetArgv() -> *mut *mut *mut c_char;
@@ -194,8 +174,6 @@ impl Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        // Already stopped by the test, in which case both of these fail and
-        // there is nothing to do about it.
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -216,8 +194,6 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
             .env(SERVE_ENV, "1")
             .current_dir(cwd)
             .stdout(Stdio::null())
-            // Without this the child holds the test harness's stderr pipe,
-            // and cargo waits for it even after the test is over.
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
@@ -241,7 +217,6 @@ fn no_marks() -> jiyu::runmark::Marks {
 
 fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
-    // The sender lives as long as the test, so the receiver stays open.
     Box::leak(Box::new(tx));
     rx
 }
@@ -265,8 +240,6 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdout(Stdio::null())
-        // Without this the child holds the test harness's stderr pipe, and
-        // cargo waits for it even after the test is over.
         .stderr(Stdio::null())
         .status()
         .unwrap();
@@ -307,7 +280,6 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    // A config directory with no file: the defaults.
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
 
@@ -316,8 +288,6 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let proxy = jiyu_proxy::Proxy::new(handles.routes.clone());
     tokio::spawn(jiyu_proxy::serve(proxy_listener, Arc::new(proxy)));
 
-    // A port of the test's choosing, so that what the URL names can be
-    // held against it below.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -335,14 +305,7 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let running = servers.running.iter().find(|r| r.pid == pid).unwrap();
     assert_eq!(running.url, format!("https://main.{name}.localhost"));
     assert_eq!(running.place.branch.as_deref(), Some("main"));
-    // The detector looks at the whole machine, so a dev server somebody
-    // left running from an earlier session is in the same table as this
-    // one. What the request below asks is whether the URL reaches *this*
-    // server, and it can only ask that if the URL names this server's port:
-    // otherwise a wrong answer would be read as the proxy failing rather
-    // than as the name having been given to something else.
     assert_eq!(running.port, port, "the URL names another server's port");
-    // The requirement is 3 s from readiness; the child also needs time to start.
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "took {:?}",
@@ -394,8 +357,6 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     server.stop();
     wait_for(&mut view, |s| s.running.iter().all(|r| r.pid != pid)).await;
 
-    // The repository, moved. It is the same repository on the same branch,
-    // so the name it asks for is the name it already has.
     std::fs::rename(&from, &to).unwrap();
 
     let mut again = spawn_server_marked(&to, true);
@@ -470,7 +431,6 @@ async fn binds_late_and_is_found_at_once(order: Order) {
         detector();
     }
 
-    // A free port, which the helper takes six seconds from now.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -485,14 +445,10 @@ async fn binds_late_and_is_found_at_once(order: Order) {
     );
     let pid = server.id();
     if matches!(order, Order::ServerFirst) {
-        // Long enough that the helper is in the process list before the
-        // daemon takes its first one, which is the point of this order.
         tokio::time::sleep(Duration::from_secs(1)).await;
         detector();
     }
 
-    // Wait for the moment it starts listening; the three seconds are
-    // counted from there (requirements: 割り当ての速さ).
     let gave_up = Instant::now() + Duration::from_secs(20);
     let listening = loop {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -541,9 +497,6 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
         .local_addr()
         .unwrap()
         .port();
-    // Five seconds is shorter than Nitro's nine and long enough that the
-    // first probe lands inside it: a scan and the settling window together
-    // are under two seconds.
     let server = helper(
         Command::new(std::env::current_exe().unwrap())
             .env(jiyu_platform::listen::RUN_MARKER, "1")
@@ -582,8 +535,6 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
 
-    // Started in the worktree root, so without the declaration it would
-    // take the worktree's own name.
     let _server = helper(
         Command::new(std::env::current_exe().unwrap())
             .env(jiyu_platform::listen::RUN_MARKER, "1")
@@ -605,7 +556,6 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    // A free port, which the helper below takes right after.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -613,7 +563,6 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         .port();
     let mut tied = jiyu::registered::Ports::default();
     tied.add(port, std::fs::canonicalize(&root).unwrap());
-    // The ties as the core holds them; `jiyu register` goes through it.
     let handles = state::spawn_with(Registry::new(Table::new()), Health::default(), tied);
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
@@ -650,7 +599,6 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
         "{}",
         excluded.reason
     );
-    // The command line is shown, so the user knows what to register.
     assert!(
         excluded.reason.contains("helper_http_server"),
         "{}",
@@ -686,10 +634,6 @@ async fn a_command_registered_in_the_config_gets_a_url() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed() {
     let tmp = tempfile::tempdir().unwrap();
-    // A repository name no other test uses: the detector sees every
-    // listening process on the machine, and a server of another test in a
-    // repository of the same name would be the name these two collide
-    // with, rather than each other.
     let name = repo_name("two-servers");
     let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
@@ -766,8 +710,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     let config = Arc::new(jiyu::config::Live::new(config_dir));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
 
-    // A port of this test's choosing: every other test's helper is
-    // listening on this machine too, and the detector sees them all.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -803,18 +745,12 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
 
     let server = helper(
         Command::new(std::env::current_exe().unwrap())
-            // Set as `jiyu run` sets it, and gone by the time this server
-            // listens, because renaming takes the environment with it.
             .env(jiyu_platform::listen::RUN_MARKER, "1")
             .env(SERVE_PORT, port.to_string())
             .env(
                 SERVE_TITLE,
                 format!("puma 8.0.2 (tcp://127.0.0.1:{port}) [rails]"),
             )
-            // `jiyu run` marks itself before it becomes the command, so the
-            // mark is always there before the server listens. Here the mark
-            // is left for a process that is already running, and this is
-            // what keeps it ahead of the server's first socket.
             .env(SERVE_DELAY, "1"),
         &root,
     );
@@ -872,9 +808,6 @@ async fn urls_arrive_within_the_requirement_at_size() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    // 500 URLs kept, which is the table at the limit 規模 names: every
-    // assignment below has to reclaim the least recently used stopped name
-    // before it can take one.
     let mut registry = Registry::new(Table::new());
     stopped_urls(&mut registry, DEFAULT_LIMIT);
     assert_eq!(registry.table().records().len(), DEFAULT_LIMIT);
@@ -884,8 +817,6 @@ async fn urls_arrive_within_the_requirement_at_size() {
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
 
-    // The announcements, which is where the clock stops. Read into a map
-    // by port, because that is what a sample is known by here.
     let announced: Arc<std::sync::Mutex<std::collections::HashMap<u16, Instant>>> = Arc::default();
     let arrivals = announced.clone();
     tokio::spawn(async move {
@@ -897,16 +828,9 @@ async fn urls_arrive_within_the_requirement_at_size() {
         }
     });
 
-    // 50 dev servers running, the size the samples are taken under. They
-    // are one process holding 50 ports rather than 50 processes for the
-    // same reason the samples are: what they are here for is the work they
-    // make the daemon do every scan, and that is counted per listener.
     let started = Instant::now();
     let standing = spawn_ports(&root, &free_ports(SERVERS), Duration::ZERO);
     let load = standing.id();
-    // Not `wait_for`: this one waits longer, because fifty first
-    // assignments at once is more than any other test asks for, and says
-    // what is missing rather than printing a view of 500 records.
     let gave_up = Instant::now() + Duration::from_secs(60);
     loop {
         let running = view
@@ -931,9 +855,6 @@ async fn urls_arrive_within_the_requirement_at_size() {
     let ports = free_ports(SAMPLES);
     let sampled = spawn_ports(&root, &ports, STAGGER);
 
-    // Each port in turn: the moment it answers, and then the moment its
-    // URL was announced. The helper takes them in the order it was given,
-    // so only the next one is ever asked.
     let mut ready = Vec::new();
     for &port in &ports {
         let gave_up = Instant::now() + Duration::from_secs(30);
@@ -988,8 +909,6 @@ async fn urls_arrive_within_the_requirement_at_size() {
     );
     drop((standing, sampled));
 
-    // A machine that could not keep the daemon's own cadence was not
-    // measuring the daemon.
     if cadence > detector::MAX_SCAN_INTERVAL {
         println!(
             "  the machine was busy: the loop could not keep even the {:?} it stretches to, so \
@@ -1005,12 +924,6 @@ async fn urls_arrive_within_the_requirement_at_size() {
          allows (median {median:?}, worst {worst:?})",
         took.len(),
     );
-    // The other 3 seconds in 応答性: a restarted dev server has that long
-    // to get the guide page back to the screen, and the same arrival is
-    // its first half. The second is the proxy's, bounded at
-    // `GUIDE_BUDGET` where it is measured
-    // (`crates/jiyu-proxy/tests/guide.rs`), so the two hold together only
-    // while the first stays inside what is left of the 3 seconds.
     assert!(
         p95 + GUIDE_BUDGET < RESTART_BUDGET,
         "the 95th of {} arrivals took {p95:?}, which leaves less than the {GUIDE_BUDGET:?} the \

@@ -234,7 +234,6 @@ pub fn ca_cert() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-///
 /// `export` is for the whole shell and outlives the directory it was run
 /// in, so the variables that replace the CA list are fenced to the
 /// directories they are meant for, as the hook fences them (ADR 0009).
@@ -399,9 +398,6 @@ enum Open {
     Nothing,
 }
 
-///
-///
-///
 /// What is not offered any more is every running URL on the machine. That
 /// list is as long as the user has repositories open — other projects, other
 /// agents' worktrees — and none of its entries is the one they asked about;
@@ -440,7 +436,6 @@ fn opening(choice: UrlChoice) -> Opening {
     }
 }
 
-/// Asks the user to pick one of `urls` by number.
 fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
     use std::io::{BufRead, IsTerminal, Write};
     for (i, url) in urls.iter().enumerate() {
@@ -462,8 +457,6 @@ fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
         .and_then(|i| urls.get(i).cloned()))
 }
 
-/// `jiyu watch`: the current list, then each change as it happens. In a
-/// terminal, a URL can be chosen by its number to copy or open it.
 pub async fn watch() -> anyhow::Result<ExitCode> {
     use std::io::{BufRead, IsTerminal};
 
@@ -522,7 +515,6 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// Carries out what the user typed in `jiyu watch`.
 async fn pick(
     command: cli::WatchCommand,
     picks: &mut cli::Picks,

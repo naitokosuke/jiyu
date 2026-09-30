@@ -24,26 +24,17 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-/// Long enough for a first compile.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How much of the head is read before giving up on finding its end.
 const MAX_HEAD: usize = 64 * 1024;
 
-/// What a browser that opened the URL would find.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// A page: something a person can look at, so the URL is worth opening.
     Page,
-    /// The dev server answered, and no page is there. Carries the status,
-    /// which is what says which kind of answer it was.
     NoPage { status: u16 },
-    /// Nothing that looks like an HTTP answer arrived in time.
     Silent,
 }
 
-/// Sends `GET /` with `host` as the Host and reports what a browser would
-/// find there. `GET /` is idempotent (ADR 0018).
 pub async fn shows_a_page(addr: SocketAddr, scheme: Scheme, host: &str, limit: Duration) -> Answer {
     timeout(limit, check(addr, scheme, host))
         .await
@@ -119,9 +110,6 @@ fn verdict(status: u16, head: &str, body: &[u8]) -> Answer {
     }
 }
 
-/// Whether a browser sent to this answer would end up somewhere a person
-/// can read.
-///
 /// A redirect counts, and is not followed. The `Location` already says the
 /// browser lands somewhere, which is the whole question; following it would
 /// cost a second request against a dev server that may still be compiling,
@@ -186,7 +174,6 @@ mod tests {
 
     #[test]
     fn a_page_is_whatever_a_browser_would_land_on() {
-        // HTML, at any status but the ones saying nothing is at `/`.
         for status in ["200 OK", "401 Unauthorized", "500 Internal Server Error"] {
             let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8");
             assert_eq!(verdict_of(&head, ""), Answer::Page, "{status}");
@@ -196,13 +183,10 @@ mod tests {
             Answer::Page
         );
 
-        // An API, which is what the check is for.
         assert_eq!(
             verdict_of("HTTP/1.1 200 OK\r\nContent-Type: application/json", "{}"),
             Answer::NoPage { status: 200 }
         );
-        // Express answers a route it has not got with HTML, so a `404` is
-        // no page however it is dressed.
         assert_eq!(
             verdict_of(
                 "HTTP/1.1 404 Not Found\r\nContent-Type: text/html",
@@ -211,7 +195,6 @@ mod tests {
             Answer::NoPage { status: 404 }
         );
 
-        // A root that sends the browser to a login page.
         assert_eq!(
             verdict_of("HTTP/1.1 302 Found\r\nLocation: /login", ""),
             Answer::Page
@@ -223,21 +206,15 @@ mod tests {
             ),
             Answer::Page
         );
-        // A redirect naming nowhere is no page: nothing says where the
-        // browser would go.
         assert_eq!(
             verdict_of("HTTP/1.1 302 Found\r\nContent-Length: 0", ""),
             Answer::NoPage { status: 302 }
         );
 
-        // A host check that turned jiyu's name away: jiyu answers this one
-        // with its own page, so it is a reason to open rather than not to.
         assert_eq!(
             verdict_of("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain", VITE_403),
             Answer::Page
         );
-        // A `403` the app answered itself says nothing is there for this
-        // request, and jiyu has no page for it.
         assert_eq!(
             verdict_of(
                 "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html",
@@ -246,7 +223,6 @@ mod tests {
             Answer::NoPage { status: 403 }
         );
 
-        // Not HTTP at all.
         assert_eq!(status_of(""), None);
         assert_eq!(status_of("gibberish"), None);
     }

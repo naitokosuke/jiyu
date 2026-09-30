@@ -215,7 +215,6 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
     presence_of(worktree, branch, dir, None) == Presence::Gone
 }
 
-///
 /// A directory that is not there was either deleted or unmounted with the
 /// file system it was on. The row remembers which file system that was
 /// (`Entry::device`); the nearest ancestor that does exist says which one

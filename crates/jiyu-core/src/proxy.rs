@@ -1,6 +1,5 @@
 //! What the proxy decides about a request and its answer, with nothing of
 //! hyper in it (docs/design/README.md, プロキシ, 転送).
-//!
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 

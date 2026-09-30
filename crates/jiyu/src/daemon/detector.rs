@@ -392,7 +392,6 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
-///
 /// Reading another process's working directory is a system call, and the
 /// answer can only matter for a server whose own directory names no
 /// project, so that is asked first — every other dev server is named from

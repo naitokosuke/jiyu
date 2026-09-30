@@ -173,7 +173,6 @@ pub fn system_certificates() -> std::io::Result<String> {
     ))
 }
 
-///
 /// jiyu's own root goes through here, and it is why this is not a
 /// concatenation: `jiyu trust` registers it in the System keychain, so the
 /// OS hands it back among the anchors, and appending it as well put it in

@@ -42,7 +42,6 @@ pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
 
-///
 /// Returns zero immediately when this daemon is the third in a minute:
 /// launchd restarts only after a failed exit, so returning zero is how a
 /// daemon that cannot stay up asks not to be started again ([`starts`]).

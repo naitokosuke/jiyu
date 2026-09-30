@@ -15,19 +15,10 @@
 //! descriptor follows, because an appending write then lands at offset
 //! zero of the same path.
 
-//! The bound is a size and nothing else. Deleting by age, which the
-//! requirements once asked for, has no file to work on here: the log is
-//! emptied in place rather than dated, so the only thing a day could mean
-//! is throwing away lines the user still wants — `jiyu logs` is run after
-//! a weekend precisely to see what happened before it. The requirements
-//! now say so (docs/requirements.md, 観測性).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often the log's size is looked at.
-///
 /// Looking only at startup would miss the case the limit exists for: a
 /// daemon that has been running since a login weeks ago is exactly the one
 /// whose log has grown. Looking costs one `stat`, and at 70 KB a day five
@@ -35,8 +26,6 @@ use std::time::Duration;
 /// passes the limit by minutes rather than by days.
 const CHECK_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Rotates the daemon's log whenever it has passed the limit in the
-/// settings, for as long as the daemon runs.
 pub async fn watch(path: PathBuf, config: Arc<crate::config::Live>) {
     let mut tick = tokio::time::interval(CHECK_INTERVAL);
     loop {
@@ -58,8 +47,6 @@ pub async fn watch(path: PathBuf, config: Arc<crate::config::Live>) {
     }
 }
 
-/// Rotates `path` if it has grown past `limit`, and answers with how much
-/// it held when it did.
 fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
     let size = match std::fs::metadata(path) {
         Ok(meta) => meta.len(),
@@ -75,9 +62,6 @@ fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
     Ok(Some(size))
 }
 
-/// Moves what the log holds into the one previous file and empties the log
-/// in place.
-///
 /// The daemon keeps writing while this runs, and the truncate at the end
 /// drops whatever arrived after the copy read it. `current` keeps its read
 /// position between the two copies, so the second one carries over the

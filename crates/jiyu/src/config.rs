@@ -31,7 +31,6 @@ pub struct Config {
     pub ports: Ports,
     pub ignore: Ignore,
     pub logs: Logs,
-    ///
     /// These live in the user's own file rather than the project's,
     /// because ADR 0016 asks for an approval only where the settings
     /// arrive with the clone. A key the user typed here is their own.
@@ -146,7 +145,6 @@ const NOT_BUILT: [(&str, &str); 2] = [
     ),
 ];
 
-///
 /// Both files now skip a key they do not read rather than refusing the
 /// file. Only the global one names what it skipped: that file is the one
 /// the user typed into, and a key that does nothing is theirs to fix. A

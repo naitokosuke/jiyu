@@ -97,7 +97,6 @@ fn setup_checks() -> Vec<(Item, Check)> {
     checks
 }
 
-///
 /// A minute is also what makes the check survive the event it exists for.
 /// `tokio::time::interval` counts in [`std::time::Instant`], which on
 /// macOS does not advance while the machine sleeps, so a timer is blind to

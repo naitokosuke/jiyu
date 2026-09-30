@@ -19,7 +19,6 @@ pub fn ensure(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-///
 /// Registering is the one step of the setup whose answer can come from
 /// something other than the user — a cancelled authorization dialog, a
 /// mistyped sudo password, a profile on a managed Mac, an OS with no trust

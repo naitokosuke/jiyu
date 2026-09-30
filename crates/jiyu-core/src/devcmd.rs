@@ -71,7 +71,6 @@ impl DevCommands {
         self.find_at(lineage).map(|(_, text)| text)
     }
 
-    ///
     /// Which process it was is what says where the user started this server:
     /// `php artisan serve` runs in the project and puts the process that
     /// listens in `public/`, and only the ancestor that matched knows the
@@ -91,7 +90,6 @@ fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
 
-///
 /// [`crate::table::Entry::run`] records the command a name was given to,
 /// and one run of a dev server is matched against the next by this rather
 /// than by the line itself. A line compared whole makes the same server a
