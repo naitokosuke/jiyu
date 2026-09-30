@@ -26,7 +26,6 @@ use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
 };
 
-/// TLD of every assigned name (ADR 0002). Configurable later.
 pub const TLD: &str = "localhost";
 
 #[derive(Debug)]
@@ -100,7 +99,6 @@ pub struct Seen {
     pub run: Option<Process>,
 }
 
-/// A URL assigned for the first time, to be opened and announced (ADR 0018).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     pub url: String,
@@ -544,7 +542,6 @@ mod tests {
         assert_eq!(log.announcements[0].url, "https://main.shop.localhost");
         assert_eq!(log.announcements[0].host, "main.shop.localhost");
 
-        // The same URL again, after a restart, is not announced.
         log.take(state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3001 },
@@ -554,7 +551,6 @@ mod tests {
         log.take(state.step(up(2, "main"), 3));
         assert_eq!(log.announcements.len(), 1);
 
-        // A new URL for a server already running when the daemon started is not either.
         let Msg::Up { id, seen, .. } = up(3, "fix") else {
             unreachable!()
         };
@@ -649,8 +645,6 @@ mod tests {
         assert_eq!(held.url, "https://main.shop.localhost");
         assert_eq!(held.host, "main.shop.localhost");
 
-        // Nothing listens yet, so the name leads to the guide page and is
-        // listed as a name with no server behind it.
         let view = state.view();
         assert!(view.running.is_empty());
         assert_eq!(view.stopped.len(), 1);
@@ -658,8 +652,6 @@ mod tests {
         assert_eq!(state.routes().get(&held.host), Some(Route::Stopped));
         assert!(holding.announcements.is_empty(), "nothing answers on it yet");
 
-        // `pnpm dev` finishes building and Vite listens, several processes
-        // below the run and on whatever port it found free.
         let mut seen = up_on(9001, 5174, "main");
         if let Msg::Up { seen, .. } = &mut seen {
             seen.run = Some(mark);
@@ -779,8 +771,6 @@ mod tests {
         assert_eq!(view.running[0].pids, [8519, 8944]);
         assert!(view.stopped.is_empty(), "the URL never stopped serving");
 
-        // The last process goes and the name is kept as stopped, as for any
-        // other dev server.
         state.step(
             Msg::Down {
                 id: ServerId {
@@ -891,7 +881,6 @@ mod tests {
             standard_ports(health_failing("launchd did not hand over ports 80 and 443")),
             3,
         );
-        // Nothing to save: the table is not touched while no URL is given out.
         let refused = state.step(up(2, "fix"), 4);
         assert!(!refused.persist);
         assert!(refused.announcements.is_empty(), "no URL is announced or opened");
@@ -1012,8 +1001,6 @@ mod tests {
         assert_eq!(running[0].url, "https://main.shop.localhost");
         assert_eq!(running[0].collides_with, None);
 
-        // A second server in the same directory takes the suffix, and it is
-        // the one that names what it collides with.
         state.step(up_on(2, 3002, "main"), 2);
         let running = state.view().running;
         let suffixed = running

@@ -334,7 +334,6 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
     }
 }
 
-/// Clients that refused for the same reason, and the variables behind them.
 #[derive(Default)]
 struct Group {
     clients: Vec<&'static str>,
@@ -353,7 +352,6 @@ impl Group {
         }
     }
 
-    /// The clients and the variables, as they go into a sentence.
     fn named(&self) -> Option<(String, String)> {
         (!self.clients.is_empty()).then(|| (self.clients.join(", "), self.variables.join(", ")))
     }
@@ -596,7 +594,6 @@ mod tests {
         assert!(detail.contains("NODE_EXTRA_CA_CERTS"), "{detail}");
         assert!(detail.contains("jiyu run -- <command>"), "{detail}");
         assert!(detail.contains("curl open it without a warning"), "{detail}");
-        // Nothing here tells the user to edit a startup file.
         assert!(!detail.contains(".zshenv"), "{detail}");
     }
 
@@ -679,7 +676,6 @@ mod tests {
             detail.contains("curl, ruby open it without a warning"),
             "{detail}"
         );
-        // The line the report used to fall back to (#183, #172).
         assert!(!detail.contains("could not ask"), "{detail}");
     }
 

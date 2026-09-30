@@ -21,13 +21,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where the marks are kept, and the reading and writing of them.
 #[derive(Clone, Debug)]
 pub struct Marks {
     dir: PathBuf,
 }
 
-/// One mark: the process it was left for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mark {
     pid: u32,
@@ -140,7 +138,6 @@ impl Marks {
         }
     }
 
-    /// For tests and for `jiyu doctor`: where the marks are.
     pub fn dir(&self) -> &Path {
         &self.dir
     }

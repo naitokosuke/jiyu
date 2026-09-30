@@ -37,23 +37,17 @@ pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 /// changed, so the daemon that comes back finds nothing to do.
 pub const HANDOVER_EXIT: u8 = 75;
 
-/// Which standard-port sockets launchd binds for the daemon (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ports {
-    /// Ports 80 and 443 on `127.0.0.1` and `::1`.
     Loopback,
-    /// Ports 80 and 443 on `127.0.0.1` only, if launchd cannot bind `::1`.
     Ipv4Only,
-    /// No sockets; the daemon listens on its unprivileged fallback ports.
     None,
 }
 
 #[derive(Clone, Debug)]
 pub struct Agent {
-    /// The jiyu binary launchd runs.
     pub program: PathBuf,
     pub ports: Ports,
-    /// Where the daemon's stdout and stderr go.
     pub log: PathBuf,
     /// Variables the daemon must see as the CLI does, such as `XDG_DATA_HOME`,
     /// because a `LaunchAgent` does not inherit the user's shell environment.
@@ -117,7 +111,6 @@ impl Reload {
     }
 }
 
-/// What a job's plist says, for the two jiyu writes.
 struct Job<'a> {
     label: &'a str,
     program: &'a Path,

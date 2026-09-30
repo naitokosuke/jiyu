@@ -176,8 +176,6 @@ pub fn bundle(anchors: &str, extra: &str) -> String {
     bundle.pem
 }
 
-/// Every certificate `security` prints for `keychains`, or the search list
-/// when there are none.
 fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
     let output = Command::new("/usr/bin/security")
         .args(["find-certificate", "-a", "-p"])
@@ -192,7 +190,6 @@ fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The PEM blocks in `text`, each with its own delimiters.
 fn certificates(text: &str) -> impl Iterator<Item = &str> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
@@ -511,12 +508,9 @@ mod tests {
             count(&search),
             count(&bundle)
         );
-        // Every anchor is in the bundle once.
         let mut anchors = Anchors::default();
         anchors.extend(&bundle);
         assert_eq!(count(&anchors.pem), count(&bundle), "the bundle has duplicates");
-        // And nothing the user's own keychains offered got in unless the OS
-        // vouches for it as a TLS root itself.
         let mut store_anchors = Anchors::default();
         store_anchors.extend(&store);
         for candidate in certificates(&search).filter(|c| !store_anchors.holds(c)) {

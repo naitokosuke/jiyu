@@ -96,7 +96,6 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What to ask for what was found, or nothing when there is nothing to stop.
 fn agent_question(found: Daemon) -> Option<String> {
     Some(match (found.at_login, found.by_hand) {
         (true, true) => "Stop jiyu, including the daemon you started by hand, \
@@ -150,7 +149,6 @@ async fn stop_by_hand(socket: &Path, pid: Option<u32>) {
     }
 }
 
-/// Whether the daemon stopped answering within [`STOP_TIMEOUT`].
 async fn stopped(socket: &Path) -> bool {
     let deadline = Instant::now() + STOP_TIMEOUT;
     while Instant::now() < deadline {
@@ -187,7 +185,6 @@ fn open_shells_note() -> String {
     )
 }
 
-/// Takes the root CA out of the System keychain, with its trust setting.
 fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     let dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&dir);
@@ -259,7 +256,6 @@ fn resolver_step(ask: &Asker) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Takes the hook line out of the shell startup files that have it.
 fn hooks_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     let installed: Vec<ssr::Shell> = ssr::Shell::ALL
         .into_iter()

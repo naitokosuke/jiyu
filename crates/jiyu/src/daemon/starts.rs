@@ -37,10 +37,8 @@ const WINDOW: u64 = 60;
 /// deliberate handover or two mixed in, and small enough to stay one read.
 const KEEP: usize = 8;
 
-/// One start of the daemon.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Start {
-    /// Seconds since the Unix epoch.
     at: u64,
     /// Whether the daemon that ended just before this one meant to end,
     /// having handed over to a new binary (#109). launchd restarts only
@@ -59,14 +57,10 @@ struct Record {
     handover: bool,
 }
 
-/// A daemon that keeps dying at startup, as the report describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crashing {
-    /// How many starts were counted.
     pub starts: usize,
-    /// The seconds they fell within.
     pub within: u64,
-    /// When the last of them was, in seconds since the Unix epoch.
     pub last: u64,
 }
 
@@ -86,7 +80,6 @@ pub fn record() -> Option<Crashing> {
     record_at(&path()?)
 }
 
-/// What the record says, for `jiyu doctor`, which only reads.
 pub fn recorded() -> Option<Crashing> {
     let record: Record = read_json_or_default(&path()?);
     crashing(&record.starts)
@@ -176,7 +169,6 @@ pub fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A span of seconds, for a report a person reads.
 pub fn seconds(count: u64) -> String {
     plural(count, "second")
 }
@@ -230,10 +222,8 @@ mod tests {
     #[test]
     fn starts_spread_out_are_not_a_loop() {
         assert_eq!(crashing(&[crash(0), crash(1_000), crash(2_000)]), None);
-        // Two is one unlucky crash, not a pattern.
         assert_eq!(crashing(&[crash(1_000), crash(1_005)]), None);
         assert_eq!(crashing(&[]), None);
-        // The window's edge counts; a second past it does not.
         assert!(crashing(&[crash(0), crash(1), crash(WINDOW)]).is_some());
         assert_eq!(crashing(&[crash(0), crash(1), crash(WINDOW + 1)]), None);
     }
@@ -250,7 +240,6 @@ mod tests {
             None
         );
 
-        // A handover in the middle does not excuse the crashes around it.
         let mixed = [crash(1_000), handover(1_005), crash(1_010), crash(1_020)];
         assert_eq!(
             crashing(&mixed).map(|found| found.starts),
@@ -274,7 +263,6 @@ mod tests {
         let third = record_at(&path).expect("three starts in a row, well inside a minute");
         assert_eq!(third.starts, 3);
 
-        // The way back: an explicit start forgets what came before.
         write_json(&path, &Record::default()).unwrap();
         assert_eq!(record_at(&path), None);
     }
@@ -289,7 +277,6 @@ mod tests {
             assert_eq!(record_at(&path), None, "a handover is not a crash");
         }
         let record: Record = read_json_or_default(&path);
-        // The note is spent by the start it led to, so the next crash counts.
         assert!(!record.handover);
         assert!(record.starts.iter().all(|start| start.planned));
     }

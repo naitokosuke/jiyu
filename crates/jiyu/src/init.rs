@@ -518,14 +518,12 @@ pub(crate) struct Asker {
 }
 
 impl Asker {
-    /// For a terminal, asks; otherwise, or with `--yes`, takes the default.
     pub(crate) fn new(assume_yes: bool) -> Self {
         Self {
             assume_yes: assume_yes || !std::io::stdin().is_terminal(),
         }
     }
 
-    /// Asks a yes/no question; Enter means yes.
     pub(crate) fn yes(&self, question: &str) -> anyhow::Result<bool> {
         self.ask(question, true)
     }
@@ -602,7 +600,6 @@ mod tests {
                 },
                 "{outcome:?}"
             );
-            // What failed, what still works, and the way to do it by hand.
             assert!(said.contains(ROOT), "{said}");
             assert!(said.contains("Keychain Access"), "{said}");
             // The dialog is not put up a second time where nobody is there
@@ -648,7 +645,6 @@ mod tests {
         let gone = Err("Boot-out failed: 3: No such process".to_owned());
         assert!(booted_out(gone.clone(), false).is_ok());
 
-        // Still there afterwards: launchd meant it, and so does jiyu.
         let err = booted_out(gone, true).expect_err("a refusal that left the job loaded");
         assert!(err.to_string().contains("No such process"), "{err}");
 

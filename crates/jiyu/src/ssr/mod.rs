@@ -263,7 +263,6 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     let assigned = named.is_some() || files.assigned_url_in(&here);
     let ca = files.changes(assigned, |name| std::env::var(name).ok());
     apply(&mut child, &child_env(bypass.as_deref(), named.as_ref(), ca));
-    // Replaces this process, so signals and the exit status are the command's own.
     let err = child.exec();
     Err(err).with_context(|| format!("running {program}"))
 }
@@ -568,8 +567,6 @@ mod tests {
         let fish = ca_env(&files.changes(true, env(&[])), Shell::Fish, None);
         assert!(fish.contains("set -gx DENO_CERT '/d/ca/root.pem'\n"), "{fish}");
         assert!(fish.contains("set -e _JIYU_SAVED_SSL_CERT_FILE\n"), "{fish}");
-        // Outside a repository with a URL the output names the adding kind
-        // and the bypass variables, and nothing that replaces a CA list.
         let outside = ca_env(&files.changes(false, env(&[])), Shell::Zsh, Some(".localhost"));
         for name in REPLACING {
             assert!(!outside.contains(name), "{name} in {outside}");
@@ -628,8 +625,6 @@ mod tests {
         for ca in every_ca {
             for bypass in [None, Some(".localhost")] {
                 for named in [None, Some(reserved())] {
-                    // Through a real `Command`, so the assertion is about
-                    // the environment the child would be started with.
                     let mut child = std::process::Command::new("true");
                     apply(&mut child, &child_env(bypass, named.as_ref(), ca.clone()));
                     let set = child.get_envs();

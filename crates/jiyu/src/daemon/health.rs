@@ -52,7 +52,6 @@ pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
 /// `LaunchAgent` or adds the shell hook while the daemon runs, and the
 /// table has to catch up without waiting for a restart.
 pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
-    // One cadence for the two rows this reports, so it is the shorter.
     let interval = every(Item::Autostart).min(every(Item::ShellHook));
     let mut tick = tokio::time::interval(interval);
     loop {
@@ -156,12 +155,10 @@ async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::I
     }
 }
 
-/// What the table should say now. `None` once the runtime is going down.
 async fn resolution(dns_error: Option<&str>, ask: Ask) -> Option<Check> {
     if resolves(ask).await? {
         return Some(Check::Ok);
     }
-    // Asked again before the table is moved: see [`RESOLUTION_CONFIRM_AFTER`].
     tokio::time::sleep(RESOLUTION_CONFIRM_AFTER).await;
     if resolves(ask).await? {
         return Some(Check::Ok);
@@ -231,7 +228,6 @@ fn resolution_check(ours: bool, supported: bool, dns_error: Option<&str>) -> Che
     ))
 }
 
-/// Reports one check, ignoring a core that has stopped.
 pub async fn report(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) {
     send(core, item, check).await;
 }
@@ -297,7 +293,6 @@ mod tests {
             true
         }
         assert_eq!(resolution(None, yes).await, Some(Check::Ok));
-        // Including one whose DNS never got its port: nobody was asking it.
         assert_eq!(
             resolution(Some("Address already in use"), yes).await,
             Some(Check::Ok)
@@ -355,7 +350,6 @@ mod tests {
         assert!(cause.contains(&file), "{cause}");
         assert!(cause.contains("would send them"), "{cause}");
 
-        // The file is there and jiyu's DNS is silent.
         let Check::Failing { cause } = resolution_check(true, true, None) else {
             panic!("a failing check");
         };

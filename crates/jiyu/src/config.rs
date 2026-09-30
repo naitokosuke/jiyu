@@ -327,19 +327,16 @@ impl Serialize for Size {
     }
 }
 
-/// Listening processes that never get a URL.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ignore {
     pub ports: Vec<u16>,
-    /// Process names, matched exactly.
     pub processes: Vec<String>,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
 
 impl Ignore {
-    /// The rule that ignores a process, for showing why it got no URL.
     pub fn rule_for(&self, port: u16, process_name: &str) -> Option<String> {
         if self.ports.contains(&port) {
             return Some(format!("port {port}"));
@@ -351,21 +348,16 @@ impl Ignore {
     }
 }
 
-/// The config file in use, and any other one beside it that is ignored.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Located {
     pub path: Option<PathBuf>,
     pub ignored: Option<PathBuf>,
 }
 
-/// Finds the config file in `dir`: `config.toml` first, then `config.json`.
-/// With both present, the JSON file is ignored (ADR 0011).
 pub fn locate(dir: &Path) -> Located {
     located(dir.join("config.toml"), dir.join("config.json"))
 }
 
-/// The TOML file if it is there, else the JSON one; with both, the JSON
-/// file is reported as ignored (ADR 0011).
 fn located(toml: PathBuf, json: PathBuf) -> Located {
     match (toml.is_file(), json.is_file()) {
         (true, true) => Located {
@@ -391,8 +383,6 @@ pub fn dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::config_dir()?)
 }
 
-/// Reads the config. No file gives the defaults; a file that cannot be
-/// read is an error naming it.
 pub fn load(dir: &Path) -> anyhow::Result<Config> {
     let Some(path) = locate(dir).path else {
         return Ok(Config::default());
@@ -523,10 +513,8 @@ mod tests {
         .unwrap();
         let project = project_config(dir.path());
 
-        // `web` takes the worktree's own name, with no label of its own.
         assert_eq!(service_label(&project, 5173), Some(None));
         assert_eq!(service_label(&project, 3000), Some(Some("api")));
-        // A port the project says nothing about is named as ever.
         assert_eq!(service_label(&project, 4000), None);
     }
 
@@ -554,7 +542,6 @@ mod tests {
         let config: Config = toml::from_str("[logs]\nrewrites = true\nrequests = true\n").unwrap();
         assert!(config.logs.rewrites);
         assert!(config.logs.requests);
-        // Asking for either says nothing about the limit.
         assert_eq!(config.logs.max_size, Logs::default().max_size);
     }
 
@@ -563,7 +550,6 @@ mod tests {
         let config: Config = toml::from_str("[logs]\nmax_size = \"20 MB\"\n").unwrap();
         assert_eq!(config.logs.max_size.bytes(), 20 * 1024 * 1024);
 
-        // The spacing and the case are the user's to choose.
         for text in ["512kb", "512 KB", " 512 Kb "] {
             assert_eq!(text.parse::<Size>().unwrap().bytes(), 512 * 1024, "{text}");
         }
@@ -666,7 +652,6 @@ mod tests {
             config.ignore.rule_for(6006, "storybook").as_deref(),
             Some("process storybook")
         );
-        // The JSON file loses no more to an unknown key than the TOML one.
         let named = config.unknown_keys();
         assert_eq!(named.len(), 1, "{named:?}");
         assert_eq!(named[0].path, "tld");

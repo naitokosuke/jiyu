@@ -371,19 +371,12 @@ impl Registry {
     }
 }
 
-/// The free rows under one name, by whether they are of the place that is
-/// asking ([`Registry::free_rows`]).
 #[derive(Default)]
 struct Free<'a> {
-    /// Same worktree, same branch, same directory.
     here: Vec<(&'a Key, &'a Entry)>,
-    /// Somewhere else. Whether that somewhere is still there is asked
-    /// afterwards and only where it matters ([`Registry::left_behind`]).
     elsewhere: Vec<(&'a Key, &'a Entry)>,
 }
 
-/// The most recently used of some rows, which is the one a dev server
-/// coming back is most likely to be ([`Registry::free_row_here`]).
 fn latest<'a>(rows: impl Iterator<Item = (&'a Key, &'a Entry)>) -> Option<Key> {
     rows.max_by_key(|(_, entry)| entry.last_used)
         .map(|(old, _)| old.clone())
@@ -554,7 +547,6 @@ mod tests {
         registry.down(id(1, 5173), 2);
         registry.down(id(2, 3000), 2);
 
-        // The API happens to answer first this time.
         let api_again = up(&mut registry, id(3, 3000), "/src/shop", 3);
         let web_again = up(&mut registry, id(4, 5173), "/src/shop", 3);
         assert_eq!(api_again.name, api.name, "the API kept its own URL");
@@ -606,8 +598,6 @@ mod tests {
         assert_eq!(worker.assigned.name, reloader.assigned.name);
         assert_eq!(registry.table().len(), 1);
 
-        // A reload replaces the worker. The port never stops being held, so
-        // the name is not stopped in between.
         let gone = registry.down(id(2, 8100), 2).expect("the worker was running");
         assert!(!gone.last);
         assert!(registry.table().iter().all(|(_, entry)| entry.running));
@@ -646,9 +636,6 @@ mod tests {
             .assigned;
         assert_eq!(host(&first.name), "main.shop.localhost");
 
-        // The daemon is replaced — an upgrade does this by itself (ADR 0019)
-        // — and the worktree has moved to another branch meanwhile. The
-        // server did not stop: the same process is still listening.
         let mut next = Registry::new(Table::from_records(registry.table().records()));
         let again = next
             .up(
@@ -716,8 +703,6 @@ mod tests {
                 .unwrap();
         }
 
-        // The worker, not the reloader, is the first one the new daemon
-        // hears about.
         let mut next = Registry::new(Table::from_records(registry.table().records()));
         let mut names = Vec::new();
         for (pid, started_at) in [(2, 20), (1, 10)] {
@@ -762,7 +747,6 @@ mod tests {
             )
             .unwrap();
 
-        // The daemon is replaced while the second server is still running.
         let mut next = Registry::new(Table::from_records(registry.table().records()));
         let again = next
             .up(
@@ -841,8 +825,6 @@ mod tests {
         let told = reserve(&mut registry, mark, "pnpm dev", "/src/shop/laravel", 1);
         assert_eq!(host(&told.name), "laravel.main.shop.localhost");
 
-        // `pnpm dev` builds first, so Vite listens seconds later and several
-        // processes below the run.
         let up = up_under(&mut registry, id(9001, 5174), mark, "/src/shop/laravel", 9);
         assert_eq!(up.assigned.name, told.name);
         assert!(up.assigned.first, "the URL is new, so it is announced");
@@ -898,8 +880,6 @@ mod tests {
         let told = reserve(&mut registry, again, "pnpm dev", "/src/shop/laravel", 4);
         assert_eq!(told.name, before.name);
 
-        // The port it comes back on is not the one it had, which is the
-        // ordinary case for a dev server whose port was taken.
         let up = up_under(&mut registry, id(5, 5175), again, "/src/shop/laravel", 5);
         assert_eq!(up.assigned.name, before.name);
         assert!(!up.assigned.first, "the URL existed, so nothing is announced");
@@ -941,9 +921,6 @@ mod tests {
             "port 8001 keeps the URL it has been answering on"
         );
 
-        // Both rows now know the command that started them, so the round
-        // after this one tells both runs the name they answer on, whichever
-        // of them asks first.
         registry.down(id(4, 5174), 6);
         registry.down(id(5, 8001), 6);
         let php_next = reserve(
@@ -962,8 +939,6 @@ mod tests {
     #[test]
     fn a_borrowed_row_is_left_where_it_is_when_the_run_lands_somewhere_else() {
         let mut registry = Registry::new(Table::new());
-        // Both were started by a run, so both rows know their command and
-        // a later reservation can find them.
         let first = process(1, 10);
         let second = process(2, 20);
         reserve(&mut registry, first, "pnpm dev", "/src/shop/laravel", 1);
@@ -975,15 +950,11 @@ mod tests {
         assert_ne!(vite.name, php.name, "two servers here, two names");
         assert_eq!(registry.table().len(), 2);
 
-        // The run's reservation borrows the row this command answered on,
-        // which is a real row under a port, not one made for the run.
         let again = process(5, 50);
         let told = reserve(&mut registry, again, "pnpm dev", "/src/shop/laravel", 4);
         assert_eq!(told.name, vite.name, "borrowed, not made");
         assert_eq!(registry.table().len(), 2, "nothing was made to hold it");
 
-        // It comes up on the other port, which has a row of its own and
-        // keeps it.
         let landed = up_under(&mut registry, id(6, 8001), again, "/src/shop/laravel", 5);
         assert_eq!(landed.assigned.name, php.name, "the port's own row wins");
 
@@ -1106,7 +1077,6 @@ mod tests {
             let told = reserve(&mut registry, again, after, "/src/shop", 4);
             assert_eq!(told.name, had.name, "{before} / {after}");
 
-            // The new port, which is the whole reason the command changed.
             let up = up_under(&mut registry, id(5, 4601), again, "/src/shop", 5);
             assert_eq!(up.assigned.name, had.name, "{before} / {after}");
             assert!(!up.assigned.first, "the URL existed, so nothing is announced");
@@ -1160,8 +1130,6 @@ mod tests {
         assert_eq!(host(&before.name), "main.shop.localhost");
         registry.down(id(1, 5173), 2);
 
-        // `git worktree move`, and the dev server started again where it is
-        // now — on another port, because that is the ordinary case.
         let after = at(&mut registry, id(2, 5174), moved("/work/shop"), 3);
         assert_eq!(host(&after.name), "main.shop.localhost", "the URL is the promise");
         assert!(
@@ -1197,8 +1165,6 @@ mod tests {
         assert_eq!(host(&on_the_drive.name), "main.shop.localhost");
         registry.down(id(1, 5173), 2);
 
-        // The drive is unplugged, and a worktree of the same repository on
-        // the same branch starts a server on the internal disk.
         let elsewhere = at(&mut registry, id(2, 5174), moved("/work/shop"), 3);
         assert_eq!(
             host(&elsewhere.name),

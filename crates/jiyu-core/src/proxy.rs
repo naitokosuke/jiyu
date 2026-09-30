@@ -64,7 +64,6 @@ pub fn provenance<'a>(origin: Option<&'a str>, referer: Option<&'a str>) -> Opti
     origin.or(referer)
 }
 
-/// One of the two headers a rewrite presents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Header {
     Origin,
@@ -83,14 +82,10 @@ pub struct Presented {
     record: Record,
 }
 
-/// What became of one header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The browser did not send it, and none was invented.
     NotSent,
-    /// The browser sent this, and the upstream is given it as it is.
     Kept(String),
-    /// The browser sent one thing and the upstream is given another.
     Changed { sent: String, presented: String },
 }
 
@@ -106,7 +101,6 @@ impl Outcome {
         }
     }
 
-    /// The value the upstream is given, where it differs from what was sent.
     pub fn presented(&self) -> Option<&str> {
         match self {
             Outcome::Changed { presented, .. } => Some(presented),
@@ -133,8 +127,6 @@ impl Record {
         }
     }
 
-    /// The headers the upstream is given other than as sent, with the
-    /// value each is given.
     pub fn changes(&self) -> impl Iterator<Item = (Header, &str)> {
         [Header::Origin, Header::Referer]
             .into_iter()
@@ -164,8 +156,6 @@ pub fn present(
 }
 
 impl Presented {
-    /// Writes each changed header's value through `set`, and returns the
-    /// record of what was done.
     pub fn apply(self, mut set: impl FnMut(Header, &str)) -> Record {
         for (header, value) in self.record.changes() {
             set(header, value);
@@ -178,7 +168,6 @@ impl Presented {
 /// gave to another origin, so that the browser accepts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reflection {
-    /// The value `Access-Control-Allow-Origin` takes.
     pub allow_origin: String,
     /// Whether `Vary: Origin` has to be added: the answer now depends on
     /// the origin that asked, and must not be cached for another one.
@@ -246,7 +235,6 @@ mod tests {
             Some("shop.localhost")
         );
         assert_eq!(origin_host("http://[::1]:3000/").as_deref(), Some("[::1]"));
-        // The colons of an IPv6 address are not a port.
         assert_eq!(origin_host("http://[::1]/").as_deref(), Some("[::1]"));
         assert_eq!(origin_host("null"), None);
         assert_eq!(origin_host("https://"), None);

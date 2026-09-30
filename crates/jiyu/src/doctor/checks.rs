@@ -550,7 +550,6 @@ fn resources(usage: Option<jiyu_api::Usage>) -> String {
     )
 }
 
-/// The resident set an idle daemon is allowed (requirements: 常駐時の資源).
 const MEMORY_TARGET_MB: u64 = 50;
 
 fn megabytes(bytes: u64) -> u64 {

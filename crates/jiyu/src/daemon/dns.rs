@@ -65,7 +65,6 @@ pub async fn start(tld: &'static str) -> Option<String> {
     }
 }
 
-/// Answers queries until the socket fails.
 pub async fn serve(socket: UdpSocket, tld: &str) {
     let mut buf = [0u8; MAX_QUERY];
     loop {
@@ -153,7 +152,6 @@ struct Question<'a> {
     labels: Vec<&'a [u8]>,
     kind: u16,
     class: u16,
-    /// Offset just past the question, where an answer starts.
     end: usize,
 }
 
@@ -198,7 +196,6 @@ fn under(labels: &[&[u8]], tld: &str) -> bool {
         .all(|(label, want)| label.eq_ignore_ascii_case(want.as_bytes()))
 }
 
-/// One message: the query's id and question, and whatever jiyu has to say.
 fn reply(
     id: [u8; 2],
     opcode: u16,
@@ -329,7 +326,6 @@ mod tests {
             assert_eq!(rcode(&reply), NOERROR, "type {kind}");
             assert_eq!(answers(&reply), 0, "type {kind}");
         }
-        // ANY gets both addresses.
         let reply = answer(&query("shop.localhost", TYPE_ANY), "localhost").expect("an answer");
         assert_eq!(answers(&reply), 2);
     }
@@ -360,17 +356,14 @@ mod tests {
             "an answer, not a question"
         );
 
-        // A name that runs off the end of the datagram.
         let cut = query("shop.localhost", TYPE_A);
         let reply = answer(&cut[..16], "localhost").expect("a reply");
         assert_eq!(rcode(&reply), FORMERR);
 
-        // Two questions in one query, which jiyu does not take.
         let mut two = query("shop.localhost", TYPE_A);
         two[5] = 2;
         assert_eq!(rcode(&answer(&two, "localhost").expect("a reply")), FORMERR);
 
-        // An update, rather than a question.
         let mut update = query("shop.localhost", TYPE_A);
         update[2] |= 5 << 3;
         assert_eq!(rcode(&answer(&update, "localhost").expect("a reply")), NOTIMP);

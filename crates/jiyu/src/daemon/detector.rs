@@ -482,7 +482,6 @@ fn registration(
     // leaves beside it is for the servers that lose their environment, and
     // it is looked up by the process and its ancestors alike (#127).
     let run = marks.matching(&lineage.pids);
-    // A project registers its own commands for everyone working on it.
     let commands = if project.dev_commands.is_empty() {
         commands.clone()
     } else {

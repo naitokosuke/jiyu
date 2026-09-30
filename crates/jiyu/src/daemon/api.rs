@@ -323,8 +323,6 @@ pub fn note_branch_switches(servers: &mut Servers) {
     }
 }
 
-/// Ties a port to a directory, or unties one, and answers with the ties
-/// that remain (ADR 0024).
 async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::PortChange>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
@@ -382,7 +380,6 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     }
     match answered.await {
         Ok(super::state::Answer::Reserved(Some(reserved))) => json(&reserved),
-        // The table is full of running servers: no name to give (ADR 0017).
         Ok(super::state::Answer::Reserved(None)) => empty(StatusCode::INSUFFICIENT_STORAGE),
         Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -428,11 +425,9 @@ fn events(api: &Api) -> Response<Body> {
     sse(events)
 }
 
-/// A Server-Sent Events answer carrying `frames`, kept alive while idle.
 fn sse(
     frames: impl tokio_stream::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send + Sync + 'static,
 ) -> Response<Body> {
-    // A comment keeps the stream alive and shows up as nothing to the client.
     let keep_alive =
         IntervalStream::new(tokio::time::interval(KEEP_ALIVE)).map(|_| Ok(Frame::data(Bytes::from(":\n\n"))));
     Response::builder()
@@ -475,7 +470,6 @@ fn usage() -> jiyu_api::Usage {
     }
 }
 
-/// When this process started, as far as it can tell.
 fn started() -> std::time::Instant {
     static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     *STARTED.get_or_init(std::time::Instant::now)
@@ -497,7 +491,6 @@ fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resolves on SIGINT or SIGTERM.
 pub async fn shutdown_signal() {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("installing the SIGTERM handler");
@@ -581,7 +574,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = repo(tmp.path());
 
-        // Started on fix/cart; the user has since switched back to main.
         let mut servers = running(Some(&root), Some("fix/cart"));
         note_branch_switches(&mut servers);
         assert_eq!(
@@ -594,7 +586,6 @@ mod tests {
             "{line}"
         );
 
-        // Back on the branch the URL was named for: nothing to say.
         git(&root, &["checkout", "-q", "-b", "fix/cart"]);
         assert_eq!(branch_now(&servers), None);
         assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));

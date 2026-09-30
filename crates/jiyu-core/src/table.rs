@@ -328,8 +328,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// Records which file system the place at `key` is on
-    /// ([`Entry::device`]). `None` records nothing and keeps what was known.
     pub fn set_device(&mut self, key: &Key<P>, device: Option<u64>) {
         if let (Some(record), Some(device)) = (self.row_mut(key), device) {
             record.entry.device = Some(device);
@@ -402,7 +400,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// Marks `key` as stopped. Its name is kept.
     pub fn stop(&mut self, key: &Key<P>, now: u64) {
         if let Some(record) = self.row_mut(key) {
             record.entry.running = false;
@@ -410,8 +407,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// Forgets that `process` held the name at `key`, because it stopped
-    /// listening. What is left is the processes that still hold it.
     pub fn release(&mut self, key: &Key<P>, process: Process) {
         if let Some(record) = self.row_mut(key) {
             record.entry.processes.retain(|held| held != process);
@@ -432,14 +427,12 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// Marks every name as stopped, keeping when each was last used.
     pub fn stop_all(&mut self) {
         for record in self.rows.iter_mut().flatten() {
             record.entry.running = false;
         }
     }
 
-    /// Removes every name whose key matches `gone`, in one step.
     pub fn reclaim(&mut self, gone: impl FnMut(&Key<P>) -> bool) -> Vec<Record<P, B, C>> {
         let mut reclaimed = Vec::new();
         self.reclaim_into(gone, |record| reclaimed.push(record));
@@ -466,7 +459,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.rows.iter_mut().flatten().find(|record| &record.key == key)
     }
 
-    /// The plain name for `base`, or the first suffixed one no row has.
     fn unique(&self, base: &B) -> B::Host {
         let taken = |name: &B::Host| {
             self.rows
@@ -483,8 +475,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .expect("an unused suffix exists")
     }
 
-    /// Frees a row for a new name if none is free, by reclaiming the least
-    /// recently used stopped name. Running names are never reclaimed.
     fn make_room(&mut self) -> Result<Vec<Record<P, B, C>>, Full> {
         if self.rows.iter().any(Option::is_none) {
             return Ok(Vec::new());
@@ -549,7 +539,6 @@ fn port_of<P>(key: &Key<P>) -> Option<u16> {
 mod verification {
     use super::*;
 
-    /// Rows a proof's table has.
     const ROWS: usize = 3;
 
     /// A base whose names collide across suffixes, the way `release-2` and

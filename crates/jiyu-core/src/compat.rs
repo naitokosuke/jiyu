@@ -21,13 +21,10 @@
 /// page, which came to 74,501 bytes for the smallest project there is.
 pub const MAX_BODY: usize = 64 * 1024;
 
-/// A dev server's host check turned the request away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejection {
     pub framework: &'static str,
-    /// Where the setting lives.
     pub file: &'static str,
-    /// The change, as a diff to apply.
     pub diff: &'static str,
 }
 
@@ -94,7 +91,6 @@ pub fn could_be_a_rejection(status: u16) -> bool {
     matches!(status, 400 | 403)
 }
 
-/// Recognizes a host check rejection from its status and body.
 #[must_use]
 pub fn detect(status: u16, body: &[u8]) -> Option<Rejection> {
     if !could_be_a_rejection(status) {

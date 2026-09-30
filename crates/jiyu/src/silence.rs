@@ -37,7 +37,6 @@ pub enum Cause {
 }
 
 impl Cause {
-    /// What the machine looks like now.
     pub fn read() -> Self {
         // A home directory jiyu cannot find is not a plist that is missing,
         // so the question moves on to launchd rather than claiming an answer.
@@ -45,7 +44,6 @@ impl Cause {
         cause(starts::recorded(), installed, service::is_loaded)
     }
 
-    /// The cause and the way back, in the one line a command prints.
     pub fn say(self) -> String {
         match self {
             // The count and the span, because "three starts in 20 seconds"

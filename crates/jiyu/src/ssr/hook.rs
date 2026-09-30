@@ -210,21 +210,16 @@ _jiyu_ca_env
     }
 }
 
-/// Makes sure the files the variables point at exist, for `jiyu run` and
-/// `jiyu ca-env` when the daemon has not written them yet.
 pub fn startup_file(home: &Path, shell: Shell) -> PathBuf {
     match shell {
-        // Read by every zsh, interactive or not, so agents' `zsh -c` get it.
         Shell::Zsh => std::env::var_os("ZDOTDIR")
             .map_or_else(|| home.to_owned(), PathBuf::from)
             .join(".zshenv"),
         Shell::Bash => home.join(".bashrc"),
-        // A file of jiyu's own, read by every fish.
         Shell::Fish => home.join(".config/fish/conf.d/jiyu.fish"),
     }
 }
 
-/// Shells to set up: the login shell, and any other whose config exists.
 pub fn shells_in_use(home: &Path) -> Vec<Shell> {
     let login = std::env::var("SHELL").ok().and_then(|s| Shell::from_name(&s));
     Shell::ALL
@@ -240,12 +235,10 @@ pub fn shells_in_use(home: &Path) -> Vec<Shell> {
         .collect()
 }
 
-/// Whether the hook line is in `shell`'s startup file.
 pub fn is_installed(home: &Path, shell: Shell) -> bool {
     fs::read_to_string(startup_file(home, shell)).is_ok_and(|text| text.contains(MARKER))
 }
 
-/// Adds the hook line to `shell`'s startup file, once.
 pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Installed> {
     let path = startup_file(home, shell);
     let mut text = fs::read_to_string(&path).unwrap_or_default();
@@ -273,17 +266,16 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     Ok(Installed::Added(path))
 }
 
-/// What removing the hook line did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removed {
-    /// The line was there and is gone; the file went with it when jiyu owned
-    /// it and it held nothing else.
     Removed(PathBuf),
-    /// The line was not there.
     NotThere,
     /// The startup file is a symlink managed by another tool; the user takes
     /// the line out of its source themselves.
-    Managed { path: PathBuf, target: PathBuf },
+    Managed {
+        path: PathBuf,
+        target: PathBuf,
+    },
 }
 
 /// Takes the hook line back out of `shell`'s startup file.
@@ -337,7 +329,6 @@ fn managed_link(path: &Path, home: &Path) -> Option<PathBuf> {
     None
 }
 
-/// What installing the hook line did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Added(PathBuf),
@@ -398,7 +389,6 @@ mod tests {
         let elsewhere = tmp.path().join("elsewhere");
         fs::create_dir_all(repo.join("apps")).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
-        // The daemon records physical paths; /var is a symlink on macOS.
         fs::write(
             &files.repos,
             format!("{}\n", repo.canonicalize().unwrap().display()),
@@ -414,14 +404,12 @@ mod tests {
             };
             let unset = if shell == Shell::Fish { "" } else { "unset" };
 
-            // Inside a repository with a URL: both kinds.
             let Some(inside) = run(shell, &files, &repo.join("apps"), &[], print) else {
                 eprintln!("{} is not installed; skipped", shell.name());
                 continue;
             };
             assert_eq!(inside.trim(), format!("{root}|{bundle}"), "{}", shell.name());
 
-            // Elsewhere: only the adding kind.
             let outside = run(shell, &files, &elsewhere, &[], print).unwrap();
             assert_eq!(outside.trim(), format!("{root}|{unset}"), "{}", shell.name());
 
@@ -436,7 +424,6 @@ mod tests {
             let back = run(shell, &files, &repo, &[("SSL_CERT_FILE", "/mine.pem")], &cd).unwrap();
             assert_eq!(back.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // A shell that inherited jiyu's value outside a repository drops it.
             let inherited = run(
                 shell,
                 &files,
@@ -450,7 +437,6 @@ mod tests {
             .unwrap();
             assert_eq!(inherited.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // The user's own adding variable is left alone.
             let own = run(
                 shell,
                 &files,
@@ -496,7 +482,6 @@ mod tests {
             };
             let mine = [("SSL_CERT_FILE", "/mine.pem")];
 
-            // The bundle is still there: the prompt changes nothing.
             fs::write(&files.bundle, "BUNDLE\n").unwrap();
             let script = format!("{prompt}; {print}");
             let Some(kept) = run(shell, &files, &repo, &mine, &script) else {
@@ -511,7 +496,6 @@ mod tests {
             let gone = run(shell, &files, &repo, &mine, &script).unwrap();
             assert_eq!(gone.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // A shell that had no value of its own is left with none.
             fs::write(&files.bundle, "BUNDLE\n").unwrap();
             let bare = run(shell, &files, &repo, &[], &script).unwrap();
             let unset = if shell == Shell::Fish { "" } else { "unset" };
@@ -530,7 +514,6 @@ mod tests {
 
         for shell in Shell::ALL {
             let print = r#"echo "$NO_PROXY|$no_proxy""#;
-            // Nothing set: jiyu's entry alone, in both spellings.
             let Some(bare) = run(shell, &files, &elsewhere, &[], print) else {
                 eprintln!("{} is not installed; skipped", shell.name());
                 continue;
@@ -683,7 +666,6 @@ mod tests {
             "alias ll='ls -l'\n"
         );
         assert!(!is_installed(tmp.path(), Shell::Bash));
-        // Running it again says there was nothing to remove, rather than failing.
         assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
     }
 

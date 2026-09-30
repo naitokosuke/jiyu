@@ -202,7 +202,6 @@ mod tests {
 
     #[test]
     fn a_dev_server_under_a_registered_command_matches() {
-        // `vp run dev` starts Vite through a shell; Vite itself is not registered.
         let lineage = [
             argv("/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js"),
             argv("sh -c vite"),
@@ -256,7 +255,6 @@ mod tests {
         assert_eq!(commands.find(&pnpm), Some("pnpm dev"));
         let npm = [argv("node /usr/lib/node_modules/npm/bin/npm-cli.js run dev")];
         assert_eq!(commands.find(&npm), Some("npm run dev"));
-        // `bun run dev` is a subcommand, not a script.
         let bun = DevCommands::new(&[], &["bun run dev".to_owned()]);
         assert_eq!(bun.find(&[argv("/opt/bun run dev")]), Some("bun run dev"));
     }
@@ -282,7 +280,6 @@ mod tests {
             "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-python3.14-uvicorn-0.51.0/bin/.uvicorn-wrapped main:app --reload --host 127.0.0.1 --port 8100",
         )];
         assert_eq!(presets().find(&lineage), Some("uvicorn"));
-        // A virtualenv, where the same script has no wrapper around it.
         let venv = [argv(
             "/src/shop/.venv/bin/python /src/shop/.venv/bin/uvicorn main:app --reload",
         )];
@@ -375,7 +372,6 @@ mod tests {
         assert_eq!(presets().find(&lineage), Some("manage.py runserver"));
         let absolute = [argv("/src/shop/.venv/bin/python /src/shop/manage.py runserver")];
         assert_eq!(presets().find(&absolute), Some("manage.py runserver"));
-        // Anything else `manage.py` is asked to do is not a dev server.
         assert_eq!(
             presets().find(&[argv("/usr/bin/python3 manage.py migrate")]),
             None
@@ -396,22 +392,17 @@ mod tests {
         // how anything serves anything, and what makes this one Laravel's
         // is the `artisan serve` above it.
         assert_eq!(presets().find(&lineage[..1]), None);
-        // Anything else `artisan` is asked to do is not a dev server.
         assert_eq!(presets().find(&[argv("php artisan migrate")]), None);
     }
 
     #[test]
     fn folding_a_python_script_does_not_widen_what_matches() {
         let commands = DevCommands::new(&[], &["manage.py runserver".to_owned()]);
-        // Another script in the same project, and the same script doing
-        // something that is not serving.
         assert_eq!(commands.find(&[argv("/usr/bin/python3 /src/shop/seed.py")]), None);
         assert_eq!(
             commands.find(&[argv("/usr/bin/python3 /src/shop/manage.py test")]),
             None
         );
-        // Nothing Python-shaped matches on its own: the presets name the
-        // servers, not the interpreter.
         assert_eq!(
             presets().find(&[argv("/usr/bin/python3 /src/shop/.venv/bin/pytest -x")]),
             None
@@ -430,8 +421,6 @@ mod tests {
                 "python -m uvicorn main:app",
                 "python -m uvicorn main:app --reload",
             ),
-            // The program is read the way a registered command is read, so
-            // where it was found on `PATH` is not part of which server it is.
             ("/opt/homebrew/bin/php artisan serve", "php artisan serve"),
             ("node /src/shop/node_modules/.bin/vite --port 5174", "vite"),
         ] {
@@ -444,8 +433,6 @@ mod tests {
         for (before, after) in [
             ("python -m http.server 8000", "python -m http.server 8001"),
             ("manage.py runserver 8200", "manage.py runserver 8300"),
-            // As the processes themselves read, which is the form the mark of
-            // a `jiyu run` and a stored row both carry.
             (
                 "/usr/bin/python3 -m http.server 8000 --bind 127.0.0.1",
                 "/opt/homebrew/bin/python3.12 -m http.server 8001 --bind 127.0.0.1",
@@ -454,14 +441,11 @@ mod tests {
                 "/usr/bin/python3 /src/shop/manage.py runserver 8200",
                 "python /src/shop/manage.py runserver 8300 --noreload",
             ),
-            // And the shape the coordinator reproduced by hand: a port as a
-            // plain argument, with flags added around it.
             ("ruby serve.rb 4599", "ruby serve.rb 4601 --quiet --other"),
             ("go run ./cmd/api 9000", "go run ./cmd/api 9001"),
         ] {
             assert_eq!(identity(before), identity(after), "{before} / {after}");
         }
-        // Dropping the number does not drop what it was an argument to.
         assert_eq!(
             identity("python -m http.server 8000"),
             ["python", "-m", "http.server"]
@@ -501,15 +485,10 @@ mod tests {
     #[test]
     fn a_command_respelled_for_the_same_server_is_a_different_command() {
         for (before, after) in [
-            // The module moved inside the project.
             ("uvicorn main:app", "uvicorn app.main:app"),
-            // The entry script was renamed.
             ("ruby serve.rb", "ruby server.rb"),
-            // The project renamed the script that starts it.
             ("pnpm dev", "pnpm start"),
-            // The package manager changed.
             ("npm run dev", "pnpm dev"),
-            // The command was put behind bundler.
             ("rails s", "bundle exec rails s"),
         ] {
             assert_ne!(identity(before), identity(after), "{before} / {after}");
