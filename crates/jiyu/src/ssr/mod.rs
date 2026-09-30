@@ -8,12 +8,6 @@
 //! assigned a URL, so other tools keep following the OS's CAs. What they
 //! replace is kept, so it can be put back.
 //!
-//! Shells get them from a hook that `jiyu init` sources from their startup
-//! files. The hook is plain shell: it reads the list of repositories the
-//! daemon writes, so starting a shell never runs jiyu. `jiyu run` and
-//! `jiyu ca-env` ask the same question of the same list (`Files::changes`),
-//! because a user who mixes the routes would otherwise get whichever
-//! answer came last (#187).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -35,16 +29,10 @@ pub const ADDING: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "DENO_CERT"];
 
 pub const REPLACING: [&str; 3] = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
 
-/// Prefix of the variables where each replaced value is kept, so it can be
-/// put back when the shell leaves the repository, even in a shell that
-/// inherited jiyu's value from its parent (as direnv's `DIRENV_DIFF`).
 const SAVED_PREFIX: &str = "_JIYU_SAVED_";
 
-/// Marks the line jiyu adds to a shell startup file.
 pub const MARKER: &str = "# added by jiyu init (SSR CA variables)";
 
-/// that carries jiyu's bundle where jiyu has no URL has to lose it, or every
-/// tool it starts keeps following jiyu's CA list instead of the OS's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub name: String,
@@ -126,20 +114,6 @@ impl Files {
             .any(|root| dir.starts_with(root))
     }
 
-    /// The rules are the hook's, because a user who mixes the routes must
-    /// not get a different answer from whichever ran last (#187):
-    ///
-    /// - An adding variable is set only where there is nothing to lose. A
-    ///   machine that carries a corporate root in `NODE_EXTRA_CA_CERTS`
-    ///   has it there for a reason, and Node reads one file, so writing
-    ///   jiyu's path over it would stop the company's own dev API
-    ///   verifying — a name that is not jiyu's, which is the one thing
-    ///   these variables promise not to touch.
-    /// - A replacing variable is set only where jiyu has a URL, and what it
-    ///   replaced is recorded under [`SAVED_PREFIX`] for the hook to put
-    ///   back. Where jiyu has no URL, one still naming jiyu's bundle is put
-    ///   back from that record, which is what a shell needs when it
-    ///   inherited the value from a parent that was inside a repository.
     pub fn changes(&self, assigned: bool, read: impl Fn(&str) -> Option<String>) -> Vec<Change> {
         let mut changes = Vec::new();
         let root = self.root.to_string_lossy().into_owned();
@@ -172,8 +146,6 @@ impl Files {
         changes
     }
 
-    /// jiyu's root is named separately because the OS only knows about it
-    /// once `jiyu trust` has registered it, and SSR has to work before that.
     /// It is not concatenated: after the registration the OS hands it back
     /// too, and it was in the bundle twice (#187).
     pub fn write_bundle(&self) -> anyhow::Result<()> {
@@ -262,9 +234,6 @@ pub const URL_VAR: &str = "JIYU_URL";
 
 pub const NAME_VAR: &str = "JIYU_NAME";
 
-/// The daemon answers over a Unix socket on this machine, so this is not a
-/// budget: it is the bound on how long a daemon that has stopped answering
-/// may hold up a command that is the user's, not jiyu's.
 const NAMING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
@@ -281,9 +250,6 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     // A dev server that renames itself writes over the region holding both
     // its command line and its environment, and the marker below goes with
     // it — which is every Rails application, because Puma does this (#127).
-    // So the same thing is said once more outside the process, for the pid
-    // this one is about to become.
-    // mark records it, and the name is held against it (#148).
     let line = command.join(" ");
     if let Err(err) = mark_this_run(&line) {
         #[allow(clippy::print_stderr, reason = "the CLI talks to the user on the terminal")]
@@ -293,10 +259,7 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
             );
         }
     }
-    // After the mark, because the name is held against it: the daemon gives
-    // the name to whichever port later turns up wearing that mark (#148).
     let named = name_this_run(line).await;
-    // (#187).
     let here = std::env::current_dir().unwrap_or_default();
     let assigned = named.is_some() || files.assigned_url_in(&here);
     let ca = files.changes(assigned, |name| std::env::var(name).ok());
@@ -306,8 +269,6 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     Err(err).with_context(|| format!("running {program}"))
 }
 
-/// The whole of what `jiyu run` puts in the child's environment.
-///
 /// 起動への非介在 states this as a closed list, so it is assembled in one
 /// function rather than along the way: `run` applies what this returns and
 /// changes nothing else, and [`admitted`] is the list itself, held against

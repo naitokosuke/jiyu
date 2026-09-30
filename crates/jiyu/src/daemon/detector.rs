@@ -19,20 +19,11 @@ use tokio::time::{Instant, sleep_until};
 
 use super::state::{Incoming, Msg};
 
-/// Time between scans (ADR 0007), and how far it stretches where a scan is
-/// slow, so that scanning stays a small share of the processor.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 pub const MAX_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Taking the cheap path instead of listing is the whole of how the daemon
 /// stays under its processor target
-/// (docs/tech-notes/performance-2026-09.md), and this is that in a form a
-/// busy machine cannot change. The time the loop costs is partly the
-/// machine's, so a measurement of it says different things on a quiet Mac
-/// and beside three builds; how often the loop listed is the same number
-/// either way. It is what #94 broke — a window that never closed, so every
-/// scan listed — and the measurement in `crates/jiyu/tests/scale.rs` holds
-/// the loop to it whatever the machine was doing.
 pub mod counts {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,8 +35,6 @@ pub mod counts {
     }
 }
 
-/// The share of the interval a scan may take before the interval stretches
-/// (ADR 0007).
 const SCAN_SHARE: u32 = 20;
 
 fn next_interval(current: Duration, elapsed: Duration) -> Duration {
@@ -59,22 +48,16 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
 
 /// How many scans in a row may trust the cheap summary before the listeners
 /// are listed in full anyway. The summary misses a process that was already
-/// running and opens a listener without touching anything else, so a full
-/// listing every ten seconds bounds how long such a server stays unseen.
 pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
 /// How many scans a process is watched for after it appears, which is the
 /// window in which a dev server that is still building may start to listen.
-/// Thirty seconds covers the builds seen so far; a slower one is still
-/// found by the listing that happens anyway every ten scans.
 const YOUNG_SCANS: u32 = 30;
 
-/// They are a weaker signal than a process the daemon watched appear: that
 /// one is known to be at most a scan old, so [`YOUNG_SCANS`] are that many
 /// seconds of its own life, while these have been up for a time the daemon
 /// cannot know and are mostly hours old. They are also the expensive case,
 /// being every process this user runs at once, which is what a full listing
-/// costs.
 const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
 
 pub const FIRST_SCAN_YOUNG_WINDOW: Duration = MAX_SCAN_INTERVAL.saturating_mul(FIRST_SCAN_YOUNG_SCANS + 1);
@@ -94,9 +77,6 @@ struct Listing {
 }
 
 impl Listing {
-    /// The daemon's own process is left out: it opens and closes a socket
-    /// for every request it proxies and every server it probes, which says
-    /// nothing about what others listen on.
     fn worth_listing(&mut self, own_pid: u32) -> bool {
         let registered = registered::Ports::clone(&self.ties.borrow_and_update());
         if registered != self.registered {
@@ -104,14 +84,9 @@ impl Listing {
             self.registered = registered;
             return true;
         }
-        // A dev server binds a while after it starts — `pnpm dev` builds
-        // first — and nothing about the process is different until it does:
-        // it was already there, and opening the socket is all that changes.
-        // So the processes that recently appeared are held against the
         // few seconds, so something is nearly always within its window and
         // the cheap path would almost never be taken (#94).
         if !self.watch_young() {
-            // Without a process list there is nothing cheaper than listing.
             return true;
         }
         let mut watched: Vec<u32> = self.sockets.iter().map(|s| s.pid).collect();
@@ -130,8 +105,6 @@ impl Listing {
         true
     }
 
-    /// `false` where the platform has no process list: nothing there can be
-    /// told apart, and the caller has nothing cheaper than a full listing.
     fn watch_young(&mut self) -> bool {
         let Some(pids) = listen::processes_of_this_user() else {
             return false;
@@ -200,8 +173,6 @@ pub async fn run(
     let (probe_tx, mut probe_rx) = mpsc::channel::<ProbeResult>(64);
     let mut interval = SCAN_INTERVAL;
     let mut next_scan = Instant::now();
-    // Servers seen in the first scan were running before the daemon started
-    // (after `jiyu init`, or across a restart); their URLs are not announced.
     let mut preexisting: Option<HashSet<ServerId>> = None;
 
     loop {
@@ -247,8 +218,6 @@ pub async fn run(
             processes = Some(owned);
             decided = Some(known);
             known_processes = Some(infos);
-            // A tie changed what these servers are, so they are dropped and
-            // reported again from scratch (ADR 0024).
             for id in std::mem::take(&mut seen.reconsider) {
                 settler.forget(id);
                 retries.remove(&id);
@@ -358,7 +327,6 @@ fn scan(
         .map(|(pid, _)| *pid)
         .collect();
     listing.starts = starts;
-    // server keeps both, and a process that ends takes its sockets with it.
     let unknown: Vec<u32> = pids
         .iter()
         .copied()
@@ -378,9 +346,6 @@ fn scan(
     let mut scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
-            // Reading the command lines and Git costs system calls, so each
-            // server is decided once and the answer is kept — for as long
-            // as the process it was decided about is the one listening.
             let started = listing.starts.get(&c.id.pid).copied().flatten();
             let mut decision = match decided.get(&c.id) {
                 Some((at, decision)) if *at == started => decision.clone(),
@@ -405,11 +370,6 @@ fn scan(
         }))
         .collect();
     take_registered(&mut scanned, &sockets, &listing.registered);
-    // A server whose tie changed is decided differently now, although it is
-    // the same server listening on the same port; the caller reports it
-    // again rather than waiting for it to restart. So is a port whose pid
-    // is worn by another process than at the last scan: the server it was
-    // is gone and this one is new, whatever the numbers say.
     listing.reconsider = scanned
         .keys()
         .filter(|id| ties_changed.contains(&id.port) || restarted.contains(&id.pid))
@@ -419,7 +379,6 @@ fn scan(
     Ok(Some(scanned))
 }
 
-/// The ports that are tied differently in `now` than they were in `before`.
 fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16> {
     let mut ports: Vec<u16> = before
         .ports
@@ -433,9 +392,6 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
-/// Gives a server the name of the directory the process `started_by` runs
-/// in, when a framework put the process that listens in a serving directory
-/// below it (ADR 0017, #147).
 ///
 /// Reading another process's working directory is a system call, and the
 /// answer can only matter for a server whose own directory names no

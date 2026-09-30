@@ -1,5 +1,4 @@
 //! The checks behind `jiyu doctor`: each returns one line of the report.
-//!
 
 use std::fmt::Write as _;
 use std::net::ToSocketAddrs;
@@ -29,7 +28,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let agent_loaded = service::is_loaded();
 
     // A daemon that keeps dying is neither running nor stopped, and both of
-    // those answers send the user somewhere useless, so that case takes the
     let crashing = match daemon {
         Some(_) => None,
         None => crate::daemon::starts::recorded(),
@@ -73,8 +71,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
 
     // Only the daemon launchd started runs jiyu.app's copy of jiyu; one
     // started by hand runs the binary it was invoked as, and nothing here
-    // can compare that. A missing jiyu.app says nothing either: the
-    // "Notifications" line already names it.
     let stale_bundle = agent_loaded && matches!(notifications::bundle_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
         && let Some(finding) = daemon_binary_finding(status, stale_bundle)
@@ -94,7 +90,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
             .cloned()
     });
     findings.push(match ports {
-        // A daemon from before this check answers without it.
         Some(None) => Finding {
             title: "Standard ports",
             state: State::Unknown,
@@ -117,8 +112,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
     // A CA from an older jiyu can vouch for `.local` and for every address
-    // in 127.0.0.0/8, which is far more than jiyu hands out. It keeps
-    // working, so this is said rather than fixed under the user's feet.
     let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
     findings.push(trust_finding(
         trusted,
@@ -198,12 +191,6 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
     })
 }
 
-/// An untrusted root carries the steps to trust it by hand, the way the
-/// `Clients` row carries its `certutil` line: `jiyu doctor --fix` can ask
-/// the OS again, but on the machines where the asking is what fails —
-/// a Mac whose MDM profile decides what the System keychain holds — the
-/// command it would run is the only thing left to hand over (requirements:
-/// 縮退からの復帰は `jiyu doctor --fix` に集め、手で直す手順もあわせて示す).
 fn trust_finding(
     trusted: bool,
     narrow: bool,
@@ -235,10 +222,6 @@ fn trust_finding(
     }
 }
 
-/// The name asked for is jiyu's own rather than an assigned URL: the daemon
-/// answers every name under its TLD, so this works with no dev server
-/// running, which is the state the report in #155 was taken in. The
-/// certificate is the same one either way — one CA, one name constraint.
 async fn clients_finding(
     home: &std::path::Path,
     ca_root: &std::path::Path,
@@ -323,10 +306,6 @@ fn runtimes_finding(trusted: bool) -> Option<Finding> {
     })
 }
 
-/// Whether the config file can be read, and which of its keys jiyu does
-/// not read. The daemon keeps its last good config when the file cannot be
-/// read at all, so an error here means edits are not in effect.
-///
 /// A key jiyu does not read is failing rather than a remark, because the
 /// user wrote it to change something and it changed nothing: that is the
 /// shape 縮退したまま成功したかのように振る舞わない is for. It arrives

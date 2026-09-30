@@ -1,27 +1,15 @@
 //! Asking the clients an agent uses whether they trust jiyu (ADR 0005).
 //!
-//! Every other trust line in the report is something jiyu believes: the
-//! keychain holds the root, the hook is in `.zshenv`, Bun is new enough.
-//! None of that is what an agent meets. On the machine this was written on,
 //! `jiyu doctor` said `✓ Trust` while `node -e "fetch('https://…')"` failed
 //! with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (#155): the keychain was right
 //! and irrelevant, because a runtime carrying its own CA list is reached by
-//! the variables of ADR 0009 and by nothing the keychain can say.
-//!
 //! So this asks instead of inferring, which is what ADR 0005 calls for:
 //! 接続の結果で判断する. Each client found on `PATH` fetches one jiyu name
 //! and the line reports what came back.
-//!
-//! A client is only called untrusted when it said so: an answer jiyu does
-//! not recognise is reported as "could not ask", never as a verdict.
-//!
 //! The clients are started with `.<tld>` in `NO_PROXY`, the same value
 //! `jiyu run` gives the command it starts (ADR 0026). Without it, three of
 //! them put jiyu's own name on the wire: measured against a listener on
 //! loopback standing in for a company proxy, `jiyu doctor` produced
-//! `CONNECT jiyu-doctor.localhost:443` from curl, Bun and Python, to
-//! whatever host `HTTPS_PROXY` names (#183). These are jiyu's own child
-//! processes, so the entry is the interposition ADR 0026 already settled
 //! rather than a new one — and a diagnosis that sends the name it is
 //! diagnosing off the machine is worse than no diagnosis.
 
