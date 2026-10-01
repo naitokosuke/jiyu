@@ -6,12 +6,10 @@ use std::path::PathBuf;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-/// A TCP socket in the LISTEN state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ListeningSocket {
     pub pid: u32,
     pub process_name: String,
-    /// Path of the executable; empty when it could not be read.
     pub executable: String,
     pub addr: SocketAddr,
 }
@@ -20,11 +18,6 @@ pub struct ListeningSocket {
 #[error("listing listening sockets failed: {0}")]
 pub struct ListError(String);
 
-/// Lists TCP sockets in the LISTEN state.
-///
-/// Without privileges, only the current user's processes can be inspected,
-/// so this mostly returns the user's own sockets. Callers must still check
-/// the owner with [`Processes::inspect`].
 pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     #[cfg(target_os = "macos")]
     {
@@ -46,10 +39,6 @@ pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     }
 }
 
-/// The processes this user runs, sorted.
-///
-/// `None` where it is not implemented, which means the caller cannot tell
-/// a process that just started from one that has been running for hours.
 pub fn processes_of_this_user() -> Option<Vec<u32>> {
     #[cfg(target_os = "macos")]
     {
@@ -66,27 +55,6 @@ pub fn processes_of_this_user() -> Option<Vec<u32>> {
     }
 }
 
-/// A cheap summary of what could have changed the listeners since the last
-/// scan, for deciding whether a full listing is worth its cost.
-///
-/// [`listening_tcp`] walks the file descriptors of every process and asks
-/// about every socket it finds, which is what makes it costly. This asks
-/// the same question of `watched` alone and hashes the answer, so a summary
-/// equal to the one before means those processes listen on exactly what
-/// they listened on then.
-///
-/// It says nothing about the processes it was not given, and nothing about
-/// how many there are: a process that listens on nothing is the same to it
-/// as one that does not exist. Which processes are worth asking about is
-/// the caller's to decide — the daemon asks about the ones behind the known
-/// listeners and the ones that appeared recently enough to still be about
-/// to listen. A process outside that set which opens a listener is found by
-/// the full listing callers do now and then, not by this.
-///
-/// `watched` is hashed in the order given, so callers must keep that order
-/// steady between scans.
-///
-/// `None` where it is not implemented, which means "list every time".
 pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -99,14 +67,6 @@ pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     }
 }
 
-/// Asking macOS about processes and the sockets they hold.
-///
-/// Everything here goes through `libproc` (`sys/proc_info.h`): the list of
-/// this user's processes, the file descriptors each holds, and what a
-/// descriptor is when it is a socket. The structs are transcribed from that
-/// header; `every_listener_matches_the_reference_crate` checks them against
-/// the `listeners` crate, which reads the same data its own way, so a wrong
-/// field or a changed layout fails a test rather than a URL.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::struct_field_names,
@@ -121,16 +81,12 @@ mod macos {
 
     use super::{Lineage, ListeningSocket, MAX_ANCESTORS, RUN_MARKER};
 
-    /// `proc_listpids` selectors (`sys/proc_info.h`).
     const PROC_UID_ONLY: u32 = 4;
 
-    /// `proc_pidfdinfo` flavour for a socket descriptor.
     const PROC_PIDFDSOCKETINFO: c_int = 3;
 
-    /// `soi_kind` of a TCP socket (`SOCKINFO_TCP`).
     const SOCKINFO_TCP: c_int = 2;
 
-    /// `tcpsi_state` of a socket accepting connections (`TSI_S_LISTEN`).
     const LISTEN: c_int = 1;
 
     /// `insi_vflag`: which slot of `insi_laddr` holds the address. The
@@ -139,13 +95,8 @@ mod macos {
     const INI_IPV4: u8 = 0x1;
     const INI_IPV6: u8 = 0x2;
 
-    /// The longest path `proc_pidpath` writes (`PROC_PIDPATHINFO_MAXSIZE`).
     const PATH_MAX: usize = 4096;
 
-    /// The TCP sockets this user's processes are listening on.
-    ///
-    /// Only this user's processes are asked about: the rest cannot be read
-    /// without privileges, and jiyu serves only this user's dev servers.
     pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
         let mut found = Vec::new();
         for pid in pids_of_this_user() {
@@ -153,8 +104,6 @@ mod macos {
             if addrs.is_empty() {
                 continue;
             }
-            // The name and the path are read once per process that listens,
-            // not once per socket.
             let name = process_name(pid);
             let executable = process_path(pid);
             let Ok(pid_u32) = u32::try_from(pid) else {
@@ -170,7 +119,6 @@ mod macos {
         found
     }
 
-    /// The addresses `pid` has a TCP socket listening on.
     fn listening_addrs(pid: i32) -> Vec<SocketAddr> {
         socket_fds(pid)
             .iter()
@@ -178,8 +126,6 @@ mod macos {
             .collect()
     }
 
-    /// The address `fd` is listening on, or `None` when it is not a TCP
-    /// socket in the LISTEN state.
     fn listening_addr(pid: i32, fd: i32) -> Option<SocketAddr> {
         // SAFETY: socket_fdinfo is plain data, so zeroes are a valid value.
         let mut info = unsafe { std::mem::zeroed::<SocketFdInfo>() };
@@ -258,11 +204,6 @@ mod macos {
         buf.truncate(written);
         String::from_utf8_lossy(&buf).into_owned()
     }
-
-    // The structs below are `struct socket_fdinfo` and what it holds, from
-    // `sys/proc_info.h`. Only the fields jiyu reads are named for what they
-    // are; the rest are here so that the ones that matter sit at the right
-    // offset.
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -344,9 +285,6 @@ mod macos {
         sbi_timeo: c_short,
     }
 
-    /// The protocol-specific tail. Its size is what the union of every
-    /// protocol takes, which `_align` stands in for; jiyu reads only the
-    /// TCP arm, and only after `soi_kind` says that is the live one.
     #[repr(C)]
     #[derive(Clone, Copy)]
     union SocketInfoProto {
@@ -383,7 +321,6 @@ mod macos {
         insi_v6: InSockinfoV6,
     }
 
-    /// `in_sockinfo`'s address slots: four bytes for IPv4, sixteen for IPv6.
     #[repr(C)]
     #[derive(Clone, Copy)]
     union InAddr46 {
@@ -426,11 +363,6 @@ mod macos {
         in6_hops: c_short,
     }
 
-    /// Processes that listen on nothing are left out of the hash rather
-    /// than hashed as empty: a machine at rest starts and ends processes
-    /// every few seconds, and the caller watches the recent ones, so the
-    /// set it asks about is never the same twice. Only what those processes
-    /// listen on may move the summary (#94).
     pub(super) fn activity_summary(watched: &[u32]) -> u64 {
         let mut hasher = DefaultHasher::new();
         for pid in watched {
@@ -445,8 +377,6 @@ mod macos {
         hasher.finish()
     }
 
-    /// The processes this user runs, sorted: the kernel lists them in an
-    /// order of its own, which shifts without the set having changed.
     pub(super) fn pids_of_this_user() -> Vec<i32> {
         let uid = crate::current_uid();
         let mut pids = vec![0i32; 4096];
@@ -473,7 +403,6 @@ mod macos {
         }
     }
 
-    /// The file descriptors of `pid` that are sockets.
     fn socket_fds(pid: i32) -> Vec<i32> {
         // SAFETY: asking with no buffer returns the size one would need.
         let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
@@ -497,7 +426,6 @@ mod macos {
             .collect()
     }
 
-    /// `proc_bsdinfo` of `pid`: its parent and when it started.
     pub(super) fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
         // SAFETY: proc_bsdinfo is plain data, so zeroes are a valid value.
         let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdinfo>() };
@@ -521,13 +449,6 @@ mod macos {
             .saturating_add(info.pbi_start_tvusec)
     }
 
-    /// The command lines of `pid` and its ancestors, read from the kernel.
-    ///
-    /// Both the parentage and the arguments come from the kernel's own
-    /// tables rather than from `sysinfo`, because what a process says it
-    /// ran needs reading exactly: the count of arguments is the kernel's,
-    /// and jiyu stops at it. Reading on past it is how the environment
-    /// ended up printed as though it were the command line (#127).
     pub(super) fn lineage(pid: u32) -> Lineage {
         let mut lineage = Lineage::default();
         let mut next = i32::try_from(pid).ok();
@@ -540,9 +461,6 @@ mod macos {
             lineage.pids.push(current_u32);
             match arguments(current) {
                 Arguments::Read { argv, marked } => {
-                    // The marker is only read for the process itself;
-                    // children inherit it, so an ancestor cannot add one it
-                    // lacks.
                     if step == 0 {
                         lineage.marked = marked;
                     }
@@ -558,24 +476,15 @@ mod macos {
                 }
                 Arguments::Unknown => {}
             }
-            // Beyond `launchd` there is nothing to read, and a process
-            // whose parent has exited is handed to it.
             next = (info.pbi_ppid > 1).then(|| i32::try_from(info.pbi_ppid).unwrap_or(0));
         }
         lineage
     }
 
-    /// What a process says it ran.
     #[derive(Debug, PartialEq, Eq)]
     enum Arguments {
-        /// The command line, and whether the environment carries the marker
-        /// `jiyu run` sets.
         Read { argv: Vec<String>, marked: bool },
-        /// The process wrote a title over the region that held its command
-        /// line and its environment, and this is the title (#127).
         Renamed { title: String },
-        /// The kernel would not say: the process has exited, or it belongs
-        /// to another user.
         Unknown,
     }
 
@@ -586,8 +495,6 @@ mod macos {
         parse_proc_args(&buf)
     }
 
-    /// The raw answer of `KERN_PROCARGS2` for `pid`.
-    ///
     /// This is not a copy the kernel took at `exec`: it reads the region at
     /// the top of the process's own stack, which is why a process that
     /// writes over it leaves nothing for anyone to read (#127).
@@ -631,10 +538,6 @@ mod macos {
         Some(buf)
     }
 
-    /// Splits what `KERN_PROCARGS2` answers: the number of arguments, the
-    /// path the process was executed from, that many arguments, and then
-    /// the environment, each ending in a NUL.
-    ///
     /// Only the kernel's count of arguments is read, and never a byte past
     /// it. Reading on past it is how the environment came to be printed as
     /// though it were the command line (#127).
@@ -704,7 +607,6 @@ mod macos {
     mod tests {
         use super::*;
 
-        /// Builds what `KERN_PROCARGS2` answers.
         fn answer(argc: i32, exec_path: &str, strings: &[&str], padding: usize) -> Vec<u8> {
             let mut buf = argc.to_ne_bytes().to_vec();
             buf.extend_from_slice(exec_path.as_bytes());
@@ -861,7 +763,6 @@ mod macos {
     }
 }
 
-/// Owner, working directory, and start time of a process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub uid: Option<u32>,
@@ -901,7 +802,6 @@ pub fn started_at(pid: u32) -> Option<u64> {
     }
 }
 
-/// A process's command line and those of its ancestors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     /// The process itself first, then its ancestors. A process that does
@@ -914,7 +814,6 @@ pub struct Lineage {
     /// The process itself first, then its ancestors, whether or not each
     /// said what it ran. What a mark from `jiyu run` is looked up by.
     pub pids: Vec<u32>,
-    /// Started under `jiyu run`.
     pub marked: bool,
     /// The process wrote a title of its own over the region that held its
     /// command line, so there is nothing left to read; this is the title
@@ -922,7 +821,6 @@ pub struct Lineage {
     pub renamed: Option<String>,
 }
 
-/// Reads process details, reusing buffers between calls.
 pub struct Processes {
     system: System,
 }
@@ -1046,10 +944,6 @@ mod tests {
         assert_eq!(ours.pid, std::process::id());
     }
 
-    /// jiyu reads the kernel's socket structures by offsets it spells out
-    /// itself. The `listeners` crate reads the same sockets its own way, so
-    /// it stands in for the header: a field in the wrong place, or a layout
-    /// that changed under a new macOS, fails here.
     #[cfg(target_os = "macos")]
     #[test]
     fn every_listener_matches_the_reference_crate() {
@@ -1095,19 +989,6 @@ mod tests {
         );
     }
 
-    /// A listening socket as the test above compares them: which process
-    /// holds it, which address, and which port — except that "every
-    /// address" is left as that rather than as a particular one.
-    ///
-    /// A dev server that binds every interface, as Bun and Next.js do, has
-    /// one dual-stack socket, and the kernel marks it as both an IPv4 and
-    /// an IPv6 socket. jiyu reads the IPv4 slot first, because an `AF_INET6`
-    /// socket bound to an IPv4-mapped address keeps its address there; the
-    /// reference crate reads the IPv6 one. So the same socket comes back as
-    /// `0.0.0.0:3000` from one and `[::]:3000` from the other, and neither
-    /// is wrong — jiyu reaches such a server on loopback either way. What
-    /// this test is for is whether the fields are being read from the right
-    /// offsets, and they are being read from the right offsets in both.
     #[cfg(target_os = "macos")]
     type Socket = (u32, Option<std::net::IpAddr>, u16);
 
@@ -1117,8 +998,6 @@ mod tests {
         (pid, ip, addr.port())
     }
 
-    /// What the reference crate finds, other than this process's own
-    /// sockets: the tests here open and close listeners as they go.
     #[cfg(target_os = "macos")]
     fn theirs() -> std::collections::BTreeSet<Socket> {
         listeners::get_all()
@@ -1150,10 +1029,6 @@ mod tests {
         drop(listener);
     }
 
-    /// What keeps the daemon's share of the processor low: a machine at
-    /// rest starts and ends processes every few seconds, and none of that
-    /// says anything about the watched processes' sockets, so none of it
-    /// may cost a full listing (#94).
     #[test]
     fn a_process_the_summary_was_not_given_does_not_change_it() {
         if activity_summary(&[]).is_none() {
@@ -1183,9 +1058,6 @@ mod tests {
         watched_child.wait().unwrap();
     }
 
-    /// The summary is read from the kernel's own table, by offsets this
-    /// crate spells out; this checks it against the full listing, which
-    /// reads the same sockets a different way.
     #[test]
     fn reads_the_command_lines_of_this_process_and_its_ancestors() {
         let lineage = Processes::new().lineage(std::process::id());

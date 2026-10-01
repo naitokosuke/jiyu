@@ -24,20 +24,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
-    /// Open a newly assigned URL in the browser (ADR 0018).
     pub open_in_browser: bool,
-    /// Show a desktop notification for a newly assigned URL.
     pub notifications: bool,
-    /// Commands that start a dev server, on top of the presets (ADR 0023).
     pub dev_commands: Vec<String>,
-    /// Presets to turn off, written as they appear in `jiyu_core::devcmd::PRESETS`.
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
     pub ignore: Ignore,
     pub logs: Logs,
-    /// Settings that apply to one project, by its name (ADR 0017): the
-    /// last label of its names before the TLD.
-    ///
     /// These live in the user's own file rather than the project's,
     /// because ADR 0016 asks for an approval only where the settings
     /// arrive with the clone. A key the user typed here is their own.
@@ -46,24 +39,19 @@ pub struct Config {
     pub unknown: Unknown,
 }
 
-/// What the user set for one project of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Project {
-    /// What this project's requests present to their upstream, for a dev
-    /// API that only accepts one origin.
     pub rewrite: jiyu_core::rewrite::Rewrite,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
 
 impl Config {
-    /// The commands that make a listening process a dev server.
     pub fn commands(&self) -> DevCommands {
         DevCommands::new(&self.disabled_presets, &self.dev_commands)
     }
 
-    /// What each project's requests present to their upstream.
     pub fn rewrites(&self) -> jiyu_core::rewrite::Rewrites {
         jiyu_core::rewrite::Rewrites::new(
             self.projects
@@ -73,17 +61,6 @@ impl Config {
         )
     }
 
-    /// The keys in the file that this build does not read, each with the
-    /// path a person would write it at.
-    ///
-    /// The global config used to refuse the whole file over one of these
-    /// (`deny_unknown_fields`), and the daemon then kept the last good
-    /// config: every other setting in the file stopped working, silently,
-    /// until the next `jiyu doctor` (#169). The requirements list settings
-    /// nothing reads yet, so the likeliest unknown key is one the user was
-    /// told about, and losing their working settings is the worst of the
-    /// three answers — worse than skipping the key, and worse than an error
-    /// that names it. Skipping and naming is what is left.
     pub fn unknown_keys(&self) -> Vec<UnknownKey> {
         let nested = [
             ("ports", &self.ports.unknown),
@@ -113,13 +90,9 @@ impl Config {
     }
 }
 
-/// A key the config file carried that jiyu does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownKey {
-    /// The key as it would be written, such as `tld` or `ignore.patterns`.
     pub path: String,
-    /// Where the setting stands, when this is one the requirements list
-    /// and nothing reads yet.
     pub not_built: Option<&'static str>,
 }
 
@@ -150,10 +123,6 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Keys the requirements list (設定ファイル) whose name is settled but
-/// whose reader is not written, so that writing one is answered with where
-/// it stands rather than with "no such setting".
-///
 /// Only the two whose spelling the documents already fix are here: `tld` is
 /// the key ADR 0002 promised, and `patterns` is the third member of a table
 /// whose other two ([`Ignore`]) are read. For the rest of the unbuilt
@@ -172,10 +141,6 @@ const NOT_BUILT: [(&str, &str); 2] = [
     ),
 ];
 
-/// A project's own settings, from `jiyu.toml` or `jiyu.json` at the root of
-/// its worktree. Only the keys below are read; the rest of the project
-/// settings belong to features that came later.
-///
 /// Both files now skip a key they do not read rather than refusing the
 /// file. Only the global one names what it skipped: that file is the one
 /// the user typed into, and a key that does nothing is theirs to fix. A
@@ -186,28 +151,20 @@ const NOT_BUILT: [(&str, &str); 2] = [
 #[serde(default)]
 pub struct ProjectConfig {
     pub dev_commands: Vec<String>,
-    /// The servers this project runs, by the label their URL should take:
-    /// `web = 5173` for the worktree's own name, `api = 3000` for
-    /// `api.<worktree name>` (ADR 0017).
     pub services: std::collections::BTreeMap<String, u16>,
 }
 
-/// The label a server on `port` should take, as the project declared it.
-/// `Some(None)` means the worktree's own name, with no label of its own.
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {
     let (name, _) = project.services.iter().find(|(_, p)| **p == port)?;
     Some((name != WEB_SERVICE).then_some(name.as_str()))
 }
 
-/// The declared service that takes the worktree's own name.
 const WEB_SERVICE: &str = "web";
 
 pub fn project_dev_commands(root: &Path) -> Vec<String> {
     project_config(root).dev_commands
 }
 
-/// The project's own settings, or the defaults when there is no file or it
-/// cannot be read. A project's file must never stop the daemon.
 pub fn project_config(root: &Path) -> ProjectConfig {
     let Located { path: Some(path), .. } = project_file(root) else {
         return ProjectConfig::default();
@@ -244,7 +201,6 @@ impl Default for Config {
     }
 }
 
-/// Where the proxy listens when it does not have ports 80 and 443.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ports {
@@ -264,41 +220,11 @@ impl Default for Ports {
     }
 }
 
-/// What the daemon does with its own log (requirements: 観測性).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Logs {
-    /// How large the log may grow before what it holds is moved aside
-    /// ([`crate::daemon::rotate`]).
     pub max_size: Size,
-    /// Whether every request whose `Origin` or `Referer` was replaced is
-    /// written to the log, with what the browser sent beside what the
-    /// upstream was given (requirements: 設定と可視化).
-    ///
-    /// Off by default, because the rewrite now fires for every stylesheet,
-    /// font, image and ordinary navigation of a project that has one, and
-    /// a line for each would fill `max_size` in minutes. That a rewrite is
-    /// in effect, and what it turns each header into, is in the log
-    /// whatever this says: the proxy writes the first request of each shape
-    /// by itself. This is for the other question — whether the rewrite
-    /// reached one particular request — and it is answered without
-    /// restarting anything, because the daemon reads the settings again
-    /// while it runs.
     pub rewrites: bool,
-    /// Whether every request the proxy carried is written to the log, one
-    /// line each (requirements: 観測性).
-    ///
-    /// Off by default, and for what it costs the log rather than for what
-    /// it costs a request: the request pays for the line whether or not it
-    /// is written and the measurement cannot see it
-    /// (`carrying_a_request_and_logging_it_stays_within_the_budget`),
-    /// while a page load of a hundred requests writes 20 KB at 199 bytes a
-    /// line, so the default `max_size` is 52 page loads
-    /// (`crates/jiyu/tests/log_volume.rs`). That would take with it the
-    /// days of daemon events that are what `jiyu logs` is usually opened
-    /// for. What a user gets without asking is the requests that did not
-    /// work, which is what they would be looking for; turning this on is
-    /// worth raising `max_size` with it.
     pub requests: bool,
     #[serde(flatten)]
     pub unknown: Unknown,
@@ -315,16 +241,10 @@ impl Default for Logs {
     }
 }
 
-/// The size the log may reach before what it holds is moved aside.
-///
 /// The question this answers is what a person wants to find when they run
 /// `jiyu logs` after something went wrong, not how much disk a megabyte
 /// costs. Ordinary use writes on the order of 70 KB a day (202 KB over
 /// three days on the machine in the report), so a megabyte is
-/// roughly two weeks: a problem noticed days after it started is still
-/// answered by the current file alone, which is the case that matters,
-/// while the file stays small enough to open and search at once. One
-/// previous file is kept, so the log costs at most twice this on disk.
 ///
 /// The requirements give the same megabyte (docs/requirements.md, 観測性,
 /// amended by #88), and say what it is measured against: the daemon's own
@@ -407,19 +327,16 @@ impl Serialize for Size {
     }
 }
 
-/// Listening processes that never get a URL.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ignore {
     pub ports: Vec<u16>,
-    /// Process names, matched exactly.
     pub processes: Vec<String>,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
 
 impl Ignore {
-    /// The rule that ignores a process, for showing why it got no URL.
     pub fn rule_for(&self, port: u16, process_name: &str) -> Option<String> {
         if self.ports.contains(&port) {
             return Some(format!("port {port}"));
@@ -431,21 +348,16 @@ impl Ignore {
     }
 }
 
-/// The config file in use, and any other one beside it that is ignored.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Located {
     pub path: Option<PathBuf>,
     pub ignored: Option<PathBuf>,
 }
 
-/// Finds the config file in `dir`: `config.toml` first, then `config.json`.
-/// With both present, the JSON file is ignored (ADR 0011).
 pub fn locate(dir: &Path) -> Located {
     located(dir.join("config.toml"), dir.join("config.json"))
 }
 
-/// The TOML file if it is there, else the JSON one; with both, the JSON
-/// file is reported as ignored (ADR 0011).
 fn located(toml: PathBuf, json: PathBuf) -> Located {
     match (toml.is_file(), json.is_file()) {
         (true, true) => Located {
@@ -471,8 +383,6 @@ pub fn dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::config_dir()?)
 }
 
-/// Reads the config. No file gives the defaults; a file that cannot be
-/// read is an error naming it.
 pub fn load(dir: &Path) -> anyhow::Result<Config> {
     let Some(path) = locate(dir).path else {
         return Ok(Config::default());
@@ -603,10 +513,8 @@ mod tests {
         .unwrap();
         let project = project_config(dir.path());
 
-        // `web` takes the worktree's own name, with no label of its own.
         assert_eq!(service_label(&project, 5173), Some(None));
         assert_eq!(service_label(&project, 3000), Some(Some("api")));
-        // A port the project says nothing about is named as ever.
         assert_eq!(service_label(&project, 4000), None);
     }
 
@@ -616,8 +524,6 @@ mod tests {
         assert_eq!(service_label(&project_config(dir.path()), 5173), None);
     }
 
-    /// A project config also carries settings for features that came later;
-    /// reading the commands must not fail on them.
     #[test]
     fn unknown_keys_in_a_project_config_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -629,10 +535,6 @@ mod tests {
         assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
     }
 
-    /// Neither of the line-per-request logs is on until it is asked for,
-    /// and asking is one key each: a line for every stylesheet, font and
-    /// image would fill the limit below in an afternoon
-    /// (`crates/jiyu/tests/log_volume.rs`).
     #[test]
     fn a_line_for_every_request_is_off_until_it_is_asked_for() {
         assert!(!Config::default().logs.rewrites);
@@ -640,7 +542,6 @@ mod tests {
         let config: Config = toml::from_str("[logs]\nrewrites = true\nrequests = true\n").unwrap();
         assert!(config.logs.rewrites);
         assert!(config.logs.requests);
-        // Asking for either says nothing about the limit.
         assert_eq!(config.logs.max_size, Logs::default().max_size);
     }
 
@@ -649,7 +550,6 @@ mod tests {
         let config: Config = toml::from_str("[logs]\nmax_size = \"20 MB\"\n").unwrap();
         assert_eq!(config.logs.max_size.bytes(), 20 * 1024 * 1024);
 
-        // The spacing and the case are the user's to choose.
         for text in ["512kb", "512 KB", " 512 Kb "] {
             assert_eq!(text.parse::<Size>().unwrap().bytes(), 512 * 1024, "{text}");
         }
@@ -657,9 +557,6 @@ mod tests {
         assert_eq!("2GB".parse::<Size>().unwrap().bytes(), 2 * 1024 * 1024 * 1024);
     }
 
-    /// A size that cannot be read is an error naming it, which the daemon
-    /// reports while keeping the last good config, rather than a number
-    /// nobody meant.
     #[test]
     fn a_size_without_a_unit_or_past_a_disk_is_an_error() {
         for text in ["1048576", "1.5 MB", "MB", "", "0 MB", "99999999999 GB"] {
@@ -668,9 +565,6 @@ mod tests {
         assert!(toml::from_str::<Config>("[logs]\nmax_size = 1048576\n").is_err());
     }
 
-    /// The file the user typed the key into holds every other setting they
-    /// rely on, and a daemon that refuses the file turns all of them off
-    /// at once. The key is skipped and named instead (#169).
     #[test]
     fn a_key_jiyu_does_not_read_costs_only_that_key() {
         let config: Config = toml::from_str(
@@ -692,9 +586,6 @@ mod tests {
         );
     }
 
-    /// A key the requirements list is not the same mistake as a
-    /// misspelling: the user read it in jiyu's own documents, so the answer
-    /// is where the setting stands, not that no such setting exists.
     #[test]
     fn a_key_the_requirements_list_says_it_is_not_built_yet() {
         let config: Config =
@@ -709,9 +600,6 @@ mod tests {
         assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
     }
 
-    /// Every table of the file, not only its top level: a key inside
-    /// `[logs]` or `[projects.<name>.rewrite]` used to fail the whole file
-    /// just as `tld` did.
     #[test]
     fn an_unknown_key_in_a_nested_table_is_named_with_its_path() {
         let config: Config = toml::from_str(
@@ -764,7 +652,6 @@ mod tests {
             config.ignore.rule_for(6006, "storybook").as_deref(),
             Some("process storybook")
         );
-        // The JSON file loses no more to an unknown key than the TOML one.
         let named = config.unknown_keys();
         assert_eq!(named.len(), 1, "{named:?}");
         assert_eq!(named[0].path, "tld");
@@ -799,9 +686,6 @@ mod tests {
         assert!(config.notifications && !config.open_in_browser);
     }
 
-    /// Keeping the last good config is for a file that cannot be read at
-    /// all. A key jiyu does not read is not that: the edit beside it takes
-    /// effect, and the key is named in the log and in `jiyu doctor`.
     #[test]
     fn a_key_jiyu_does_not_read_does_not_send_the_daemon_back_to_the_last_config() {
         let dir = tempfile::tempdir().unwrap();
@@ -824,8 +708,6 @@ mod tests {
         );
     }
 
-    /// home-manager switches a config by pointing the link at another file in
-    /// the Nix store, where every file has the same mtime.
     #[test]
     fn a_relinked_config_is_read_again_even_with_the_same_mtime() {
         let dir = tempfile::tempdir().unwrap();
@@ -857,8 +739,6 @@ mod tests {
         assert!(live.get().notifications);
     }
 
-    /// Filesystems with coarse timestamps may not see two quick writes as
-    /// different.
     fn bump_mtime(path: &Path) {
         let file = std::fs::File::options().write(true).open(path).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(rand_secs());

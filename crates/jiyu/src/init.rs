@@ -24,14 +24,12 @@ use jiyu_core::health::Item;
 use crate::choices::Choices;
 use crate::{ca, cli, client, notifications, ssr};
 
-/// How long to wait for the daemon to answer after launchd starts it.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let ask = Asker::new(assume_yes);
     println!("jiyu init sets up this machine once. Each step asks first; press Enter to accept.\n");
 
-    // 1. The CA and trusting it.
     let dir = ca::dir()?;
     ca::ensure(&dir)?;
     let root = jiyu_pki::ca::root_path(&dir);
@@ -49,15 +47,12 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
 
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
 
-    // 2. Name resolution, where this machine does not do it by itself.
     // Before the daemon is registered below, because the daemon reads the
     // resolver file when it starts (`crate::daemon::dns`).
     name_resolution_step(&ask)?;
 
-    // 3. CA variables for SSR, through the shell hook.
     shell_hook_step(&ask, &home)?;
 
-    // 4. Starting at login, on the standard ports.
     let socket = jiyu_platform::paths::control_socket()?;
     if client::status(&socket).await.is_ok() && !service::is_loaded() {
         println!("! A jiyu daemon started by hand is running. Stop it (Ctrl+C) and run `jiyu init` again.");
@@ -88,10 +83,8 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // 5. Notifications.
     notifications_step(&ask).await?;
 
-    // 6. What is already running.
     println!();
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
@@ -113,47 +106,18 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What the machine says about jiyu's root CA before anything is asked of
-/// it.
 #[derive(Clone, Copy, Debug)]
 struct TrustStore {
-    /// Whether this OS has a trust store jiyu knows how to register with.
     supported: bool,
-    /// Whether it already trusts the root.
     trusted: bool,
 }
 
-/// What came of the first step, for the steps and the closing lines after it.
 #[derive(Debug, PartialEq, Eq)]
 struct TrustStep {
     trusted: bool,
-    /// Whether the user turned the registration down, which is the one
-    /// answer jiyu remembers as their choice and stops asking about
-    /// (requirements: 縮退と修復).
-    ///
-    /// A registration that was asked for and refused is not this. The exit
-    /// status cannot tell a cancelled dialog from an MDM policy, and
-    /// guessing "declined" would take the Trust row out of what `jiyu
-    /// doctor` reports as failing and out of what `--fix` offers — on the
-    /// managed Mac, exactly where the user most needs both. So a refusal
-    /// stays a fault to fix, and the route to "my choice" stays the answer
-    /// `n` at the question above, which `jiyu init` can be run again to give.
     declined: bool,
 }
 
-/// The one step of `jiyu init` whose answer can come from something other
-/// than the user, and the one that used to end the run (#186).
-///
-/// Nothing here stops the setup. An untrusted CA costs a browser warning,
-/// not a URL, while the steps after this one — the resolver file, the shell
-/// hook, the `LaunchAgent` with ports 80 and 443 — are what makes jiyu work
-/// at all, so a first run that half-worked and said which half is worth
-/// more than one that stopped (requirements: HTTPS と証明書, 縮退と修復).
-///
-/// What the machine says comes in rather than being read here, and so does
-/// the registration, because registering writes to the System keychain: no
-/// test may do that, so the three ways it says no are reachable by no other
-/// route.
 fn trust_step(
     out: &mut impl Write,
     ask: &Asker,
@@ -205,8 +169,6 @@ fn trust_step(
     })
 }
 
-/// The question asked before the widest trust jiyu ever asks for.
-///
 /// The scope comes from the CA itself rather than from a sentence written
 /// out here, because this is the yes that the user cannot take back by
 /// reading further: `ca/permitted` is written before the prompt but nobody
@@ -220,20 +182,6 @@ fn trust_question() -> String {
     )
 }
 
-/// Sets up name resolution, but only on a machine that needs it (ADR 0003).
-///
-/// What decides is whether the names resolve here, asked by resolving one
-/// — not which OS this is. macOS 26 and later, a Linux with
-/// systemd-resolved, and anything else that has learned to turn
-/// `*.localhost` into loopback all answer yes, and none of them is asked
-/// for a password (requirements: 権限境界). A version test would have to
-/// be rewritten every time one of them changes, and would be wrong until
-/// it was.
-///
-/// Where the answer is no, the machine gets `/etc/resolver/<tld>`, which
-/// sends those names to jiyu's own DNS and nowhere else. Writing it is the
-/// one privileged part, and it happens here, in a step the user just asked
-/// for.
 fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
     let tld = crate::daemon::state::TLD;
     let port = crate::daemon::dns::PORT;
@@ -283,10 +231,6 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adds the hook line to the startup files of the shells in use, so SSR
-/// runtimes started from them trust jiyu's CA (ADR 0009) and jiyu's names
-/// skip a configured proxy (ADR 0026). The question names both, because
-/// this is the one place the user is asked to let jiyu into a startup file.
 fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     let shells = ssr::shells_in_use(home);
     if shells.is_empty() {
@@ -331,8 +275,6 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adds the hook line where jiyu may write it. Returns false if some
-/// startup file is managed by another tool and the user must add the line.
 pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<bool> {
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
@@ -360,7 +302,6 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
     Ok(all_added)
 }
 
-/// Asks macOS, through jiyu.app, to let jiyu notify.
 async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
     match notifications::query(false)? {
         None => {
@@ -398,22 +339,14 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes the `LaunchAgent` and loads it, asking launchd for the standard
-/// ports on both loopbacks first, then IPv4 only, then none. Returns what
-/// worked.
 pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
     // Setting jiyu up is the user asking for a daemon, so the crashes of
     // whatever was here before are not held against the one about to start.
     crate::daemon::starts::clear();
-    // The daemon runs as jiyu.app, so its notifications come from jiyu (ADR 0019).
     let program = notifications::install_bundle()?;
     load_agent(home, socket, &program).await
 }
 
-/// Writes the `LaunchAgent` for `program` and hands it to launchd, asking
-/// for the standard ports on both loopbacks first, then IPv4 only, then
-/// none, and waits for the daemon that comes up to answer.
-///
 /// Every route into this goes through launchd twice, because a plist is
 /// read when the job is loaded and never afterwards: the job jiyu already
 /// has is handed back before the new plist is asked for. That is what makes
@@ -465,26 +398,10 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
     anyhow::bail!("launchd refused to load {}: {last_error}", plist.display())
 }
 
-/// `jiyu daemon reload`: hands the daemon's plist to launchd again, so that
-/// launchd binds ports 80 and 443 and gives them to the daemon it starts
-/// (ADR 0006).
-///
-/// This is not for a person to run; it is what the one-shot job launchd
-/// runs for the daemon does (`jiyu::daemon::retake`). It stops the daemon
-/// that asked for it, which is the price of the plist being read only when
-/// the job is loaded, and it is careful about two things the user's own
-/// commands do differently.
-///
 /// It does not clear the record of starts. `jiyu init`, `jiyu daemon start`
 /// and `jiyu doctor --fix` clear it because a person asking for a daemon is
 /// a reason to try again; nothing here is a person, and a daemon that keeps
 /// dying has to stay stopped (`jiyu::daemon::starts`).
-///
-/// It does not build jiyu.app again either. The bundle is whatever the last
-/// `jiyu init` or handover left there, and the binary inside it is the one
-/// running this, so there is nothing to bring — while signing the bundle
-/// takes long enough to be felt, and this runs where nobody is waiting to
-/// be told why it is slow.
 pub async fn reload() -> anyhow::Result<ExitCode> {
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
     if !service::plist_path(&home).exists() {
@@ -518,13 +435,6 @@ pub async fn start() -> anyhow::Result<ExitCode> {
             println!("The jiyu daemon is already running.");
             return Ok(ExitCode::SUCCESS);
         }
-        // launchd still holds the job and nothing is answering, which is
-        // where a daemon that stopped itself after crashing over and over
-        // ends up (`daemon::starts`), and where any exit that was not a
-        // `jiyu daemon stop` does. `bootstrap` refuses a job launchd
-        // already has, so the job is handed back before it is asked for
-        // again — otherwise this command tells the user their daemon is
-        // running when it is not, and the crash loop has no way back.
         stop_agent()?;
     }
     // This is the user saying to try again, so a daemon that stopped itself
@@ -533,13 +443,9 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     // launchd runs the copy of jiyu inside jiyu.app, not the jiyu on PATH
     // (ADR 0019). Nothing else replaces that copy, so without this a start
     // after an upgrade brings the old daemon back however often it is run.
-    // Only when the copy is not this binary: signing the bundle takes long
-    // enough to be felt, and a start that has nothing to bring should stay
-    // a start.
     match notifications::refresh_bundle() {
         Ok(true) => println!("jiyu.app now holds this jiyu; the daemon starts on it."),
         Ok(false) => {}
-        // The daemon is still worth starting on the copy that is there.
         Err(err) => eprintln!(
             "! jiyu.app could not be built again ({err:#}); \
              the daemon starts on the jiyu it already holds."
@@ -553,7 +459,6 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Stops the daemon. It still starts at the next login.
 pub fn stop() -> anyhow::Result<ExitCode> {
     if !service::is_loaded() {
         println!("The jiyu daemon started at login is not running.");
@@ -569,18 +474,12 @@ fn stop_agent() -> anyhow::Result<()> {
     booted_out(refused, service::is_loaded())
 }
 
-/// Whether the job is out of launchd's hands, which is all this asks for.
-///
 /// `launchctl bootout` fails when there is no job to boot out, and that is
 /// a race rather than a problem: `is_loaded` and the bootout are two
 /// commands, and launchd can finish tearing the job down between them.
 /// Seen on this Mac, where `jiyu daemon stop` followed at once by `jiyu
 /// daemon start` left the second refusing to start at all with
 /// `Boot-out failed: 3: No such process`.
-///
-/// So what decides is whether the job is still there afterwards, not what
-/// launchd said. A refusal that left it loaded is a real failure and is
-/// reported with launchd's own words.
 fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result<()> {
     if let Err(err) = refused
         && still_loaded
@@ -602,12 +501,6 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
     anyhow::bail!("the jiyu daemon did not start; see {}", log.display())
 }
 
-/// Variables the daemon needs to see as this shell does. A `LaunchAgent` does
-/// not inherit the shell's environment (docs/design/README.md).
-///
-/// The daemon hands these on to the one-shot job that loads its
-/// `LaunchAgent` again (`crate::daemon::retake`), so that the plist written
-/// there says what the plist written here says.
 pub(crate) fn environment() -> Vec<(String, String)> {
     ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
         .into_iter()
@@ -625,14 +518,12 @@ pub(crate) struct Asker {
 }
 
 impl Asker {
-    /// For a terminal, asks; otherwise, or with `--yes`, takes the default.
     pub(crate) fn new(assume_yes: bool) -> Self {
         Self {
             assume_yes: assume_yes || !std::io::stdin().is_terminal(),
         }
     }
 
-    /// Asks a yes/no question; Enter means yes.
     pub(crate) fn yes(&self, question: &str) -> anyhow::Result<bool> {
         self.ask(question, true)
     }
@@ -669,10 +560,6 @@ mod tests {
 
     const ROOT: &str = "/data/ca/root.pem";
 
-    /// An unattended run: `jiyu init --yes`, and any run whose stdin is not
-    /// a terminal. The trust question is answered yes by the default, and
-    /// there is nobody to type a password — which is `jiyu init --yes` in a
-    /// container, one of the cases ADR 0005 names.
     fn unattended() -> Asker {
         Asker { assume_yes: true }
     }
@@ -688,15 +575,6 @@ mod tests {
         (step, String::from_utf8(said).expect("the report is text"), asked)
     }
 
-    /// Every way the OS says no used to end `jiyu init` at its first step,
-    /// taking the resolver file, the shell hook, the `LaunchAgent` with
-    /// ports 80 and 443 and the notifications with it — so a cancelled
-    /// dialog or three wrong passwords left a machine with a CA on disk and
-    /// no daemon, which is less jiyu than answering `n` would have given
-    /// (#186).
-    ///
-    /// These are made here rather than met: the real ones need a write to
-    /// the System keychain, which is the one thing no test may do.
     #[test]
     fn no_refusal_from_the_os_ends_the_setup() {
         let store = TrustStore {
@@ -722,7 +600,6 @@ mod tests {
                 },
                 "{outcome:?}"
             );
-            // What failed, what still works, and the way to do it by hand.
             assert!(said.contains(ROOT), "{said}");
             assert!(said.contains("Keychain Access"), "{said}");
             // The dialog is not put up a second time where nobody is there
@@ -731,10 +608,6 @@ mod tests {
         }
     }
 
-    /// Linux, where `trust::register` answers "not supported on this OS"
-    /// (requirements: 動作環境). Nothing is asked, because there is no
-    /// keychain to ask about and no password to ask for, and nothing reads
-    /// as a failure.
     #[test]
     fn an_os_without_a_trust_store_is_not_asked_and_does_not_fail() {
         let store = TrustStore {
@@ -755,7 +628,6 @@ mod tests {
         assert!(said.contains(ROOT), "{said}");
     }
 
-    /// A machine already set up: the OS is not asked again.
     #[test]
     fn a_root_the_os_already_trusts_is_not_registered_again() {
         let store = TrustStore {
@@ -768,28 +640,17 @@ mod tests {
         assert!(said.starts_with('✓'), "{said}");
     }
 
-    /// `jiyu daemon stop` followed at once by `jiyu daemon start` made the
-    /// second one bail with `Boot-out failed: 3: No such process`, leaving
-    /// the daemon stopped — the command that exists to bring it back was
-    /// the one that could not. What is asked for is that launchd no longer
-    /// holds the job, and it did not.
     #[test]
     fn a_job_launchd_no_longer_holds_is_stopped_however_it_says_so() {
         let gone = Err("Boot-out failed: 3: No such process".to_owned());
         assert!(booted_out(gone.clone(), false).is_ok());
 
-        // Still there afterwards: launchd meant it, and so does jiyu.
         let err = booted_out(gone, true).expect_err("a refusal that left the job loaded");
         assert!(err.to_string().contains("No such process"), "{err}");
 
         assert!(booted_out(Ok(()), false).is_ok());
     }
 
-    /// The prompt is what the user answers; `ca/permitted` is what the CA
-    /// they are being asked about can actually do, and it is written before
-    /// the prompt but read by nobody until afterwards. Every name the
-    /// prompt offers has to be in that file — the sentence that offered
-    /// `.local` until now fails here.
     #[test]
     fn the_trust_prompt_offers_nothing_the_ca_cannot_vouch_for() {
         let dir = tempfile::tempdir().unwrap();

@@ -12,19 +12,10 @@ use crate::cli::{self, UrlChoice};
 use crate::client;
 use crate::ssr::{self, Shell};
 
-/// The dev servers as the daemon has them, and why there is no daemon when
-/// there is none (#188).
-///
-/// The three commands the requirements call 日常的に使う go through here,
-/// because they are where a user or an agent meets a daemon that is down.
-/// The loops in `jiyu daemon start` and `jiyu uninstall` do not: they ask
-/// this socket every 200 milliseconds while they wait for a daemon to come
-/// up or go down, and they know what a refusal means already.
 async fn servers_of(socket: &std::path::Path) -> anyhow::Result<jiyu_api::Servers> {
     client::servers(socket).await.map_err(crate::silence::explained)
 }
 
-/// `jiyu ls`: the degradation table and the running dev servers.
 pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
     let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     if json {
@@ -35,8 +26,6 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `jiyu register`: ties a port to this directory, or lists the ties
-/// (ADR 0024).
 pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
         return Ok(list_registered(&ties().await));
@@ -58,7 +47,6 @@ pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `jiyu unregister`: unties a port, or every port tied to this directory.
 pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
     let before = ties().await;
     let dir = here()?;
@@ -106,8 +94,6 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-/// The ties as they stand: from the daemon when it runs, from the file when
-/// it does not.
 async fn ties() -> crate::registered::Ports {
     let ports = match jiyu_platform::paths::control_socket() {
         Ok(socket) => client::ports(&socket).await.ok(),
@@ -127,9 +113,6 @@ async fn ties() -> crate::registered::Ports {
     }
 }
 
-/// Asks the daemon to change the ties, so that one writer owns the file
-/// and two commands at once cannot lose each other's work (ADR 0024).
-///
 /// With no daemon to ask, the file is written here: a tie made before
 /// `jiyu daemon start` still counts.
 async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
@@ -176,14 +159,11 @@ fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The directory the user is in, as jiyu will read it back.
 fn here() -> anyhow::Result<std::path::PathBuf> {
     let dir = std::env::current_dir()?;
     Ok(std::fs::canonicalize(&dir).unwrap_or(dir))
 }
 
-/// The URL of the server on `port`, once the daemon has found it. Gives up
-/// quietly: the tie holds whether or not something is listening now.
 async fn wait_for_url(port: u16) -> Option<String> {
     let socket = jiyu_platform::paths::control_socket().ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
@@ -200,16 +180,10 @@ async fn wait_for_url(port: u16) -> Option<String> {
     }
 }
 
-/// `jiyu url`: the URL of the dev server in the current worktree.
 pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
     let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     // An agent that reads this URL would hold one that reaches nothing, so
     // it gets the reason and a failure instead (#106).
-    //
-    // Whatever took the reach away, including a degradation that leaves the
-    // URLs working in Chrome, Firefox and Edge: what reads `jiyu url` is an
-    // agent or a script, and what it makes its requests with is none of the
-    // three (#193).
     if let Some(blocked) = cli::unreachable(&servers) {
         eprintln!("{}", blocked.with_cause);
         return Ok(ExitCode::FAILURE);
@@ -253,22 +227,13 @@ fn print_urls(urls: &[String]) {
     }
 }
 
-/// `jiyu ca-cert`: the root certificate, to trust it on another device.
 pub fn ca_cert() -> anyhow::Result<ExitCode> {
     let dir = crate::ca::dir()?;
     crate::ca::ensure(&dir)?;
-    // Only the certificate; the keys never leave the data directory.
     print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
     Ok(ExitCode::SUCCESS)
 }
 
-/// `jiyu ca-env`: shell code that sets the CA variables for SSR, and the
-/// proxy bypass list that keeps jiyu's names out of a configured proxy.
-///
-/// This is the shape a user opts into for their own shell, so it is also
-/// the answer for the clients jiyu did not start: `eval` it and curl
-/// reaches jiyu's names from that shell without a startup file changing.
-///
 /// `export` is for the whole shell and outlives the directory it was run
 /// in, so the variables that replace the CA list are fenced to the
 /// directories they are meant for, as the hook fences them (ADR 0009).
@@ -281,9 +246,6 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
-    // The directory and the environment read here are the shell's own,
-    // inherited through this process: this is the shell's child, so what it
-    // sees is what the output is about to change.
     let here = std::env::current_dir().unwrap_or_default();
     let assigned = files.assigned_url_in(&here);
     let changes = files.changes(assigned, |name| std::env::var(name).ok());
@@ -316,8 +278,6 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
         println!("jiyu's root CA is already trusted.");
         return Ok(ExitCode::SUCCESS);
     }
-    // Said before the sentence about sudo, which this OS has nothing to ask
-    // it for (requirements: 動作環境).
     if !trust::is_supported() {
         print!("{}", crate::ca::report(&crate::ca::Trusted::Unsupported, &root));
         return Ok(ExitCode::FAILURE);
@@ -342,9 +302,6 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// `jiyu trust --renew`: makes a new CA and trusts it, taking the old one
-/// out of the keychain first.
-///
 /// For a CA made by an older jiyu, which could vouch for `.local` and for
 /// every address in 127.0.0.0/8. Nothing else needs it: the CA lasts ten
 /// years and leaf certificates are made as they are needed.
@@ -371,8 +328,6 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     crate::ca::ensure(dir)?;
     let outcome = crate::ca::register(&root);
     print!("{}", crate::ca::report(&outcome, &root));
-    // The new CA is the one jiyu serves from whether or not the keychain
-    // took it, so what the daemon does with it is said either way.
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
         Ok(ExitCode::SUCCESS)
@@ -381,14 +336,6 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// What is true of the daemon now that the CA under it has been replaced.
-///
-/// The daemon looks at the CA while it runs and takes up a new one by
-/// itself, so there is nothing left for the user to do — but only a daemon
-/// built from this jiyu does that, and none of it applies when no daemon is
-/// running. The command says which of those it is rather than printing an
-/// instruction that may be needless, which is how it came to ask for a
-/// restart nobody performed (#72).
 async fn daemon_takes_up_the_new_ca() -> String {
     let Ok(socket) = jiyu_platform::paths::control_socket() else {
         return "It is used by the next daemon that starts.".to_owned();
@@ -396,8 +343,6 @@ async fn daemon_takes_up_the_new_ca() -> String {
     takes_up_the_new_ca(&socket).await
 }
 
-/// The same, asked of the daemon on `socket`, so that each of the three
-/// answers can be driven from a test.
 pub async fn takes_up_the_new_ca(socket: &std::path::Path) -> String {
     match client::status(socket).await {
         Ok(status) if status.daemon_version == env!("CARGO_PKG_VERSION") => {
@@ -412,28 +357,18 @@ pub async fn takes_up_the_new_ca(socket: &std::path::Path) -> String {
     }
 }
 
-/// `jiyu open`: the URL for the current directory, or one chosen from a list.
 pub async fn open() -> anyhow::Result<ExitCode> {
     let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     // Opening a browser at a name that resolves to nothing tells the user
     // less than saying why there is nothing to open (#106).
     if let Some(blocked) = cli::unreachable(&servers) {
         eprintln!("{}", blocked.with_cause);
-        // Only when no client reaches the URL. Chrome, Firefox and Edge
-        // resolve these names themselves, so a browser is the one client
-        // that still reaches it while the machine's resolver does not, and
-        // refusing to open one would take away the way of working ADR 0003
-        // degrades to — which 「一つの機能の縮退がほかの機能の稼働を妨げな
-        // い」 forbids. Which browser this opens is the OS's choice and not
-        // jiyu's, so the reason is printed either way (#193).
         if blocked.reach == jiyu_core::health::Reach::Nobody {
             return Ok(ExitCode::FAILURE);
         }
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
     let Opening { said, what } = opening(cli::url(&servers, &here, false));
-    // Before the browser: the user finds out what they are about to be
-    // looking at while the tab is still opening.
     if let Some(said) = said {
         eprintln!("{said}");
     }
@@ -450,43 +385,19 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `jiyu open` is about to open, and what it says before it does.
 #[derive(Debug, PartialEq, Eq)]
 struct Opening {
-    /// What the user reads before the tab appears, when there is anything to
-    /// say.
     said: Option<String>,
     what: Open,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Open {
-    /// This URL, with nothing to ask.
     Url(String),
-    /// One of these, whichever the user picks.
     OneOf(Vec<String>),
-    /// Nothing here to open.
     Nothing,
 }
 
-/// What to open for the place the user is standing in.
-///
-/// A stopped URL is opened, which is the decision #192 asks for. 利用体験
-/// says `jiyu open` opens いまいる Worktree の URL, and 案内ページ says what
-/// is behind a stopped one: jiyu's own page, which lists what is running and
-/// reloads itself the moment the dev server answers — 0.03 s to the stream,
-/// and the `ready` frame on that same held `EventSource` when the server came
-/// back, as #192 measured it. So the tab a user gets here is the app they
-/// wanted, a dev server's startup away, and the round trip of starting the
-/// server first and running `jiyu open` after is what refusing cost them.
-///
-/// It does not contradict ADR 0018, which #199 has just sharpened. There the
-/// daemon opens a tab nobody asked for, so it asks whether the dev server
-/// shows a page and leaves the screenless ones alone; here the user asked for
-/// this worktree by standing in it. Both open what a browser would land on
-/// something readable at, which is why a name a dev server turned away is
-/// opened there too: the page for it is jiyu's (`jiyu_detect::page`).
-///
 /// What is not offered any more is every running URL on the machine. That
 /// list is as long as the user has repositories open — other projects, other
 /// agents' worktrees — and none of its entries is the one they asked about;
@@ -525,7 +436,6 @@ fn opening(choice: UrlChoice) -> Opening {
     }
 }
 
-/// Asks the user to pick one of `urls` by number.
 fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
     use std::io::{BufRead, IsTerminal, Write};
     for (i, url) in urls.iter().enumerate() {
@@ -547,8 +457,6 @@ fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
         .and_then(|i| urls.get(i).cloned()))
 }
 
-/// `jiyu watch`: the current list, then each change as it happens. In a
-/// terminal, a URL can be chosen by its number to copy or open it.
 pub async fn watch() -> anyhow::Result<ExitCode> {
     use std::io::{BufRead, IsTerminal};
 
@@ -607,7 +515,6 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// Carries out what the user typed in `jiyu watch`.
 async fn pick(
     command: cli::WatchCommand,
     picks: &mut cli::Picks,
@@ -681,9 +588,6 @@ mod tests {
         }
     }
 
-    /// A worktree whose dev server is stopped: the name is kept, and jiyu
-    /// answers it with the guide page, so `jiyu open` opens it instead of
-    /// saying nothing runs (#192).
     #[test]
     fn open_reaches_the_url_this_worktree_keeps_while_it_is_stopped() {
         let url = "https://ruby.worktree-shop.localhost";
@@ -703,9 +607,6 @@ mod tests {
         );
     }
 
-    /// With nothing kept here, `jiyu open` used to offer every running URL
-    /// on the machine — other repositories, other agents' worktrees — none
-    /// of which is what the user asked about (#192).
     #[test]
     fn open_offers_no_other_worktrees_url() {
         // Built here rather than read from the machine this runs on: a test

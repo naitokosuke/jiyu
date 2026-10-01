@@ -26,12 +26,10 @@ use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
 };
 
-/// TLD of every assigned name (ADR 0002). Configurable later.
 pub const TLD: &str = "localhost";
 
 #[derive(Debug)]
 pub enum Msg {
-    /// A server answers HTTP or HTTPS.
     Up {
         id: ServerId,
         /// Boxed because it is far the largest thing said to the core, and
@@ -41,33 +39,30 @@ pub enum Msg {
         /// URLs are listed, not announced (ADR 0018).
         announce: bool,
     },
-    /// A server stopped listening.
-    Down { id: ServerId },
-    /// A listening process gets no URL.
+    Down {
+        id: ServerId,
+    },
     Excluded {
         id: ServerId,
         process_name: String,
         reason: String,
     },
-    /// These keys' worktrees, branches, or directories were deleted.
-    Reclaim { keys: Vec<Key> },
-    /// The result of checking a part of jiyu that can degrade.
-    Health { item: Item, check: Check },
-    /// Tie a port to a directory, or untie one (ADR 0024). The core owns
-    /// the ties so that the file has one writer. Answered with the ties
-    /// that remain ([`Answer::Ports`]).
-    Ports { change: PortChange },
-    /// What the user accepted or turned down. A part they turned down stops
-    /// being announced at once, rather than at the next restart.
-    Declined { items: Vec<Item>, declined: bool },
-    /// `jiyu run` wants the name of the dev server it is about to start
-    /// (#148). The core owns the table, so it is the only thing that can
-    /// hold a name and be sure nothing else takes it meanwhile.
+    Reclaim {
+        keys: Vec<Key>,
+    },
+    Health {
+        item: Item,
+        check: Check,
+    },
+    Ports {
+        change: PortChange,
+    },
+    Declined {
+        items: Vec<Item>,
+        declined: bool,
+    },
     Reserve {
-        /// The mark the run is about to leave outside its process (ADR 0025).
         mark: Process,
-        /// The command the run was given, which is what says which of the
-        /// dev servers in a directory it is about to become (#148).
         command: String,
         /// Where the command runs, read before the message was sent: Git is
         /// too slow to ask while the core holds every other decision.
@@ -75,26 +70,16 @@ pub enum Msg {
     },
 }
 
-/// What the core answers to a message that asked something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// The ties that remain after a [`Msg::Ports`].
     Ports(Vec<TiedPort>),
-    /// The name held for a [`Msg::Reserve`], or nothing where the table is
-    /// full of running servers.
     Reserved(Option<crate::view::Reserved>),
 }
 
-/// Everything one step of the core does to the world, as values
-/// (docs/design/README.md, コアの一歩). The step returns them and the loop
-/// around it carries them out; a test compares them.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Effects {
-    /// The table changed and must be saved.
     pub persist: bool,
-    /// The ties changed and must be saved and re-read by detection.
     pub ports_changed: bool,
-    /// What the user turned down changed.
     pub choices_changed: bool,
     pub events: Vec<Event>,
     pub announcements: Vec<Announcement>,
@@ -102,28 +87,18 @@ pub struct Effects {
     pub answer: Option<Answer>,
 }
 
-/// Why a dev server gets no URL while jiyu does not have the standard
-/// ports, as `jiyu ls --all` shows it.
 pub const NO_STANDARD_PORTS: &str =
     "jiyu does not have ports 80 and 443, so a URL for it would reach nothing";
 
-/// A listening dev server, as the detector saw it.
 #[derive(Debug)]
 pub struct Seen {
     pub placement: Placement,
     pub upstream: Upstream,
     pub process_name: String,
-    /// Which process this is: its pid and the microsecond it started, where
-    /// the platform can say. The table records it beside the name, so that
-    /// the next daemon knows a dev server that never stopped from one that
-    /// started (#135).
     pub process: Option<Process>,
-    /// The mark of the `jiyu run` that started it, where one did (ADR 0025).
-    /// The name that run was promised is waiting under this mark (#148).
     pub run: Option<Process>,
 }
 
-/// A URL assigned for the first time, to be opened and announced (ADR 0018).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     pub url: String,
@@ -133,26 +108,17 @@ pub struct Announcement {
 pub struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
-    /// Dev servers that would have a URL if jiyu had the standard ports
-    /// (ADR 0006).
-    ///
     /// The detector reports a server once, when it appears (ADR 0007), so
     /// the core keeps what it was told: the ports coming back have to name
     /// these servers without the user restarting anything they are running
     /// (requirements: 使用ポート).
     withheld: BTreeMap<ServerId, Seen>,
     health: Health,
-    /// Ports tied to a directory by hand.
     ports: Ports,
-    /// Whether the process a name is held for still wears its pid. The one
-    /// question a step asks of the world, and it is answered from outside
-    /// the core, as the name table's places are (docs/design/README.md).
     alive: fn(Process) -> bool,
 }
 
 impl State {
-    /// The state a daemon starts with, and the answer to the one question
-    /// its steps ask of the world.
     pub fn new(registry: Registry, health: Health, ports: Ports, alive: fn(Process) -> bool) -> Self {
         Self {
             registry,
@@ -164,23 +130,18 @@ impl State {
         }
     }
 
-    /// The registry, for a caller that publishes what the step changed.
     pub fn registry(&self) -> &Registry {
         &self.registry
     }
 
-    /// The degradation table, for the same.
     pub fn health(&self) -> &Health {
         &self.health
     }
 
-    /// The ports tied by hand, for the same.
     pub fn ports(&self) -> &Ports {
         &self.ports
     }
 
-    /// One step of the core: applies `msg` to the state and returns what
-    /// that does to the world (docs/design/README.md, コアの一歩).
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
         let mut effects = Effects::default();
         match msg {
@@ -198,18 +159,6 @@ impl State {
                 command,
                 placement,
             } => {
-                // A name is held even while jiyu is missing the standard
-                // ports and hands out no URLs (ADR 0006). The dev server
-                // this run starts is named the moment the ports come back
-                // ([`State::assign_withheld`]), and the name it was
-                // promised is the one it should get then — while what reads
-                // `JIYU_URL` writes the origin once, at startup, and never
-                // again: `public/hot` is written when Vite starts (#148).
-                //
-                // The promises of runs that ended without ever listening go
-                // now, as the marks themselves are swept by the next run
-                // (ADR 0025): a name is held for exactly as long as there is
-                // a process to give it to.
                 let dropped = self.registry.sweep_reserved(self.alive);
                 for record in &dropped {
                     tracing::debug!(url = %url_of(record), "the run this URL was held for ended without listening");
@@ -259,10 +208,6 @@ impl State {
                     }
                     _ => {}
                 }
-                // The standard ports coming back is what makes a URL worth
-                // handing out again, and the dev servers refused a name
-                // meanwhile are still running: nothing would report them a
-                // second time (ADR 0007), so the core names them here.
                 if item == Item::StandardPorts && self.assigns_urls() {
                     effects.persist = self.assign_withheld(now, &mut effects);
                 }
@@ -324,8 +269,6 @@ impl State {
         effects
     }
 
-    /// Gives `id` its name, keeping the one it already had. Returns whether
-    /// the table changed and must be saved.
     fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64, effects: &mut Effects) -> bool {
         let upstream = seen.upstream;
         let behind = crate::registry::Behind {
@@ -344,9 +287,6 @@ impl State {
         };
         let assigned = up.assigned;
         let url = url(&assigned.name);
-        // A process that joined a server already holding this port is the
-        // same server: its URL was already handed out and already serving,
-        // so there is nothing to announce and nothing happened to report
         // (#130). Whether the row is saved is the registry's to say: the
         // table moved for a process it had not recorded, and did not for
         // one reported twice (#219).
@@ -377,8 +317,6 @@ impl State {
         up.changed
     }
 
-    /// Whether a URL handed out now would reach anything.
-    ///
     /// Without ports 80 and 443 it would not: the URL carries no port
     /// number, and nothing delivers it to the port the proxy fell back to
     /// (ADR 0006). Handing one out anyway, opening it in a browser and
@@ -386,16 +324,10 @@ impl State {
     /// to give (requirements: 既知の制約とリスク). The degradation table is
     /// where the answer already lives, so the core reads it there rather
     /// than being told the same thing twice.
-    ///
-    /// A user who turned the standard ports down in `jiyu init` counts the
-    /// same. That choice is about what jiyu may ask of the machine, not
-    /// about being handed URLs that cannot work.
     fn assigns_urls(&self) -> bool {
         self.health.is_ok(Item::StandardPorts) != Some(false)
     }
 
-    /// Names every server held back while the standard ports were missing.
-    ///
     /// None of them is announced: they were all running before jiyu could
     /// name them, which is the case ADR 0018 lists rather than announces,
     /// and a browser tab for each at once is not what the user asked for.
@@ -407,8 +339,6 @@ impl State {
         saved
     }
 
-    /// Every kept name: running ones lead to their dev server, stopped ones
-    /// to the guide page.
     pub fn routes(&self) -> Routes {
         let running = self.registry.running().map(|(id, running)| {
             let route = Route::Running {
@@ -426,40 +356,11 @@ impl State {
         stopped.chain(running).collect()
     }
 
-    /// One row per running dev server, however many processes hold its port.
-    ///
-    /// The registry keeps one record per listening process, and a dev server
-    /// that reloads by forking has several of them: `uvicorn --reload` runs
-    /// a reloader that holds the socket and a worker that inherited it,
-    /// gunicorn a master and its workers. They are one server — one key, one
-    /// URL, one upstream — and the list is a list of dev servers, which an
-    /// agent counts as much as a person reads (#130). Two dev servers in one
-    /// directory are still two, because they are on two ports and the port
-    /// is their key's slot (ADR 0017).
-    ///
-    /// The pid shown is the process that has held the port longest, which is
-    /// the supervisor: it was there before its workers and is still there
-    /// after a reload, so the number does not change under the reader, and
-    /// it is the one to act on — killing a worker only makes the supervisor
-    /// fork another. It is not the process that serves the requests, which
-    /// nothing here can tell from the outside anyway: both hold the
-    /// listening socket, and the kernel hands the connection to whichever
-    /// calls `accept`. The rest ride along in `pids` for a reader that wants
-    /// them all.
     fn running_servers(&self) -> Vec<RunningServer> {
         let mut by_server: BTreeMap<&Key, Vec<(&ServerId, &Running)>> = BTreeMap::new();
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
         }
-        // Every name the table has, so that a suffixed URL can say which
-        // name is using the plain one it was built from. Read here rather
-        // than derived from the row: a row's name never changes, so the
-        // difference between the two says nothing about what happened to
-        // this URL, only about what else is in the table — and what else is
-        // in the table can go, when the row holding the plain name is
-        // reclaimed (#163). Gathered once rather than per row: the table
-        // holds five hundred names and the list is built on every message
-        // (docs/requirements.md, 規模).
         let taken: HashSet<&Name> = self
             .registry
             .table()
@@ -469,10 +370,6 @@ impl State {
         by_server
             .into_values()
             .map(|mut processes| {
-                // Oldest first, and by pid where two were first seen in the
-                // same second, which is the usual case at startup: a
-                // supervisor forks its worker at once, and the worker's pid
-                // is the later one.
                 processes.sort_by_key(|(id, running)| (running.since, id.pid));
                 let (id, running) = processes[0];
                 let base = &self
@@ -486,19 +383,12 @@ impl State {
                 RunningServer {
                     url: url(&running.name),
                     collides_with: (base != &running.name && taken.contains(base)).then(|| url(base)),
-                    // The branch a worktree is on now is not something the
-                    // core can be told — no process starts or stops when it
-                    // changes — and the proxy is what saw the host check and
-                    // the refused handshake. So the control API fills all
-                    // three in as it answers (#95, #104, #129, #185).
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
                     place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
                     pids,
-                    // Every process under one key holds the port in that
-                    // key's slot, so there is only one port to report.
                     port: id.port,
                     process_name: running.process_name.clone(),
                 }
@@ -519,9 +409,6 @@ impl State {
                 last_used: entry.last_used,
             })
             .collect();
-        // A server held back for want of the standard ports belongs with the
-        // ones jiyu decided not to name: it is listening, it has no URL, and
-        // the list is where the reason is said per process.
         let withheld = self.withheld.iter().map(|(id, server)| ExcludedServer {
             pid: id.pid,
             port: id.port,
@@ -594,7 +481,6 @@ fn url_of(record: &Record) -> String {
     url(&record.entry.name)
 }
 
-/// Where a name belongs. Stopped names keep no origin, so for a name inside
 /// Git the repository is read back from its last label, which is the
 /// normalized repository name.
 fn place(key: &Key, origin: Option<&Origin>, base: &Name) -> Place {
@@ -624,8 +510,6 @@ mod tests {
 
     use super::*;
 
-    /// Every mark a test makes is one of its own, so nothing a test holds
-    /// a name for is ever swept for having died.
     pub(super) fn state() -> State {
         State::new(
             Registry::new(Table::new()),
@@ -635,8 +519,6 @@ mod tests {
         )
     }
 
-    /// The effects of several steps, gathered as they went: what a test
-    /// that watches a sequence compares against.
     #[derive(Default)]
     struct Log {
         events: Vec<Event>,
@@ -660,7 +542,6 @@ mod tests {
         assert_eq!(log.announcements[0].url, "https://main.shop.localhost");
         assert_eq!(log.announcements[0].host, "main.shop.localhost");
 
-        // The same URL again, after a restart, is not announced.
         log.take(state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 3001 },
@@ -670,7 +551,6 @@ mod tests {
         log.take(state.step(up(2, "main"), 3));
         assert_eq!(log.announcements.len(), 1);
 
-        // A new URL for a server already running when the daemon started is not either.
         let Msg::Up { id, seen, .. } = up(3, "fix") else {
             unreachable!()
         };
@@ -754,9 +634,6 @@ mod tests {
         up_on(pid, 3000 + u16::try_from(pid).unwrap(), branch)
     }
 
-    /// The whole of #148 through the core: `jiyu run` is told a URL before
-    /// it starts anything, that URL is in the list from that moment, and
-    /// the dev server that turns up wearing the run's mark answers on it.
     #[test]
     fn a_url_held_for_a_run_is_listed_and_then_answered_by_its_dev_server() {
         let mut state = state();
@@ -768,8 +645,6 @@ mod tests {
         assert_eq!(held.url, "https://main.shop.localhost");
         assert_eq!(held.host, "main.shop.localhost");
 
-        // Nothing listens yet, so the name leads to the guide page and is
-        // listed as a name with no server behind it.
         let view = state.view();
         assert!(view.running.is_empty());
         assert_eq!(view.stopped.len(), 1);
@@ -777,8 +652,6 @@ mod tests {
         assert_eq!(state.routes().get(&held.host), Some(Route::Stopped));
         assert!(holding.announcements.is_empty(), "nothing answers on it yet");
 
-        // `pnpm dev` finishes building and Vite listens, several processes
-        // below the run and on whatever port it found free.
         let mut seen = up_on(9001, 5174, "main");
         if let Msg::Up { seen, .. } = &mut seen {
             seen.run = Some(mark);
@@ -800,7 +673,6 @@ mod tests {
         );
     }
 
-    /// `jiyu run` asking for its name, and what the step did besides answer.
     fn reserve(
         state: &mut State,
         mark: Process,
@@ -864,11 +736,6 @@ mod tests {
         assert_eq!(view.excluded[0].process_name, "postgres");
     }
 
-    /// `uvicorn --reload` holds its port with a reloader and the worker it
-    /// forked, and both are the user's processes listening on it. They are
-    /// one dev server under one URL, so the list says it once, with the pid
-    /// of the process that has held the port longest and the rest beside it
-    /// for a machine reader (#130).
     #[test]
     fn a_dev_server_whose_processes_share_one_port_is_listed_once() {
         let mut state = state();
@@ -904,8 +771,6 @@ mod tests {
         assert_eq!(view.running[0].pids, [8519, 8944]);
         assert!(view.stopped.is_empty(), "the URL never stopped serving");
 
-        // The last process goes and the name is kept as stopped, as for any
-        // other dev server.
         state.step(
             Msg::Down {
                 id: ServerId {
@@ -933,9 +798,6 @@ mod tests {
         assert_eq!(view.stopped.len(), 1);
     }
 
-    /// Two dev servers in one directory are two servers, told apart by their
-    /// ports (ADR 0017), and collapsing the processes of one server must not
-    /// collapse them (#130).
     #[test]
     fn two_dev_servers_on_two_ports_stay_two_rows() {
         let mut state = state();
@@ -948,8 +810,6 @@ mod tests {
         assert_eq!(view.running[1].pids, [2]);
     }
 
-    /// A dev server that restarts for real is one row before and after, with
-    /// the pid that is there now.
     #[test]
     fn a_restarted_dev_server_is_one_row_with_the_pid_it_has_now() {
         let mut state = state();
@@ -969,10 +829,6 @@ mod tests {
         assert!(view.stopped.is_empty());
     }
 
-    /// One dev server on `port`, held by `pid`, whose worktree has `branch`
-    /// checked out at the moment it is seen.
-    /// One worktree of one repository, on `branch`: what every test here
-    /// names its dev servers from.
     pub(super) fn placement(branch: &str) -> Placement {
         Placement {
             worktree: Some(PathBuf::from("/src/shop")),
@@ -1010,9 +866,6 @@ mod tests {
         }
     }
 
-    /// A URL without a port number reaches nothing while jiyu is on the
-    /// fallback ports, so it is not given out, opened, or announced — and
-    /// the names already in the table are left where they are (#106).
     #[test]
     fn no_url_is_given_out_while_the_standard_ports_are_missing() {
         let mut state = state();
@@ -1028,7 +881,6 @@ mod tests {
             standard_ports(health_failing("launchd did not hand over ports 80 and 443")),
             3,
         );
-        // Nothing to save: the table is not touched while no URL is given out.
         let refused = state.step(up(2, "fix"), 4);
         assert!(!refused.persist);
         assert!(refused.announcements.is_empty(), "no URL is announced or opened");
@@ -1049,8 +901,6 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
     }
 
-    /// Whoever frees the ports does not then have to restart the dev
-    /// servers: the core names them itself (#106).
     #[test]
     fn the_ports_coming_back_names_the_servers_held_back() {
         let mut state = state();
@@ -1097,10 +947,6 @@ mod tests {
         );
     }
 
-    /// The ports being reported broken *again* is not the ports coming
-    /// back. The watch re-checks them on its own interval (`Item::watch`),
-    /// so a machine that lost them says so over and over, and every one of
-    /// those reports reaches this arm while servers are held.
     #[test]
     fn the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
@@ -1120,9 +966,6 @@ mod tests {
         );
     }
 
-    /// Only the standard ports coming back releases the servers held while
-    /// they were gone; another part recovering says nothing about whether
-    /// a URL would reach anything (ADR 0006).
     #[test]
     fn another_part_recovering_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
@@ -1150,8 +993,6 @@ mod tests {
         assert_eq!(state.view().running.len(), 1);
     }
 
-    /// A row that got the plain name holds it, so it collides with nothing
-    /// — saying otherwise points every unsuffixed URL at itself (#163).
     #[test]
     fn a_url_that_got_the_plain_name_collides_with_nothing() {
         let mut state = state();
@@ -1160,8 +1001,6 @@ mod tests {
         assert_eq!(running[0].url, "https://main.shop.localhost");
         assert_eq!(running[0].collides_with, None);
 
-        // A second server in the same directory takes the suffix, and it is
-        // the one that names what it collides with.
         state.step(up_on(2, 3002, "main"), 2);
         let running = state.view().running;
         let suffixed = running
@@ -1179,8 +1018,6 @@ mod tests {
         assert_eq!(plain.collides_with, None);
     }
 
-    /// Every change answers with the ties that remain, which is what the
-    /// CLI prints (ADR 0024).
     #[test]
     fn tying_and_untying_ports_answers_with_what_remains() {
         let mut state = state();
@@ -1238,8 +1075,6 @@ mod tests {
         assert_eq!(ties(effects), []);
     }
 
-    /// Read while the place is there, because it is what "deleted, or
-    /// unmounted?" is answered against once it is not (#209).
     #[test]
     fn the_device_a_place_is_on_is_recorded_with_its_name() {
         let mut state = state();
@@ -1263,10 +1098,6 @@ mod tests {
         );
     }
 
-    /// A part the user turned down is their choice: the table shows it as
-    /// declined, and it is not pushed to be fixed (requirements: 縮退と修復).
-    /// Taking the choice back puts it among the problems again, and both
-    /// take effect while jiyu runs rather than at the next start.
     #[test]
     fn turning_a_part_down_and_taking_it_back_shows_at_once() {
         let mut state = state();
@@ -1345,60 +1176,20 @@ mod properties {
     use super::tests::{health_failing, placement, standard_ports, up_on};
     use super::*;
 
-    /// Few enough that a generated sequence revisits rows it has already
-    /// made, which is what the properties below are about.
     const BRANCHES: [&str; 3] = ["main", "dev", "fix"];
 
     #[derive(Clone, Debug)]
     enum Op {
-        Up {
-            pid: u32,
-            port: u16,
-            branch: usize,
-        },
-        Down {
-            pid: u32,
-            port: u16,
-        },
-        Excluded {
-            pid: u32,
-            port: u16,
-        },
-        /// The key of the `nth` row the table keeps, so that a sequence
-        /// reclaims rows that exist rather than made-up ones.
-        Reclaim {
-            nth: usize,
-        },
-        StandardPorts {
-            ok: bool,
-        },
-        /// A degradation that is not the standard ports, so that a
-        /// sequence can report health without changing whether URLs may
-        /// be handed out.
-        Trust {
-            ok: bool,
-        },
-        /// `jiyu run` holding a name before its dev server listens
-        /// (#148), and the port it then turns up on.
-        Reserve {
-            pid: u32,
-            branch: usize,
-        },
-        /// Tying a port to a directory by hand, and untying it (ADR 0024).
-        Tie {
-            port: u16,
-            dir: usize,
-        },
-        Untie {
-            port: u16,
-        },
-        /// A part of jiyu the user turned down, or took back
-        /// (`jiyu init`, `jiyu doctor`). A part turned down stops being
-        /// announced at once rather than at the next restart.
-        Declined {
-            trust: bool,
-            declined: bool,
-        },
+        Up { pid: u32, port: u16, branch: usize },
+        Down { pid: u32, port: u16 },
+        Excluded { pid: u32, port: u16 },
+        Reclaim { nth: usize },
+        StandardPorts { ok: bool },
+        Trust { ok: bool },
+        Reserve { pid: u32, branch: usize },
+        Tie { port: u16, dir: usize },
+        Untie { port: u16 },
+        Declined { trust: bool, declined: bool },
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1426,8 +1217,6 @@ mod properties {
         ]
     }
 
-    /// Turns one `Op` into the message for it, reading the table where the
-    /// message names a row that has to exist.
     fn msg(op: &Op, state: &State) -> Msg {
         match *op {
             Op::Up { pid, port, branch } => up_on(pid, port, BRANCHES[branch]),
@@ -1486,11 +1275,6 @@ mod properties {
     }
 
     proptest! {
-        /// A step that changed a kept row and did not say so loses it at
-        /// the next restart, and 「デーモンの再起動で名前は変わらない」
-        /// (ADR 0017) is only as good as this flag. An equivalence, not an
-        /// implication, and checked after every step: stating it this way
-        /// is what found #219.
         #[test]
         fn persist_says_exactly_when_the_kept_rows_changed(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();
@@ -1515,12 +1299,6 @@ mod properties {
             }
         }
 
-        /// 「一名一行」 (ADR 0017), driven through the core rather than
-        /// against the table alone.
-        ///
-        /// Stated of the name, not the key: 「枠の付け替えは行を動かすが、
-        /// 名前は保つ」, so a server back on another port carries its row,
-        /// and keying this on place-and-slot reads that move as a rename.
         #[test]
         fn no_two_rows_hold_one_name(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();

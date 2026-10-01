@@ -10,14 +10,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// What a project's requests present to their upstream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rewrite {
-    /// The `Origin` to send instead of the browser's own.
     pub origin: Option<String>,
-    /// The `Referer` to send instead of the browser's own, for an API that
-    /// checks that too.
     pub referer: Option<String>,
     /// Anything else the user wrote in this table, so that a misspelled
     /// `origin` is named rather than taking the rest of the config file
@@ -54,7 +50,6 @@ impl Rewrites {
         self.by_project.is_empty()
     }
 
-    /// The rewrite for `host`, which may carry a port.
     pub fn for_host(&self, host: &str) -> Option<&Rewrite> {
         if self.by_project.is_empty() {
             return None;
@@ -63,7 +58,6 @@ impl Rewrites {
     }
 }
 
-/// The project a host belongs to: the label before the TLD.
 fn project_of(host: &str) -> Option<&str> {
     let host = host.split(':').next()?;
     let mut labels = host.rsplit('.');
@@ -112,13 +106,9 @@ mod tests {
         assert_eq!(rewrites.for_host("other.localhost"), None);
         assert_eq!(rewrites.for_host("localhost"), None);
         assert_eq!(rewrites.for_host(""), None);
-        // An entry that says nothing is not an entry.
         assert_eq!(rewrites.for_host("blog.localhost"), None);
     }
 
-    /// What the proxy reads before it looks at a request's headers.
-    /// `Rewrites::new` drops entries that say nothing, so a table of only
-    /// those is no table.
     #[test]
     fn a_table_is_empty_when_no_project_pins_anything() {
         assert!(Rewrites::default().is_empty());

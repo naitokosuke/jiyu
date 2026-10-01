@@ -7,7 +7,6 @@ use jiyu_core::health::{Item, Notice};
 use jiyu_platform::notify::Permission;
 use tokio::sync::mpsc;
 
-/// What one notification says, and what clicking it copies.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Message {
     pub title: String,
@@ -78,7 +77,6 @@ async fn send(message: Message) {
     }
 }
 
-/// The permission to notify as a row of the degradation table.
 pub fn check(permission: std::io::Result<Permission>) -> jiyu_core::health::Check {
     use jiyu_core::health::Check;
     let failing = |cause: &str| Check::Failing {

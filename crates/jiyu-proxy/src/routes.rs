@@ -31,7 +31,6 @@ impl RouteHub {
         self.version.send_modify(|v| *v += 1);
     }
 
-    /// A receiver that wakes when the next snapshot is published.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
     }
@@ -55,11 +54,6 @@ pub fn shared(routes: Routes) -> SharedRoutes {
 mod tests {
     use super::*;
 
-    /// The version is how a reader tells that what it knows has been
-    /// overtaken: the proxy holds a refusal against a name only until the
-    /// core publishes again (`Proxy::is_suspect`). One that did not move,
-    /// or moved by anything but one at a time, would hold the refusal for
-    /// the life of the daemon or drop it at once.
     #[test]
     fn every_snapshot_published_moves_the_version_by_one() {
         let hub = shared(Routes::default());

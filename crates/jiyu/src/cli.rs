@@ -7,16 +7,12 @@ use jiyu_api::{Place, RunningServer, Servers};
 use jiyu_core::health::{Item, Reach};
 use jiyu_core::server::Placement;
 
-/// Text of `jiyu ls`. URLs come first on each line so terminals can make
-/// them clickable and they can be selected and copied as they are.
 pub fn ls(servers: &Servers, all: bool) -> String {
     ls_numbered(servers, all, None)
 }
 
 fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> String {
     let mut out = String::new();
-    // Problems first, with the command that fixes each (requirements: 状態の確かめ方).
-    // What the user turned down is their choice and is not repeated here.
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
     for problem in &problems {
         let cause = problem.cause.as_deref().unwrap_or("not working");
@@ -38,11 +34,6 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         };
         let _ = writeln!(out, "{said}");
     }
-    // Nothing reaches these URLs, so there is nothing to list and the line
-    // above stands in place of the list (#106). Where some client still
-    // reaches them the list follows that line instead: the names are real
-    // in Chrome, Firefox and Edge, and a user who reads only the head
-    // cannot tell which of the two they are in (#193).
     if blocked.as_ref().is_none_or(|b| b.reach != Reach::Nobody) {
         if blocked.is_some() {
             out.push('\n');
@@ -71,9 +62,6 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             if let Some(now) = &server.branch_now {
                 let _ = write!(out, "  {}", branch_now(now));
             }
-            // The URL is listed and yet does not work, so the list has to
-            // say so; the change to make is several lines, and belongs in
-            // the report rather than in a listing (requirements: フレームワーク互換).
             if let Some(check) = &server.rejected {
                 let _ = write!(
                     out,
@@ -81,9 +69,6 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
                     check.framework
                 );
             }
-            // The pages may well work while every WebSocket is dead, which
-            // is a thing nobody notices from the outside, so the listing
-            // says it even though the framework has no name here (#129).
             if let Some(refused) = server.refused_upgrade {
                 let _ = write!(
                     out,
@@ -117,42 +102,21 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     out
 }
 
-/// A degradation that has taken the URLs' reach away, and what to say
-/// about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreachable {
-    /// Who still reaches the URLs jiyu has handed out.
     pub reach: Reach,
-    /// What has become of the URLs, for a caller that has already put the
-    /// failing row on the screen.
     pub consequence: String,
-    /// The same with that row's own words after it, for a caller that has
-    /// not: `jiyu url` and `jiyu open` print one line and nothing else, so
-    /// an agent reading it has no head line to look up at.
     pub with_cause: String,
-    /// Whether the row is among the problems at the head of `jiyu ls`
-    /// already. A row the user turned down in `jiyu init` is not: that
-    /// choice is kept out of the problems there, and the consequence for
-    /// their URLs is not.
     pub at_the_head: bool,
 }
 
-/// What stands between the URLs jiyu has handed out and the clients that
-/// would use them, and `None` while every client reaches every URL.
-///
 /// The question is asked of the degradation table, and each row answers
 /// for itself ([`Item::reach_when_broken`]). It used to be asked of a list
 /// of item names kept here, holding one name; `name resolution` joined the
 /// table two days before the list was found to be a list, and until then
 /// `jiyu ls` printed every URL of a machine that resolved none of them and
 /// `jiyu url` handed an agent one and exited 0 (#193).
-///
-/// A user who turned the standard ports down in `jiyu init` is told as
-/// well: the degradation table keeps that choice out of the problems at
-/// the top of `jiyu ls`, but the consequence for their URLs is the same.
 pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
-    // The worst of the failing rows, because one thing is said and it has
-    // to be true of all of them.
     let (reach, row) = servers
         .health
         .iter()
@@ -162,21 +126,12 @@ pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     let cause = row.cause.as_deref().unwrap_or("not working");
     let item = &row.item;
     let consequence = match reach {
-        // Trust is the example 「一つの機能の縮退がほかの機能の稼働を妨げな
-        // い」 names: the URL reaches the dev server, and the browser warns
-        // about what answers on it.
         Reach::Everyone => return None,
-        // Not a suppression. On such a machine the ADR's degradation is to
-        // those three browsers, so a list of URLs that work in them is
-        // worth more than no list — as long as it says who they work for
-        // (ADR 0003).
         Reach::OwnResolverBrowsers => format!(
             "Only Chrome, Firefox, and Edge reach these URLs while {item} is not working: they \
              resolve the names themselves, and nothing else here does. `jiyu doctor` says what \
              would make them resolve again."
         ),
-        // Said once, rather than filling a list with names and letting the
-        // user find out one at a time (requirements: 既知の制約とリスク).
         Reach::Nobody => format!(
             "jiyu has no URL to give while {item} is not working: every URL it could hand out \
              now would reach nothing. The names it has already given are kept. `jiyu doctor` \
@@ -191,16 +146,12 @@ pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     })
 }
 
-/// URLs numbered for choosing in `jiyu watch`. A URL keeps its number for
-/// the whole session, so a number the user read stays valid as servers come
-/// and go.
 #[derive(Debug, Default)]
 pub struct Picks {
     urls: Vec<String>,
 }
 
 impl Picks {
-    /// The number of `url`, giving it the next one if it has none.
     pub fn number(&mut self, url: &str) -> usize {
         if let Some(i) = self.urls.iter().position(|u| u == url) {
             i + 1
@@ -218,14 +169,12 @@ impl Picks {
     }
 }
 
-/// `jiyu ls` with each running URL numbered for choosing.
 pub fn watch_list(servers: &Servers, picks: &mut Picks) -> String {
     ls_numbered(servers, false, Some(picks))
 }
 
 pub const WATCH_HELP: &str = "Type a number to copy that URL, o<number> to open it, l to list again.";
 
-/// What the user typed in `jiyu watch`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WatchCommand {
     Copy(usize),
@@ -254,8 +203,6 @@ pub fn watch_command(line: &str) -> Option<WatchCommand> {
     })
 }
 
-/// One line of `jiyu watch` for an event, with the URL's number when it
-/// can be chosen.
 pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
     match event {
         jiyu_api::Event::Assigned { url, .. } => format!("[{}] {}", picks.number(url), event_line(event)),
@@ -263,7 +210,6 @@ pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
     }
 }
 
-/// One line of `jiyu watch` for an event.
 pub fn event_line(event: &jiyu_api::Event) -> String {
     use jiyu_api::Event;
     match event {
@@ -276,13 +222,6 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
     }
 }
 
-/// How many processes besides the one in the pid column hold this server's
-/// port, when there are any.
-///
-/// One dev server is one line, whatever it forked: the pid is the process
-/// that has held the port longest, and this says the others are there, so
-/// that a reader who finds two processes under that port in `ps` knows the
-/// line is not hiding a second server (#130). `--json` carries every pid.
 fn more_processes(server: &RunningServer) -> Option<String> {
     match server.pids.len().saturating_sub(1) {
         0 => None,
@@ -291,9 +230,6 @@ fn more_processes(server: &RunningServer) -> Option<String> {
     }
 }
 
-/// The first label of a URL's host, which is the whole of what tells a
-/// suffixed name from the plain one it was built from.
-///
 /// The list says `(api is taken)` rather than the URL that has it: the rest
 /// of that URL is the same as this line's own, which is a few characters to
 /// the left, and the line is read at a glance (#163).
@@ -302,11 +238,6 @@ fn first_label(url: &str) -> &str {
     host.split('.').next().unwrap_or(host)
 }
 
-/// What the worktree is on now, when the URL was named for another branch.
-///
-/// The line already says which branch the URL stands for, so this says only
-/// what has changed, in the parenthetical the line uses for anything else
-/// that is true of the URL but not part of its name.
 fn branch_now(now: &jiyu_api::BranchNow) -> String {
     match now {
         jiyu_api::BranchNow::Branch { name } => format!("(now on {name})"),
@@ -314,7 +245,6 @@ fn branch_now(now: &jiyu_api::BranchNow) -> String {
     }
 }
 
-/// `repo  branch`, or the directory outside Git.
 fn describe(place: &Place) -> String {
     match (&place.worktree, &place.branch) {
         (Some(_), branch) => {
@@ -326,27 +256,17 @@ fn describe(place: &Place) -> String {
     }
 }
 
-/// What `jiyu url` prints for a shell in `here`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UrlChoice {
     Urls(Vec<String>),
-    /// Nothing runs here; these are the names kept for this place.
     StoppedOnly(Vec<String>),
-    /// Several servers run here and none matches the working directory.
     Ambiguous(Vec<String>),
     Nothing,
 }
 
-/// Picks the URLs for the worktree (or plain directory) of `here`.
-///
 /// Without `all`, the server whose working directory is `here.dir` wins.
 /// Failing that, the server at the worktree root; failing that, the only
 /// server.
-///
-/// The names kept for a stopped dev server are picked the same way, by the
-/// same [`nearest`]. They were picked by the worktree alone, so `jiyu url`
-/// in `apps/api` of a monorepo whose servers are all stopped answered with
-/// all seven packages' URLs and left an agent no way to tell which was its
 /// own — while the same command one dev server later answers with one
 /// (#192, requirements: jiyu url).
 pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
@@ -495,8 +415,6 @@ mod tests {
         }
     }
 
-    /// The monorepo of the test above with every dev server stopped, which
-    /// is the shape of a worktree the user was in yesterday.
     fn monorepo_stopped() -> Servers {
         Servers {
             stopped: vec![
@@ -507,9 +425,6 @@ mod tests {
         }
     }
 
-    /// An agent in `apps/api` used to be handed every package's stopped URL
-    /// and no way to tell which was its own, while the same command one dev
-    /// server later answered with one (#192).
     #[test]
     fn url_prefers_the_stopped_name_of_the_working_directory() {
         assert_eq!(
@@ -529,8 +444,6 @@ mod tests {
         assert_eq!(all.len(), 2);
     }
 
-    /// Nothing to prefer is still worth saying in full: the user asked what
-    /// this worktree keeps, and these are the names it keeps.
     #[test]
     fn url_names_every_stopped_url_when_none_is_this_directorys() {
         let servers = Servers {
@@ -581,10 +494,6 @@ mod tests {
         assert!(!out.contains("start at login"));
     }
 
-    /// One failing row of the degradation table, as the control API sends
-    /// it. The causes are the ones the daemon writes
-    /// (`daemon::serve_http`, `daemon::health::resolution_check`), so that
-    /// what the tests below read is what a user reads.
     fn broken(item: Item, declined: bool) -> jiyu_api::HealthStatus {
         let cause = match item {
             Item::StandardPorts => "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs",
@@ -604,8 +513,6 @@ mod tests {
         }
     }
 
-    /// Names that resolve to nothing are worse than no list at all, so the
-    /// list says why there is none (#106).
     #[test]
     fn ls_says_jiyu_has_no_url_to_give_while_the_standard_ports_are_missing() {
         let out = ls(
@@ -634,16 +541,9 @@ mod tests {
         assert!(!declined.contains("https://"), "{declined}");
         assert!(declined.contains("ports 80 and 443"), "{declined}");
 
-        // Nothing changes while the ports are there.
         assert!(ls(&monorepo(), false).contains("https://"));
     }
 
-    /// `jiyu ls` used to print every URL of a machine that resolved none
-    /// of them, because the one row it asked about was the ports (#193).
-    ///
-    /// The list stays, because Chrome, Firefox and Edge resolve these
-    /// names themselves and the URLs are real there (ADR 0003) — but it
-    /// no longer reads like the list on a healthy machine.
     #[test]
     fn ls_says_who_reaches_the_urls_while_the_names_do_not_resolve() {
         let out = ls(
@@ -667,15 +567,6 @@ mod tests {
         assert_eq!(out.matches("Safari, curl, and SSR").count(), 1, "{out}");
     }
 
-    /// Which degradations take the URLs away and which leave them,
-    /// answered for every row there is: the bug was a row whose failure
-    /// cost the URLs their reach and which nothing asked about, so the
-    /// test walks the table rather than naming the rows it expects (#193).
-    ///
-    /// It drives the failure from the table and not from the machine. This
-    /// Mac resolves `*.localhost` natively and could only be made to stop
-    /// by writing `/etc/resolver`, and the CI's Linux answers differently
-    /// again, which is how #162 broke there.
     #[test]
     fn every_row_that_costs_the_urls_their_reach_stops_jiyu_handing_one_out() {
         assert_eq!(unreachable(&monorepo()), None, "a healthy table hands out URLs");
@@ -706,9 +597,6 @@ mod tests {
         }
     }
 
-    /// Two rows failing at once are one thing to say, and it is the worse
-    /// of the two: a machine with neither its ports nor its names has no
-    /// URL for anyone, not a URL for Chrome.
     #[test]
     fn the_worst_failing_row_is_the_one_the_list_speaks_for() {
         let servers = Servers {
@@ -724,9 +612,6 @@ mod tests {
         assert!(!ls(&servers, false).contains("https://"));
     }
 
-    /// A row a newer daemon reports and this jiyu has no name for is not
-    /// read as a reason to stop handing out URLs: it is read as nothing,
-    /// which is what it was before that daemon existed.
     #[test]
     fn a_row_this_jiyu_does_not_know_takes_no_url_away() {
         let servers = Servers {
@@ -784,10 +669,6 @@ mod tests {
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
     }
 
-    /// A numbered suffix is something that is true of the URL now — another
-    /// name here has the plain one — and not something that happened to it.
-    /// The line used to read `(renamed from https://api.main.shop.localhost)`
-    /// on a URL that had never been anything else (#163).
     #[test]
     fn ls_says_which_name_a_suffixed_url_could_not_have() {
         let mut servers = monorepo();
@@ -804,13 +685,9 @@ mod tests {
             !out.contains("(https://api.main.shop.localhost is taken)"),
             "{out}"
         );
-        // The plain name is the ordinary case and says nothing extra.
         assert!(!ls(&monorepo(), false).contains("is taken"));
     }
 
-    /// One dev server is one line even when it holds its port with several
-    /// processes, and the line says how many there are, so that the pid is
-    /// not read as the only process under that port (#130).
     #[test]
     fn ls_says_when_several_processes_hold_one_port() {
         let mut servers = monorepo();
@@ -821,13 +698,9 @@ mod tests {
         let out = ls(&servers, false);
         assert!(out.contains("port 5173  pid 8519  (+1 more process)\n"), "{out}");
         assert!(out.contains("(+2 more processes)\n"), "{out}");
-        // One process is the ordinary case and says nothing extra.
         assert!(!ls(&monorepo(), false).contains("more process"));
     }
 
-    /// A URL that is listed and does not work has to say so where it is
-    /// listed; the change to make is several lines and lives in `jiyu
-    /// doctor` (requirements: フレームワーク互換).
     #[test]
     fn ls_says_when_the_dev_server_turned_the_name_away() {
         let mut servers = monorepo();
@@ -847,9 +720,6 @@ mod tests {
         );
     }
 
-    /// Here the URL works and every WebSocket under it does not, which is
-    /// a thing nobody notices from outside, so the listing says it even
-    /// though there is no framework to name (#129).
     #[test]
     fn ls_says_when_the_dev_server_refused_a_websocket() {
         let mut servers = monorepo();
@@ -861,8 +731,6 @@ mod tests {
         );
     }
 
-    /// The URL keeps the branch it was named for, so the line has to say
-    /// when the worktree has moved on (requirements: URL の割り当て).
     #[test]
     fn ls_says_when_the_worktree_is_on_another_branch() {
         let mut servers = monorepo();
@@ -900,9 +768,6 @@ mod tests {
         assert_eq!(watch_command(""), None);
     }
 
-    /// `jiyu url` answers for the worktree the caller is in, which is the
-    /// whole of what an agent asks it (requirements: エージェントが動作確認
-    /// する). A server in another worktree is another worktree's.
     #[test]
     fn url_answers_for_this_worktree_and_no_other() {
         let mut elsewhere = running("https://main.blog.localhost", "/src/blog");
@@ -926,9 +791,6 @@ mod tests {
         );
     }
 
-    /// Outside Git there is no worktree to match on, so the working
-    /// directory is the whole of what says which server is this one. A dev
-    /// server in a plain directory is named all the same (`Origin::Plain`).
     #[test]
     fn url_outside_git_answers_for_this_directory() {
         let plain = |url: &str, dir: &str| {
@@ -966,9 +828,6 @@ mod tests {
         assert_eq!(url(&servers, &here("/tmp/neither"), false), UrlChoice::Nothing);
     }
 
-    /// `--all` is what shows the names kept for servers that are not
-    /// running, and opening one of those is how a user gets back to a
-    /// stopped dev server (`jiyu open`, ADR 0018).
     #[test]
     fn stopped_names_are_listed_under_all_and_not_otherwise() {
         let servers = Servers {
@@ -990,9 +849,6 @@ mod tests {
         assert!(all.contains("https://old.shop.localhost"), "{all}");
     }
 
-    /// The number beside a URL is what the user types to copy or open it,
-    /// so a line for a URL that has one has to carry it — in the list and
-    /// in the events that arrive after it.
     #[test]
     fn watch_numbers_every_url_it_offers() {
         let mut picks = Picks::default();
@@ -1001,7 +857,6 @@ mod tests {
         assert!(listed.contains("[2]"), "{listed}");
         assert!(listed.contains("https://main.shop.localhost"), "{listed}");
 
-        // A URL already listed keeps the number it was given.
         let line = watch_event_line(
             &jiyu_api::Event::Assigned {
                 url: "https://main.shop.localhost".into(),
@@ -1018,7 +873,6 @@ mod tests {
         );
         assert!(line.starts_with("[1] "), "{line}");
 
-        // An event about no URL of its own is not numbered.
         let problem = watch_event_line(
             &jiyu_api::Event::Problem {
                 item: "trust".into(),

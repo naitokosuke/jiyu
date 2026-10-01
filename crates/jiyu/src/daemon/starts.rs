@@ -7,21 +7,6 @@
 //! second after starting is started again every ten seconds for as long as
 //! the machine is up, each time scanning every process on it.
 //!
-//! launchd counts the starts itself — `launchctl print` reports `runs` and
-//! the last exit code — but it keeps no times with them, so that counter
-//! cannot tell eighty crashes since login from eighty restarts spread over
-//! a month, and the report has to say how often. It also resets whenever
-//! the job is loaded again, and reading it means being a CLI that someone
-//! has run, while the decision to stop has to be made by the daemon in the
-//! moment, whether or not anyone is watching. So jiyu keeps its own record
-//! of when it started, with the times in it.
-//!
-//! The one argument for launchd's counter was that it is true even of a
-//! daemon too short-lived to write anything down. This record is written in
-//! the first milliseconds of [`crate::daemon::run`], before a socket is
-//! bound or a watcher is spawned, so a daemon that dies immediately has
-//! already left its mark.
-//!
 //! Stopping means exiting cleanly. `KeepAlive` is conditioned on
 //! `SuccessfulExit` being false, so a daemon that finds a loop and returns
 //! zero is one launchd does not start again — while the job stays loaded
@@ -52,10 +37,8 @@ const WINDOW: u64 = 60;
 /// deliberate handover or two mixed in, and small enough to stay one read.
 const KEEP: usize = 8;
 
-/// One start of the daemon.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Start {
-    /// Seconds since the Unix epoch.
     at: u64,
     /// Whether the daemon that ended just before this one meant to end,
     /// having handed over to a new binary (#109). launchd restarts only
@@ -74,14 +57,10 @@ struct Record {
     handover: bool,
 }
 
-/// A daemon that keeps dying at startup, as the report describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crashing {
-    /// How many starts were counted.
     pub starts: usize,
-    /// The seconds they fell within.
     pub within: u64,
-    /// When the last of them was, in seconds since the Unix epoch.
     pub last: u64,
 }
 
@@ -101,7 +80,6 @@ pub fn record() -> Option<Crashing> {
     record_at(&path()?)
 }
 
-/// What the record says, for `jiyu doctor`, which only reads.
 pub fn recorded() -> Option<Crashing> {
     let record: Record = read_json_or_default(&path()?);
     crashing(&record.starts)
@@ -191,7 +169,6 @@ pub fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A span of seconds, for a report a person reads.
 pub fn seconds(count: u64) -> String {
     plural(count, "second")
 }
@@ -230,8 +207,6 @@ mod tests {
         Start { at, planned: true }
     }
 
-    /// The failure this exists for: launchd starts the daemon, it dies, and
-    /// ten seconds later the same thing happens again, forever.
     #[test]
     fn three_starts_within_the_window_are_a_crash_loop() {
         assert_eq!(
@@ -244,31 +219,20 @@ mod tests {
         );
     }
 
-    /// One crash after a daemon that ran is what the requirement asks
-    /// launchd to restart, so nothing here may stop it.
     #[test]
     fn starts_spread_out_are_not_a_loop() {
         assert_eq!(crashing(&[crash(0), crash(1_000), crash(2_000)]), None);
-        // Two is one unlucky crash, not a pattern.
         assert_eq!(crashing(&[crash(1_000), crash(1_005)]), None);
         assert_eq!(crashing(&[]), None);
-        // The window's edge counts; a second past it does not.
         assert!(crashing(&[crash(0), crash(1), crash(WINDOW)]).is_some());
         assert_eq!(crashing(&[crash(0), crash(1), crash(WINDOW + 1)]), None);
     }
 
-    /// The loop is read from the end, so a daemon that crashed three times
-    /// an hour ago and has been up since is not still called crashing.
     #[test]
     fn only_the_most_recent_starts_are_weighed() {
         assert_eq!(crashing(&[crash(0), crash(5), crash(10), crash(9_000)]), None);
     }
 
-    /// #109 makes the daemon replace itself when the binary behind it
-    /// changes, and launchd restarts only after a failed exit — so a
-    /// handover has to exit the way a panic does. Without this, a few
-    /// upgrades in a row would read here as a daemon that cannot stay up,
-    /// and jiyu would stop starting a daemon that is perfectly well.
     #[test]
     fn a_deliberate_handover_is_not_a_crash() {
         assert_eq!(
@@ -276,7 +240,6 @@ mod tests {
             None
         );
 
-        // A handover in the middle does not excuse the crashes around it.
         let mixed = [crash(1_000), handover(1_005), crash(1_010), crash(1_020)];
         assert_eq!(
             crashing(&mixed).map(|found| found.starts),
@@ -285,16 +248,11 @@ mod tests {
         );
     }
 
-    /// A clock that moved backwards between two starts says nothing about
-    /// how often the daemon is dying, and must not be read as saying that
-    /// they happened at the same instant.
     #[test]
     fn a_clock_that_went_backwards_is_not_evidence() {
         assert_eq!(crashing(&[crash(1_000), crash(1_010), crash(900)]), None);
     }
 
-    /// The record has to cross the process boundary, because every one of
-    /// these starts is a different process.
     #[test]
     fn the_record_survives_the_process_that_wrote_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -305,13 +263,10 @@ mod tests {
         let third = record_at(&path).expect("three starts in a row, well inside a minute");
         assert_eq!(third.starts, 3);
 
-        // The way back: an explicit start forgets what came before.
         write_json(&path, &Record::default()).unwrap();
         assert_eq!(record_at(&path), None);
     }
 
-    /// The seam #109 hangs its handover on, across the process boundary it
-    /// has to cross: one daemon notes it and exits, the next one reads it.
     #[test]
     fn a_noted_handover_reaches_the_daemon_that_follows_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -322,13 +277,10 @@ mod tests {
             assert_eq!(record_at(&path), None, "a handover is not a crash");
         }
         let record: Record = read_json_or_default(&path);
-        // The note is spent by the start it led to, so the next crash counts.
         assert!(!record.handover);
         assert!(record.starts.iter().all(|start| start.planned));
     }
 
-    /// The record is bounded: the daemon writes it at every start, for as
-    /// long as the machine is up.
     #[test]
     fn the_record_does_not_grow_without_bound() {
         let dir = tempfile::tempdir().unwrap();

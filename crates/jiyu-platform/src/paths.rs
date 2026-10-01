@@ -52,7 +52,6 @@ fn data_dir_in(home: &Path, data_home: Option<&OsStr>) -> PathBuf {
     xdg_dir(home, data_home, ".local/share")
 }
 
-/// Directory for logs: `$XDG_STATE_HOME/jiyu`, or `~/.local/state/jiyu`.
 pub fn state_dir() -> Result<PathBuf, PathError> {
     let home = std::env::home_dir().ok_or(PathError::NoHome)?;
     let state_home = std::env::var_os("XDG_STATE_HOME");
@@ -103,9 +102,6 @@ mod tests {
         assert_eq!(path, Path::new("/run/user/1000/jiyu/run/jiyu.sock"));
     }
 
-    /// `XDG_RUNTIME_DIR=` set to nothing is the variable not set: taking
-    /// it at its word would put the socket under `/jiyu/run`, which is
-    /// not the user's to write in.
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_ignores_an_empty_runtime_directory() {

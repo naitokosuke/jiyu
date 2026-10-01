@@ -16,23 +16,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// A part of jiyu that can degrade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Item {
-    /// jiyu's root CA in the OS trust store (ADR 0005).
     Trust,
-    /// Ports 80 and 443 (ADR 0006).
     StandardPorts,
-    /// Starting at login (ADR 0010).
     Autostart,
-    /// Desktop notifications (ADR 0019).
     Notifications,
-    /// The shell hook that sets SSR CA variables (ADR 0009).
     ShellHook,
-    /// The resolver file that sends jiyu's TLD to its own DNS, on a
-    /// machine whose resolver does not turn those names into loopback by
-    /// itself (ADR 0003).
     NameResolution,
 }
 
@@ -46,7 +37,6 @@ impl Item {
         Item::NameResolution,
     ];
 
-    /// The command that fixes the item.
     pub fn fix(self) -> &'static str {
         match self {
             Item::Trust => "jiyu trust",
@@ -58,9 +48,6 @@ impl Item {
         }
     }
 
-    /// How the item is named to the user, and on the control API: this is
-    /// the string in `jiyu_api::HealthStatus::item`, which is what
-    /// `jiyu ls` puts at its head and `jiyu ls --json` prints.
     pub fn name(self) -> &'static str {
         match self {
             Item::Trust => "trust",
@@ -72,57 +59,22 @@ impl Item {
         }
     }
 
-    /// The item a row of the control API names, and `None` for a name
-    /// this jiyu does not know — a row reported by a daemon newer than
-    /// the client reading it.
-    ///
-    /// It searches [`Item::ALL`] rather than keeping a second list, so
-    /// that a name and the item it names cannot drift apart.
     pub fn from_name(name: &str) -> Option<Item> {
         Item::ALL.into_iter().find(|item| item.name() == name)
     }
 
-    /// Who still reaches the URLs jiyu has handed out while this item is
-    /// failing (requirements: 縮退と修復).
-    ///
-    /// The cost of a degradation belongs to the thing that degraded, not
-    /// to whoever happens to be asking. `jiyu url` used to decide it from
-    /// a list of item names it kept itself, which held one name; the row
-    /// added for name resolution two days earlier had the same cost and
-    /// was not on that list, so an agent was handed a URL that reached
-    /// nothing and a zero exit saying it was fine (#193). Asked here, a
-    /// row added later cannot slip the same way: the match is exhaustive,
-    /// so a new [`Item`] stops this crate compiling until whoever adds it
-    /// says what its failure costs.
     pub fn reach_when_broken(self) -> Reach {
         match self {
-            // 「一つの機能の縮退がほかの機能の稼働を妨げない」 names trust
-            // as the example: the URL still carries the request, and the
-            // browser warns about the certificate on the far end of it.
             Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook => Reach::Everyone,
             Item::NameResolution => Reach::OwnResolverBrowsers,
             Item::StandardPorts => Reach::Nobody,
         }
     }
 
-    /// How the daemon keeps this row current (docs/design/README.md,
-    /// 縮退の記録): the interval it asks at, or the part that reports the
-    /// row the moment it changes. Exhaustive, so that a row added without
-    /// anyone to watch it does not compile — which is how name resolution
-    /// once had a name and a fix and never a row (#171).
     pub fn watch(self) -> Watch {
         match self {
-            // Trust is lost to an OS update, which reboots; an hour is
-            // what the outline allows the check to cost (docs/design/README.md).
             Item::Trust => Watch::Every(Duration::from_hours(1)),
-            // The listener knows the moment the ports come or go.
             Item::StandardPorts => Watch::OnEvent,
-            // `jiyu doctor --fix` and System Settings change the first
-            // three while the daemon runs, and a minute is how long the
-            // table lags them. The names are asked once a minute too: one
-            // `getaddrinfo` a minute keeps `mDNSResponder` asleep and still
-            // hears about a lost name within the minute
-            // (`jiyu::daemon::health::watch_name_resolution`).
             Item::Autostart | Item::Notifications | Item::ShellHook | Item::NameResolution => {
                 Watch::Every(Duration::from_secs(60))
             }
@@ -130,18 +82,13 @@ impl Item {
     }
 }
 
-/// How a row of the table is kept current ([`Item::watch`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Watch {
-    /// Asked again this often.
     Every(Duration),
-    /// Reported by the part that owns it, the moment it changes.
     OnEvent,
 }
 
 impl Watch {
-    /// The interval a watcher asks at; `None` for a row that is reported on
-    /// the event rather than asked.
     pub fn interval(self) -> Option<Duration> {
         match self {
             Watch::Every(interval) => Some(interval),
@@ -150,21 +97,13 @@ impl Watch {
     }
 }
 
-/// Who reaches the URLs jiyu has handed out, worst last: the order is
-/// what lets a caller take the greatest of several failing rows and say
-/// the one thing that is true of them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reach {
-    /// Every client. Something is broken somewhere else.
     Everyone,
     /// Only the browsers that resolve `*.localhost` for themselves —
     /// Chrome since 2015, Firefox since 84, and Edge. Safari has no such
     /// table and asks the OS, and so do curl, an SSR runtime, and
     /// whatever an agent makes its requests with (ADR 0003).
-    ///
-    /// A flat "no URLs" would be wrong here: the ADR calls this a
-    /// degradation to those three browsers, and taking the list away
-    /// would take away the one way of working that is left.
     OwnResolverBrowsers,
     /// Nothing at all: the URL jiyu promises carries no port number, and
     /// on the fallback ports nothing carries such a URL to the proxy
@@ -172,35 +111,28 @@ pub enum Reach {
     Nobody,
 }
 
-/// The result of checking an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
     Ok,
     Failing { cause: String },
 }
 
-/// What is kept across restarts for each item, so that "used to work" and
-/// "already notified" survive the daemon restarting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     pub was_ok: bool,
     pub notified: bool,
 }
 
-/// One row of the table as shown to the user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub item: Item,
     pub ok: bool,
     pub cause: Option<String>,
     pub fix: Option<String>,
-    /// The user turned this down in `jiyu init`.
     pub declined: bool,
-    /// It used to work and stopped.
     pub lost: bool,
 }
 
-/// A part that stopped working and should be announced once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub item: Item,
@@ -231,8 +163,6 @@ impl Health {
         &self.declined
     }
 
-    /// Records that the user turned `items` down, or accepted them.
-    ///
     /// A part turned down is shown as their choice and no longer announced,
     /// so this must take effect while jiyu runs, not at the next start.
     pub fn set_declined(&mut self, items: &[Item], declined: bool) {
@@ -242,12 +172,6 @@ impl Health {
             } else {
                 self.declined.remove(item);
             }
-            // The row already checked carries both whether it is the
-            // user's choice and what would fix it, and both were settled
-            // at that check. Without redoing them here, a part just turned
-            // down goes on being shown as a problem with a command to run
-            // until its next check — an hour away for trust — and that is
-            // the pushing the choice was supposed to stop.
             let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
                 status.declined = declined;
@@ -310,12 +234,10 @@ impl Health {
         notice
     }
 
-    /// Whether `item` worked at its last check; `None` before any check.
     pub fn is_ok(&self, item: Item) -> Option<bool> {
         self.current.get(&item).map(|s| s.ok)
     }
 
-    /// Every checked item, in a fixed order.
     pub fn statuses(&self) -> Vec<Status> {
         self.current.values().cloned().collect()
     }
@@ -384,23 +306,14 @@ mod tests {
         assert!(status.declined && !status.ok && status.fix.is_none());
     }
 
-    /// Every row's name round-trips, so that a client holding the string
-    /// the control API sent can ask the item itself what its failure
-    /// costs instead of matching the string against a list of its own
-    /// (#193).
     #[test]
     fn a_rows_name_leads_back_to_the_item_it_names() {
         for item in Item::ALL {
             assert_eq!(Item::from_name(item.name()), Some(item), "{}", item.name());
         }
-        // A row from a daemon newer than this client names nothing here.
         assert_eq!(Item::from_name("quantum entanglement"), None);
     }
 
-    /// Which degradations cost the URLs their reach. The match in
-    /// [`Item::reach_when_broken`] is exhaustive, so a row added later
-    /// must answer; this says that the answers standing now are the ones
-    /// the requirements and the ADRs give.
     #[test]
     fn only_the_ports_and_the_names_take_the_urls_away() {
         // 「一つの機能の縮退がほかの機能の稼働を妨げない」: the URL works,
@@ -418,9 +331,6 @@ mod tests {
         );
     }
 
-    /// Two rows failing at once are one thing to say, and it is the worse
-    /// of the two: a machine that has lost both its ports and its names
-    /// hands out no URL, not a URL for Chrome.
     #[test]
     fn the_worse_reach_is_the_greater() {
         assert!(Reach::Nobody > Reach::OwnResolverBrowsers);
@@ -432,9 +342,6 @@ mod tests {
         assert_eq!(worst, Some(Reach::Nobody));
     }
 
-    /// Every row is watched, on an interval or on the event, and no
-    /// interval is zero: the match is exhaustive, so this says what the
-    /// answers standing now are.
     #[test]
     fn every_row_is_watched() {
         for item in Item::ALL {
@@ -445,8 +352,6 @@ mod tests {
         }
     }
 
-    /// The interval a watcher asks at is the row's own, and a row reported
-    /// on the event has none to ask at.
     #[test]
     fn the_interval_is_the_rows_own() {
         for item in Item::ALL {

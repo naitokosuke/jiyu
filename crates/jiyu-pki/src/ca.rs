@@ -24,8 +24,6 @@ const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
 /// which vouched for more — can be told apart from one made by this jiyu.
 const PERMITTED_FILE: &str = "permitted";
 
-/// Subject of the root certificate. `jiyu uninstall` names it to take the
-/// certificate back out of the System keychain.
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
@@ -33,7 +31,6 @@ const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 /// as the root, because the root's key is gone and cannot sign a new one (ADR 0015).
 const CA_LIFETIME: Duration = Duration::days(3650);
 
-/// Lifetime of a leaf certificate (docs/design/README.md).
 pub const LEAF_LIFETIME: Duration = Duration::days(7);
 
 #[derive(Debug, thiserror::Error)]
@@ -48,9 +45,6 @@ pub enum CaError {
     Invalid { dir: PathBuf, reason: String },
 }
 
-/// Creates the root and the intermediate in `dir`, permitting names under
-/// `tlds` and the loopback addresses, and nothing else (ADR 0015).
-///
 /// Only the root certificate, the intermediate certificate, and the
 /// intermediate's key are written. The root's key never leaves this
 /// function, so nothing can later sign an unconstrained intermediate.
@@ -82,15 +76,10 @@ pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
     Ok(())
 }
 
-/// What the CA in `dir` may vouch for, as it was written when the CA was
-/// made. `None` for a CA made before jiyu recorded this, which vouched for
-/// more names than it now does.
 pub fn permitted(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join(PERMITTED_FILE)).ok()
 }
 
-/// Whether the CA in `dir` vouches for exactly `tlds` and loopback.
-///
 /// A CA that vouches for more is not wrong in a way that breaks anything,
 /// so it keeps working; `jiyu doctor` says it can be narrowed.
 pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
@@ -133,7 +122,6 @@ pub fn root_path(dir: &Path) -> PathBuf {
     dir.join(ROOT_FILE)
 }
 
-/// The intermediate, ready to issue leaf certificates.
 pub struct Authority {
     issuer: Issuer<'static, KeyPair>,
     intermediate: CertificateDer<'static>,
@@ -170,14 +158,10 @@ impl Authority {
         })
     }
 
-    /// The root certificate, for trust stores and for handing out (`jiyu ca-cert`).
     pub fn root(&self) -> &CertificateDer<'static> {
         &self.root
     }
 
-    /// The intermediate certificate every leaf is issued under, and which
-    /// travels in the leaf's chain.
-    ///
     /// It says which CA this authority belongs to: two authorities loaded
     /// from the same files hold the same bytes here, and a CA made again by
     /// `jiyu trust --renew` holds different ones. That is how a daemon
@@ -187,8 +171,6 @@ impl Authority {
         &self.intermediate
     }
 
-    /// Issues a leaf certificate for exactly `host`, with the intermediate in
-    /// its chain. Callers decide which hosts may have one.
     pub fn issue(&self, host: &str) -> Result<Leaf, CaError> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec![host.to_owned()])?;
@@ -217,8 +199,6 @@ impl Authority {
     }
 }
 
-/// A leaf certificate and the moment it stops being valid.
-///
 /// The expiry travels with the certificate because that is the only clock
 /// that decides whether a browser accepts it.
 pub struct Leaf {
@@ -247,8 +227,6 @@ fn ca_params(
     params
 }
 
-/// The names this CA may vouch for are exactly the ones jiyu hands out.
-///
 /// `local` was permitted here so that turning on sharing over the local
 /// network (ADR 0012) would not need a new CA. That saved a step nobody has
 /// taken yet — the feature is off by default and unimplemented — and paid
@@ -301,7 +279,6 @@ mod tests {
         Authority::load(dir.path()).unwrap()
     }
 
-    /// Verifies `cert` for `name` the way a client trusting only our root would.
     fn verify(authority: &Authority, cert: &CertifiedKey, name: &str) -> Result<(), rustls::Error> {
         let mut roots = RootCertStore::empty();
         roots.add(authority.root().clone()).unwrap();
@@ -342,16 +319,12 @@ mod tests {
     fn names_outside_the_constraints_fail_even_if_signed() {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
-        // Even if the intermediate's key leaked and signed this, clients reject it.
         let leaf = ca.issue("example.com").unwrap().key;
         let err = verify(&ca, &leaf, "example.com").unwrap_err();
         assert!(format!("{err:?}").contains("NameConstraint"), "{err:?}");
     }
 
     #[test]
-    /// The CA vouches for jiyu's own names and nothing else. `.local` is
-    /// the Bonjour namespace — the NAS, the printer, the machine across
-    /// the desk — and this CA must not be able to speak for any of it.
     fn nothing_outside_jiyus_own_names_can_be_vouched_for() {
         let dir = tempfile::tempdir().unwrap();
         let ca = authority(&dir);
@@ -371,16 +344,10 @@ mod tests {
         assert!(permits_only(dir.path(), &["localhost"]));
         assert!(!permits_only(dir.path(), &["test"]));
 
-        // A CA from before jiyu wrote this down reads as wider.
         std::fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
         assert!(!permits_only(dir.path(), &["localhost"]));
     }
 
-    /// Every name the consent prompts claim, and only those names, and the
-    /// CA is asked rather than the sentence re-read: a leaf under each
-    /// claimed name has to verify, and the list the CA writes down about
-    /// itself has to hold exactly the same names. A sentence that named
-    /// `.local` again would fail here on both counts.
     #[test]
     fn the_scope_the_prompts_name_is_the_scope_the_ca_was_issued_with() {
         for tlds in [&["localhost"][..], &["localhost", "test"][..]] {
@@ -408,7 +375,6 @@ mod tests {
                     panic!("the prompt promises {name}, but a leaf under it fails: {err:?}")
                 });
             }
-            // The rest of the sentence promises loopback and nothing wider.
             for line in permitted_list(tlds).lines() {
                 if let Some(ip) = line.strip_prefix("ip:") {
                     let addr = ip.split('/').next().unwrap();
@@ -454,8 +420,6 @@ mod tests {
         assert!(matches!(Authority::load(dir.path()), Err(CaError::Missing(_))));
     }
 
-    /// `jiyu ca-cert`, `jiyu trust` and the SSR variables all name the
-    /// root by this, and `exists` asks after the same file.
     #[test]
     fn the_root_is_named_where_it_is_written() {
         let dir = tempfile::tempdir().unwrap();

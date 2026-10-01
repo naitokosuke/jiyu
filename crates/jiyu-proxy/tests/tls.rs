@@ -57,7 +57,6 @@ async fn https_proxy_to(dev: SocketAddr) -> Setup {
     }
 }
 
-/// Opens TLS to the proxy with `sni`, trusting only jiyu's root.
 async fn connect(setup: &Setup, sni: &str, alpn: &[u8]) -> std::io::Result<TlsStream<TcpStream>> {
     let mut roots = RootCertStore::empty();
     roots.add(setup.root.clone()).unwrap();

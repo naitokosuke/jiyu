@@ -50,10 +50,8 @@ pub fn entry(tld: &str) -> String {
     format!(".{tld}")
 }
 
-/// A proxy that stands between this environment's clients and jiyu.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Proxy {
-    /// The variable that carries it, which is the one to say out loud.
     pub variable: &'static str,
     pub address: String,
 }
@@ -66,8 +64,6 @@ pub fn in_the_way(tld: &str) -> Option<Proxy> {
     found(|name| std::env::var(name).ok(), tld)
 }
 
-/// The value both bypass variables should take here, or `None` when
-/// jiyu's names already skip the proxy.
 pub fn bypass_here(tld: &str) -> Option<String> {
     bypass(listed_here(|name| std::env::var(name).ok()).as_deref(), tld)
 }
@@ -84,7 +80,6 @@ fn found(read: impl Fn(&str) -> Option<String>, tld: &str) -> Option<Proxy> {
     (!covered(listed.as_deref(), tld)).then_some(Proxy { variable, address })
 }
 
-/// The bypass list this environment has, taking the spelling that is set.
 fn listed_here(read: impl Fn(&str) -> Option<String>) -> Option<String> {
     BYPASS
         .into_iter()
@@ -146,8 +141,6 @@ mod tests {
         assert_eq!(bypass(None, "test").as_deref(), Some(".test"));
     }
 
-    /// Running the hook twice, or a `jiyu run` inside a shell that already
-    /// has the entry, must not grow the list without end.
     #[test]
     fn a_list_that_already_lets_jiyus_names_past_is_left_as_it_is() {
         assert_eq!(bypass(Some(".localhost"), "localhost"), None);
@@ -157,15 +150,12 @@ mod tests {
         // back on jiyu, so neither is worth a second entry.
         assert_eq!(bypass(Some("localhost"), "localhost"), None);
         assert_eq!(bypass(Some("*"), "localhost"), None);
-        // A different TLD's entry is not jiyu's.
         assert_eq!(
             bypass(Some(".localhost"), "test").as_deref(),
             Some(".localhost,.test")
         );
     }
 
-    /// Which variable decides an https URL was measured, not assumed:
-    /// `HTTP_PROXY` alone left every client reaching jiyu.
     #[test]
     fn only_the_variables_that_decide_an_https_url_count_as_a_proxy() {
         assert_eq!(
@@ -187,8 +177,6 @@ mod tests {
         assert_eq!(found(env(&[]), "localhost"), None);
     }
 
-    /// A proxy jiyu's names already skip is not standing in the way, so
-    /// the report has nothing to say about it.
     #[test]
     fn a_proxy_the_bypass_list_already_excuses_is_not_in_the_way() {
         let proxied: &'static [(&'static str, &'static str)] = &[("HTTPS_PROXY", "http://127.0.0.1:9")];
@@ -200,7 +188,6 @@ mod tests {
             ),
             None
         );
-        // Either spelling answers for the other.
         assert_eq!(
             found(
                 env(&[("https_proxy", "http://127.0.0.1:9"), ("no_proxy", "*")]),
@@ -208,7 +195,6 @@ mod tests {
             ),
             None
         );
-        // Someone else's exception is not jiyu's.
         assert!(
             found(
                 env(&[("HTTPS_PROXY", "http://127.0.0.1:9"), ("NO_PROXY", ".corp")]),

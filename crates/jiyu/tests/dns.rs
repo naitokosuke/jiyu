@@ -17,14 +17,12 @@ use tokio::net::UdpSocket;
 
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
-/// The record macOS asks for beside every address since Ventura.
 const TYPE_HTTPS: u16 = 65;
 const CLASS_IN: u16 = 1;
 
 const NOERROR: u16 = 0;
 const REFUSED: u16 = 5;
 
-/// A DNS query as a resolver sends one: one question, recursion desired.
 fn query(id: u16, name: &str, kind: u16) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&id.to_be_bytes());
@@ -83,7 +81,6 @@ fn parse(reply: &[u8]) -> Reply {
     }
 }
 
-/// jiyu's DNS on a port of its own, and a client to ask it with.
 async fn running() -> (SocketAddr, UdpSocket) {
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let at = server.local_addr().unwrap();
@@ -107,9 +104,6 @@ async fn ask(client: &UdpSocket, question: &[u8]) -> Reply {
     parse(&buf[..len])
 }
 
-/// What a machine that cannot resolve these names by itself gets once
-/// `/etc/resolver/localhost` sends them here: every name under the TLD,
-/// at any depth, on both address families.
 #[tokio::test]
 async fn it_answers_every_name_under_the_tld_with_loopback() {
     let (_, client) = running().await;
@@ -129,11 +123,6 @@ async fn it_answers_every_name_under_the_tld_with_loopback() {
     }
 }
 
-/// The half of this that is a promise rather than a feature: jiyu's DNS is
-/// not a resolver for the machine. It refuses a name it does not own
-/// instead of asking anyone, and a type it has nothing for comes back as a
-/// name that exists with no such record — so nothing is ever sent
-/// elsewhere on the strength of a query arriving here.
 #[tokio::test]
 async fn it_refuses_what_it_does_not_answer_for_and_forwards_nothing() {
     let (_, client) = running().await;

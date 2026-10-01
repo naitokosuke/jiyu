@@ -25,7 +25,6 @@ use time::OffsetDateTime;
 
 use crate::ca::Authority;
 
-/// Most leaves kept in memory. Past this, the least recently used goes.
 const CACHE_LIMIT: usize = 1024;
 
 /// Most leaves issued per window for names that have no URL. Any page can
@@ -34,7 +33,6 @@ const CACHE_LIMIT: usize = 1024;
 const UNASSIGNED_PER_WINDOW: u32 = 30;
 const UNASSIGNED_WINDOW: Duration = Duration::from_secs(10);
 
-/// Most labels before the TLD: `<dir>.<branch>.<repo>` plus one to spare.
 const MAX_LABELS: usize = 4;
 
 pub struct Resolver {
@@ -69,7 +67,6 @@ impl std::fmt::Debug for Resolver {
 }
 
 impl Resolver {
-    /// `is_assigned` tells whether a host has a URL; only those leaves are cached.
     pub fn new(
         authority: Authority,
         tld: &str,
@@ -87,7 +84,6 @@ impl Resolver {
         }
     }
 
-    /// The leaf for `host`, or `None` if jiyu must not present one.
     pub fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if !self.within_names(&host) {
@@ -142,8 +138,6 @@ impl Resolver {
         Some(key)
     }
 
-    /// Whether `host` is a name jiyu could assign: under the TLD, with at
-    /// most four labels before it, each a valid DNS label.
     fn within_names(&self, host: &str) -> bool {
         let Some(rest) = host
             .strip_suffix(&self.tld)
@@ -155,9 +149,6 @@ impl Resolver {
         labels.len() <= MAX_LABELS && labels.iter().all(|label| is_dns_label(label))
     }
 
-    /// Issues from `authority` from now on, and forgets every leaf issued
-    /// from the one before it. Says whether anything changed.
-    ///
     /// Nothing happens when `authority` is the CA already in use, which is
     /// what makes this safe to call on a timer: the caller does not have to
     /// know whether the CA on disk is the one being signed with, only that
@@ -187,8 +178,6 @@ impl Resolver {
 }
 
 impl State {
-    /// Issues a leaf from the authority in use. Called with the lock held,
-    /// so a failure here cannot be answered by anything but `None`.
     fn issue(&self, host: &str) -> Option<crate::ca::Leaf> {
         match self.authority.issue(host) {
             Ok(leaf) => Some(leaf),
@@ -206,13 +195,10 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
-/// How much of a leaf's life has to be left for it to be handed out again.
 /// A handshake takes milliseconds, so an hour is ample, and it keeps a
 /// certificate from expiring in the middle of a long-lived connection.
 const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
 
-/// Whether a cached leaf can still be presented at `now`.
-///
 /// Both moments are wall clock, because that is what decides whether a
 /// browser accepts the certificate. Measuring how long the leaf has been
 /// held instead would be measuring the wrong thing: on macOS the monotonic
@@ -253,9 +239,6 @@ mod tests {
         assert_eq!(r.cached(), 1);
     }
 
-    /// The rule is about the certificate's own dates, not about how long
-    /// jiyu has held it. A machine that slept for a week wakes with a leaf
-    /// that expired while it slept.
     #[test]
     fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
         let now = OffsetDateTime::now_utc();
@@ -269,7 +252,6 @@ mod tests {
         assert!(!still_good(now + RENEW_BEFORE, now));
         assert!(still_good(now + RENEW_BEFORE + time::Duration::seconds(1), now));
 
-        // The same leaf, seen a week later by a machine that was asleep.
         let issued_expiry = now + LEAF_LIFETIME;
         assert!(!still_good(issued_expiry, now + time::Duration::days(8)));
     }
@@ -284,9 +266,6 @@ mod tests {
         assert!(left <= LEAF_LIFETIME && left > LEAF_LIFETIME - time::Duration::minutes(1));
     }
 
-    /// What `jiyu trust --renew` leaves behind: the CA in the directory is
-    /// another one, and the leaf handed out before it was replaced was
-    /// signed by a root that has just left the System keychain.
     #[test]
     fn a_new_ca_takes_over_and_its_leaves_replace_the_old_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -306,9 +285,6 @@ mod tests {
         assert_ne!(before.cert[1], after.cert[1]);
     }
 
-    /// The daemon looks at the CA on a timer, so the ordinary case is that
-    /// nothing changed; finding the same CA again must not throw away the
-    /// leaves that are still perfectly good.
     #[test]
     fn the_same_ca_loaded_again_is_not_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -328,10 +304,6 @@ mod tests {
         assert_eq!(r.cached(), 0);
     }
 
-    /// The cache is bounded because a page can start a handshake for any
-    /// name it likes, and the memory budget of 常駐時の資源 is what bounds
-    /// it. At the limit the least recently used leaf goes, and the one
-    /// just asked for stays.
     #[test]
     fn the_cache_stops_at_its_limit_and_drops_the_oldest() {
         let dir = tempfile::tempdir().unwrap();
@@ -345,7 +317,6 @@ mod tests {
         }
         assert_eq!(r.cached(), CACHE_LIMIT);
 
-        // Touch the first one so that the second is the oldest.
         let first = r.leaf_for(&host(0)).unwrap();
         assert_eq!(r.cached(), CACHE_LIMIT, "a name already held costs no room");
 
@@ -365,7 +336,6 @@ mod tests {
             assert!(r.leaf_for(&format!("x{n}.localhost")).is_some());
         }
         assert!(r.leaf_for("one-more.localhost").is_none());
-        // Assigned names are not affected.
         assert!(r.leaf_for("main.shop.localhost").is_some());
     }
 

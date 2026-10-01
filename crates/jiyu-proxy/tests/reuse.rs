@@ -46,27 +46,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-/// Another name with a URL, to show that what is kept is kept per name.
 const OTHER_NAME: &str = "api.shop.localhost";
 
-/// Connections opened, or requests sent, in each test below. Enough that a
-/// cache which stopped holding anything could not pass by luck, few enough
-/// that these stay tests and not measurements: all three finish well inside
-/// a second.
 const TIMES: usize = 20;
 
-/// The browser pays for one certificate per name, not one per handshake.
-///
-/// Every issuance makes a new key pair and a new serial, so two handshakes
-/// served by byte-identical certificates were served from the cache. The
-/// client here refuses to resume, which is what makes the count mean
-/// something: each connection is a full handshake that really does ask the
-/// proxy to choose a certificate, and the proxy answers all of them with
-/// the one leaf.
-///
-/// #112 checked this by hand and found it healthy. What it costs when it
-/// stops being true is in the measurement: minting is most of what a cold
-/// handshake spends, and a cold handshake is the slowest path there is.
 #[tokio::test]
 async fn a_name_gets_one_leaf_certificate_however_many_handshakes_arrive() {
     let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
@@ -101,21 +84,6 @@ async fn a_name_gets_one_leaf_certificate_however_many_handshakes_arrive() {
     );
 }
 
-/// A browser that has been to a name before resumes the session jiyu gave
-/// it, which spares it the certificate and the signature a full handshake
-/// pays for.
-///
-/// This is the difference between the two connection costs the measurement
-/// prints, and on this Mac in an optimized build it is 0.38 ms against
-/// 0.23 ms — the larger half of what a browser pays on arrival. It would be
-/// lost by anything that made each connection meet a different set of
-/// ticket keys, such as building the TLS settings per connection instead of
-/// once for the listener.
-///
-/// Each connection makes a request before it goes, as a browser does,
-/// because the ticket a TLS 1.3 server sends arrives after the handshake:
-/// the client only has one to offer the next connection once it has read
-/// the answer to something.
 #[tokio::test]
 async fn a_browser_that_has_been_here_before_resumes_its_session() {
     let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
@@ -154,14 +122,6 @@ async fn a_browser_that_has_been_here_before_resumes_its_session() {
     );
 }
 
-/// One connection to the dev server carries every request, whatever the
-/// browser does with its own.
-///
-/// The pool belongs to the proxy rather than to the connection a request
-/// arrived on, so closing the browser's connection must not throw away the
-/// one to the dev server: a browser opens and drops connections all day,
-/// and a dev server that had to accept and shake hands with a new one each
-/// time would be paying that on the path the user waits on.
 #[tokio::test]
 async fn one_upstream_connection_carries_every_request() {
     let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
@@ -191,13 +151,9 @@ async fn one_upstream_connection_carries_every_request() {
     }
 }
 
-/// The proxy's HTTPS listener with jiyu's own authority behind it, and
-/// clients that trust that authority and nothing else.
 struct Https {
     addr: SocketAddr,
-    /// Keeps what it needs to resume a session, as a browser does.
     resuming: Arc<rustls::ClientConfig>,
-    /// Never resumes, so every handshake it makes is a full one.
     cold: Arc<rustls::ClientConfig>,
     resolver: Arc<Counting>,
     _dir: tempfile::TempDir,
@@ -238,7 +194,6 @@ async fn https_proxy_to(dev: SocketAddr) -> Https {
 }
 
 impl Https {
-    /// Opens TLS to the proxy for `sni`, the way a browser would.
     async fn connect(
         &self,
         client: &Arc<rustls::ClientConfig>,
@@ -250,16 +205,11 @@ impl Https {
             .await
     }
 
-    /// How many handshakes have got as far as choosing a certificate.
     fn asked(&self) -> usize {
         self.resolver.asked.load(Ordering::Relaxed)
     }
 }
 
-/// The proxy's own resolver, counting how often rustls asked it.
-///
-/// What it hands back is jiyu's, so the cache under test is the real one;
-/// the count only says how many handshakes reached the question.
 #[derive(Debug)]
 struct Counting {
     inner: Resolver,
@@ -273,7 +223,6 @@ impl ResolvesServerCert for Counting {
     }
 }
 
-/// The certificate the proxy presented, as the bytes a browser sees.
 fn leaf_of(tls: &TlsStream<TcpStream>) -> Vec<u8> {
     tls.get_ref()
         .1
@@ -284,8 +233,6 @@ fn leaf_of(tls: &TlsStream<TcpStream>) -> Vec<u8> {
         .to_vec()
 }
 
-/// One request on a connection, and then away, as a browser fetching a page
-/// and closing the tab would.
 async fn visit(tls: TlsStream<TcpStream>) {
     Browser::open(tls).await.get("/echo").await;
 }
@@ -301,7 +248,6 @@ fn client_config(roots: &RootCertStore) -> rustls::ClientConfig {
     config
 }
 
-/// The proxy, serving plain HTTP for `HOST_NAME` in front of `dev`.
 async fn http_proxy_to(dev: SocketAddr) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -322,7 +268,6 @@ fn routes_to(dev: SocketAddr) -> Routes {
         .collect()
 }
 
-/// A browser connection, held open across requests.
 struct Browser(SendRequest<Empty<Bytes>>);
 
 impl Browser {
@@ -334,9 +279,6 @@ impl Browser {
         Self(sender)
     }
 
-    /// One request, with the whole answer read back: a body left undrained
-    /// would leave the connection to the dev server checked out of the pool
-    /// and the next request would open another.
     async fn get(&mut self, path: &str) -> String {
         let req = Request::get(path)
             .header(HOST, HOST_NAME)

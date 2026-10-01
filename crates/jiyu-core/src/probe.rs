@@ -19,31 +19,20 @@ use std::time::Duration;
 
 use crate::server::Scheme;
 
-/// What one connection to the port learned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// An HTTP status line came back, over plain TCP or TLS.
     Http(Scheme),
-    /// Bytes that are not an HTTP status line, or a greeting sent before
-    /// anything was asked.
     NotHttp(NotHttp),
-    /// Nothing that says what the port speaks: the connection was held
-    /// open without an answer, closed without one, or refused.
     Unknown,
 }
 
-/// The two ways a port shows it speaks something other than HTTP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotHttp {
-    /// It wrote before it read, as SSH, SMTP and `MySQL` do. No HTTP server
-    /// does that.
     SpeaksFirst,
-    /// It read the request and answered with something else.
     Answered,
 }
 
 impl NotHttp {
-    /// The reason `jiyu ls --all` shows.
     pub fn reason(self) -> &'static str {
         match self {
             NotHttp::SpeaksFirst => "speaks first, so it is not HTTP",
@@ -52,21 +41,17 @@ impl NotHttp {
     }
 }
 
-/// What the check concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Web(Scheme),
     NotHttp(NotHttp),
 }
 
-/// A check that has not concluded: how many connections have come back
-/// with nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pending {
     unanswered: u32,
 }
 
-/// What to do after an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Decided(Verdict),
@@ -88,7 +73,6 @@ pub enum Next {
 /// and one connection a second costs nothing worth saving.
 pub const FAST_CHECKS: u32 = 60;
 
-/// The interval while the check is young.
 pub const FAST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The interval the growth stops at. Half a minute keeps a port that
@@ -96,16 +80,13 @@ pub const FAST_INTERVAL: Duration = Duration::from_secs(1);
 /// keep asking for the life of the process.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(30);
 
-/// What `jiyu ls --all` says about a port whose check is still open.
 pub const STILL_CHECKING: &str = "has not answered HTTP yet; still checking";
 
 impl Pending {
-    /// A check that has not asked yet.
     pub const fn new() -> Self {
         Self { unanswered: 0 }
     }
 
-    /// How many connections have come back with nothing.
     pub const fn unanswered(self) -> u32 {
         self.unanswered
     }
@@ -122,7 +103,6 @@ impl Pending {
     }
 }
 
-/// Takes an answer and says what to do next.
 pub fn step(pending: Pending, answer: Answer) -> Next {
     match answer {
         Answer::Http(scheme) => Next::Decided(Verdict::Web(scheme)),
@@ -195,8 +175,6 @@ mod tests {
         assert_eq!(notices, [FAST_CHECKS - 1]);
     }
 
-    /// `jiyu ls --all` shows the reason, so each of the two says which it
-    /// was.
     #[test]
     fn each_way_of_not_being_http_has_its_own_reason() {
         assert_eq!(NotHttp::SpeaksFirst.reason(), "speaks first, so it is not HTTP");

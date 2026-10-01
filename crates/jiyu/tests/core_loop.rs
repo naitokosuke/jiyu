@@ -15,7 +15,6 @@ use jiyu_core::health::{Check, Health, Item};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Table;
 
-/// Waits for the next value on `rx`, or gives up rather than hanging.
 async fn changed<T: Clone + Send + Sync + 'static>(rx: &mut tokio::sync::watch::Receiver<T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), rx.changed())
         .await
@@ -24,9 +23,6 @@ async fn changed<T: Clone + Send + Sync + 'static>(rx: &mut tokio::sync::watch::
     rx.borrow_and_update().clone()
 }
 
-/// What a part of jiyu was found to be is published for `jiyu doctor` and
-/// for the notifier, and only when it is news: a republish of the same
-/// history would have the notifier looking again at what it has seen.
 #[tokio::test]
 async fn a_check_publishes_the_history_once() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
@@ -82,9 +78,6 @@ async fn a_check_publishes_the_history_once() {
     );
 }
 
-/// A part the user turned down is published to whoever keeps the file of
-/// choices, and the history goes with it: what the row says changed, and
-/// `jiyu ls` reads the history rather than asking again.
 #[tokio::test]
 async fn turning_a_part_down_publishes_the_choice_and_the_history() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
@@ -125,8 +118,6 @@ async fn turning_a_part_down_publishes_the_choice_and_the_history() {
     );
 }
 
-/// Ties reach detection through the same loop, which is how a port tied
-/// by hand takes effect without a restart (ADR 0024).
 #[tokio::test]
 async fn tying_a_port_publishes_it_for_detection() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());

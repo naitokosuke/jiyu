@@ -16,8 +16,6 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
     }
 }
 
-/// The hook script for `shell`, which its startup file sources.
-///
 /// `_jiyu_ca_env` runs when the directory changes, which is the only thing
 /// that can change the answer while jiyu is installed. One thing changes it
 /// without the shell moving: jiyu going away. `jiyu uninstall` removes the
@@ -29,15 +27,7 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// So `_jiyu_ca_stale` runs at each prompt and does the least that can
 /// notice: it looks at the three variables, and only when one of them still
 /// names the bundle does it ask the filesystem whether the bundle is there.
-/// Measured on this Mac with zsh, 5000 runs: 11µs at a prompt outside a
-/// repository, 19µs inside one, against 760µs for `_jiyu_ca_env` itself,
-/// which reads the list of repositories every time. That is why the guard
-/// is a separate function rather than the hook run at every prompt.
 ///
-/// The proxy bypass list sits with the adding variables, set in every
-/// directory (ADR 0026): like them it is a statement about jiyu's names
-/// alone, and the shell an agent runs `curl` in is the one that has to
-/// carry it. The list the user already had is kept and jiyu's entry
 /// appended, once — the guard is a match on the entry, so a shell that
 /// inherited it from its parent and then changed directory does not grow
 /// the list a second time. Nothing has to undo it when jiyu goes away: an
@@ -220,21 +210,16 @@ _jiyu_ca_env
     }
 }
 
-/// Makes sure the files the variables point at exist, for `jiyu run` and
-/// `jiyu ca-env` when the daemon has not written them yet.
 pub fn startup_file(home: &Path, shell: Shell) -> PathBuf {
     match shell {
-        // Read by every zsh, interactive or not, so agents' `zsh -c` get it.
         Shell::Zsh => std::env::var_os("ZDOTDIR")
             .map_or_else(|| home.to_owned(), PathBuf::from)
             .join(".zshenv"),
         Shell::Bash => home.join(".bashrc"),
-        // A file of jiyu's own, read by every fish.
         Shell::Fish => home.join(".config/fish/conf.d/jiyu.fish"),
     }
 }
 
-/// Shells to set up: the login shell, and any other whose config exists.
 pub fn shells_in_use(home: &Path) -> Vec<Shell> {
     let login = std::env::var("SHELL").ok().and_then(|s| Shell::from_name(&s));
     Shell::ALL
@@ -250,12 +235,10 @@ pub fn shells_in_use(home: &Path) -> Vec<Shell> {
         .collect()
 }
 
-/// Whether the hook line is in `shell`'s startup file.
 pub fn is_installed(home: &Path, shell: Shell) -> bool {
     fs::read_to_string(startup_file(home, shell)).is_ok_and(|text| text.contains(MARKER))
 }
 
-/// Adds the hook line to `shell`'s startup file, once.
 pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Installed> {
     let path = startup_file(home, shell);
     let mut text = fs::read_to_string(&path).unwrap_or_default();
@@ -283,17 +266,16 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     Ok(Installed::Added(path))
 }
 
-/// What removing the hook line did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removed {
-    /// The line was there and is gone; the file went with it when jiyu owned
-    /// it and it held nothing else.
     Removed(PathBuf),
-    /// The line was not there.
     NotThere,
     /// The startup file is a symlink managed by another tool; the user takes
     /// the line out of its source themselves.
-    Managed { path: PathBuf, target: PathBuf },
+    Managed {
+        path: PathBuf,
+        target: PathBuf,
+    },
 }
 
 /// Takes the hook line back out of `shell`'s startup file.
@@ -347,7 +329,6 @@ fn managed_link(path: &Path, home: &Path) -> Option<PathBuf> {
     None
 }
 
-/// What installing the hook line did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Added(PathBuf),
@@ -408,7 +389,6 @@ mod tests {
         let elsewhere = tmp.path().join("elsewhere");
         fs::create_dir_all(repo.join("apps")).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
-        // The daemon records physical paths; /var is a symlink on macOS.
         fs::write(
             &files.repos,
             format!("{}\n", repo.canonicalize().unwrap().display()),
@@ -424,14 +404,12 @@ mod tests {
             };
             let unset = if shell == Shell::Fish { "" } else { "unset" };
 
-            // Inside a repository with a URL: both kinds.
             let Some(inside) = run(shell, &files, &repo.join("apps"), &[], print) else {
                 eprintln!("{} is not installed; skipped", shell.name());
                 continue;
             };
             assert_eq!(inside.trim(), format!("{root}|{bundle}"), "{}", shell.name());
 
-            // Elsewhere: only the adding kind.
             let outside = run(shell, &files, &elsewhere, &[], print).unwrap();
             assert_eq!(outside.trim(), format!("{root}|{unset}"), "{}", shell.name());
 
@@ -446,7 +424,6 @@ mod tests {
             let back = run(shell, &files, &repo, &[("SSL_CERT_FILE", "/mine.pem")], &cd).unwrap();
             assert_eq!(back.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // A shell that inherited jiyu's value outside a repository drops it.
             let inherited = run(
                 shell,
                 &files,
@@ -460,7 +437,6 @@ mod tests {
             .unwrap();
             assert_eq!(inherited.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // The user's own adding variable is left alone.
             let own = run(
                 shell,
                 &files,
@@ -473,11 +449,6 @@ mod tests {
         }
     }
 
-    /// A shell that was sitting in a repository when `jiyu uninstall`
-    /// removed the bundle never changes directory, so nothing would run the
-    /// hook again — and `CURL_CA_BUNDLE` on a file that is gone makes curl
-    /// refuse every HTTPS request, jiyu's names or not (#173). The prompt is
-    /// what the shell does next, so the prompt is where it is noticed.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_prompt_puts_the_variables_back_when_the_bundle_goes() {
@@ -511,7 +482,6 @@ mod tests {
             };
             let mine = [("SSL_CERT_FILE", "/mine.pem")];
 
-            // The bundle is still there: the prompt changes nothing.
             fs::write(&files.bundle, "BUNDLE\n").unwrap();
             let script = format!("{prompt}; {print}");
             let Some(kept) = run(shell, &files, &repo, &mine, &script) else {
@@ -526,7 +496,6 @@ mod tests {
             let gone = run(shell, &files, &repo, &mine, &script).unwrap();
             assert_eq!(gone.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
 
-            // A shell that had no value of its own is left with none.
             fs::write(&files.bundle, "BUNDLE\n").unwrap();
             let bare = run(shell, &files, &repo, &[], &script).unwrap();
             let unset = if shell == Shell::Fish { "" } else { "unset" };
@@ -534,12 +503,6 @@ mod tests {
         }
     }
 
-    /// The shell an agent runs `curl` in is the one that has to carry the
-    /// bypass entry, so the hook sets it in every directory, keeps what
-    /// the user already had, and writes both spellings (ADR 0026, #172).
-    /// The environment each shell sees is stated by the test — `run` clears
-    /// it — so a machine that happens to have a proxy configured cannot
-    /// change the answer.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_puts_jiyus_tld_in_the_proxy_bypass_list() {
@@ -551,7 +514,6 @@ mod tests {
 
         for shell in Shell::ALL {
             let print = r#"echo "$NO_PROXY|$no_proxy""#;
-            // Nothing set: jiyu's entry alone, in both spellings.
             let Some(bare) = run(shell, &files, &elsewhere, &[], print) else {
                 eprintln!("{} is not installed; skipped", shell.name());
                 continue;
@@ -593,16 +555,6 @@ mod tests {
         }
     }
 
-    /// The hook, `jiyu run` and `jiyu ca-env` answer the same question, so
-    /// they have to answer it the same way: a user who moves between them
-    /// otherwise keeps whichever answer came last, and the one that was
-    /// wrong is the one nothing undoes (#187).
-    ///
-    /// The hook is the reference, because it is the route that can put back
-    /// what it replaced. So the hook is run for real, and what
-    /// `Files::changes` — which is all `jiyu run` and `jiyu ca-env` do —
-    /// makes of the same directory and the same environment is compared
-    /// against it, variable by variable.
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_and_the_other_two_routes_agree_about_every_variable() {
@@ -714,11 +666,9 @@ mod tests {
             "alias ll='ls -l'\n"
         );
         assert!(!is_installed(tmp.path(), Shell::Bash));
-        // Running it again says there was nothing to remove, rather than failing.
         assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
     }
 
-    /// `conf.d/jiyu.fish` holds nothing but jiyu's line, so it goes too.
     #[test]
     fn uninstalling_removes_the_file_jiyu_owns() {
         let tmp = tempfile::tempdir().unwrap();
@@ -744,8 +694,6 @@ mod tests {
         assert!(fs::read_to_string(&managed).unwrap().contains(MARKER));
     }
 
-    /// Found on a real Mac: home-manager links ~/.zshenv into the read-only
-    /// Nix store.
     #[test]
     fn a_startup_file_managed_by_another_tool_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -758,7 +706,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&managed).unwrap(), "export EDITOR=vi\n");
     }
 
-    /// GNU Stow links a whole directory into the dotfiles repository.
     #[test]
     fn a_linked_config_directory_is_left_alone() {
         let tmp = tempfile::tempdir().unwrap();

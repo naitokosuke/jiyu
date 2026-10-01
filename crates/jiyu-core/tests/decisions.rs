@@ -23,7 +23,6 @@ fn any_answer() -> impl Strategy<Value = Answer> {
     ]
 }
 
-/// A check some way along: `Pending` after `n` unanswered connections.
 fn pending_after(n: u32) -> Pending {
     let mut pending = Pending::new();
     for _ in 0..n {
@@ -36,9 +35,6 @@ fn pending_after(n: u32) -> Pending {
 }
 
 proptest! {
-    /// "Nothing yet" is never a verdict, however many times it comes
-    /// back, and the two answers that say something are verdicts at once,
-    /// whatever came before them.
     #[test]
     fn only_an_answer_decides(unanswered in 0u32..200, answer in any_answer()) {
         let pending = pending_after(unanswered);
@@ -56,8 +52,6 @@ proptest! {
         }
     }
 
-    /// The interval never shrinks, never passes the cap, and is a second
-    /// for the whole of the first minute.
     #[test]
     fn the_interval_grows_and_stays_within_its_cap(unanswered in 0u32..200) {
         let now = pending_after(unanswered).interval();
@@ -86,9 +80,6 @@ fn any_ip() -> impl Strategy<Value = IpAddr> {
 }
 
 proptest! {
-    /// A wildcard or loopback listener of either family is reached on
-    /// the loopback of a family it listens on, at the same port; a
-    /// listener on one specific address is reached there.
     #[test]
     fn a_listener_is_reached_where_it_can_be_connected_to(
         port in any::<u16>(),
@@ -136,8 +127,6 @@ fn any_rewrite() -> impl Strategy<Value = Rewrite> {
 }
 
 proptest! {
-    /// Where a project pins the `Referer`, a request that carries one is
-    /// shown the pinned value whether or not it carries an `Origin`.
     #[test]
     fn the_referer_is_presented_whatever_the_origin(
         pinned in any_url(),
@@ -153,9 +142,6 @@ proptest! {
         prop_assert_eq!(shown, pinned);
     }
 
-    /// A rewrite presents something exactly when it changes a header the
-    /// browser sent, it never adds one the browser did not send, and the
-    /// record it hands back is exactly the headers it changed.
     #[test]
     fn what_is_presented_is_what_is_recorded(
         rewrite in any_rewrite(),
@@ -200,8 +186,6 @@ proptest! {
         }
     }
 
-    /// The browser's origin goes back into an answer that allowed one, and
-    /// `Vary: Origin` is added exactly when the answer did not vary on it.
     #[test]
     fn the_answer_varies_on_the_origin_once(
         browser in any_url(),

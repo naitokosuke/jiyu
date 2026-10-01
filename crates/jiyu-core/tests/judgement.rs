@@ -17,8 +17,6 @@ const NAMES: [&str; 6] = [
 ];
 const PORTS: [u16; 6] = [5173, 5432, 4000, 9229, 3000, 15672];
 
-/// One combination of facts, as the generator draws them: the bools are
-/// the facts themselves, which is what the judgement is over.
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools, reason = "the facts are yes-or-no")]
 struct AnyFacts {
@@ -75,7 +73,6 @@ fn facts<'a>(any: &AnyFacts, commands: &'a [String]) -> Facts<'a> {
     }
 }
 
-/// Whether the cheap facts alone exclude this process.
 fn cheaply_excluded(any: &AnyFacts) -> bool {
     let cheap = AnyFacts {
         tied: false,
@@ -94,8 +91,6 @@ proptest! {
         prop_assert_eq!(judge(&facts(&tied, &[])), Judgement::DevServer);
     }
 
-    /// What started the process never changes a cheap exclusion, and never
-    /// makes one.
     #[test]
     fn what_started_it_neither_lifts_nor_adds_a_cheap_exclusion(any in any_facts()) {
         let commands = vec!["node server.js".to_owned()];
@@ -128,8 +123,6 @@ proptest! {
         }
     }
 
-    /// Past the cheap facts, what started the process decides, and the
-    /// judgement is never made without it.
     #[test]
     fn what_started_it_decides_the_rest(any in any_facts()) {
         let commands = vec!["node server.js".to_owned()];

@@ -1,7 +1,4 @@
 //! The checks behind `jiyu doctor`: each returns one line of the report.
-//!
-//! They run in the CLI itself where they can, so `doctor` still says
-//! something useful when the daemon is not running.
 
 use std::fmt::Write as _;
 use std::net::ToSocketAddrs;
@@ -30,11 +27,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let agent_installed = service::plist_path(&home).exists();
     let agent_loaded = service::is_loaded();
 
-    // A daemon that keeps dying is neither running nor stopped, and both of
-    // those answers send the user somewhere useless, so that case takes the
-    // line rather than adding one beside it (#110). Only asked of a daemon
-    // that does not answer: one that does is running, whatever it did
-    // before, and `jiyu daemon start` clears the record anyway.
     let crashing = match daemon {
         Some(_) => None,
         None => crate::daemon::starts::recorded(),
@@ -76,10 +68,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         }
     });
 
-    // Only the daemon launchd started runs jiyu.app's copy of jiyu; one
-    // started by hand runs the binary it was invoked as, and nothing here
-    // can compare that. A missing jiyu.app says nothing either: the
-    // "Notifications" line already names it.
     let stale_bundle = agent_loaded && matches!(notifications::bundle_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
         && let Some(finding) = daemon_binary_finding(status, stale_bundle)
@@ -87,8 +75,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         findings.push(finding);
     }
 
-    // The daemon holds both the degradation table and what the proxy saw,
-    // so one request answers the checks below that need either.
     let servers = match &daemon {
         Some(_) => client::servers(&socket).await.ok(),
         None => None,
@@ -101,16 +87,12 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
             .cloned()
     });
     findings.push(match ports {
-        // A daemon from before this check answers without it.
         Some(None) => Finding {
             title: "Standard ports",
             state: State::Unknown,
             detail: "unknown: the running daemon is older than this jiyu".to_owned(),
             fix: Some(Fix::RestartDaemon),
         },
-        // The row's cause carries launchd's own words and who holds the
-        // ports now, put there by the daemon on request (#202); nothing
-        // is read off disk here.
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
             ports_finding(status, state)
@@ -126,9 +108,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let ca_dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
-    // A CA from an older jiyu can vouch for `.local` and for every address
-    // in 127.0.0.0/8, which is far more than jiyu hands out. It keeps
-    // working, so this is said rather than fixed under the user's feet.
     let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
     findings.push(trust_finding(
         trusted,
@@ -159,23 +138,6 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     Ok(findings)
 }
 
-/// A daemon that dies as fast as launchd can start it, and has therefore
-/// stopped being started (requirements: 常駐と管理, `crate::daemon::starts`).
-///
-/// This is the failure a user has least to go on with. "not running" is
-/// what `jiyu doctor` said before, and it sends them to `jiyu daemon start`,
-/// which starts a daemon that dies again; "running" is what it said when
-/// the report happened to catch one of the ten-second lives in between.
-/// Neither mentions that jiyu has died eighty times since login, and the
-/// panic that explains it is in the log that neither points at.
-///
-/// So the line says all three things: that it is crashing rather than
-/// stopped, how often — because "three times in twenty seconds" is what
-/// tells a crash loop from a machine that was asleep — and that `jiyu
-/// logs` has the reason (#80). The way back rides on the same finding:
-/// `Fix::RestartDaemon` boots the job out and loads it again, which is the
-/// one thing that gets a stopped daemon started, and starting clears the
-/// record so the next daemon is judged on its own.
 fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
     use crate::daemon::starts::{ago, seconds};
 
@@ -193,19 +155,6 @@ fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> F
     }
 }
 
-/// Whether the daemon answering is the same jiyu as the one asking.
-///
-/// Upgrading replaces the binary; the daemon launchd started keeps running
-/// the old one until it is restarted. Nothing else notices: the old daemon
-/// answers every request, and settings or ties the new CLI writes may mean
-/// nothing to it. `None` while they agree, which is the usual case.
-///
-/// The version alone cannot tell them apart while a working tree is built
-/// over and over as 0.0.0, so `stale_bundle` carries the same question
-/// asked of the files: jiyu.app, which launchd runs, was built from a
-/// binary that is no longer the one here. Both are the same finding, with
-/// the same remedy — the daemon is not this jiyu, restart it — and saying
-/// it twice would only make the report longer.
 fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Option<Finding> {
     let cli = env!("CARGO_PKG_VERSION");
     let same_api = status.api_version == jiyu_api::API_VERSION;
@@ -238,21 +187,6 @@ fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Optio
     })
 }
 
-/// The `Trust` row: whether the OS trusts jiyu's root CA, and what is left
-/// for the user to do when it does not.
-///
-/// An untrusted root carries the steps to trust it by hand, the way the
-/// `Clients` row carries its `certutil` line: `jiyu doctor --fix` can ask
-/// the OS again, but on the machines where the asking is what fails —
-/// a Mac whose MDM profile decides what the System keychain holds — the
-/// command it would run is the only thing left to hand over (requirements:
-/// 縮退からの復帰は `jiyu doctor --fix` に集め、手で直す手順もあわせて示す).
-///
-/// An OS with no trust store to register with says that instead, and offers
-/// no fix: `--fix` there would ask `security` for something this OS has
-/// never had (requirements: 動作環境). The machine's answers come in rather
-/// than being read here, so the rows for a Mac that refuses and for a Linux
-/// that cannot are both reachable from a test on either (#162, #186).
 fn trust_finding(
     trusted: bool,
     narrow: bool,
@@ -284,21 +218,6 @@ fn trust_finding(
     }
 }
 
-/// What the clients an agent uses say when they are asked to fetch a jiyu
-/// URL (ADR 0005, `super::clients`).
-///
-/// The name asked for is jiyu's own rather than an assigned URL: the daemon
-/// answers every name under its TLD, so this works with no dev server
-/// running, which is the state the report in #155 was taken in. The
-/// certificate is the same one either way — one CA, one name constraint.
-///
-/// Nothing is asked while the daemon is down, because then every client
-/// would fail for the reason already on the first line of the report, and
-/// six process starts would be spent saying so.
-///
-/// This is where the environment is read — the CA variables, the proxy
-/// variables, the working directory, Playwright's cache — and everything
-/// below it is given what was found rather than looking again.
 async fn clients_finding(
     home: &std::path::Path,
     ca_root: &std::path::Path,
@@ -310,18 +229,10 @@ async fn clients_finding(
     if !daemon_running {
         return clients::not_running(&url);
     }
-    // The same list the shell hook consults, so this line agrees with the
-    // shell the user is standing in (ADR 0009).
     let in_repo = match (ssr::Files::locate(), std::env::current_dir()) {
         (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
         _ => false,
     };
-    // Both read before any client starts, and from this process, which is
-    // the environment they would otherwise inherit: `proxy` is what a
-    // client started from here would do with jiyu's names, and `bypass` is
-    // what keeps the clients jiyu starts below from doing it (ADR 0026).
-    // Asking through the proxy would put jiyu's own name on the wire to
-    // learn what these two variables already say (#183).
     let proxy = ssr::proxy::in_the_way(crate::daemon::state::TLD);
     let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
     let asked = clients::ask_all(&url, bypass.as_deref()).await;
@@ -333,8 +244,6 @@ async fn clients_finding(
         &clients::Surroundings {
             trusted,
             in_repo,
-            // Read before the line is written, and from this process,
-            // which is the environment the clients above inherited.
             variables_set: clients::variables_set_here(),
             browsers: clients::browsers_installed(home),
             ca_root: ca_root.to_owned(),
@@ -344,7 +253,6 @@ async fn clients_finding(
     )
 }
 
-/// Whether the shells in use source the hook that sets SSR CA variables.
 fn shell_hook_finding(home: &std::path::Path, state_for: &impl Fn(bool, Item) -> State) -> Finding {
     let shells = ssr::shells_in_use(home);
     let (installed, missing): (Vec<_>, Vec<_>) = shells.iter().partition(|s| ssr::is_installed(home, **s));
@@ -367,8 +275,6 @@ fn shell_hook_finding(home: &std::path::Path, state_for: &impl Fn(bool, Item) ->
     }
 }
 
-/// Runtimes on `PATH` whose SSR may not trust jiyu's CA through the
-/// variables: too old, or not reading them at all. `None` if none is found.
 fn runtimes_finding(trusted: bool) -> Option<Finding> {
     let runtimes = ssr::runtimes(trusted);
     if runtimes.is_empty() {
@@ -396,10 +302,6 @@ fn runtimes_finding(trusted: bool) -> Option<Finding> {
     })
 }
 
-/// Whether the config file can be read, and which of its keys jiyu does
-/// not read. The daemon keeps its last good config when the file cannot be
-/// read at all, so an error here means edits are not in effect.
-///
 /// A key jiyu does not read is failing rather than a remark, because the
 /// user wrote it to change something and it changed nothing: that is the
 /// shape 縮退したまま成功したかのように振る舞わない is for. It arrives
@@ -648,7 +550,6 @@ fn resources(usage: Option<jiyu_api::Usage>) -> String {
     )
 }
 
-/// The resident set an idle daemon is allowed (requirements: 常駐時の資源).
 const MEMORY_TARGET_MB: u64 = 50;
 
 fn megabytes(bytes: u64) -> u64 {
@@ -760,11 +661,6 @@ mod tests {
         }
     }
 
-    /// An untrusted root sent the user to `jiyu doctor --fix` and nowhere
-    /// else, which on the machines where the asking itself fails is the
-    /// command that just failed. The row carries the steps by hand as well,
-    /// with the path to the certificate in them (#186, requirements:
-    /// 手で直す手順もあわせて示す).
     #[test]
     fn an_untrusted_root_says_how_to_trust_it_by_hand() {
         let root = std::path::Path::new("/data/ca/root.pem");
@@ -780,11 +676,6 @@ mod tests {
         assert_eq!(ok.fix, None);
     }
 
-    /// Linux: no trust store to register with, so no `security` command to
-    /// offer and no fix to offer either — `jiyu doctor --fix` there would
-    /// ask for something this OS has never had (requirements: 動作環境).
-    /// Said from a test on either OS, because reading the machine is what
-    /// broke this suite on the CI's Linux once (#162).
     #[test]
     fn an_os_without_a_trust_store_is_offered_no_fix() {
         let root = std::path::Path::new("/data/ca/root.pem");
@@ -795,8 +686,6 @@ mod tests {
         assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
     }
 
-    /// Upgrading replaces the binary, but launchd keeps running the daemon
-    /// it started. Nothing else notices, so doctor has to.
     #[test]
     fn a_daemon_from_another_version_is_named() {
         let mine = env!("CARGO_PKG_VERSION");
@@ -813,11 +702,6 @@ mod tests {
         assert!(api.detail.contains("control API"), "{}", api.detail);
     }
 
-    /// "not running" and "running" are both wrong for a daemon that is
-    /// dying as fast as launchd starts it, and both send the user the wrong
-    /// way. The line has to say that it is crashing, how often, and where
-    /// the reason is — and, since jiyu has stopped starting it, how to get
-    /// it back (#110).
     #[test]
     fn a_daemon_that_keeps_dying_is_called_crashing_rather_than_stopped() {
         let crashing = crate::daemon::starts::Crashing {
@@ -839,9 +723,6 @@ mod tests {
         assert!(!report.contains("not running"), "stopped is a different problem");
     }
 
-    /// Both sides of a working tree call themselves the same version, so
-    /// the files have to be compared as well; otherwise a daemon left over
-    /// from an earlier build looks healthy, which is how this went unseen.
     #[test]
     fn a_daemon_from_another_build_of_the_same_version_is_named_too() {
         let mine = env!("CARGO_PKG_VERSION");
@@ -851,9 +732,6 @@ mod tests {
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
     }
 
-    /// The user this is for is the one who never opened the URL in a
-    /// browser, so the report has to carry the whole answer: which
-    /// framework, which URL, which file, and the change to make.
     #[test]
     fn a_dev_server_that_turned_the_name_away_is_named_with_the_change_to_make() {
         let mut servers = jiyu_api::Servers {
@@ -882,9 +760,6 @@ mod tests {
         assert!(detail.contains("allowedHosts: [..., '.localhost']"), "{detail}");
     }
 
-    /// Here there is no browser to fall back on at all: a refused
-    /// handshake shows the user a closed socket and nothing else, so what
-    /// this report says is all there is (#129).
     #[test]
     fn a_dev_server_that_refused_a_websocket_is_named_with_what_to_look_at() {
         let mut servers = jiyu_api::Servers {
@@ -949,10 +824,6 @@ mod tests {
         }
     }
 
-    /// What has the ports is the reason this line is failing, so it rides
-    /// on the same line rather than becoming one of its own (#107). The
-    /// daemon puts it on the row's cause (#202); this line shows the cause
-    /// as it came.
     #[test]
     fn the_standard_ports_line_carries_what_has_them() {
         let why = "ports 80 and 443 held by caddy (pid 4210), a process of yours";
@@ -971,10 +842,6 @@ mod tests {
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
     }
 
-    /// Where the names do not resolve, this line used to end at `fix:
-    /// None`: jiyu told the user it could not work and offered nothing to
-    /// do about it (#121). It now names the file that would make them
-    /// resolve, and `--fix` writes it.
     #[test]
     fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {
         let finding = name_resolution_finding(false, false, false);
@@ -997,10 +864,6 @@ mod tests {
         }
     }
 
-    /// The resolver file is in place and the names still do not resolve,
-    /// which is what a daemon that started before the file was written
-    /// looks like: its DNS is not listening. The line has to say that,
-    /// because "write the file" is not the thing left to do.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_resolver_file_with_nothing_answering_is_called_out_as_that() {
@@ -1016,8 +879,6 @@ mod tests {
         assert!(super::super::report(&[declined]).contains("you turned this down"));
     }
 
-    /// When jiyu's own DNS is what makes the names resolve, the line says
-    /// so: the user has a file under `/etc` that nothing else explains.
     #[test]
     fn a_working_machine_says_whether_jiyu_is_what_makes_it_work() {
         let native = name_resolution_finding(true, false, false);
@@ -1034,9 +895,6 @@ mod tests {
         );
     }
 
-    /// A user who has a rewrite has to be told from here that the requests
-    /// it changes can be put in the log; they will not go looking for a
-    /// setting nobody has mentioned.
     #[test]
     fn a_configured_rewrite_is_reported_with_the_way_to_see_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1063,10 +921,6 @@ mod tests {
         assert!(!on.detail.contains("rewrites = true"), "{}", on.detail);
     }
 
-    /// The report is where a key jiyu does not read stops being silent, and
-    /// it has to say which key and where that setting stands — the daemon
-    /// went on with the rest of the file, so nothing else will say it
-    /// (#169).
     #[test]
     fn a_key_the_config_carries_and_jiyu_does_not_read_is_named_here() {
         let dir = tempfile::tempdir().unwrap();

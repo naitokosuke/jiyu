@@ -5,36 +5,16 @@
 //! about another process on macOS. The daemon reads its own and reports it
 //! through the control API, which is how `jiyu doctor` can say what the
 //! resident daemon is costing.
-//!
-//! The two memory readings answer different questions and the requirement
-//! asks the first of them:
-//!
-//! - the resident set is what the daemon holds at the moment it is asked,
-//!   which is 常駐セットサイズ
-//! - the peak is a high-water mark that never comes back down, so it keeps
-//!   whatever the busiest moment since startup cost — a first scan that
-//!   read every process, a table loaded and rebuilt — long after the pages
-//!   have gone back to the machine
-//!
-//! Both are reported: the peak alone would fail a daemon for a moment it
-//! has recovered from, and the resident set alone would hide that moment
-//! entirely.
 
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
-    /// Processor time spent in this process, in user space and in the kernel.
     pub cpu: Duration,
-    /// The resident set this process holds now, in bytes. Zero where the
-    /// platform does not answer.
     pub resident_memory: u64,
-    /// The largest resident set this process has held, in bytes.
     pub peak_memory: u64,
 }
 
-/// What this process has used since it started.
-///
 /// The resident set is read first and the peak second, because `jiyu doctor`
 /// prints the two on one line in whole megabytes and the other way round a
 /// growing process runs ahead of the peak it just recorded: measured at
@@ -79,8 +59,6 @@ fn peak_memory(max_rss: libc::c_long) -> u64 {
     }
 }
 
-/// The resident set this process holds now.
-///
 /// `getrusage` cannot answer this — `ru_maxrss` is the high-water mark —
 /// so each platform is asked in its own way. Neither call needs privileges
 /// for the process making it, which is the whole reason the daemon is the
@@ -108,7 +86,6 @@ fn resident_memory() -> u64 {
     if read < size { 0 } else { info.pti_resident_size }
 }
 
-/// The second field of `/proc/self/statm`: resident pages.
 #[cfg(not(target_os = "macos"))]
 fn resident_memory() -> u64 {
     let Ok(statm) = std::fs::read_to_string("/proc/self/statm") else {
@@ -133,7 +110,6 @@ mod tests {
     #[test]
     fn this_process_has_used_time_and_memory() {
         let before = of_this_process();
-        // Enough work that the processor time moves.
         let mut sum = 0u64;
         for i in 0..2_000_000u64 {
             sum = sum.wrapping_add(i * i);
@@ -144,35 +120,12 @@ mod tests {
         assert!(after.peak_memory > 0);
     }
 
-    /// How far past its own high-water mark the process is pushed: enough
-    /// that both readings move well clear of the tens of kilobytes a test
-    /// binary drifts by while it warms up.
     const GROWTH: u64 = 8 * 1024 * 1024;
 
-    /// How much of that a reading has to show. Half, so a page the kernel
-    /// accounts for on its own schedule cannot fail the test.
     const GROWTH_SEEN: u64 = GROWTH / 2;
 
-    /// A ceiling on what the test will map, so that a peak left behind by
-    /// something else in this binary becomes a readable failure rather than
-    /// a mapping of that size.
     const MOST: u64 = 512 * 1024 * 1024;
 
-    /// Each reading is held to its own question, not to the other one. They
-    /// are taken at two instants from two kernel counters, so
-    /// `resident <= peak` is not a fact about one snapshot: reading the peak
-    /// second only made a growing process's 49–80 KB disagreement rarer, and
-    /// a test resting on that came back as the flake that teaches people to
-    /// re-run rather than to read (#196).
-    ///
-    /// What is true of the pair is what this module claims of it: both are
-    /// answered here, the resident set is what the process holds now, and
-    /// the peak keeps the busiest moment after the pages have gone back to
-    /// the machine. So this fails if `resident_memory` were the peak
-    /// repeated, or `peak_memory` the resident set under another name.
-    ///
-    /// Every claim it makes is about one reading or about two readings of
-    /// the same counter, never one counter against the other.
     #[test]
     fn each_memory_reading_answers_its_own_question() {
         let idle = of_this_process();
@@ -224,17 +177,12 @@ mod tests {
         );
     }
 
-    /// Pages the kernel really hands out and really takes back, so that a
-    /// test can watch the resident set come down again. A `Vec` will not do:
-    /// whether the allocator returns freed pages to the machine is its own
-    /// business, and it usually keeps them.
     struct MappedPages {
         base: *mut libc::c_void,
         len: usize,
     }
 
     impl MappedPages {
-        /// `len` bytes, every page written to so the kernel has to back it.
         fn touched(len: usize) -> Self {
             // SAFETY: a private anonymous mapping at an address the kernel
             // picks, so it overlaps nothing this process already holds.

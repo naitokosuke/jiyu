@@ -19,27 +19,17 @@ pub use jiyu_core::server::Scheme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Classification {
     Web(Scheme),
-    /// The server sent data before receiving anything, as SSH and `MySQL` do.
     SpeaksFirst,
-    /// The server answered with bytes that are not an HTTP status line.
-    /// That is a protocol speaking, so the verdict is final.
     NotHttp,
-    /// The server accepted the connection but did not answer in time.
-    /// It may still be starting, so the caller should try again later.
     Unresponsive,
-    /// The server accepted the connection and closed it without answering.
     /// Nothing was learned about the protocol: a dev server that opened its
     /// listener before its request handler was ready looks exactly like
     /// this, so the caller should try again later (#144).
     Closed,
-    /// Nothing is listening any more.
     Refused,
 }
 
 impl Classification {
-    /// What the connection learned, for the check that decides what to do
-    /// next (`jiyu_core::probe::step`). The three that learned nothing
-    /// about the protocol are one answer there.
     pub fn answer(self) -> Learned {
         match self {
             Classification::Web(scheme) => Learned::Http(scheme),
@@ -54,9 +44,7 @@ impl Classification {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
-    /// How long to wait for a server that speaks first.
     pub greeting: Duration,
-    /// How long to wait for an answer to each request or handshake.
     pub answer: Duration,
 }
 
@@ -69,8 +57,6 @@ impl Default for Timeouts {
     }
 }
 
-/// The request sent to find out whether a server speaks HTTP.
-///
 /// It has no `Host` header. HTTP/1.1 requires one, so HTTP servers reject the
 /// request with 400 before it reaches the application. Node.js does this in
 /// its parser, which keeps the probe from triggering work such as Next.js
@@ -115,12 +101,8 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Http,
-    /// Bytes that are not an HTTP status line: another protocol's greeting,
-    /// an error frame, a TLS record that is not a handshake.
     Other,
-    /// The connection went away before a byte of the answer arrived.
     Closed,
-    /// The connection stayed open and nothing arrived.
     Silent,
 }
 
@@ -131,7 +113,6 @@ async fn connect(addr: SocketAddr, timeouts: Timeouts) -> std::io::Result<TcpStr
     }
 }
 
-/// Sends the probe request and reads the start of the answer.
 async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: Timeouts) -> Answer {
     if stream.write_all(PROBE_REQUEST).await.is_err() {
         return Answer::Closed;
@@ -216,7 +197,6 @@ mod tests {
         answer: Duration::from_millis(300),
     };
 
-    /// Starts a server that handles each connection with `handle`.
     async fn serve<F, Fut>(handle: F) -> SocketAddr
     where
         F: Fn(TcpStream) -> Fut + Send + Sync + 'static,
@@ -293,17 +273,12 @@ mod tests {
         assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
     }
 
-    /// Nuxt's Nitro holds its port for the nine seconds it builds and drops
-    /// every connection meanwhile (#144). The verdict has to stay open, or
-    /// the dev server gets no URL for the life of the process.
     #[tokio::test]
     async fn server_that_closes_before_it_is_asked_anything() {
         let addr = serve(|s| async move { drop(s) }).await;
         assert_eq!(classify(addr, FAST).await, Classification::Closed);
     }
 
-    /// The same shape one step later: the connection survives long enough to
-    /// take the request, and goes away without a byte of an answer.
     #[tokio::test]
     async fn server_that_closes_after_reading_the_request() {
         let addr = serve(|mut s| async move {

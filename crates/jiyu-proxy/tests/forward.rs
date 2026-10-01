@@ -22,7 +22,6 @@ async fn proxy_to(upstream: Option<Upstream>) -> SocketAddr {
     proxy_and_handle(upstream).await.0
 }
 
-/// The same proxy, with a handle to it, for tests that ask what it saw.
 async fn proxy_and_handle(upstream: Option<Upstream>) -> (SocketAddr, Arc<Proxy>) {
     let routes: Routes = upstream
         .map(|upstream| (HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 }))
@@ -63,14 +62,10 @@ fn get(path: &str) -> hyper::http::request::Builder {
     Request::get(path).header(HOST, format!("{HOST_NAME}:8480"))
 }
 
-/// A proxy that presents `http://localhost:1111` for the shop project.
 async fn proxy_pinning_the_origin(upstream: Upstream) -> SocketAddr {
     pinning(upstream, "http://localhost:1111", false).await
 }
 
-/// A proxy that presents `origin`, and the `Referer` under it, for the
-/// shop project. With `log`, it writes a line for each request it changes,
-/// as `rewrites = true` under `[logs]` asks it to.
 async fn pinning(upstream: Upstream, origin: &str, log: bool) -> SocketAddr {
     let routes: Routes = [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
         .into_iter()
@@ -133,9 +128,6 @@ async fn presents_the_origin_the_upstream_expects_and_answers_the_browser_its_ow
     );
 }
 
-/// Any site on the web can reach `*.localhost` — it resolves to loopback,
-/// and jiyu's certificates are trusted — so a page elsewhere must not get
-/// jiyu to present the origin the API expects and hand back the answer.
 #[tokio::test]
 async fn a_page_on_another_site_gets_no_help_reaching_the_dev_api() {
     let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
@@ -156,10 +148,6 @@ async fn a_page_on_another_site_gets_no_help_reaching_the_dev_api() {
     );
 }
 
-/// A stylesheet, a font, an image, a plain script and an ordinary
-/// navigation all carry a `Referer` and no `Origin`. Those are the requests
-/// an API that allow-lists by `Referer` sees, so the rewrite has to reach
-/// them; the `Origin` the browser withheld is still not invented.
 #[tokio::test]
 async fn presents_the_referer_of_a_request_that_carries_no_origin() {
     let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
@@ -180,9 +168,6 @@ async fn presents_the_referer_of_a_request_that_carries_no_origin() {
     );
 }
 
-/// The `Referer` answers the same question about provenance the `Origin`
-/// does, so it is held against the names jiyu serves in the same way: a
-/// page elsewhere gets no help reaching the dev API by sending one.
 #[tokio::test]
 async fn a_referer_from_another_site_gets_no_help_reaching_the_dev_api() {
     let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
@@ -203,8 +188,6 @@ async fn a_referer_from_another_site_gets_no_help_reaching_the_dev_api() {
     );
 }
 
-/// curl and server-to-server calls send neither header; adding one would
-/// tell the upstream something that is not so.
 #[tokio::test]
 async fn a_request_with_neither_header_passes_through_untouched() {
     let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
@@ -213,9 +196,6 @@ async fn a_request_with_neither_header_passes_through_untouched() {
     assert_eq!(body_text(res).await, "origin= referer=");
 }
 
-/// A request jiyu handed to the upstream under another origin must be
-/// distinguishable, in the log, from one it passed through untouched
-/// (requirements: 設定と可視化).
 #[tokio::test]
 async fn the_log_says_what_the_browser_sent_and_what_the_upstream_was_given() {
     captured::start();
@@ -244,9 +224,6 @@ async fn the_log_says_what_the_browser_sent_and_what_the_upstream_was_given() {
     );
 }
 
-/// The rewrite fires for every stylesheet, font, image and ordinary
-/// navigation, which carry a `Referer` and no `Origin`. The line has to
-/// read as what happened: one header changed, the other never sent.
 #[tokio::test]
 async fn the_log_tells_a_changed_referer_from_an_origin_that_was_never_sent() {
     captured::start();
@@ -273,10 +250,6 @@ async fn the_log_tells_a_changed_referer_from_an_origin_that_was_never_sent() {
     );
 }
 
-/// A rewrite in effect is in the log without anyone having set anything
-/// (requirements: 設定と可視化), and it costs one line: a line for every
-/// stylesheet, font and image would fill the 1 MB the log is held to
-/// (requirements: 観測性) in minutes.
 #[tokio::test]
 async fn a_rewrite_says_once_that_it_is_in_effect_without_being_asked() {
     captured::start();
@@ -323,8 +296,6 @@ async fn a_rewrite_says_once_that_it_is_in_effect_without_being_asked() {
     );
 }
 
-/// Turning the setting on is for the other question: whether the rewrite
-/// reached one particular request.
 #[tokio::test]
 async fn the_setting_turns_it_into_a_line_for_every_request() {
     captured::start();
@@ -345,9 +316,6 @@ async fn the_setting_turns_it_into_a_line_for_every_request() {
     assert_eq!(captured::lines_about("http://localhost:6666").len(), 3);
 }
 
-/// One line for one request, readable at a glance: which request, what
-/// answered it and from where, and how long the browser waited
-/// (requirements: 観測性).
 #[tokio::test]
 async fn a_carried_request_is_one_line_saying_what_answered_it() {
     captured::start();
@@ -371,9 +339,6 @@ async fn a_carried_request_is_one_line_saying_what_answered_it() {
     assert!(line.contains("ms="), "how long the browser waited: {line}");
 }
 
-/// A page load is a hundred requests and more. Writing them all by default
-/// would fill the megabyte the log is held to (requirements: 観測性) in an
-/// afternoon, and take the days of daemon events with it.
 #[tokio::test]
 async fn a_request_that_worked_says_nothing_until_the_setting_asks_for_it() {
     captured::start();
@@ -388,9 +353,6 @@ async fn a_request_that_worked_says_nothing_until_the_setting_asks_for_it() {
     );
 }
 
-/// The ones that did not work are written without anyone setting anything:
-/// they are what the log is opened for, and they are rare enough to leave
-/// its size alone.
 #[tokio::test]
 async fn a_request_that_did_not_work_is_written_without_being_asked_for() {
     captured::start();
@@ -409,11 +371,6 @@ async fn a_request_that_did_not_work_is_written_without_being_asked_for() {
     assert!(line.contains("GET /nobody/home.css -> 404 from jiyu"), "{line}");
 }
 
-/// The log lands in a file on disk, and a dev server's traffic carries
-/// cookies, tokens and bodies. None of it is written — the sensitive
-/// headers are not hidden, they are never read into the line — and neither
-/// is the query, which is where a login redirect carries its code
-/// (requirements: 観測性).
 #[tokio::test]
 async fn no_header_body_or_query_reaches_the_request_log() {
     captured::start();
@@ -491,9 +448,6 @@ async fn stopped_dev_server_is_a_bad_gateway() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 }
 
-/// A dev server that closes its listener and opens it again keeps its
-/// process and its port, so detection reports nothing and the route never
-/// changes. The name has to come back anyway.
 #[tokio::test]
 async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
     // A port nothing listens on yet, so the first request is refused.
@@ -563,9 +517,6 @@ async fn upgraded_connections_are_relayed_both_ways() {
     assert_eq!(&buf, b"hot update");
 }
 
-/// Node sends `res.end(body)` chunked unless the length is set by hand,
-/// which is how the frameworks this is for answer. Requiring a
-/// `Content-Length` meant the guide page never appeared for them.
 #[tokio::test]
 async fn a_rejection_sent_chunked_is_recognised_too() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
@@ -585,14 +536,6 @@ async fn a_rejection_sent_chunked_is_recognised_too() {
     );
 }
 
-/// The events the proxy writes, kept so that a test can read the line a
-/// rewrite left behind.
-///
-/// The subscriber is installed as the global default, once for the whole
-/// test binary: the tasks `jiyu_proxy::serve` spawns do not inherit a
-/// thread-local one, and `tracing-subscriber`, whose test helpers would do
-/// this, is not among this crate's dependencies. Tests run beside each
-/// other, so each of them asks for its own lines by the origin it pins.
 mod captured {
     use std::fmt::Write as _;
     use std::sync::{Mutex, Once};
@@ -608,8 +551,6 @@ mod captured {
         });
     }
 
-    /// The one line that mentions `what`, or a failure naming what was
-    /// written instead.
     pub(crate) fn line_about(what: &str) -> String {
         let mut lines = lines_about(what);
         assert_eq!(lines.len(), 1, "one line about {what}, got {lines:?}");
@@ -652,8 +593,6 @@ mod captured {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    /// The fields as `jiyu logs` shows them: `name=value`, one after
-    /// another, with the message among them.
     struct Fields<'a>(&'a mut String);
 
     impl Visit for Fields<'_> {
@@ -696,12 +635,6 @@ async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
     assert!(body_text(fetch).await.starts_with("Blocked request."));
 }
 
-/// A rejection says which framework it is at the top of the answer, and the
-/// answer can be far longer than the message. Django is the one that proves
-/// it: measured against Django 5.2.17 in `playground/django`, the page it
-/// turns a jiyu name away with is 74,501 bytes, and jiyu used to hand every
-/// one of them straight through — so the fix it has for Django, which does
-/// work, was never shown to anyone.
 #[tokio::test]
 async fn a_rejection_is_recognized_in_a_page_longer_than_the_cap() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
@@ -721,12 +654,6 @@ async fn a_rejection_is_recognized_in_a_page_longer_than_the_cap() {
     assert!(html.contains("ALLOWED_HOSTS = [..., "));
 }
 
-/// The guide page is seen only by someone who opened the URL in a browser,
-/// which is often nobody. So the proxy keeps the rejection for the daemon
-/// to hand to `jiyu doctor` and `jiyu ls` — and lets go of it the moment
-/// the same name gets an answer that is not a host check, because by then
-/// the user has added the line and nothing turns the name away any more
-/// (#104).
 #[tokio::test]
 async fn a_rejection_is_held_for_the_name_until_the_dev_server_takes_it() {
     let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
@@ -774,13 +701,6 @@ fn handshake(path: &str, origin: &str) -> hyper::http::request::Builder {
         .header(ORIGIN, origin)
 }
 
-/// A dev server that refuses the handshake leaves the user with a socket
-/// that closed and nothing else: there is no page to put the fix on, and
-/// the framework has no name to it either, since a refusal carries no body
-/// to read one from. So the proxy keeps the shape of it for `jiyu doctor`,
-/// and only a handshake that succeeds on the same name ends it — an
-/// ordinary request says nothing, because the origin check and the host
-/// check are separate settings (#129).
 #[tokio::test]
 async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
     let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
@@ -823,9 +743,6 @@ async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
     );
 }
 
-/// The shape is narrow on purpose. A socket another site opened is that
-/// site's business, and a dev server that is merely unwell is not refusing
-/// anything, so neither is held against the name (#129).
 #[tokio::test]
 async fn only_a_refusal_of_a_page_jiyu_serves_is_held() {
     let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;

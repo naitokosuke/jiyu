@@ -21,7 +21,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// How much of the end of the log to show when it is not being followed.
 const LAST_LINES: usize = 200;
 
 pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode> {

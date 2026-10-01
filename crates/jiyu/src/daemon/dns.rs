@@ -7,41 +7,17 @@
 //! is loopback and that is the whole zone, so there is nothing to look up
 //! and nothing is ever forwarded. A name outside the TLD is refused, which
 //! is the only honest answer from a server that knows one zone.
-//!
-//! The zone being that small is also why the wire format is written out
-//! here rather than taken from a crate. An answer is one A or one AAAA
-//! record with a constant address, and the code for it is shorter than the
-//! dependency it would replace (docs/tech-notes/dependencies-2026-09.md).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
 
-/// The port jiyu's DNS answers on.
-///
-/// It is unprivileged on purpose: binding 53 would need root at every
-/// start, which is exactly what the resolver file exists to avoid — that
-/// file takes a port, so the one privileged step stays the one-off write
-/// under `/etc` (ADR 0003). The number follows jiyu's fallback ports, 8480
-/// for 80 and 8443 for 443: 8453 for 53.
-///
-/// It is a constant rather than a setting because the resolver file
-/// records it. A port that could move would have to be written under
-/// `/etc` again every time it did.
 pub const PORT: u16 = 8453;
 
-/// How long an answer may be cached. The answers never change, so this
-/// only decides how long a name keeps resolving after `jiyu uninstall`
-/// takes the resolver file away; a minute costs nothing on loopback.
 const TTL: u32 = 60;
 
-/// Bytes of a DNS message before the question, and the offset the answer
-/// points back to for the name it is answering about.
 const HEADER: usize = 12;
 
-/// Longest query read from the socket. 512 is the limit without EDNS, and
-/// a resolver that announces a larger one still sends questions of a few
-/// dozen bytes; this leaves room for the OPT record and any padding.
 const MAX_QUERY: usize = 1232;
 
 const TYPE_A: u16 = 1;
@@ -55,8 +31,6 @@ const FORMERR: u16 = 1;
 const NOTIMP: u16 = 4;
 const REFUSED: u16 = 5;
 
-/// Where the DNS listens: the IPv4 loopback and nothing else.
-///
 /// The resolver file names `127.0.0.1`, so that is the only address a
 /// query can arrive on, and binding anything wider would open a port to
 /// the network for a server that answers with loopback addresses.
@@ -64,23 +38,6 @@ pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
 
-/// Takes the DNS up, but only where something points at it: the resolver
-/// file is the one thing that sends a query to [`PORT`], so without it the
-/// socket would answer nobody. On the machines that resolve these names
-/// natively — which is most of them — no socket is bound at all.
-///
-/// That ties the DNS to a file written by `jiyu init` or `jiyu doctor
-/// --fix`, both of which run before the daemon they hand the file to: init
-/// writes it before registering the daemon to start, and the fix restarts
-/// the daemon after writing it.
-///
-/// Answers why the socket is not there, where the resolver file expects it
-/// to be — `None` when the DNS is listening, and also when nothing points
-/// at it and there is nothing for it to answer. Taking the port is decided
-/// once and never tried again, so this is a fact about the whole life of
-/// the daemon, which is what lets
-/// [`health::watch_name_resolution`](super::health::watch_name_resolution)
-/// carry it into the one row the user reads it in (#171).
 pub async fn start(tld: &'static str) -> Option<String> {
     if !jiyu_platform::resolver::points_at(tld, PORT) {
         tracing::debug!(
@@ -108,7 +65,6 @@ pub async fn start(tld: &'static str) -> Option<String> {
     }
 }
 
-/// Answers queries until the socket fails.
 pub async fn serve(socket: UdpSocket, tld: &str) {
     let mut buf = [0u8; MAX_QUERY];
     loop {
@@ -196,7 +152,6 @@ struct Question<'a> {
     labels: Vec<&'a [u8]>,
     kind: u16,
     class: u16,
-    /// Offset just past the question, where an answer starts.
     end: usize,
 }
 
@@ -241,7 +196,6 @@ fn under(labels: &[&[u8]], tld: &str) -> bool {
         .all(|(label, want)| label.eq_ignore_ascii_case(want.as_bytes()))
 }
 
-/// One message: the query's id and question, and whatever jiyu has to say.
 fn reply(
     id: [u8; 2],
     opcode: u16,
@@ -293,7 +247,6 @@ fn count(n: usize) -> [u8; 2] {
 mod tests {
     use super::*;
 
-    /// A query for `name`, as a resolver sends it.
     fn query(name: &str, kind: u16) -> Vec<u8> {
         let mut out = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
         for label in name.split('.') {
@@ -314,7 +267,6 @@ mod tests {
         u16::from_be_bytes([reply[6], reply[7]])
     }
 
-    /// The addresses in the answer records, whatever their type.
     fn addresses(reply: &[u8]) -> Vec<IpAddr> {
         let question = parse_question(reply).expect("the question is echoed back");
         let mut at = question.end;
@@ -334,8 +286,6 @@ mod tests {
         found
     }
 
-    /// The whole zone: any depth of name under the TLD, and the TLD
-    /// itself, is loopback.
     #[test]
     fn every_name_under_the_tld_is_loopback() {
         for name in [
@@ -355,9 +305,6 @@ mod tests {
         }
     }
 
-    /// jiyu answers for its own TLD and for nothing else. There is no
-    /// forwarding to fall back to, so a name it does not own is refused
-    /// rather than looked up.
     #[test]
     fn a_name_outside_the_tld_is_refused_and_never_looked_up() {
         for name in ["example.com", "localhost.example.com", "notlocalhost", "local"] {
@@ -371,10 +318,6 @@ mod tests {
         assert_eq!(rcode(&reply), NOERROR);
     }
 
-    /// macOS asks for the HTTPS record beside every address, and a mail
-    /// client may ask for MX. The name exists and has neither, which is an
-    /// answer with no records — not a refusal, which would send the asker
-    /// looking somewhere else.
     #[test]
     fn a_type_the_zone_has_nothing_for_is_answered_with_no_records() {
         const TYPE_HTTPS: u16 = 65;
@@ -383,14 +326,10 @@ mod tests {
             assert_eq!(rcode(&reply), NOERROR, "type {kind}");
             assert_eq!(answers(&reply), 0, "type {kind}");
         }
-        // ANY gets both addresses.
         let reply = answer(&query("shop.localhost", TYPE_ANY), "localhost").expect("an answer");
         assert_eq!(answers(&reply), 2);
     }
 
-    /// The header a resolver reads back: its own id, an answer to a
-    /// question of the same shape, authoritative, and recursion not
-    /// available — jiyu asks nobody anything.
     #[test]
     fn the_reply_carries_the_query_back_with_recursion_unavailable() {
         let asked = query("main.shop.localhost", TYPE_A);
@@ -406,8 +345,6 @@ mod tests {
         assert_eq!(question, &asked[HEADER..]);
     }
 
-    /// Nothing answers a datagram that is not a question: a truncated
-    /// name, a header alone, or another server's reply.
     #[test]
     fn what_is_not_a_question_is_dropped_or_called_malformed() {
         assert!(answer(&[], "localhost").is_none());
@@ -419,24 +356,19 @@ mod tests {
             "an answer, not a question"
         );
 
-        // A name that runs off the end of the datagram.
         let cut = query("shop.localhost", TYPE_A);
         let reply = answer(&cut[..16], "localhost").expect("a reply");
         assert_eq!(rcode(&reply), FORMERR);
 
-        // Two questions in one query, which jiyu does not take.
         let mut two = query("shop.localhost", TYPE_A);
         two[5] = 2;
         assert_eq!(rcode(&answer(&two, "localhost").expect("a reply")), FORMERR);
 
-        // An update, rather than a question.
         let mut update = query("shop.localhost", TYPE_A);
         update[2] |= 5 << 3;
         assert_eq!(rcode(&answer(&update, "localhost").expect("a reply")), NOTIMP);
     }
 
-    /// A class jiyu knows nothing about is refused like a name it does not
-    /// own; the internet is the only class these names live in.
     #[test]
     fn a_question_in_another_class_is_refused() {
         let mut chaos = query("shop.localhost", TYPE_A);
@@ -445,9 +377,6 @@ mod tests {
         assert_eq!(rcode(&answer(&chaos, "localhost").expect("a reply")), REFUSED);
     }
 
-    /// The port is in the resolver file, so it cannot move without a write
-    /// under `/etc`, and the address is loopback because these names must
-    /// never be answered over the network.
     #[test]
     fn it_answers_on_loopback_at_the_port_the_resolver_file_names() {
         assert!(addr().ip().is_loopback());

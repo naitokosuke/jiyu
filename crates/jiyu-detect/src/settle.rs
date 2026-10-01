@@ -15,14 +15,11 @@ pub enum Change {
     Vanished(ServerId),
 }
 
-/// Tracks which servers have been reported and which changes are pending.
 #[derive(Debug)]
 pub struct Settler {
     settle: Duration,
     reported: BTreeSet<ServerId>,
-    /// Servers seen but not yet reported, with the time they were first seen.
     appearing: BTreeMap<ServerId, Instant>,
-    /// Reported servers not seen since the given time.
     vanishing: BTreeMap<ServerId, Instant>,
 }
 
@@ -36,8 +33,6 @@ impl Settler {
         }
     }
 
-    /// Takes the servers seen in a scan at `now` and returns the changes that
-    /// have now lasted long enough.
     pub fn observe(&mut self, now: Instant, seen: impl IntoIterator<Item = ServerId>) -> Vec<Change> {
         let seen: BTreeSet<ServerId> = seen.into_iter().collect();
         let mut changes = Vec::new();
@@ -69,7 +64,6 @@ impl Settler {
         changes
     }
 
-    /// Whether `id` has been reported as appeared and not yet as vanished.
     pub fn is_reported(&self, id: ServerId) -> bool {
         self.reported.contains(&id)
     }
@@ -178,8 +172,6 @@ mod tests {
         assert!(!s.is_reported(A));
     }
 
-    /// Tying a port by hand changes what jiyu makes of a server without
-    /// the server changing, so the settler is told to forget it (ADR 0024).
     #[test]
     fn a_forgotten_server_is_reported_as_appearing_again() {
         let t = Instant::now();

@@ -29,13 +29,11 @@ use jiyu_platform::service::Ports;
 use crate::init::{Asker, install_agent};
 use crate::{ca, notifications, ssr};
 
-/// One line of the report.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub title: &'static str,
     pub state: State,
     pub detail: String,
-    /// What `--fix` would do, if anything.
     pub fix: Option<Fix>,
 }
 
@@ -43,7 +41,6 @@ pub struct Finding {
 pub enum State {
     Ok,
     Failing,
-    /// Not working because the user turned it down in `jiyu init`.
     Declined,
     Unknown,
 }
@@ -51,11 +48,8 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fix {
     Trust,
-    /// Install or reload the `LaunchAgent`, which also brings back ports 80 and 443.
     Agent,
-    /// Ask macOS to let jiyu notify, or open the settings if it was turned off.
     Notifications,
-    /// Add the hook line to the shells that lack it.
     ShellHook,
     /// Write the resolver file that sends jiyu's TLD to its own DNS, and
     /// restart the daemon so that the DNS is there to answer (ADR 0003).
@@ -121,7 +115,6 @@ where
     Ok(())
 }
 
-/// Applies one fix. An error is this fix failing, not the run.
 async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     match what {
         Fix::Trust => {
@@ -138,9 +131,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
                 std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
             if opened == Ports::None {
-                // install_agent has just written down launchd's own
-                // reason, so this is the same sentence the report
-                // below carries, not a guess at it (#107).
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
                     ports::explanation()
@@ -247,14 +237,6 @@ mod tests {
         }
     }
 
-    /// The fix that fails used to end `jiyu doctor --fix`, and Trust is the
-    /// fourth of the fixes: the shell hook, the resolver file and the
-    /// notifications never got their turn on a machine whose keychain
-    /// refused — the machine that needs them most, because they are what is
-    /// left of jiyu without trust (#186).
-    ///
-    /// The order here is the order `diagnose` builds, so what this asks is
-    /// what a user with a refusing keychain gets.
     #[tokio::test]
     async fn a_fix_that_fails_does_not_take_the_ones_after_it_with_it() {
         let findings = [
@@ -313,9 +295,6 @@ mod tests {
         assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
     }
 
-    /// The change to make in a project's own config is a diff, and jiyu
-    /// cannot apply it, so the report shows it under the line rather than
-    /// sending the user somewhere else for it (ADR 0014).
     #[test]
     fn a_finding_that_needs_more_than_a_line_keeps_the_rest_under_it() {
         let out = report(&[Finding {

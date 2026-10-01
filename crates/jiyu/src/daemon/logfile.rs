@@ -95,7 +95,6 @@ pub fn follow(path: PathBuf, from: u64) -> ReceiverStream<String> {
     ReceiverStream::new(rx)
 }
 
-/// The whole lines after `at`, and the offset after the last of them.
 fn lines_from(path: &Path, mut at: u64) -> std::io::Result<(Vec<String>, u64)> {
     let file = std::fs::File::open(path)?;
     let end = file.metadata()?.len();
@@ -113,7 +112,6 @@ fn lines_from(path: &Path, mut at: u64) -> std::io::Result<(Vec<String>, u64)> {
         line.clear();
         let read = reader.read_line(&mut line)?;
         if read == 0 || !line.ends_with('\n') {
-            // A line still being written is read next time, whole.
             break;
         }
         at += read as u64;
@@ -150,7 +148,6 @@ mod tests {
         assert_eq!(lines, ["one", "two"]);
         assert_eq!(at, 8);
 
-        // Rotated: emptied in place, then written again.
         std::fs::write(&path, "new\n").unwrap();
         let (lines, at) = lines_from(&path, 8).unwrap();
         assert_eq!(lines, ["new"]);

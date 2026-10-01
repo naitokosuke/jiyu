@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reserved {
-    /// `JIYU_URL`: `https://laravel.main.shop.localhost`.
     pub url: String,
-    /// `JIYU_NAME`.
     pub host: String,
 }
 
@@ -39,31 +37,17 @@ pub struct ChoiceChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// `first` is true the first time this URL exists.
-    Assigned {
-        url: String,
-        first: bool,
-    },
-    Stopped {
-        url: String,
-    },
-    Reclaimed {
-        url: String,
-    },
-    Problem {
-        item: String,
-        cause: String,
-    },
-    Recovered {
-        item: String,
-    },
+    Assigned { url: String, first: bool },
+    Stopped { url: String },
+    Reclaimed { url: String },
+    Problem { item: String, cause: String },
+    Recovered { item: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Servers {
     pub running: Vec<RunningServer>,
     pub stopped: Vec<StoppedName>,
-    /// Listening processes that got no URL, with the reason.
     pub excluded: Vec<ExcludedServer>,
     #[serde(default)]
     pub health: Vec<HealthStatus>,
@@ -74,25 +58,19 @@ pub struct HealthStatus {
     pub item: String,
     pub ok: bool,
     pub cause: Option<String>,
-    /// Absent when it works or was turned down.
     pub fix: Option<String>,
     pub declined: bool,
-    /// It used to work and stopped.
     pub lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
-    /// Absent outside Git.
     pub worktree: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
-    /// Working directory of the process.
     pub dir: String,
 }
 
-/// What a worktree has checked out, when that is no longer the branch its
-/// URL was named for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BranchNow {
@@ -106,7 +84,6 @@ pub enum BranchNow {
 pub struct HostCheck {
     pub framework: String,
     pub file: String,
-    /// The change, as a diff to apply.
     pub diff: String,
 }
 
@@ -158,7 +135,6 @@ pub struct RunningServer {
 pub struct StoppedName {
     pub url: String,
     pub place: Place,
-    /// Seconds since the Unix epoch.
     pub last_used: u64,
 }
 

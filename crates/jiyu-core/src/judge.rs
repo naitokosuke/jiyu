@@ -11,31 +11,16 @@
 use std::fmt;
 use std::path::Path;
 
-/// Why a listening process gets no URL. Shown by `jiyu ls --all`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exclusion {
-    /// The jiyu daemon itself.
     OwnProcess,
-    /// Owned by another user; jiyu serves only the current user's servers.
     OtherUser,
-    /// A port published by Docker.
     Docker,
-    /// A known non-HTTP service (a database, a cache, a language server).
     KnownService { name: String },
-    /// A port a runtime opens for a debugger rather than for the application.
     Debugger { name: String },
-    /// The working directory could not be read, so the server cannot be named.
     UnknownDirectory,
-    /// Matched the user's ignore list in the config file.
     Ignored { rule: String },
-    /// Not started by a registered command (ADR 0023). Carries the command
-    /// lines of the process and its ancestors, so the user can see what to
-    /// register.
     NotRegistered { commands: Vec<String> },
-    /// The process wrote a title of its own over the region that held its
-    /// command line, so there is nothing left saying what it ran, and no
-    /// command to register (#127). Carries the title, which is all it says
-    /// about itself.
     Renamed { title: String },
 }
 
@@ -73,7 +58,6 @@ impl fmt::Display for Exclusion {
     }
 }
 
-/// Process names of Docker's port forwarders.
 pub const DOCKER_PROCESSES: &[&str] = &[
     "com.docker.backend",
     "com.docker.vpnkit",
@@ -83,16 +67,6 @@ pub const DOCKER_PROCESSES: &[&str] = &[
 
 /// Process names of services that are not HTTP. Probing some of them logs
 /// warnings (Redis reports a possible attack), so they are never contacted.
-///
-/// A name here decides before anything the user said is read, and nothing
-/// the user says overrules it but `jiyu register` (#151). What makes that
-/// safe is the rule for getting on the list: only a name that means one
-/// service, never the name of a runtime. `beam.smp` was on the list and is
-/// not such a name — it is what every BEAM process runs under — so it ruled
-/// out Phoenix, Plug, Bandit and Livebook along with the broker, and ruled
-/// them out here, before the registered command and the `jiyu run` mark
-/// were looked at (#146). A test in `jiyu-detect` holds the list to that
-/// rule.
 pub const KNOWN_SERVICES: &[&str] = &[
     "postgres",
     "postmaster",
@@ -109,13 +83,6 @@ pub const KNOWN_SERVICES: &[&str] = &[
     "sshd",
 ];
 
-/// Default ports of the services above, for processes with other names
-/// (a database started through a wrapper, for example).
-///
-/// `rabbitmq-server` has three of them because the node it starts is a
-/// `beam.smp`, whose name says nothing: 5672 is AMQP, 25672 is distribution,
-/// 15672 is the management plugin, the one that matters — it answers HTTP,
-/// so nothing downstream would tell it from a dev server.
 pub const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
     (5432, "postgres"),
     (3306, "mysql"),
@@ -128,59 +95,36 @@ pub const KNOWN_SERVICE_PORTS: &[(u16, &str)] = &[
     (4369, "epmd"),
 ];
 
-/// Ports a runtime opens for a debugger to attach to, not for the
-/// application. They speak HTTP and WebSocket, so answering a probe does not
-/// tell them apart from a dev server, and a dev server started with the flag
-/// listens on both at once.
 pub const DEBUGGER_PORTS: &[(u16, &str)] = &[
     (9229, "node --inspect"),
     (9230, "node --inspect-brk"),
     (6499, "node worker thread"),
 ];
 
-/// What started a listening process, read from its lineage: the expensive
-/// half of the facts, read only for a process the cheap half lets through.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started<'a> {
-    /// `jiyu run` started it: its marker is in the environment, or its
-    /// mark matches the process or an ancestor (ADR 0025).
     pub by_run: bool,
-    /// The registered command the process or an ancestor ran (ADR 0023).
     pub registered: Option<&'a str>,
-    /// The title the process wrote over its own command line, where it
-    /// did and nothing registered matched (#127).
     pub renamed: Option<&'a str>,
-    /// The command lines of the process and its ancestors, shortened for
-    /// showing, so that the user can see what to register.
     pub commands: &'a [String],
 }
 
-/// Everything a judgement is made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts<'a> {
-    /// The listening process is the daemon itself.
     pub own_process: bool,
-    /// The listening process belongs to the user running the daemon.
     pub own_user: bool,
-    /// Its working directory, where it could be read.
     pub cwd: Option<&'a Path>,
     pub process_name: &'a str,
     pub port: u16,
-    /// The port is tied to a directory by hand (ADR 0024).
     pub tied: bool,
-    /// The ignore rule from the config that matches this process, if one.
     pub ignored: Option<&'a str>,
-    /// What started it, once read; `None` before it has been.
     pub started: Option<Started<'a>>,
 }
 
-/// What the facts say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgement {
-    /// A dev server: it gets a URL.
     DevServer,
     Excluded(Exclusion),
-    /// The cheap facts do not decide it; read what started it and ask again.
     AskWhatStartedIt,
 }
 
@@ -221,8 +165,6 @@ pub fn judge(facts: &Facts<'_>) -> Judgement {
     })
 }
 
-/// The exclusions that need nothing but a name, a port, a uid and a
-/// directory, in the order they are asked.
 fn cheap_exclusion(facts: &Facts<'_>) -> Option<Exclusion> {
     if facts.own_process {
         return Some(Exclusion::OwnProcess);

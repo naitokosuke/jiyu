@@ -27,19 +27,14 @@ pub enum ResolverError {
     NotADomain(String),
 }
 
-/// Where macOS looks for per-domain resolvers. The directory does not exist
-/// on a machine that has never had one.
 pub const DIR: &str = "/etc/resolver";
 
 const MKDIR: &str = "/bin/mkdir";
 const TEE: &str = "/usr/bin/tee";
 const RM: &str = "/bin/rm";
 
-/// The loopback address jiyu's DNS answers on, and the only one this file
-/// ever names.
 const NAMESERVER: &str = "127.0.0.1";
 
-/// Whether this OS reads `/etc/resolver` at all.
 pub fn is_supported() -> bool {
     cfg!(target_os = "macos")
 }
@@ -48,8 +43,6 @@ pub fn path(domain: &str) -> PathBuf {
     Path::new(DIR).join(domain)
 }
 
-/// Whether `domain` is a domain name, and so safe to name a file after.
-///
 /// [`path`] joins it onto `/etc/resolver`, and what is written there is
 /// written as root. Today the only caller passes the TLD, which is a
 /// constant — but the requirements have it becoming a setting
@@ -73,9 +66,6 @@ fn is_domain(domain: &str) -> bool {
         })
 }
 
-/// What jiyu writes for `domain`: one name server on loopback, and the
-/// port its DNS listens on (resolver(5)).
-///
 /// The comment is for whoever finds the file later — it is under `/etc`,
 /// where nothing else explains itself, and the machine it was written on
 /// is one where the names do not resolve without it.
@@ -91,9 +81,6 @@ pub fn contents(domain: &str, port: u16) -> String {
     )
 }
 
-/// Whether the file for `domain` is there and sends queries to jiyu's DNS
-/// on `port`.
-///
 /// The contents decide, not the file's existence: a resolver file someone
 /// else wrote for the same domain points somewhere else, and jiyu must
 /// neither count it as its own nor answer on a port nothing asks.
@@ -121,9 +108,6 @@ fn names_jiyu(text: &str, port: u16) -> bool {
     nameserver && on_port
 }
 
-/// Writes the resolver file for `domain`, creating `/etc/resolver` when
-/// this machine has never had one.
-///
 /// `tee` rather than a redirection, because a redirection would need a
 /// shell and the domain would travel through it. Nothing here is
 /// interpreted: the contents go over `tee`'s standard input, and the only
@@ -219,9 +203,6 @@ mod tests {
             .collect()
     }
 
-    /// resolver(5): one name server, and the port it answers on. The
-    /// address has to be loopback — the whole point is that these names
-    /// never leave the machine.
     #[test]
     fn names_one_loopback_server_and_its_port() {
         let file = contents("localhost", 8453);
@@ -230,18 +211,13 @@ mod tests {
         assert!(file.starts_with('#'), "the file says who wrote it: {file}");
     }
 
-    /// What is in the file decides whether jiyu's DNS is being asked
-    /// anything, so a file pointing at something else — another tool's
-    /// resolver, or a jiyu that listened on another port — is not jiyu's.
     #[test]
     fn a_resolver_file_pointing_elsewhere_is_not_jiyus() {
         assert!(names_jiyu(&contents("localhost", 8453), 8453));
         assert!(!names_jiyu(&contents("localhost", 8453), 5353));
         assert!(!names_jiyu("nameserver 8.8.8.8\nport 8453\n", 8453));
-        // Without a port the resolver would ask 53, where jiyu is not.
         assert!(!names_jiyu("nameserver 127.0.0.1\n", 8453));
         assert!(!names_jiyu("", 8453));
-        // A comment is not a setting.
         assert!(!names_jiyu("# nameserver 127.0.0.1\n# port 8453\n", 8453));
     }
 
@@ -261,9 +237,6 @@ mod tests {
         assert_eq!(args(&remove), ["/bin/rm", "-f", "/etc/resolver/localhost"]);
     }
 
-    /// The name decides a path written as root. The only caller passes a
-    /// constant today, and the requirements have that constant becoming a
-    /// setting, so what is refused is refused here rather than there.
     #[test]
     fn only_a_domain_name_may_name_a_file_under_etc() {
         for domain in ["localhost", "test", "jiyu-dev.localhost", "a.b.c"] {

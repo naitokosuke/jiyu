@@ -12,7 +12,6 @@ pub fn open_in_background(url: &str) -> io::Result<()> {
     run(background_command(url))
 }
 
-/// Opens `url` in the default browser in the front, for `jiyu open`.
 pub fn open(url: &str) -> io::Result<()> {
     run(foreground_command(url))
 }

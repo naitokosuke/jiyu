@@ -11,7 +11,6 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The bundle's identifier. Notification permission is kept under it.
 pub const IDENTIFIER: &str = "dev.jiyu.app";
 
 const EXECUTABLE: &str = "jiyu";
@@ -22,19 +21,16 @@ const EXECUTABLE: &str = "jiyu";
 const DIGEST_KEY: &str = "JiyuSourceDigest";
 const PATH_KEY: &str = "JiyuSourcePath";
 
-/// The binary a bundle was built from, as the bundle records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     /// Where that binary is: the jiyu on the user's `PATH`, not the copy
     /// inside the bundle. The daemon runs the copy and has no other way
     /// back to the original, so this is what it watches (ADR 0019).
     pub path: PathBuf,
-    /// A [`digest`] of what the binary held when the bundle was built.
     pub digest: String,
 }
 
 impl Source {
-    /// Reads `binary` and describes it as the bundle will record it.
     pub fn of(binary: &Path) -> io::Result<Self> {
         Ok(Self {
             path: binary.to_path_buf(),
@@ -43,19 +39,14 @@ impl Source {
     }
 }
 
-/// Where the bundle lives: `<data dir>/jiyu.app`.
 pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("jiyu.app")
 }
 
-/// The executable inside the bundle, which launchd runs as the daemon.
 pub fn executable(bundle: &Path) -> PathBuf {
     bundle.join("Contents/MacOS").join(EXECUTABLE)
 }
 
-/// The bundle's `Info.plist`. `LSUIElement` keeps it out of the Dock and
-/// the app switcher; `source` says which binary the bundle was built from,
-/// which [`source`] reads back.
 pub fn info_plist(version: &str, source: &Source) -> String {
     format!(
         concat!(
@@ -84,8 +75,6 @@ pub fn info_plist(version: &str, source: &Source) -> String {
     )
 }
 
-/// Builds the bundle at `bundle` from `binary` and signs it ad hoc.
-///
 /// The new bundle is built beside the old one and swapped in by renaming,
 /// so a daemon running from the old bundle keeps its executable intact.
 pub fn install(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
@@ -108,9 +97,6 @@ pub fn install(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
     remove_dir_if_exists(&old)
 }
 
-/// Builds the bundle only when it does not already hold a copy of `binary`
-/// as it is now. Returns whether it built one.
-///
 /// This is what `jiyu daemon start` calls before it asks launchd to start
 /// the daemon, so that replacing the jiyu binary reaches the daemon too
 /// (ADR 0019). Building unconditionally would be simpler, but signing a
@@ -125,8 +111,6 @@ pub fn install_if_stale(binary: &Path, bundle: &Path, version: &str) -> io::Resu
     Ok(true)
 }
 
-/// Whether the bundle at `bundle` holds a copy of `binary` as it is now.
-///
 /// The two executables cannot be compared with each other: `install` signs
 /// the copy it makes, so `codesign` rewrites it and it never matches the
 /// source byte for byte. The version does not answer it either — every
@@ -134,10 +118,6 @@ pub fn install_if_stale(binary: &Path, bundle: &Path, version: &str) -> io::Resu
 /// four merges out of date went unnoticed while the version-skew check was
 /// written. What does distinguish them is the digest of the source binary
 /// the bundle records for itself, and that is what is compared here.
-///
-/// False when there is no bundle yet, and false for one built before jiyu
-/// recorded where its binary came from: that costs a single rebuild and
-/// then settles.
 pub fn is_built_from(bundle: &Path, binary: &Path) -> io::Result<bool> {
     let Some(recorded) = source(bundle)? else {
         return Ok(false);
@@ -145,12 +125,6 @@ pub fn is_built_from(bundle: &Path, binary: &Path) -> io::Result<bool> {
     Ok(recorded.digest == digest(binary)?)
 }
 
-/// The binary the bundle recorded when it was built, if it recorded one.
-///
-/// A bundle that names only part of its source is treated as naming none:
-/// the daemon watches the path and decides on the digest, and one without
-/// the other leaves it with nothing to do. Answering `None` sends the next
-/// `jiyu daemon start` through a rebuild, which writes both.
 pub fn source(bundle: &Path) -> io::Result<Option<Source>> {
     let plist = match fs::read_to_string(bundle.join("Contents/Info.plist")) {
         Ok(plist) => plist,
@@ -166,15 +140,11 @@ pub fn source(bundle: &Path) -> io::Result<Option<Source>> {
     }))
 }
 
-/// The string under `key` in a plist this module wrote, where every key
-/// shares its line with its value.
 fn value_of<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     let (_, rest) = plist.split_once(&format!("<key>{key}</key><string>"))?;
     rest.split_once("</string>").map(|(value, _)| value)
 }
 
-/// A digest of the bytes of `binary`, as `<length>-<hash>`.
-///
 /// FNV-1a, written out here rather than taken from a crate. The question
 /// is whether this is the same file, not whether someone tampered with it:
 /// a jiyu binary another program can overwrite is lost whatever this
@@ -250,8 +220,6 @@ mod tests {
         }
     }
 
-    /// The daemon reads the path out of the plist to know what to watch,
-    /// so a path that had to be escaped going in has to come back whole.
     #[test]
     fn the_recorded_path_survives_the_plist() {
         let dir = tempfile::tempdir().unwrap();
@@ -265,8 +233,6 @@ mod tests {
         assert_eq!(source(dir.path()).unwrap(), Some(recorded));
     }
 
-    /// Nothing is recorded before there is a bundle, and a bundle that
-    /// names no source is one to build again rather than one to trust.
     #[test]
     fn a_bundle_without_a_recorded_source_has_none() {
         let dir = tempfile::tempdir().unwrap();
@@ -309,18 +275,11 @@ mod tests {
         assert!(!bundle.with_extension("app.old").exists());
     }
 
-    /// The daemon runs the copy inside the bundle, so replacing the jiyu
-    /// binary reaches it only if the bundle is built again. It must be
-    /// built again exactly then: a start that has nothing to bring stays a
-    /// start.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_bundle_is_built_again_only_when_the_binary_behind_it_changed() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = path(dir.path());
-        // Stands in for the jiyu on PATH: the same path throughout, holding
-        // a different binary after the upgrade. The two are the same length,
-        // so only their contents tell them apart.
         let binary = dir.path().join("jiyu");
         fs::copy("/usr/bin/true", &binary).unwrap();
 

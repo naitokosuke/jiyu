@@ -11,10 +11,6 @@ use crate::escape_xml as escape;
 
 pub const LABEL: &str = "dev.jiyu.daemon";
 
-/// The label of the one-shot job that hands the daemon's plist to launchd
-/// again (ADR 0006), which is the only way back to ports 80 and 443 for a
-/// daemon running without them.
-///
 /// launchd binds the sockets of the `Sockets` entry while it loads a job
 /// and never again, and it refuses to bootstrap a job it already holds, so
 /// the way back runs through `bootout` and `bootstrap`. Whoever runs those
@@ -24,16 +20,11 @@ pub const LABEL: &str = "dev.jiyu.daemon";
 /// the daemon again.
 pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 
-/// The status the daemon exits with when it is handing itself over to a
-/// new binary rather than stopping or failing (ADR 0019).
-///
 /// It has to be a failing status: `KeepAlive` below starts the daemon
 /// again after a failed exit and not after a clean one, so a handover that
 /// exited zero would leave nothing running — and zero is already spoken
 /// for, as what a daemon says when it has found itself in a crash loop and
 /// wants launchd to stop.
-///
-/// It is a status of its own rather than any failure because launchd
 /// cannot otherwise tell a handover from a panic, and reports it as `last
 /// exit code` for as long as the job is loaded. What keeps the handover
 /// out of jiyu's own count of crashes is not this, though — that count is
@@ -46,23 +37,17 @@ pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 /// changed, so the daemon that comes back finds nothing to do.
 pub const HANDOVER_EXIT: u8 = 75;
 
-/// Which standard-port sockets launchd binds for the daemon (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ports {
-    /// Ports 80 and 443 on `127.0.0.1` and `::1`.
     Loopback,
-    /// Ports 80 and 443 on `127.0.0.1` only, if launchd cannot bind `::1`.
     Ipv4Only,
-    /// No sockets; the daemon listens on its unprivileged fallback ports.
     None,
 }
 
 #[derive(Clone, Debug)]
 pub struct Agent {
-    /// The jiyu binary launchd runs.
     pub program: PathBuf,
     pub ports: Ports,
-    /// Where the daemon's stdout and stderr go.
     pub log: PathBuf,
     /// Variables the daemon must see as the CLI does, such as `XDG_DATA_HOME`,
     /// because a `LaunchAgent` does not inherit the user's shell environment.
@@ -126,7 +111,6 @@ impl Reload {
     }
 }
 
-/// What a job's plist says, for the two jiyu writes.
 struct Job<'a> {
     label: &'a str,
     program: &'a Path,
@@ -296,9 +280,6 @@ mod tests {
         }
     }
 
-    /// `jiyu uninstall` reaches a daemon the user started by hand this way
-    /// (#173), so what matters is that the process really ends, and ends by
-    /// the signal it handles rather than by anything harsher.
     #[test]
     fn terminating_asks_a_process_of_this_users_to_stop() {
         let mut child = Command::new("/bin/sh")
@@ -314,9 +295,6 @@ mod tests {
         );
     }
 
-    /// A pid that has already gone is not an error worth reporting: the
-    /// daemon stopping between the status and the signal is the same
-    /// outcome as the signal stopping it.
     #[test]
     fn terminating_a_process_that_is_gone_says_so() {
         let mut child = Command::new("/bin/sh")
@@ -363,8 +341,6 @@ mod tests {
         assert!(!agent(Ports::None).plist().contains("<key>Sockets</key>"));
     }
 
-    /// The job that gets the daemon back onto the standard ports: it runs
-    /// once, asks for no sockets of its own, and is not started again.
     #[test]
     fn the_reloader_runs_once_and_takes_no_sockets() {
         let plist = reload().plist();

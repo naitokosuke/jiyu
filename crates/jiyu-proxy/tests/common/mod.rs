@@ -165,7 +165,6 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             res.headers_mut().insert(UPGRADE, "echo".parse().unwrap());
             Ok(res)
         }
-        // What Vite answers when its host check turns a name away.
         "/vite-blocked" => {
             let body = format!(
                 "Blocked request. This host ({host:?}) is not allowed.\n\
@@ -222,7 +221,6 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
     }
 }
 
-/// A body that yields frames as they arrive on a channel.
 struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, Infallible>>);
 
 impl hyper::body::Body for ChannelBody {

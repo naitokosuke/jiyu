@@ -43,21 +43,16 @@ impl From<Msg> for Incoming {
 
 pub struct Handles {
     pub tx: mpsc::Sender<Incoming>,
-    /// Route snapshot the proxy reads on every request.
     pub routes: SharedRoutes,
     pub view: watch::Receiver<Arc<Servers>>,
     pub records: watch::Receiver<Vec<Record>>,
     pub health_history: watch::Receiver<BTreeMap<Item, History>>,
-    /// The ports tied by hand, for detection to read and for one task to
-    /// keep on disk.
     pub tied_ports: watch::Receiver<Arc<Ports>>,
     pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
     /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
     /// events and should read the view again (docs/design/README.md).
     pub events: broadcast::Sender<Event>,
-    /// First assignments, which must not be missed.
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
-    /// Parts of jiyu that worked and stopped, to be notified once.
     pub notices: mpsc::UnboundedReceiver<Notice>,
 }
 
@@ -103,14 +98,11 @@ pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
     }
 }
 
-/// Where the core publishes what it holds.
 struct Publish {
     routes: SharedRoutes,
     view: watch::Sender<Arc<Servers>>,
     records: watch::Sender<Vec<Record>>,
     history: watch::Sender<BTreeMap<Item, History>>,
-    /// The ties and the declined items, for detection to read and for one
-    /// task to write to disk.
     ports: watch::Sender<Arc<Ports>>,
     choices: watch::Sender<std::collections::BTreeSet<Item>>,
     events: broadcast::Sender<Event>,
@@ -141,7 +133,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
             let _ = publish.notices.send(notice);
         }
         for event in effects.events {
-            // No subscriber is fine.
             let _ = publish.events.send(event);
         }
         if effects.persist {
@@ -165,7 +156,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
     }
 }
 
-/// The ties as the control API reports them.
 pub(crate) fn tied(ports: &Ports) -> Vec<jiyu_api::TiedPort> {
     jiyu_core::state::tied(ports)
 }
@@ -195,9 +185,6 @@ mod tests {
 
     use super::*;
 
-    /// The core, driven the way [`run`] drives it, for the two tests below
-    /// that are about what `jiyu ls` prints rather than about the step: the
-    /// rest live with the step, in `jiyu_core::state`.
     fn state() -> State {
         State::new(
             Registry::new(Table::new()),
@@ -238,20 +225,6 @@ mod tests {
         }
     }
 
-    /// A name that has carried its suffix since it was made, and a URL that
-    /// really did move, told apart — the list used to say the same words
-    /// about both (#163).
-    ///
-    /// Two dev servers run in one directory, so the second is `main-2` from
-    /// the moment it exists; the view taken before it appeared shows the
-    /// plain name already on the other server's port, which is where it
-    /// stays. Then both stop and one comes back on a port neither had. It
-    /// takes the row last used here, which is the other one's, so whichever
-    /// server this is, one of the two URLs a user had for them now leads to
-    /// the guide page instead. Nothing says that happened, because nothing
-    /// in the table can: a row keeps the name it was given (ADR 0017), and
-    /// which of two servers in a directory this one is was the port's to
-    /// say. Every line says only what is true of its own URL now.
     #[test]
     fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
         let mut state = state();
@@ -276,7 +249,6 @@ mod tests {
         );
         assert!(!out.contains("renamed"), "{out}");
 
-        // Both stop, and one of them comes back on a port neither had.
         state.step(
             Msg::Down {
                 id: ServerId { pid: 1, port: 5173 },
@@ -307,13 +279,6 @@ mod tests {
         assert!(!out.contains("renamed"), "{out}");
     }
 
-    /// A plain name nothing holds any more is not called taken.
-    ///
-    /// The suffix stays, because the URL the user has stays (ADR 0017), but
-    /// what it was given for has gone with the row that had the plain name.
-    /// The difference between a row's name and the name it was built from
-    /// never goes, so a line derived from it went on naming that URL for as
-    /// long as the suffixed one existed (#163).
     #[test]
     fn a_suffixed_url_says_nothing_once_the_plain_name_is_free_again() {
         let mut state = state();

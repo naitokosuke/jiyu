@@ -52,8 +52,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("building the tokio runtime")
 }
 
-/// Carries out the parsed command. Each arm is one function in
-/// [`jiyu::commands`], or the module that owns the command.
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     use jiyu::commands;
 
