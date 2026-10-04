@@ -34,6 +34,7 @@ pub mod listeners;
 pub mod logfile;
 pub mod notifier;
 pub mod records;
+pub mod reserve;
 pub mod retake;
 pub mod rotate;
 pub mod starts;
@@ -144,11 +145,14 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
+    let (reserved, held) = reserve::take(&config.get(), &routes).await;
+
     tokio::spawn(detector::run(
         tx.clone(),
         config.clone(),
         tied_ports,
         crate::runmark::Marks::located()?,
+        Arc::new(held),
     ));
 
     let path = jiyu_platform::paths::control_socket()?;
@@ -166,6 +170,7 @@ pub async fn run() -> anyhow::Result<u8> {
                 own: Own {
                     log: started_at_login.then(crate::logs::path).transpose()?,
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
+                    reserved,
                 },
             },
             stop(handover.clone()),

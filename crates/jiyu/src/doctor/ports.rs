@@ -170,7 +170,7 @@ fn which(ports: &[u16]) -> String {
 /// What to call the holder. `proc_name` truncates at sixteen characters,
 /// and gives nothing at all for a process that ended between the listing
 /// and the question, so the executable's own name stands in for it.
-fn program(socket: &ListeningSocket) -> String {
+pub(crate) fn program(socket: &ListeningSocket) -> String {
     if !socket.process_name.is_empty() {
         return socket.process_name.clone();
     }

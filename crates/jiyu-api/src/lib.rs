@@ -33,8 +33,8 @@ pub struct Reserve {
 }
 
 pub use jiyu_core::view::{
-    BranchNow, ChoiceChange, Event, ExcludedServer, HealthStatus, HostCheck, Place, PortChange, Reserved,
-    RunningServer, Servers, StoppedName, TiedPort, UpgradeRefused,
+    BranchNow, ChoiceChange, Event, ExcludedServer, HealthStatus, Holder, HostCheck, Place, PortChange,
+    Reserved, ReservedPort, RunningServer, Servers, Standing, StoppedName, TiedPort, UpgradeRefused,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

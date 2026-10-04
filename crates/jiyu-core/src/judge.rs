@@ -19,6 +19,7 @@ pub enum Exclusion {
     KnownService { name: String },
     Debugger { name: String },
     UnknownDirectory,
+    OnReservedPort { project: String },
     Ignored { rule: String },
     NotRegistered { commands: Vec<String> },
     Renamed { title: String },
@@ -37,6 +38,17 @@ impl fmt::Display for Exclusion {
             ),
             Exclusion::Debugger { name } => write!(f, "a debugger port ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
+            // jiyu holds this number too, and a loopback connection goes
+            // to the more specific bind, which is jiyu's (ADR 0008). A URL
+            // for this server would reach jiyu instead, so there is none
+            // to give and the line says what to change.
+            Exclusion::OnReservedPort { project } => write!(
+                f,
+                "listening on the port held for the unified origin of `{project}`, which jiyu \
+                 answers on, so this server is unreachable through it \
+                 → stop it listening on every interface (Vite: `server.host`, `--host`), or take \
+                 the port out of `projects.{project}.rewrite`"
+            ),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::NotRegistered { commands } => {
                 write!(f, "not started by a registered command")?;
@@ -116,6 +128,9 @@ pub struct Facts<'a> {
     pub cwd: Option<&'a Path>,
     pub process_name: &'a str,
     pub port: u16,
+    /// The project whose unified origin holds this port, when one does
+    /// ([`crate::reserve`]).
+    pub reserved: Option<&'a str>,
     pub tied: bool,
     pub ignored: Option<&'a str>,
     pub started: Option<Started<'a>>,
@@ -131,11 +146,14 @@ pub enum Judgement {
 /// Decides whether the process the facts describe is a dev server
 /// (ADR 0022: 明示、登録、推測の順).
 ///
-/// A port tied by hand decides everything: the user said this port is
-/// theirs (ADR 0024). Then the facts that cost nothing to read — the
-/// daemon's own process, another user's, a directory that could not be
-/// read, Docker, the known services by name and by port, the debugger
-/// ports, the ignore list — each exclude on their own, and none of them is
+/// The daemon's own process first, then a port held for a unified origin:
+/// jiyu answers on that number itself, so a URL for anything else
+/// listening there would reach jiyu, and not even a tie can make one
+/// (ADR 0008). A port tied by hand decides the rest: the user said this
+/// port is theirs (ADR 0024). Then the facts that cost nothing to read —
+/// another user's process, a directory that could not be read, Docker, the
+/// known services by name and by port, the debugger ports, the ignore
+/// list — each exclude on their own, and none of them is
 /// overruled by what started the process: nothing on the lists names
 /// anything but one service, and letting a start through would send a
 /// probe to a database and log a possible attack in Redis (#151). Only
@@ -143,6 +161,16 @@ pub enum Judgement {
 /// command makes a dev server, a process that renamed itself says so, and
 /// the rest are not registered.
 pub fn judge(facts: &Facts<'_>) -> Judgement {
+    if facts.own_process {
+        return Judgement::Excluded(Exclusion::OwnProcess);
+    }
+    // Before the tie, because a tie cannot be honoured here: the name it
+    // asks for would route to the port jiyu itself answers on.
+    if let Some(project) = facts.reserved {
+        return Judgement::Excluded(Exclusion::OnReservedPort {
+            project: project.to_owned(),
+        });
+    }
     if facts.tied {
         return Judgement::DevServer;
     }
@@ -166,9 +194,6 @@ pub fn judge(facts: &Facts<'_>) -> Judgement {
 }
 
 fn cheap_exclusion(facts: &Facts<'_>) -> Option<Exclusion> {
-    if facts.own_process {
-        return Some(Exclusion::OwnProcess);
-    }
     if !facts.own_user {
         return Some(Exclusion::OtherUser);
     }
@@ -212,10 +237,42 @@ mod tests {
             cwd: Some(Path::new("/src/shop")),
             process_name: name,
             port,
+            reserved: None,
             tied: false,
             ignored: None,
             started: None,
         }
+    }
+
+    #[test]
+    fn a_server_on_a_port_held_for_a_unified_origin_gets_no_url() {
+        let mut facts = plain("node", 3000);
+        facts.reserved = Some("shop");
+        facts.tied = true;
+        facts.started = Some(Started {
+            by_run: true,
+            ..Started::default()
+        });
+        let Judgement::Excluded(exclusion) = judge(&facts) else {
+            panic!("a URL here would reach jiyu, not this server");
+        };
+        assert_eq!(
+            exclusion,
+            Exclusion::OnReservedPort {
+                project: "shop".into()
+            }
+        );
+        let said = exclusion.to_string();
+        assert!(said.contains("`shop`"), "{said}");
+        assert!(said.contains('→'), "the line carries the way out: {said}");
+    }
+
+    #[test]
+    fn jiyus_own_listener_on_that_port_is_still_its_own() {
+        let mut facts = plain("jiyu", 3000);
+        facts.own_process = true;
+        facts.reserved = Some("shop");
+        assert_eq!(judge(&facts), Judgement::Excluded(Exclusion::OwnProcess));
     }
 
     #[test]

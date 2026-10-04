@@ -50,6 +50,10 @@ pub struct Own {
     /// and whatever holds the ports now. `None` for a daemon launchd did
     /// not start, which never asked for them.
     pub ports_explanation: Option<fn() -> String>,
+    /// The ports declared for a unified origin, and what jiyu could do
+    /// about each (ADR 0008). Settled when the daemon took them and
+    /// unchanging after that, so it is carried rather than asked for.
+    pub reserved: Vec<jiyu_api::ReservedPort>,
 }
 
 impl Api {
@@ -237,6 +241,7 @@ fn follow_log(api: &Api) -> Response<Body> {
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
+    servers.reserved.clone_from(&api.own.reserved);
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
             .health

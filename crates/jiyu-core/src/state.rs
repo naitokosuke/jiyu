@@ -444,6 +444,9 @@ impl State {
             stopped,
             excluded,
             health,
+            // Settled once at the daemon's start, outside the core, and
+            // put on the answer where it is written (`jiyu::daemon::api`).
+            reserved: Vec::new(),
         }
     }
 }
