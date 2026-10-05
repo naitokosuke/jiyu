@@ -16,6 +16,10 @@ fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
+fn held() -> std::sync::Arc<std::collections::BTreeMap<u16, String>> {
+    std::sync::Arc::new(std::collections::BTreeMap::new())
+}
+
 fn no_ties() -> tokio::sync::watch::Receiver<std::sync::Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(std::sync::Arc::new(jiyu::registered::Ports::default()));
     Box::leak(Box::new(tx));
@@ -62,7 +66,7 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
     pids.sort_unstable();
     pids.dedup();
     let infos = processes.inspect(&pids).into_iter().collect();
-    let (candidates, _excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid);
+    let (candidates, _excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid, &held());
     (started.elapsed(), candidates.len())
 }
 
@@ -305,7 +309,7 @@ fn where_a_round_spends_its_time() {
         inspecting += started.elapsed();
 
         let started = Instant::now();
-        let _ = candidate::sort(&sockets, &infos, 0, own_uid);
+        let _ = candidate::sort(&sockets, &infos, 0, own_uid, &held());
         sorting += started.elapsed();
     }
     println!(
@@ -384,6 +388,7 @@ async fn idle_detection_stays_under_the_processor_target() {
         config,
         no_ties(),
         no_marks(),
+        held(),
     ));
 
     tokio::time::sleep(jiyu::daemon::detector::FIRST_SCAN_YOUNG_WINDOW).await;

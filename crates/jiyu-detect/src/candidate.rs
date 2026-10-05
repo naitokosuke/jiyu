@@ -40,12 +40,14 @@ impl Candidate {
 /// and exclusions.
 ///
 /// `processes` holds the owner and working directory of each PID; PIDs
-/// missing from it have exited and are dropped.
+/// missing from it have exited and are dropped. `held` names, by port, the
+/// project whose unified origin jiyu answers on (ADR 0008).
 pub fn sort(
     sockets: &[ListeningSocket],
     processes: &BTreeMap<u32, ProcessInfo>,
     own_pid: u32,
     own_uid: u32,
+    held: &BTreeMap<u16, String>,
 ) -> (Vec<Candidate>, Vec<(Candidate, Exclusion)>) {
     let mut grouped: BTreeMap<ServerId, Candidate> = BTreeMap::new();
     for socket in sockets {
@@ -74,7 +76,8 @@ pub fn sort(
     let mut excluded = Vec::new();
     for (id, candidate) in grouped {
         let uid = processes.get(&id.pid).and_then(|info| info.uid);
-        match exclusion(&candidate, uid, own_pid, own_uid) {
+        let reserved = held.get(&id.port).map(String::as_str);
+        match exclusion(&candidate, uid, own_pid, own_uid, reserved) {
             Some(reason) => excluded.push((candidate, reason)),
             None => candidates.push(candidate),
         }
@@ -88,13 +91,20 @@ pub fn sort(
 /// this far, because reading them costs a command line per ancestor, and
 /// reading them first would read the lineage of every `postgres`,
 /// `redis-server` and `sshd` on the machines that run them (#151).
-fn exclusion(candidate: &Candidate, uid: Option<u32>, own_pid: u32, own_uid: u32) -> Option<Exclusion> {
+fn exclusion(
+    candidate: &Candidate,
+    uid: Option<u32>,
+    own_pid: u32,
+    own_uid: u32,
+    reserved: Option<&str>,
+) -> Option<Exclusion> {
     let facts = Facts {
         own_process: candidate.id.pid == own_pid,
         own_user: uid == Some(own_uid),
         cwd: candidate.cwd.as_deref(),
         process_name: &candidate.process_name,
         port: candidate.id.port,
+        reserved,
         tied: false,
         ignored: None,
         started: None,
@@ -132,6 +142,10 @@ mod tests {
         (pid, info)
     }
 
+    fn nothing_held() -> BTreeMap<u16, String> {
+        BTreeMap::new()
+    }
+
     fn owned_by(uid: u32, pids: &[u32]) -> BTreeMap<u32, ProcessInfo> {
         pids.iter()
             .map(|&pid| {
@@ -148,9 +162,21 @@ mod tests {
     }
 
     #[test]
+    fn a_listener_on_a_held_port_is_excluded_before_anything_connects_to_it() {
+        let sockets = [socket(1, "node", "0.0.0.0:3000")];
+        let held = BTreeMap::from([(3000, "shop".to_owned())]);
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME, &held);
+        assert!(candidates.is_empty());
+        assert!(matches!(
+            excluded.as_slice(),
+            [(_, Exclusion::OnReservedPort { project })] if project == "shop"
+        ));
+    }
+
+    #[test]
     fn dual_stack_listeners_are_one_server() {
         let sockets = [socket(1, "node", "0.0.0.0:5173"), socket(1, "node", "[::]:5173")];
-        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME, &nothing_held());
         assert!(excluded.is_empty());
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].addrs.len(), 2);
@@ -163,7 +189,7 @@ mod tests {
             socket(1, "node", "127.0.0.1:5173"),
             socket(1, "node", "127.0.0.1:9229"),
         ];
-        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME, &nothing_held());
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].id.port, 5173);
         assert!(matches!(
@@ -175,7 +201,7 @@ mod tests {
     #[test]
     fn ipv6_only_listeners_are_reached_over_ipv6_loopback() {
         let sockets = [socket(1, "node", "[::1]:3000")];
-        let (candidates, _) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        let (candidates, _) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME, &nothing_held());
         assert_eq!(candidates[0].connect_addr(), "[::1]:3000".parse().unwrap());
     }
 
@@ -192,7 +218,7 @@ mod tests {
         let mut processes = owned_by(ME, &[DAEMON, 3, 4, 5, 6]);
         processes.extend(owned_by(0, &[2]));
 
-        let (candidates, excluded) = sort(&sockets, &processes, DAEMON, ME);
+        let (candidates, excluded) = sort(&sockets, &processes, DAEMON, ME, &nothing_held());
         assert_eq!(candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(), [6]);
         let reasons: Vec<_> = excluded.into_iter().map(|(c, r)| (c.id.pid, r)).collect();
         assert_eq!(
@@ -220,7 +246,7 @@ mod tests {
     #[test]
     fn a_beam_process_is_left_to_what_started_it() {
         let sockets = [socket(1, "beam.smp", "127.0.0.1:4000")];
-        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME);
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1]), DAEMON, ME, &nothing_held());
         assert_eq!(candidates.iter().map(|c| c.id.port).collect::<Vec<_>>(), [4000]);
         assert!(excluded.is_empty());
     }
@@ -233,7 +259,13 @@ mod tests {
             socket(3, "beam.smp", "127.0.0.1:25672"),
             socket(4, "beam.smp", "127.0.0.1:4369"),
         ];
-        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1, 2, 3, 4]), DAEMON, ME);
+        let (candidates, excluded) = sort(
+            &sockets,
+            &owned_by(ME, &[1, 2, 3, 4]),
+            DAEMON,
+            ME,
+            &nothing_held(),
+        );
         assert!(candidates.is_empty());
         let names: Vec<_> = excluded
             .into_iter()
@@ -282,7 +314,7 @@ mod tests {
         let dev = socket(2000, "node", "127.0.0.1:5173");
         let processes = BTreeMap::from([in_dir(737, "/"), in_dir(2000, "/Users/a/src/shop")]);
 
-        let (candidates, excluded) = sort(&[control_center, dev], &processes, DAEMON, ME);
+        let (candidates, excluded) = sort(&[control_center, dev], &processes, DAEMON, ME, &nothing_held());
 
         assert_eq!(
             candidates.iter().map(|c| c.id.pid).collect::<Vec<_>>(),
@@ -317,7 +349,7 @@ mod tests {
     #[test]
     fn exited_processes_are_dropped() {
         let sockets = [socket(7, "node", "127.0.0.1:3000")];
-        let (candidates, excluded) = sort(&sockets, &BTreeMap::new(), DAEMON, ME);
+        let (candidates, excluded) = sort(&sockets, &BTreeMap::new(), DAEMON, ME, &nothing_held());
         assert!(candidates.is_empty() && excluded.is_empty());
     }
 }

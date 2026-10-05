@@ -215,6 +215,10 @@ fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
+fn held() -> Arc<std::collections::BTreeMap<u16, String>> {
+    Arc::new(std::collections::BTreeMap::new())
+}
+
 fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
     Box::leak(Box::new(tx));
@@ -281,7 +285,13 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+        held(),
+    ));
 
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
@@ -347,7 +357,13 @@ async fn a_dev_server_in_a_worktree_that_moved_keeps_its_url() {
     );
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+        held(),
+    ));
 
     let mut server = spawn_server_marked(&from, true);
     let pid = server.id();
@@ -388,7 +404,7 @@ fn started_in_a_worktree(
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
-    tokio::spawn(detector::run(handles.tx, config, ties, no_marks()));
+    tokio::spawn(detector::run(handles.tx, config, ties, no_marks(), held()));
     let server = spawn_server_marked(root, false);
     (view, server)
 }
@@ -425,6 +441,7 @@ async fn binds_late_and_is_found_at_once(order: Order) {
             config.clone(),
             no_ties(),
             no_marks(),
+            held(),
         ))
     };
     if matches!(order, Order::DaemonFirst) {
@@ -490,7 +507,13 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+        held(),
+    ));
 
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -533,7 +556,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     let _server = helper(
         Command::new(std::env::current_exe().unwrap())
@@ -571,6 +594,7 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         config,
         handles.tied_ports.clone(),
         no_marks(),
+        held(),
     ));
 
     let _server = helper(
@@ -643,7 +667,13 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+        held(),
+    ));
 
     let first = spawn_server_marked(&root, true);
     let second = spawn_server_marked(&root, true);
@@ -708,7 +738,7 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir));
-    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -741,7 +771,13 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, no_ties(), marks.clone()));
+    tokio::spawn(detector::run(
+        handles.tx,
+        config,
+        no_ties(),
+        marks.clone(),
+        held(),
+    ));
 
     let server = helper(
         Command::new(std::env::current_exe().unwrap())
@@ -777,7 +813,7 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     let server = helper(
         Command::new(std::env::current_exe().unwrap())
@@ -815,7 +851,13 @@ async fn urls_arrive_within_the_requirement_at_size() {
     let mut handles = state::spawn(registry, Health::default());
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
-    tokio::spawn(detector::run(handles.tx.clone(), config, no_ties(), no_marks()));
+    tokio::spawn(detector::run(
+        handles.tx.clone(),
+        config,
+        no_ties(),
+        no_marks(),
+        held(),
+    ));
 
     let announced: Arc<std::sync::Mutex<std::collections::HashMap<u16, Instant>>> = Arc::default();
     let arrivals = announced.clone();

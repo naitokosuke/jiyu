@@ -51,6 +51,42 @@ pub struct Servers {
     pub excluded: Vec<ExcludedServer>,
     #[serde(default)]
     pub health: Vec<HealthStatus>,
+    /// Here rather than in `health` for the same reason as
+    /// [`RunningServer::rejected`]: a unified origin is one project's own
+    /// setting, and what is wrong with it is fixed by editing that
+    /// project's entry (ADR 0008).
+    #[serde(default)]
+    pub reserved: Vec<ReservedPort>,
+}
+
+/// A port a project declared its unified origin on, and what jiyu could do
+/// about it (ADR 0008; requirements: 予約ポート).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReservedPort {
+    pub port: u16,
+    pub project: String,
+    pub standing: Standing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Standing {
+    /// jiyu answers on it, on both loopbacks, until it stops.
+    Held,
+    /// Something else was already listening. jiyu does not take it: that
+    /// would carry off the traffic of whatever is running there, which the
+    /// requirements leave to an explicit `jiyu port --take`. The holder is
+    /// `None` where it belongs to another user, whose sockets macOS says
+    /// nothing about without privilege.
+    Taken { by: Option<Holder> },
+    /// Another project declared the same number and holds it.
+    Lost { to: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub pid: u32,
+    pub process_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

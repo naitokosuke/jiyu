@@ -11,6 +11,52 @@ pub fn ls(servers: &Servers, all: bool) -> String {
     ls_numbered(servers, all, None)
 }
 
+/// Whoever else is listening on a held number. macOS lets a later
+/// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
+/// by default, so `vite --host` believes it has the port while every
+/// loopback connection still lands on jiyu (ADR 0008). Nothing tells that
+/// server anything is wrong, which is why jiyu has to.
+pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedServer> {
+    servers.excluded.iter().find(|server| server.port == port)
+}
+
+/// One line per declared port that is not simply jiyu's. A held one with
+/// nothing beside it says nothing here: it is working, and `jiyu doctor`
+/// is where working things are listed.
+fn reserved_trouble(servers: &Servers) -> Vec<String> {
+    servers
+        .reserved
+        .iter()
+        .filter_map(|reserved| {
+            let port = reserved.port;
+            let project = &reserved.project;
+            match &reserved.standing {
+                jiyu_api::Standing::Held => coresident(servers, port).map(|other| {
+                    format!(
+                        "port {port} is held for `{project}`, and {} (pid {}) is listening on it \
+                         too, so that server has no URL and nothing reaches it  \
+                         → stop it listening on every interface (Vite: `server.host`, `--host`)",
+                        other.process_name, other.pid
+                    )
+                }),
+                jiyu_api::Standing::Taken { by: Some(holder) } => Some(format!(
+                    "port {port} for `{project}` is held by {} (pid {}), not by jiyu  \
+                     → run `jiyu port --take {port}` to take it",
+                    holder.process_name, holder.pid
+                )),
+                jiyu_api::Standing::Taken { by: None } => Some(format!(
+                    "port {port} for `{project}` belongs to another user on this machine  \
+                     → run `jiyu doctor` to see what can be said about it"
+                )),
+                jiyu_api::Standing::Lost { to } => Some(format!(
+                    "port {port} is declared by `{project}` and by `{to}`, and `{to}` has it  \
+                     → give `{project}` a number of its own in `projects.{project}.rewrite`"
+                )),
+            }
+        })
+        .collect()
+}
+
 fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> String {
     let mut out = String::new();
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
@@ -22,7 +68,14 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         }
         out.push('\n');
     }
-    if !problems.is_empty() {
+    // Beside the degradation table rather than in it: a unified origin is
+    // one project's own setting, and only the ports jiyu could not hold
+    // are worth a line (ADR 0008).
+    let unheld = reserved_trouble(servers);
+    for line in &unheld {
+        let _ = writeln!(out, "! {line}");
+    }
+    if !problems.is_empty() || !unheld.is_empty() {
         out.push('\n');
     }
     let blocked = unreachable(servers);
@@ -367,6 +420,74 @@ mod tests {
             ],
             ..Servers::default()
         }
+    }
+
+    fn reserved(port: u16, project: &str, standing: jiyu_api::Standing) -> jiyu_api::ReservedPort {
+        jiyu_api::ReservedPort {
+            port,
+            project: project.into(),
+            standing,
+        }
+    }
+
+    #[test]
+    fn a_held_port_says_nothing_and_the_rest_say_what_to_do() {
+        let servers = Servers {
+            reserved: vec![
+                reserved(3000, "shop", jiyu_api::Standing::Held),
+                reserved(
+                    4000,
+                    "docs",
+                    jiyu_api::Standing::Taken {
+                        by: Some(jiyu_api::Holder {
+                            pid: 812,
+                            process_name: "caddy".into(),
+                        }),
+                    },
+                ),
+                reserved(
+                    3000,
+                    "admin",
+                    jiyu_api::Standing::Lost {
+                        to: "shop".to_owned(),
+                    },
+                ),
+            ],
+            ..Servers::default()
+        };
+        let out = ls(&servers, false);
+        assert!(
+            !out.contains("3000 for `shop`"),
+            "a held port is not a problem: {out}"
+        );
+        assert!(out.contains("caddy (pid 812)"), "{out}");
+        assert!(out.contains("jiyu port --take 4000"), "{out}");
+        assert!(out.contains("`admin` and by `shop`, and `shop` has it"), "{out}");
+        assert!(out.contains("projects.admin.rewrite"), "{out}");
+    }
+
+    #[test]
+    fn nothing_declared_leaves_the_list_as_it_was() {
+        assert_eq!(ls(&Servers::default(), false), "No dev servers are running.\n");
+    }
+
+    /// The failure ADR 0008 exists to make visible: the dev server bound
+    /// the number anyway, believes it listens, and nothing reaches it.
+    #[test]
+    fn a_server_beside_a_held_port_is_named_in_the_plain_list() {
+        let servers = Servers {
+            reserved: vec![reserved(3000, "shop", jiyu_api::Standing::Held)],
+            excluded: vec![ExcludedServer {
+                pid: 77,
+                port: 3000,
+                process_name: "node".into(),
+                reason: "listening on the port held for the unified origin of `shop`".into(),
+            }],
+            ..Servers::default()
+        };
+        let out = ls(&servers, false);
+        assert!(out.contains("node (pid 77)"), "{out}");
+        assert!(out.contains("server.host"), "the way out is on the line: {out}");
     }
 
     #[test]

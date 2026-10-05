@@ -12,6 +12,7 @@ pub mod ports;
 pub mod probe;
 pub mod proxy;
 pub mod registry;
+pub mod reserve;
 pub mod rewrite;
 pub mod routes;
 pub mod server;

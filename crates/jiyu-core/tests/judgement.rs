@@ -25,6 +25,7 @@ struct AnyFacts {
     has_cwd: bool,
     name: usize,
     port: usize,
+    reserved: bool,
     tied: bool,
     ignored: bool,
     started: Option<(bool, bool, bool)>,
@@ -39,15 +40,17 @@ fn any_facts() -> impl Strategy<Value = AnyFacts> {
         0..PORTS.len(),
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
         proptest::option::of((any::<bool>(), any::<bool>(), any::<bool>())),
     )
         .prop_map(
-            |(own_process, own_user, has_cwd, name, port, tied, ignored, started)| AnyFacts {
+            |(own_process, own_user, has_cwd, name, port, reserved, tied, ignored, started)| AnyFacts {
                 own_process,
                 own_user,
                 has_cwd,
                 name,
                 port,
+                reserved,
                 tied,
                 ignored,
                 started,
@@ -62,6 +65,7 @@ fn facts<'a>(any: &AnyFacts, commands: &'a [String]) -> Facts<'a> {
         cwd: any.has_cwd.then_some(Path::new("/src/shop")),
         process_name: NAMES[any.name],
         port: PORTS[any.port],
+        reserved: any.reserved.then_some("shop"),
         tied: any.tied,
         ignored: any.ignored.then_some("port"),
         started: any.started.map(|(by_run, registered, renamed)| Started {
@@ -85,10 +89,26 @@ fn cheaply_excluded(any: &AnyFacts) -> bool {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
+    /// The two a tie cannot overrule: jiyu's own process, and a port jiyu
+    /// answers on for a unified origin, where the URL the tie asks for
+    /// would reach jiyu rather than the server (ADR 0008).
     #[test]
     fn a_tied_port_is_a_dev_server_whatever_else_is_true(any in any_facts()) {
-        let tied = AnyFacts { tied: true, ..any };
+        let tied = AnyFacts { own_process: false, reserved: false, tied: true, ..any };
         prop_assert_eq!(judge(&facts(&tied, &[])), Judgement::DevServer);
+    }
+
+    #[test]
+    fn a_port_held_for_a_unified_origin_never_carries_a_dev_server(any in any_facts()) {
+        let held = AnyFacts { reserved: true, ..any };
+        let judgement = judge(&facts(&held, &[]));
+        prop_assert!(matches!(judgement, Judgement::Excluded(_)), "{:?}", judgement);
+        if !held.own_process {
+            prop_assert_eq!(
+                judgement,
+                Judgement::Excluded(Exclusion::OnReservedPort { project: "shop".into() })
+            );
+        }
     }
 
     #[test]
@@ -114,6 +134,7 @@ proptest! {
                             | Exclusion::Docker
                             | Exclusion::KnownService { .. }
                             | Exclusion::Debugger { .. }
+                            | Exclusion::OnReservedPort { .. }
                             | Exclusion::Ignored { .. }
                     )
                 );

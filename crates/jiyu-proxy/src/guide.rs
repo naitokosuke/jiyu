@@ -66,22 +66,12 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
             "Start a dev server in the worktree this name belongs to, and this page reloads by itself.",
         ),
     };
-    let list = if running.is_empty() {
-        "<p class=\"none\">No dev servers are running.</p>".to_owned()
-    } else {
-        let items = running.iter().fold(String::new(), |mut items, h| {
-            let h = escape(h);
-            let _ = write!(items, "<li><a href=\"https://{h}/\">https://{h}</a></li>");
-            items
-        });
-        format!("<ul>{items}</ul>")
-    };
     let html = TEMPLATE
         .replace("{style}", STYLE)
         .replace("{title}", title)
         .replace("{host}", &escape(host))
         .replace("{detail}", detail)
-        .replace("{list}", &list)
+        .replace("{list}", &list_of(running))
         .replace("{events}", EVENTS_PATH);
 
     let mut res = Response::new(full(html));
@@ -100,6 +90,45 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
         ),
     );
     res
+}
+
+/// What the browser gets on a port held for a project's unified origin
+/// (ADR 0008). Nothing is served there: the number exists so that no dev
+/// server takes it, and the page says where the worktrees are instead.
+///
+/// `200`, not an error: the user opened a URL an API's allow-list told
+/// them to, and reached what jiyu meant them to reach.
+pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<Body> {
+    let html = RESERVED_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{port}", &port.to_string())
+        .replace("{project}", &escape(project))
+        .replace("{list}", &list_of(running));
+    let mut res = Response::new(full(html));
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
+    );
+    res
+}
+
+fn list_of(running: &[String]) -> String {
+    if running.is_empty() {
+        return "<p class=\"none\">No dev servers are running.</p>".to_owned();
+    }
+    let items = running.iter().fold(String::new(), |mut items, h| {
+        let h = escape(h);
+        let _ = write!(items, "<li><a href=\"https://{h}/\">https://{h}</a></li>");
+        items
+    });
+    format!("<ul>{items}</ul>")
 }
 
 /// The page shown instead of a dev server's host check rejection: which
@@ -215,6 +244,26 @@ const TEMPLATE: &str = r#"<!doctype html>
 <script>
 new EventSource("{events}").addEventListener("ready", () => location.reload());
 </script>
+</body>
+</html>
+"#;
+
+const RESERVED_TEMPLATE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Port {port} is held for {project} · jiyu</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+<h1>Nothing serves this port</h1>
+<p class="host">http://localhost:{port}</p>
+<p>jiyu holds it so that no dev server takes it: it is the origin <code>{project}</code> presents to its API, and a dev server answering here would take the browser off jiyu's path.</p>
+<h2>Running now</h2>
+{list}
+</main>
 </body>
 </html>
 "#;

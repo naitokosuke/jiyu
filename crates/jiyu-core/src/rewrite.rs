@@ -50,6 +50,12 @@ impl Rewrites {
         self.by_project.is_empty()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Rewrite)> {
+        self.by_project
+            .iter()
+            .map(|(name, rewrite)| (name.as_str(), rewrite))
+    }
+
     pub fn for_host(&self, host: &str) -> Option<&Rewrite> {
         if self.by_project.is_empty() {
             return None;

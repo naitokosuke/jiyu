@@ -655,6 +655,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
         &path,
         Api {
             own: jiyu::daemon::Own {
+                reserved: Vec::new(),
                 log: Some(log.clone()),
                 ports_explanation: None,
             },
@@ -732,6 +733,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
         Api {
             servers,
             own: jiyu::daemon::Own {
+                reserved: Vec::new(),
                 log: None,
                 ports_explanation: Some(why),
             },

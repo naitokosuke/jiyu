@@ -60,6 +60,10 @@ struct Listing {
     trusted: u32,
     registered: registered::Ports,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
+    /// The project whose unified origin jiyu answers on, by port
+    /// (`super::reserve`). Taken once at the daemon's start, so it cannot
+    /// change under a scan.
+    held: std::sync::Arc<BTreeMap<u16, String>>,
     marks: crate::runmark::Marks,
     ties_changed: Vec<u16>,
     reconsider: Vec<ServerId>,
@@ -138,6 +142,7 @@ pub async fn run(
     config: std::sync::Arc<crate::config::Live>,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
     marks: crate::runmark::Marks,
+    held: std::sync::Arc<BTreeMap<u16, String>>,
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
@@ -150,6 +155,7 @@ pub async fn run(
         trusted: 0,
         registered: registered::Ports::default(),
         ties,
+        held,
         marks,
         ties_changed: Vec::new(),
         reconsider: Vec::new(),
@@ -330,9 +336,10 @@ fn scan(
         known.extend(processes.inspect(&unknown));
     }
     known.retain(|pid, _| pids.binary_search(pid).is_ok());
-    let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid);
+    let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid, &listing.held);
     let commands = settings.commands();
     let marks = &listing.marks;
+    let held = &listing.held;
     let mut scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
@@ -340,7 +347,7 @@ fn scan(
             let mut decision = match decided.get(&c.id) {
                 Some((at, decision)) if *at == started => decision.clone(),
                 _ => {
-                    let decision = registration(processes, &c, &commands, marks);
+                    let decision = registration(processes, &c, &commands, marks, held);
                     decided.insert(c.id, (started, decision.clone()));
                     decision
                 }
@@ -359,7 +366,7 @@ fn scan(
             (c.id, (c, decision))
         }))
         .collect();
-    take_registered(&mut scanned, &sockets, &listing.registered);
+    take_registered(&mut scanned, &sockets, &listing.registered, &listing.held);
     listing.reconsider = scanned
         .keys()
         .filter(|id| ties_changed.contains(&id.port) || restarted.contains(&id.pid))
@@ -424,8 +431,19 @@ fn name_as_declared(place: &mut Placement, project: &crate::config::ProjectConfi
 /// server to look at, not that one is always there. Which process listens
 /// does not matter, so a port published by Docker, or held by a process of
 /// another user, gets its URL like any other.
-fn take_registered(scanned: &mut Scanned, sockets: &[listen::ListeningSocket], ports: &registered::Ports) {
+fn take_registered(
+    scanned: &mut Scanned,
+    sockets: &[listen::ListeningSocket],
+    ports: &registered::Ports,
+    held: &BTreeMap<u16, String>,
+) {
     for entry in &ports.ports {
+        // The one thing a tie cannot overrule: jiyu answers on this number
+        // itself, so the URL the tie asks for would reach jiyu and not the
+        // server (ADR 0008, `jiyu_core::judge`).
+        if held.contains_key(&entry.port) {
+            continue;
+        }
         let mut listening = sockets.iter().filter(|s| s.addr.port() == entry.port).peekable();
         let Some(first) = listening.peek().copied() else {
             continue;
@@ -466,6 +484,7 @@ fn registration(
     candidate: &Candidate,
     commands: &jiyu_core::devcmd::DevCommands,
     marks: &crate::runmark::Marks,
+    held: &BTreeMap<u16, String>,
 ) -> Decision {
     // Where the process runs decides its name (ADR 0017) and which project
     // settings apply; both are read once, here.
@@ -514,6 +533,7 @@ fn registration(
         cwd: candidate.cwd.as_deref(),
         process_name: &candidate.process_name,
         port: candidate.id.port,
+        reserved: held.get(&candidate.id.port).map(String::as_str),
         tied: false,
         ignored: None,
         started: Some(jiyu_core::judge::Started {
@@ -740,7 +760,12 @@ mod tests {
 
         let mut ports = registered::Ports::default();
         ports.add(6379, dir.path().to_path_buf());
-        take_registered(&mut scanned, std::slice::from_ref(&socket), &ports);
+        take_registered(
+            &mut scanned,
+            std::slice::from_ref(&socket),
+            &ports,
+            &BTreeMap::new(),
+        );
 
         let (_, decided) = &scanned[&id];
         assert!(decided.exclusion.is_none(), "{:?}", decided.exclusion);

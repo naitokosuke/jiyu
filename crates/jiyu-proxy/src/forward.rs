@@ -404,6 +404,31 @@ pub async fn serve_redirect(listener: TcpListener) {
     }
 }
 
+/// Answers every request on a port held for a unified origin with the page
+/// naming the worktrees (ADR 0008). Nothing is forwarded from here: the
+/// number is held so that no dev server has it, and the page is what makes
+/// that visible to whoever opens it.
+pub async fn serve_reserved(listener: TcpListener, routes: SharedRoutes, port: u16, project: String) {
+    loop {
+        let Some((stream, peer)) = accept(&listener).await else {
+            continue;
+        };
+        let routes = routes.clone();
+        let project = project.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |_req: Request<Incoming>| {
+                let running = routes.load().running_hosts().to_vec();
+                let project = project.clone();
+                async move { Ok::<_, Infallible>(guide::reserved_port(port, &project, &running)) }
+            });
+            let builder = auto::Builder::new(TokioExecutor::new());
+            if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
+                tracing::debug!(%err, %peer, "connection ended with an error");
+            }
+        });
+    }
+}
+
 fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     let Some(host) = request_host(req) else {
         return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
