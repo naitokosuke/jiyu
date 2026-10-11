@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request makes the run before it moot, so that run is
+# cancelled rather than billed to the end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 

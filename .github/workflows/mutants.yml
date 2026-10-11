@@ -3,8 +3,10 @@ name: Mutants
 # Mutation testing of jiyu-core (docs/design/README.md, 検証の方針): the
 # code is rewritten piece by piece and the tests must notice. A pull
 # request is judged on the pieces its diff touches, which keeps the job in
-# minutes on a billed private repository; the whole crate is judged once a
-# day, beside the Kani proofs.
+# minutes on a billed private repository; the whole crate, which takes
+# over an hour, is judged once a week beside the Kani proofs,
+# and only if jiyu-core changed that week, since the same code gives the
+# same mutants.
 on:
   pull_request:
     paths:
@@ -13,16 +15,23 @@ on:
       - "Cargo.lock"
       - ".github/workflows/mutants.yml"
   schedule:
-    - cron: "37 3 * * *"
+    - cron: "37 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A push to a pull request makes the run before it moot, so that run is
+# cancelled rather than billed to the end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # `--test-workspace` is what makes the answer mean anything: without it
 # cargo-mutants runs only the mutated crate's own tests, so a function
 # `jiyu-core` exposes and `crates/jiyu` exercises reads as unchecked when
 # it is checked. It costs a run of the whole suite per mutant — 21 minutes
-# against 4 on the pull request that measured both — so the nightly run
+# against 4 on the pull request that measured both — so the weekly run
 # pays for it and a pull request gets the cheap answer, with the survivors
 # it over-reports. `--timeout` goes with it: the one cargo-mutants sets
 # from its own baseline is too short for that suite.
@@ -36,10 +45,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Whether jiyu-core changed this week
+        id: changed
+        if: github.event_name == 'schedule'
+        run: |
+          if [ -n "$(git log --since='7 days ago' --format=%H -- crates/jiyu-core Cargo.toml Cargo.lock)" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        if: steps.changed.outputs.skip != 'true'
         with:
           rustflags: ""
       - uses: taiki-e/install-action@v2
+        if: steps.changed.outputs.skip != 'true'
         with:
           tool: cargo-mutants
       - name: Mutants in the diff
@@ -48,10 +68,10 @@ jobs:
           git diff "origin/${{ github.base_ref }}..." > pr.diff
           cargo mutants -p jiyu-core --in-diff pr.diff -j 2
       - name: Mutants in the whole crate
-        if: github.event_name == 'schedule'
+        if: github.event_name != 'pull_request' && steps.changed.outputs.skip != 'true'
         run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.changed.outputs.skip != 'true'
         with:
           name: mutants.out
           path: mutants.out

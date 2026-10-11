@@ -3,29 +3,35 @@ name: Kani
 # The bounded proofs in jiyu-core (docs/design/README.md, 検証の方針). Kani
 # takes minutes where the tests take seconds, and this repository is
 # private and billed by the minute, so the proofs run in a job of their
-# own: on the two files that carry harnesses, and once a day so that
-# a change reaching them from elsewhere, or a toolchain moving under them,
-# is noticed within the day.
+# own: on pull requests that touch the two files that carry harnesses,
+# and once a week so that a change reaching them from elsewhere, or a
+# toolchain moving under them, is noticed within the week. A merge is not
+# proved again on main: its pull request proved the same code, and the
+# weekly run catches what two merges do together.
 #
 # The harnesses are split into groups of a few minutes each and run side
 # by side, so that the wall-clock time is the slowest group's rather than
 # the sum. The times are in docs/tech-notes/verification-tools-2026-09.md.
 on:
-  push:
-    branches: [main]
-    paths: &proved
+  pull_request:
+    paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
-  pull_request:
-    paths: *proved
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A push to a pull request makes the run before it moot, so that run is
+# cancelled rather than billed to the end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prove:
