@@ -11,6 +11,8 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
+mod probe;
+
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
@@ -93,14 +95,19 @@ fn main() -> ExitCode {
     match task.as_deref() {
         Some("ci") => run("ci", CI),
         Some("measure") => run("measure", MEASURE),
+        Some("probe") => probe::probe(),
+        Some("probe-dev") => probe::dev(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask <ci | measure>");
+            eprintln!("usage: cargo xtask <ci | measure | probe>");
             eprintln!();
             eprintln!(
                 "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
             );
             eprintln!(
                 "  measure    run the measurements behind the requirements' numbers, in a release build"
+            );
+            eprintln!(
+                "  probe      check the extension features through `jiyu browser` (asks you to approve)"
             );
             ExitCode::FAILURE
         }
