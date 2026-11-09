@@ -194,7 +194,7 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &routes).await;
+    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
     tokio::spawn(reserve::follow(
         reserved.clone(),
         config.clone(),

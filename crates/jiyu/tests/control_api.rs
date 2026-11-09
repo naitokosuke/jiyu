@@ -1027,7 +1027,7 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
             own: jiyu::daemon::Own {
                 reserved: jiyu::daemon::reserve::Reservations::new(
                     vec![recorded],
-                    jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+                    jiyu::daemon::reserve::no_proxy(),
                 ),
                 log: None,
                 ports_explanation: None,

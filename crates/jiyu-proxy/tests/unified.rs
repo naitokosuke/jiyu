@@ -96,6 +96,7 @@ async fn proxy(api: SocketAddr) -> SocketAddr {
         origin: Some(UNIFIED.to_owned()),
         route: Way::Path,
         paths: vec!["/api".to_owned()],
+        callbacks: Vec::new(),
     };
     proxy.set_unified(
         WORKTREES

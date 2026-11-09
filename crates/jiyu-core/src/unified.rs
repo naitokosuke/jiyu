@@ -22,6 +22,10 @@ pub struct UnifiedOrigin {
     /// [`Route::Path`] route. A request for any other path is the app's,
     /// and is left as it is.
     pub paths: Vec<String>,
+    /// The paths on the unified origin an auth provider sends the browser
+    /// back to, which go to the worktree that started the login
+    /// ([`crate::login`]).
+    pub callbacks: Vec<String>,
 }
 
 /// How the browser reaches the API.
@@ -54,7 +58,7 @@ impl UnifiedOrigin {
 }
 
 /// `/api` covers `/api` and `/api/cart`, and not `/apis`.
-fn under(path: &str, prefix: &str) -> bool {
+pub(crate) fn under(path: &str, prefix: &str) -> bool {
     let prefix = prefix.trim_end_matches('/');
     path.strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -171,6 +175,7 @@ mod tests {
             origin: Some("http://localhost:3000".to_owned()),
             route: Route::Path,
             paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            callbacks: Vec::new(),
         }
     }
 
