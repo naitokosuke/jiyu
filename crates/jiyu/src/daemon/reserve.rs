@@ -74,12 +74,7 @@ impl Reservations {
             if !matches!(row.standing, Standing::Taken { .. }) {
                 continue;
             }
-            row.standing = match holder(row.port) {
-                Some(by) => Standing::Taken { by: Some(by) },
-                // A process of another user is not listed, but it answers.
-                None if super::retake::nothing_listens(&loopbacks(row.port)).await => Standing::Free,
-                None => Standing::Taken { by: None },
-            };
+            row.standing = held_now(row.port, &loopbacks(row.port)).await;
         }
         rows
     }
@@ -310,6 +305,18 @@ fn loopbacks(port: u16) -> [SocketAddr; 2] {
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ]
+}
+
+/// Who has a port jiyu does not, looked up when asked: whoever had it
+/// before may have exited or been replaced since. `addrs` are where to
+/// connect to tell another user's process, which is not listed but
+/// answers, from a port nothing holds.
+pub async fn held_now(port: u16, addrs: &[SocketAddr]) -> Standing {
+    match holder(port) {
+        Some(by) => Standing::Taken { by: Some(by) },
+        None if super::retake::nothing_listens(addrs).await => Standing::Free,
+        None => Standing::Taken { by: None },
+    }
 }
 
 /// Who has it instead. `None` for a process of another user, whose
