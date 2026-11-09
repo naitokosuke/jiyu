@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_api::Taking;
@@ -32,23 +33,29 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Reservations {
     rows: watch::Sender<Vec<ReservedPort>>,
-    routes: jiyu_proxy::SharedRoutes,
+    /// The proxy whose requests start the logins whose answers a held port
+    /// receives (ADR 0020).
+    proxy: Arc<jiyu_proxy::Proxy>,
 }
 
 impl Default for Reservations {
     fn default() -> Self {
-        Self::new(
-            Vec::new(),
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
-        )
+        Self::new(Vec::new(), no_proxy())
     }
 }
 
+/// A proxy with no names, for a daemon part that serves none.
+pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
+    Arc::new(jiyu_proxy::Proxy::new(jiyu_proxy::routes::shared(
+        jiyu_proxy::Routes::default(),
+    )))
+}
+
 impl Reservations {
-    pub fn new(rows: Vec<ReservedPort>, routes: jiyu_proxy::SharedRoutes) -> Self {
+    pub fn new(rows: Vec<ReservedPort>, proxy: Arc<jiyu_proxy::Proxy>) -> Self {
         Self {
             rows: watch::Sender::new(rows),
-            routes,
+            proxy,
         }
     }
 
@@ -133,7 +140,7 @@ impl Reservations {
         for listener in listeners {
             tokio::spawn(jiyu_proxy::serve_reserved(
                 listener,
-                self.routes.clone(),
+                self.proxy.clone(),
                 port,
                 project.to_owned(),
             ));
@@ -152,53 +159,124 @@ pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
         .collect()
 }
 
-/// Takes every port the config declares that nothing listens on.
-pub async fn take(config: &crate::config::Config, routes: &jiyu_proxy::SharedRoutes) -> Reservations {
-    let reservations = Reservations::new(Vec::new(), routes.clone());
-    let mut rows = Vec::new();
-    for Declaration {
-        port,
-        project,
-        lost_to,
-    } in declared(&config.rewrites())
-    {
-        if let Some(to) = lost_to {
-            tracing::warn!(
-                port,
-                %project,
-                holder = %to,
-                "two projects declare this unified origin; the first by name holds it"
-            );
-            rows.push(ReservedPort {
-                port,
-                project,
-                standing: Standing::Lost { to },
-            });
-            continue;
-        }
-        let standing = match claim(port).await {
-            Ok(listeners) => {
-                reservations.serve(listeners, port, &project);
-                Standing::Held
+/// Takes every port the settings and the approved project configs declare
+/// that nothing listens on.
+pub async fn take(
+    config: &crate::config::Config,
+    approvals: &crate::approval::Approvals,
+    proxy: &Arc<jiyu_proxy::Proxy>,
+) -> Reservations {
+    let reservations = Reservations::new(Vec::new(), proxy.clone());
+    reservations.add(declarations(config, approvals).await).await;
+    reservations
+}
+
+/// Takes the ports a project approved while the daemon runs declares, so
+/// that no dev server started after `jiyu setup` takes one first. A port
+/// stays held once taken, as it does for a config edited later: holding
+/// it takes nothing from anyone.
+pub async fn follow(
+    reservations: Reservations,
+    config: Arc<crate::config::Live>,
+    mut approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
+) {
+    while approvals.changed().await.is_ok() {
+        let approved = Arc::clone(&approvals.borrow_and_update());
+        reservations
+            .add(declarations(&config.get(), &approved).await)
+            .await;
+    }
+}
+
+/// The user's own declarations first, then the approved project configs in
+/// the order they were approved (requirements: 予約ポート).
+async fn declarations(
+    config: &crate::config::Config,
+    approvals: &crate::approval::Approvals,
+) -> Vec<Declaration> {
+    let own: Vec<(String, String)> = jiyu_core::reserve::own(&config.rewrites()).collect();
+    let approvals = approvals.clone();
+    let approved = tokio::task::spawn_blocking(move || {
+        let mut by_time: Vec<_> = approvals.approvals.iter().collect();
+        by_time.sort_by_key(|approval| approval.at);
+        by_time
+            .into_iter()
+            .filter_map(|approval| {
+                let root = &approval.project.root;
+                let file = crate::approval::approved(&approvals, root)?;
+                let origin = crate::config::ProjectConfig::of(&file).unified_origin.origin?;
+                Some((project_name(root), origin))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    declared(own.into_iter().chain(approved))
+}
+
+/// The last label of the names the project's dev servers get (ADR 0017),
+/// which is what the settings call a project.
+fn project_name(root: &std::path::Path) -> String {
+    jiyu_detect::git::place(root)
+        .origin
+        .base_name()
+        .labels()
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
+impl Reservations {
+    async fn add(&self, declarations: Vec<Declaration>) {
+        for Declaration {
+            port,
+            project,
+            lost_to,
+        } in declarations
+        {
+            let rows = self.rows();
+            if rows.iter().any(|row| row.port == port && row.project == project) {
+                continue;
             }
-            Err(by) => {
+            let holder = lost_to.or_else(|| {
+                rows.iter()
+                    .find(|row| row.port == port && !matches!(row.standing, Standing::Lost { .. }))
+                    .map(|row| row.project.clone())
+            });
+            let standing = if let Some(to) = holder {
                 tracing::warn!(
                     port,
                     %project,
-                    pid = by.as_ref().map(|h| h.pid),
-                    "the port of this project's unified origin is taken; jiyu is not taking it"
+                    holder = %to,
+                    "two projects declare this unified origin; the one declared first holds it"
                 );
-                Standing::Taken { by }
-            }
-        };
-        rows.push(ReservedPort {
-            port,
-            project,
-            standing,
-        });
+                Standing::Lost { to }
+            } else {
+                match claim(port).await {
+                    Ok(listeners) => {
+                        self.serve(listeners, port, &project);
+                        Standing::Held
+                    }
+                    Err(by) => {
+                        tracing::warn!(
+                            port,
+                            %project,
+                            pid = by.as_ref().map(|h| h.pid),
+                            "the port of this project's unified origin is taken; jiyu is not taking it"
+                        );
+                        Standing::Taken { by }
+                    }
+                }
+            };
+            self.rows.send_modify(|rows| {
+                rows.push(ReservedPort {
+                    port,
+                    project,
+                    standing,
+                });
+            });
+        }
     }
-    reservations.rows.send_replace(rows);
-    reservations
 }
 
 /// Binds the port unless a process is listening on it, and says who is.
@@ -367,7 +445,7 @@ mod tests {
                 project: "shop".into(),
                 standing: Standing::Taken { by: None },
             }],
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+            no_proxy(),
         )
     }
 
@@ -431,6 +509,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approved_project_config_declares_its_port_and_the_one_approved_first_has_it() {
+        // Held by the test, so what is checked is the declaration reaching
+        // the rows, and no port is released to be taken again.
+        let dev_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = dev_server.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["shop", "blog"].map(|name| {
+            let root = dir.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(
+                root.join("jiyu.toml"),
+                format!("[unified_origin]\norigin = \"http://localhost:{port}\"\n"),
+            )
+            .unwrap();
+            root
+        });
+        let config = crate::config::Config::default();
+        let mut approvals = crate::approval::Approvals::default();
+        let proxy = no_proxy();
+        let reservations = take(&config, &approvals, &proxy).await;
+        assert!(
+            reservations.rows().is_empty(),
+            "a config nobody approved declares nothing"
+        );
+
+        approvals.approve(crate::approval::read(&roots[0]).unwrap().project, 1);
+        reservations.add(declarations(&config, &approvals).await).await;
+        approvals.approve(crate::approval::read(&roots[1]).unwrap().project, 2);
+        reservations.add(declarations(&config, &approvals).await).await;
+
+        let rows = reservations.rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!((rows[0].port, rows[0].project.as_str()), (port, "shop"));
+        assert!(
+            matches!(&rows[0].standing, Standing::Taken { by: Some(by) } if by.pid == std::process::id()),
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[1],
+            ReservedPort {
+                port,
+                project: "blog".into(),
+                standing: Standing::Lost { to: "shop".into() },
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn only_a_declared_port_is_taken_and_a_held_one_stays_held() {
         let reservations = Reservations::new(
             vec![
@@ -445,7 +571,7 @@ mod tests {
                     standing: Standing::Lost { to: "admin".into() },
                 },
             ],
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+            no_proxy(),
         );
         assert_eq!(reservations.take(3000, None).await, Taking::Held);
         assert_eq!(reservations.take(3001, None).await, Taking::Undeclared);

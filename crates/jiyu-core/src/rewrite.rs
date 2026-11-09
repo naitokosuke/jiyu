@@ -64,6 +64,53 @@ impl Rewrites {
     }
 }
 
+/// What an approved project config sets for the requests to one of its dev
+/// servers, by the API as `jiyu cors` names it ([`crate::cors::api_of`];
+/// ADR 0038).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Approved {
+    pub rewrites: BTreeMap<String, Rewrite>,
+    /// The APIs jiyu allows the pages it serves by CORS for, answering
+    /// their preflights.
+    pub allow_cors: Vec<String>,
+}
+
+impl Approved {
+    pub fn is_empty(&self) -> bool {
+        self.rewrites.values().all(Rewrite::is_empty) && self.allow_cors.is_empty()
+    }
+}
+
+/// Every running name whose project config is approved and sets something,
+/// by the name. By the name and not the project, as [`Rewrites`] is,
+/// because each worktree has its own config file and its own approval.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApprovedByHost {
+    by_host: BTreeMap<String, Approved>,
+}
+
+impl ApprovedByHost {
+    pub fn new(by_host: BTreeMap<String, Approved>) -> Self {
+        Self {
+            by_host: by_host.into_iter().filter(|(_, a)| !a.is_empty()).collect(),
+        }
+    }
+
+    pub fn rewrite_for(&self, host: &str, api: &str) -> Option<&Rewrite> {
+        self.by_host
+            .get(host)?
+            .rewrites
+            .get(api)
+            .filter(|rewrite| !rewrite.is_empty())
+    }
+
+    pub fn allows_cors(&self, host: &str, api: &str) -> bool {
+        self.by_host
+            .get(host)
+            .is_some_and(|approved| approved.allow_cors.iter().any(|allowed| allowed == api))
+    }
+}
+
 pub fn project_of(host: &str) -> Option<&str> {
     let host = host.split(':').next()?;
     let mut labels = host.rsplit('.');
@@ -123,5 +170,65 @@ mod tests {
             "an entry that says nothing is not an entry"
         );
         assert!(!rewrites().is_empty());
+    }
+
+    #[test]
+    fn an_approved_setting_is_for_its_name_and_its_api_only() {
+        let approved = ApprovedByHost::new(BTreeMap::from([
+            (
+                "api.main.shop.localhost".to_owned(),
+                Approved {
+                    rewrites: BTreeMap::from([(
+                        "api".to_owned(),
+                        Rewrite {
+                            origin: Some("http://localhost:3000".to_owned()),
+                            ..Rewrite::default()
+                        },
+                    )]),
+                    allow_cors: vec!["api".to_owned()],
+                },
+            ),
+            (
+                "main.shop.localhost".to_owned(),
+                Approved {
+                    rewrites: BTreeMap::from([("/api".to_owned(), Rewrite::default())]),
+                    allow_cors: Vec::new(),
+                },
+            ),
+            (
+                "auth.main.shop.localhost".to_owned(),
+                Approved {
+                    rewrites: BTreeMap::from([(
+                        "auth".to_owned(),
+                        Rewrite {
+                            referer: Some("http://localhost:3000/".to_owned()),
+                            ..Rewrite::default()
+                        },
+                    )]),
+                    allow_cors: Vec::new(),
+                },
+            ),
+        ]));
+        assert!(
+            approved.rewrite_for("auth.main.shop.localhost", "auth").is_some(),
+            "a rewrite alone is kept"
+        );
+        let host = "api.main.shop.localhost";
+        assert_eq!(
+            approved
+                .rewrite_for(host, "api")
+                .and_then(|r| r.origin.as_deref()),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(approved.rewrite_for(host, "/api"), None);
+        assert_eq!(approved.rewrite_for("api.fix-cart.shop.localhost", "api"), None);
+        assert!(approved.allows_cors(host, "api"));
+        assert!(!approved.allows_cors(host, "/api"));
+        assert!(!approved.allows_cors("main.shop.localhost", "api"));
+        assert_eq!(
+            approved.by_host.keys().collect::<Vec<_>>(),
+            ["api.main.shop.localhost", "auth.main.shop.localhost"],
+            "a name whose settings say nothing is not kept"
+        );
     }
 }

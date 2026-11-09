@@ -18,7 +18,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use jiyu_core::proxy as decide;
-use jiyu_core::rewrite::Rewrites;
+use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
@@ -30,6 +30,8 @@ use tokio_stream::StreamExt as _;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
+
+mod unified;
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -87,7 +89,15 @@ pub struct Proxy {
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
     refusals: Arc<compat::Refusals>,
+    cors: Arc<crate::cors::Refusals>,
     pub(crate) rewrites: arc_swap::ArcSwap<Rewrites>,
+    /// What approved project configs set, by the name (ADR 0038).
+    pub(crate) approved: arc_swap::ArcSwap<ApprovedByHost>,
+    /// Each name's unified origin, from its project's approved config.
+    pub(crate) unified: arc_swap::ArcSwap<HashMap<String, jiyu_core::unified::UnifiedOrigin>>,
+    /// The logins started and the pages opened, for the auth answers the
+    /// reserved ports receive (ADR 0020).
+    logins: Mutex<jiyu_core::login::Logins>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
     log_rewrites: AtomicBool,
@@ -95,6 +105,9 @@ pub struct Proxy {
     /// rather than only the ones that did not work (requirements: 観測性).
     pub(crate) log_requests: AtomicBool,
     announced: Mutex<HashSet<Shape>>,
+    /// The host, the page and whether it was a preflight, for the CORS
+    /// allowances already written to the log.
+    announced_allowances: Mutex<HashSet<(String, String, bool)>>,
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
@@ -126,10 +139,15 @@ impl Proxy {
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
             refusals: Arc::new(compat::Refusals::default()),
+            cors: Arc::new(crate::cors::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
+            approved: arc_swap::ArcSwap::from_pointee(ApprovedByHost::default()),
+            unified: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            logins: Mutex::new(jiyu_core::login::Logins::default()),
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
             announced: Mutex::new(HashSet::new()),
+            announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
         }
     }
@@ -140,6 +158,29 @@ impl Proxy {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    /// Only a change is taken, so that what was said once in the log about
+    /// a rewrite still in effect is not said again every few seconds.
+    pub fn set_approved(&self, approved: ApprovedByHost) {
+        if **self.approved.load() == approved {
+            return;
+        }
+        self.approved.store(Arc::new(approved));
+        self.announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.announced_allowances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// From each name to the unified origin its worktree's approved
+    /// project config declares.
+    pub fn set_unified(&self, by_host: HashMap<String, jiyu_core::unified::UnifiedOrigin>) {
+        self.unified.store(Arc::new(by_host));
     }
 
     /// From each name opened to the `Host` its dev server is sent. The
@@ -168,6 +209,12 @@ impl Proxy {
     #[must_use]
     pub fn refusals(&self) -> Arc<compat::Refusals> {
         Arc::clone(&self.refusals)
+    }
+
+    /// Held here for the reason [`Proxy::rejections`] gives.
+    #[must_use]
+    pub fn cors(&self) -> Arc<crate::cors::Refusals> {
+        Arc::clone(&self.cors)
     }
 
     fn mark_rejected(&self, host: &str, rejection: compat::Rejection, pid: u32) {
@@ -414,22 +461,32 @@ pub async fn serve_redirect(listener: TcpListener) {
     }
 }
 
-/// Answers every request on a port held for a unified origin with the page
-/// naming the worktrees (ADR 0008). Nothing is forwarded from here: the
-/// number is held so that no dev server has it, and the page is what makes
-/// that visible to whoever opens it.
-pub async fn serve_reserved(listener: TcpListener, routes: SharedRoutes, port: u16, project: String) {
+/// Answers a request on a port held for a unified origin (ADR 0008). An
+/// auth provider's answer goes to the worktree that started the login
+/// (ADR 0020); anything else gets the page naming the worktrees. Nothing is
+/// forwarded from here: the number is held so that no dev server has it,
+/// and the page is what makes that visible to whoever opens it.
+pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     loop {
         let Some((stream, peer)) = accept(&listener).await else {
             continue;
         };
-        let routes = routes.clone();
+        let proxy = proxy.clone();
         let project = project.clone();
         tokio::spawn(async move {
-            let service = service_fn(move |_req: Request<Incoming>| {
-                let running = routes.load().running_hosts().to_vec();
-                let project = project.clone();
-                async move { Ok::<_, Infallible>(guide::reserved_port(port, &project, &running)) }
+            let service = service_fn(move |req: Request<Incoming>| {
+                let path = req
+                    .uri()
+                    .path_and_query()
+                    .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+                let res = match proxy.deliver(port, path) {
+                    jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
+                    jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
+                    jiyu_core::login::Delivery::Guide => {
+                        guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
+                    }
+                };
+                async move { Ok::<_, Infallible>(res) }
             });
             let builder = auto::Builder::new(TokioExecutor::new());
             if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
@@ -437,6 +494,25 @@ pub async fn serve_reserved(listener: TcpListener, routes: SharedRoutes, port: u
             }
         });
     }
+}
+
+/// The URL carries the provider's `code`, so the log names only where it
+/// went.
+fn login_redirect(port: u16, url: &str) -> Response<Body> {
+    let Ok(location) = HeaderValue::try_from(url) else {
+        return text(StatusCode::BAD_REQUEST, "The request cannot be sent on.\n");
+    };
+    tracing::info!(
+        port,
+        to = %decide::origin_host(url).unwrap_or_default(),
+        "an auth answer to the unified origin went to the worktree that started the login"
+    );
+    let mut res = Response::new(empty());
+    *res.status_mut() = StatusCode::FOUND;
+    res.headers_mut().insert(header::LOCATION, location);
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
@@ -583,6 +659,10 @@ async fn forward(
     }
 
     let navigation = guide::is_navigation(req.headers());
+    let page = proxy.page_of(host, &req, conn.scheme);
+    if navigation && let Some(page) = &page {
+        proxy.note_navigation(host, page);
+    }
     let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
         let situation = match proxy.routes.load().get(host) {
             Some(Route::Stopped) => Situation::Stopped,
@@ -603,10 +683,14 @@ async fn forward(
     let upgrade = wants_upgrade(req.headers());
     let origin = req.headers().get(header::ORIGIN).cloned();
     let browser_origin = (!upgrade).then(|| origin.clone()).flatten();
+    let cors = browser_origin
+        .as_ref()
+        .and_then(|origin| crate::cors::Asked::of(&req, origin, |origin| proxy.serves(origin)));
+    let allow_cors = cors
+        .as_ref()
+        .filter(|asked| proxy.approved.load().allows_cors(host, &asked.api(host)));
     let rewrite = (!upgrade)
         .then(|| {
-            let rewrites = proxy.rewrites.load();
-            let rewrite = rewrites.for_host(host)?;
             let provenance = decide::provenance(
                 browser_origin.as_ref().and_then(|v| v.to_str().ok()),
                 req.headers().get(header::REFERER).and_then(|v| v.to_str().ok()),
@@ -618,7 +702,16 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            proxy.serves(provenance).then(|| rewrite.clone())
+            if !proxy.serves(provenance) {
+                return None;
+            }
+            // The user's own settings first: they are what the user wrote
+            // over whatever the project's file says.
+            if let Some(rewrite) = proxy.rewrites.load().for_host(host) {
+                return Some(rewrite.clone());
+            }
+            let api = jiyu_core::cors::api_of(&decide::origin_host(provenance)?, host, req.uri().path());
+            proxy.approved.load().rewrite_for(host, &api).cloned()
         })
         .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -626,7 +719,10 @@ async fn forward(
     // connection; a body is consumed by the first attempt.
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
-    if let Some(rewrite) = &rewrite {
+    let converted = proxy.convert_request(host, &mut parts);
+    if converted.is_none()
+        && let Some(rewrite) = &rewrite
+    {
         let text = |name: HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
         let presented = decide::present(rewrite, text(header::ORIGIN), text(header::REFERER));
         if let Some(presented) = presented {
@@ -677,6 +773,9 @@ async fn forward(
         status: res.status(),
     });
     proxy.clear_suspect(host);
+    if let Some(page) = &page {
+        proxy.note_login(host, page, &res);
+    }
     // And whatever it answers with, a status no host check rejects with is
     // proof that the name reaches it. That is the event a held rejection
     // ends on, and it arrives on the very next request the dev server
@@ -732,10 +831,31 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    if rewrite.is_some()
+    // A unified origin's conversion answers for itself (ADR 0035).
+    if converted.is_none()
+        && let Some(asked) = allow_cors
+    {
+        // A preflight the API does not answer is answered for it: the
+        // browser sends the request only after a 2xx.
+        if asked.preflight().is_some() && !res.status().is_success() {
+            *res.status_mut() = StatusCode::OK;
+        }
+        let granted = decide::allow(asked.origin(), asked.preflight()).apply(|name, value| {
+            if let Ok(value) = HeaderValue::from_str(value) {
+                res.headers_mut().insert(name, value);
+            }
+        });
+        proxy.note_allowance(host, &granted);
+    }
+    if let Some(converted) = &converted {
+        converted.answer(res.headers_mut());
+    } else if (rewrite.is_some() || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
+    }
+    if let Some(asked) = &cors {
+        proxy.cors.judge(host, asked, res.status(), res.headers());
     }
     if navigation && might_be_rejection(&res) {
         let (parts, body) = res.into_parts();
@@ -932,11 +1052,34 @@ impl Proxy {
         );
     }
 
+    fn note_allowance(&self, host: &str, granted: &decide::Granted) {
+        let first = {
+            let mut announced = self
+                .announced_allowances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if announced.len() >= MAX_SHAPES {
+                announced.clear();
+            }
+            announced.insert((host.to_owned(), granted.origin.clone(), granted.preflight))
+        };
+        if !first && !self.log_rewrites.load(Ordering::Relaxed) {
+            return;
+        }
+        tracing::info!(
+            %host,
+            origin = %granted.origin,
+            preflight = granted.preflight,
+            "the approved project config had jiyu allow this page by CORS in the answer"
+        );
+    }
+
     fn first_of_its_shape(&self, host: &str, record: &decide::Record) -> bool {
         let origins = |outcome: &decide::Outcome| match outcome {
             decide::Outcome::NotSent => None,
             decide::Outcome::Kept(sent) => Some((origin_of(sent), origin_of(sent))),
             decide::Outcome::Changed { sent, presented } => Some((origin_of(sent), origin_of(presented))),
+            decide::Outcome::Added { presented } => Some((String::new(), origin_of(presented))),
         };
         let shape = Shape {
             host: host.to_owned(),
@@ -983,6 +1126,7 @@ impl std::fmt::Display for Shown<'_> {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
             decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
             decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
         }
     }
 }

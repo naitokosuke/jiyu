@@ -23,6 +23,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
 use jiyu_core::proxy as decide;
+use jiyu_core::unified::{Route, UnifiedOrigin};
 use jiyu_pki::Authority;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -248,7 +249,7 @@ impl State {
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
         let (mut parts, body) = req.into_parts();
         let browser_origin = parts.headers.get(header::ORIGIN).cloned();
-        let rewrote = !upgrade && self.present_unified_origin(host, &mut parts.headers);
+        let rewrote = !upgrade && self.present_unified_origin(host, parts.uri.path(), &mut parts.headers);
         strip_hop_by_hop(&mut parts.headers, upgrade);
         let path = parts
             .uri
@@ -292,13 +293,15 @@ impl State {
         res.map(BodyExt::boxed)
     }
 
-    /// The direct route of a unified origin (ADR 0008): a page jiyu serves
-    /// calls the API's own domain, and the API is shown the origin its
-    /// project pins, as it is on the route through the dev server. Whether
-    /// it changed anything.
-    fn present_unified_origin(&self, host: &str, headers: &mut HeaderMap) -> bool {
-        let read = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
-        let Some(provenance) = decide::provenance(read(header::ORIGIN), read(header::REFERER)) else {
+    /// A page jiyu serves calling the API's own domain: the API is shown
+    /// the unified origin of the page's project when it takes the domain
+    /// route (ADR 0008, ADR 0035), or else the origin a rewrite pins for
+    /// this API, as it is on the route through the dev server. Whether it
+    /// changed anything.
+    fn present_unified_origin(&self, host: &str, path: &str, headers: &mut HeaderMap) -> bool {
+        let read = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (origin, referer) = (read(header::ORIGIN), read(header::REFERER));
+        let Some(provenance) = decide::provenance(origin.as_deref(), referer.as_deref()) else {
             return false;
         };
         // Only for a page jiyu itself serves: another site's request to the
@@ -309,11 +312,27 @@ impl State {
         let Some(page) = decide::origin_host(provenance) else {
             return false;
         };
-        let rewrites = self.proxy.rewrites.load();
-        let Some(rewrite) = rewrites.for_host(&page) else {
-            return false;
+        let unified = self
+            .proxy
+            .unified
+            .load()
+            .get(&page)
+            .filter(|unified| unified.route == Route::Domain)
+            .and_then(UnifiedOrigin::origin)
+            .map(str::to_owned);
+        let presented = if let Some(unified) = unified {
+            jiyu_core::unified::present(&unified, origin.as_deref(), referer.as_deref())
+        } else {
+            let rewrite = self.proxy.rewrites.load().for_host(&page).cloned().or_else(|| {
+                let api = jiyu_core::cors::api_of(&page, host, path);
+                self.proxy.approved.load().rewrite_for(&page, &api).cloned()
+            });
+            let Some(rewrite) = rewrite else {
+                return false;
+            };
+            decide::present(&rewrite, origin.as_deref(), referer.as_deref())
         };
-        let Some(presented) = decide::present(rewrite, read(header::ORIGIN), read(header::REFERER)) else {
+        let Some(presented) = presented else {
             return false;
         };
         let record = presented.apply(|which, value| {

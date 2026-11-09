@@ -67,6 +67,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Unregister { port, all } => commands::unregister(port, all).await,
         Command::Port { take } => jiyu::port::run(take).await,
         Command::Browser { url } => jiyu::browser::run(url).await,
+        Command::Cors => jiyu::cors::run().await,
         Command::Logs { follow, lines } => jiyu::logs::run(follow, lines).await,
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes).await,
         Command::Trust { renew } => commands::trust(renew).await,

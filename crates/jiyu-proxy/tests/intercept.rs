@@ -2,6 +2,7 @@
 //! (ADR 0013, ADR 0039), driven the way that browser drives it: a
 //! `CONNECT`, then TLS, then requests.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::rewrite::{Rewrite, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
+use jiyu_core::unified::{Route as UnifiedRoute, UnifiedOrigin};
 use jiyu_pki::{Authority, ca};
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Intercept, Proxy, Route, Routes};
@@ -85,6 +87,22 @@ struct Setup {
 }
 
 async fn setup(intercepted: bool) -> Setup {
+    setup_with(intercepted, |proxy| {
+        proxy.set_rewrites(Rewrites::new(
+            [(
+                "shop".to_owned(),
+                Rewrite {
+                    origin: Some(PINNED.to_owned()),
+                    ..Rewrite::default()
+                },
+            )]
+            .into(),
+        ));
+    })
+    .await
+}
+
+async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
     let (api_port, api_cert, pem) = api().await;
     let dir = tempfile::tempdir().unwrap();
     ca::generate_browser(dir.path()).unwrap();
@@ -98,16 +116,7 @@ async fn setup(intercepted: bool) -> Setup {
         .into_iter()
         .collect();
     let proxy = Arc::new(Proxy::new(shared(routes)));
-    proxy.set_rewrites(Rewrites::new(
-        [(
-            "shop".to_owned(),
-            Rewrite {
-                origin: Some(PINNED.to_owned()),
-                ..Rewrite::default()
-            },
-        )]
-        .into(),
-    ));
+    pin(&proxy);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let intercept = listener.local_addr().unwrap();
@@ -217,6 +226,47 @@ async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinne
         text(res).await,
         "origin=https://elsewhere.example\nreferer=https://elsewhere.example/cart\n"
     );
+}
+
+/// The domain route of a unified origin (ADR 0035): the page's project
+/// declares it, and the API is shown the unified origin in `Origin` and in
+/// front of the `Referer`'s path.
+#[tokio::test]
+async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
+    let unified = |route| UnifiedOrigin {
+        origin: Some(PINNED.to_owned()),
+        route,
+        ..UnifiedOrigin::default()
+    };
+    for (route, shown) in [
+        (
+            UnifiedRoute::Domain,
+            format!("origin={PINNED}\nreferer={PINNED}/cart\n"),
+        ),
+        (
+            UnifiedRoute::Path,
+            format!("origin=https://{PAGE}\nreferer=https://{PAGE}/cart\n"),
+        ),
+    ] {
+        let setup = setup_with(true, |proxy| {
+            proxy.set_unified(HashMap::from([(PAGE.to_owned(), unified(route))]));
+        })
+        .await;
+        let (stream, _) = connect(&setup).await;
+        let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let res = get(&mut sender, &format!("https://{PAGE}")).await;
+        if route == UnifiedRoute::Domain {
+            assert_eq!(
+                res.headers()[ACCESS_CONTROL_ALLOW_ORIGIN],
+                format!("https://{PAGE}").as_str()
+            );
+        }
+        assert_eq!(text(res).await, shown, "{route:?}");
+    }
 }
 
 #[tokio::test]

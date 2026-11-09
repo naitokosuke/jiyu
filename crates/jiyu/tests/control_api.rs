@@ -668,6 +668,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
                 ports_explanation: None,
                 network: None,
                 browser_proxy: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -748,6 +749,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
                 ports_explanation: Some(why),
                 network: None,
                 browser_proxy: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -895,24 +897,14 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
 }
 
 #[tokio::test]
-async fn a_config_never_approved_is_listed_only_when_approving_it_would_turn_something_on() {
+async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved() {
     use jiyu::daemon::state::{Msg, Seen};
     use jiyu_api::{Approve, Reapprove};
     use jiyu_core::server::{Scheme, ServerId, Upstream};
 
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
-    let base = std::fs::canonicalize(dir.path()).unwrap();
-    let shop = base.join("shop");
-    let blog = base.join("blog");
-    for (root, text) in [
-        (&shop, "intercept = [\"api.dev.example.com\"]\n"),
-        (&blog, "[services]\nweb = 5173\n"),
-    ] {
-        std::fs::create_dir(root).unwrap();
-        std::fs::write(root.join("jiyu.toml"), text).unwrap();
-    }
-
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
     let handles =
         jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
     let daemon = Running::start_with(
@@ -923,50 +915,57 @@ async fn a_config_never_approved_is_listed_only_when_approving_it_would_turn_som
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
-            ..Api::empty()
+            rejections: None,
+            refusals: None,
+            own: jiyu::daemon::Own::default(),
         },
     )
     .await;
-    let mut view = handles.view.clone();
-    for (pid, root) in [(1, &shop), (2, &blog)] {
-        handles
-            .tx
-            .send(
-                Msg::Up {
-                    id: ServerId { pid, port: 5173 },
-                    seen: Box::new(Seen {
-                        placement: jiyu_detect::git::place(root),
-                        upstream: Upstream {
-                            addr: ([127, 0, 0, 1], 5173).into(),
-                            scheme: Scheme::Http,
-                        },
-                        process_name: "node".to_owned(),
-                        process: None,
-                        run: None,
-                    }),
-                    announce: false,
-                }
-                .into(),
-            )
-            .await
-            .unwrap();
+    let configs = [
+        (
+            "shop",
+            "[unified_origin]\norigin = \"http://localhost:3000\"\npaths = [\"/api\"]\n",
+        ),
+        ("blog", "[services]\nweb = 5174\n"),
+    ];
+    for (port, (name, text)) in (5173..).zip(configs) {
+        let root = canonical.join(name);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("jiyu.toml"), text).unwrap();
+        let up = Msg::Up {
+            id: ServerId { pid: 1, port },
+            seen: Box::new(Seen {
+                placement: jiyu_detect::git::place(&root),
+                upstream: Upstream {
+                    addr: ([127, 0, 0, 1], port).into(),
+                    scheme: Scheme::Http,
+                },
+                process_name: "node".to_owned(),
+                process: None,
+                run: None,
+            }),
+            announce: false,
+        };
+        handles.tx.send(up.into()).await.unwrap();
     }
+    let mut view = handles.view.clone();
     view.wait_for(|servers| servers.running.len() == 2).await.unwrap();
 
-    let servers = client::servers(&path).await.unwrap();
+    let shop = canonical.join("shop");
     let config = shop.join("jiyu.toml");
+    let servers = client::servers(&path).await.unwrap();
     assert_eq!(
         servers.unapproved,
         [Reapprove {
             root: shop.display().to_string(),
             file: config.display().to_string(),
         }],
-        "the blog's config sets nothing that needs approval"
+        "only the config approving would change something for"
     );
     let listed = jiyu::cli::ls(&servers, false);
     assert!(
         listed.contains(&format!(
-            "! {} sets what needs approval, and it is off until the file is approved  → run `jiyu setup` in {}",
+            "{} sets what needs approval, so it is off until you approve it  → run `jiyu setup` in {}",
             config.display(),
             shop.display()
         )),
@@ -978,7 +977,9 @@ async fn a_config_never_approved_is_listed_only_when_approving_it_would_turn_som
         rewritten_from: None,
     };
     client::approve(&path, &setup).await.unwrap();
-    assert!(client::servers(&path).await.unwrap().unapproved.is_empty());
+    let servers = client::servers(&path).await.unwrap();
+    assert!(servers.unapproved.is_empty(), "{:?}", servers.unapproved);
+    assert!(servers.reapprove.is_empty());
 
     daemon.stop().await;
 }
@@ -1048,12 +1049,13 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
             own: jiyu::daemon::Own {
                 reserved: jiyu::daemon::reserve::Reservations::new(
                     vec![recorded],
-                    jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+                    jiyu::daemon::reserve::no_proxy(),
                 ),
                 log: None,
                 ports_explanation: None,
                 network: None,
                 browser_proxy: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -1065,6 +1067,44 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
         panic!("someone listens on it: {:?}", servers.reserved);
     };
     assert_eq!(by.pid, std::process::id(), "not the holder that exited");
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_cors_refusals_the_proxy_suspects_are_on_the_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let refusals = Arc::new(jiyu_proxy::cors::Refusals::default());
+    let request = hyper::Request::get("/v1/cart?x=1")
+        .header("origin", "https://main.shop.localhost")
+        .header("sec-fetch-mode", "cors")
+        .body(())
+        .unwrap();
+    let asked = jiyu_proxy::cors::Asked::of(&request, &request.headers()["origin"], |_| true).unwrap();
+    let mut answer = hyper::HeaderMap::new();
+    answer.insert(
+        "access-control-allow-origin",
+        "http://localhost:3000".parse().unwrap(),
+    );
+    refusals.judge("api.main.shop.localhost", &asked, hyper::StatusCode::OK, &answer);
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            own: jiyu::daemon::Own {
+                cors: Some(refusals),
+                ..jiyu::daemon::Own::default()
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let seen = client::cors(&path).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].api_url(), "https://api.main.shop.localhost");
+    assert_eq!(seen[0].allowed, ["http://localhost:3000"]);
+    assert!(jiyu::cors::shown(&seen).contains("The API allows: http://localhost:3000"));
 
     daemon.stop().await;
 }

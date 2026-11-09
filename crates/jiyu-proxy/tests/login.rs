@@ -1,0 +1,205 @@
+//! Auth answers to the unified origin reach the worktree that started the
+//! login, with two worktrees logging in close together (ADR 0020).
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{HOST, LOCATION};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use jiyu_core::server::{Scheme, Upstream};
+use jiyu_core::unified::{Route as Way, UnifiedOrigin};
+use jiyu_proxy::routes::shared;
+use jiyu_proxy::{Proxy, Route, Routes};
+use tokio::net::{TcpListener, TcpStream};
+
+const WORKTREES: [&str; 2] = ["main.shop.localhost", "fix-cart.shop.localhost"];
+
+type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
+
+/// An app whose `/login?s=<state>` sends the browser to the provider with
+/// the unified origin's `/callback` as where to come back, as a server-side
+/// login does. Its pages are what a script-driven login starts from.
+async fn app(unified: String) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let unified = unified.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let unified = unified.clone();
+                    async move { Ok::<_, Infallible>(answer(&req, &unified)) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+fn answer(req: &Request<Incoming>, unified: &str) -> Response<TestBody> {
+    let mut res = Response::new(Full::new(Bytes::from_static(b"<!doctype html>")).boxed());
+    if req.uri().path() == "/login" {
+        let state = req.uri().query().unwrap().trim_start_matches("s=");
+        let redirect = format!("{unified}/callback")
+            .replace(':', "%3A")
+            .replace('/', "%2F");
+        *res.status_mut() = StatusCode::FOUND;
+        res.headers_mut().insert(
+            LOCATION,
+            format!(
+                "https://auth.example.com/authorize?client_id=shop&redirect_uri={redirect}&state={state}"
+            )
+            .parse()
+            .unwrap(),
+        );
+    }
+    res
+}
+
+struct Setup {
+    proxy: SocketAddr,
+    reserved: SocketAddr,
+}
+
+/// Both worktrees' names, a proxy for them, and the port of their unified
+/// origin, held by the test for as long as it runs.
+async fn setup() -> Setup {
+    let reserved_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reserved = reserved_listener.local_addr().unwrap();
+    let unified = format!("http://localhost:{}", reserved.port());
+    let upstream = Upstream {
+        addr: app(unified.clone()).await,
+        scheme: Scheme::Http,
+    };
+    let routes: Routes = WORKTREES
+        .iter()
+        .map(|host| ((*host).to_owned(), Route::Running { upstream, pid: 1 }))
+        .collect();
+    let proxy = Arc::new(Proxy::new(shared(routes)));
+    let declared = UnifiedOrigin {
+        origin: Some(unified),
+        route: Way::Path,
+        paths: Vec::new(),
+        callbacks: vec!["/callback".to_owned()],
+    };
+    proxy.set_unified(
+        WORKTREES
+            .iter()
+            .map(|host| ((*host).to_owned(), declared.clone()))
+            .collect::<HashMap<_, _>>(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+    tokio::spawn(jiyu_proxy::serve_reserved(
+        reserved_listener,
+        proxy,
+        reserved.port(),
+        "shop".to_owned(),
+    ));
+    Setup {
+        proxy: addr,
+        reserved,
+    }
+}
+
+async fn send(to: SocketAddr, host: &str, path: &str) -> Response<Incoming> {
+    let stream = TcpStream::connect(to).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get(path)
+        .header(HOST, host)
+        .header("sec-fetch-mode", "navigate")
+        .header("accept", "text/html")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    sender.send_request(req).await.unwrap()
+}
+
+/// The provider sending the browser back to the unified origin.
+async fn back(setup: &Setup, path: &str) -> Response<Incoming> {
+    let host = format!("localhost:{}", setup.reserved.port());
+    send(setup.reserved, &host, path).await
+}
+
+fn location(res: &Response<Incoming>) -> Option<&str> {
+    res.headers().get(LOCATION).map(|v| v.to_str().unwrap())
+}
+
+#[tokio::test]
+async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
+    let setup = setup().await;
+    let started = WORKTREES.map(|host| {
+        let proxy = setup.proxy;
+        tokio::spawn(async move { send(proxy, host, &format!("/login?s={host}-state")).await })
+    });
+    for started in started {
+        let res = started.await.unwrap();
+        assert_eq!(res.status(), StatusCode::FOUND, "the login went to the provider");
+    }
+
+    // The provider answers in the other order, as it may.
+    for host in WORKTREES.iter().rev() {
+        let res = back(&setup, &format!("/callback?code=for-{host}&state={host}-state")).await;
+        assert_eq!(res.status(), StatusCode::FOUND, "{host}");
+        assert_eq!(
+            location(&res),
+            Some(format!("http://{host}/callback?code=for-{host}&state={host}-state").as_str()),
+            "the answer reaches the worktree that started the login, path and query kept"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_no_login_was_seen_for_lets_the_user_pick_between_worktrees_in_use() {
+    let setup = setup().await;
+    for host in WORKTREES {
+        assert_eq!(send(setup.proxy, host, "/").await.status(), StatusCode::OK);
+    }
+
+    let res = back(&setup, "/callback?code=1&state=from-a-script").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    for host in WORKTREES {
+        assert!(
+            body.contains(&format!(
+                "href=\"http://{host}/callback?code=1&amp;state=from-a-script\""
+            )),
+            "{host} is a choice, with what the provider sent: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_no_login_was_seen_for_goes_to_the_one_worktree_in_use() {
+    let setup = setup().await;
+    send(setup.proxy, WORKTREES[1], "/account").await;
+
+    let res = back(&setup, "/callback?code=1").await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&res),
+        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+    );
+
+    let res = back(&setup, "/").await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "anything else is the page naming the worktrees"
+    );
+    assert_eq!(location(&res), None);
+}

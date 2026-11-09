@@ -119,6 +119,13 @@ mod tests {
     }
 
     #[test]
+    fn declaring_a_domain_is_what_approving_turns_on() {
+        let shop = project("intercept = [\"api.dev.example.com\"]\n");
+        let file = crate::approval::read(shop.path()).unwrap();
+        assert!(crate::config::ProjectConfig::of(&file).needs_approval());
+    }
+
+    #[test]
     fn only_an_approved_config_declares_domains_and_only_as_approved() {
         let shop = project("intercept = [\"API.dev.example.com.\"]\n");
         let blog = project("intercept = [\"auth.example.org\"]\n");

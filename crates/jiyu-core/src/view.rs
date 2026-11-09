@@ -62,7 +62,7 @@ pub struct Servers {
     #[serde(default)]
     pub reapprove: Vec<Reapprove>,
     /// Projects with a dev server running whose config was never approved
-    /// and sets something that is off until it is (ADR 0031).
+    /// and sets something approving it would turn on (ADR 0031).
     #[serde(default)]
     pub unapproved: Vec<Reapprove>,
     /// `None` while the URLs are not shared on the local network (ADR 0012).

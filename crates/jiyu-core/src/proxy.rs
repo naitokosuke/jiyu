@@ -86,7 +86,15 @@ pub struct Presented {
 pub enum Outcome {
     NotSent,
     Kept(String),
-    Changed { sent: String, presented: String },
+    Changed {
+        sent: String,
+        presented: String,
+    },
+    /// Presented where the browser sent nothing, which only a unified
+    /// origin does ([`crate::unified`]).
+    Added {
+        presented: String,
+    },
 }
 
 impl Outcome {
@@ -103,7 +111,7 @@ impl Outcome {
 
     pub fn presented(&self) -> Option<&str> {
         match self {
-            Outcome::Changed { presented, .. } => Some(presented),
+            Outcome::Changed { presented, .. } | Outcome::Added { presented } => Some(presented),
             Outcome::NotSent | Outcome::Kept(_) => None,
         }
     }
@@ -151,11 +159,15 @@ pub fn present(
         origin: Outcome::of(rewrite.origin.as_deref(), sent_origin),
         referer: Outcome::of(rewrite.referer.as_deref(), sent_referer),
     };
-    let changes_something = record.changes().next().is_some();
-    changes_something.then_some(Presented { record })
+    Presented::of(record)
 }
 
 impl Presented {
+    pub(crate) fn of(record: Record) -> Option<Self> {
+        let changes_something = record.changes().next().is_some();
+        changes_something.then_some(Presented { record })
+    }
+
     pub fn apply(self, mut set: impl FnMut(Header, &str)) -> Record {
         for (header, value) in self.record.changes() {
             set(header, value);
@@ -196,9 +208,101 @@ pub fn reflect<'a>(
     })
 }
 
+/// What a preflight asks to send.
+#[derive(Clone, Copy, Debug)]
+pub struct Preflight<'a> {
+    pub method: &'a str,
+    pub headers: Option<&'a str>,
+}
+
+/// The CORS headers jiyu answers a preflight with, or sets on an answer,
+/// for a name whose approved project config allows CORS (ADR 0038): the
+/// page's own origin, with credentials, and what the preflight asked for.
+///
+/// Like [`Presented`], the headers are reached only through
+/// [`Allowance::apply`], which hands back what was granted for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Allowance {
+    headers: Vec<(&'static str, String)>,
+    granted: Granted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "an answer that was changed is recorded; drop this only after writing it"]
+pub struct Granted {
+    pub origin: String,
+    pub preflight: bool,
+}
+
+pub fn allow(browser_origin: &str, preflight: Option<Preflight>) -> Allowance {
+    let mut headers = vec![
+        ("access-control-allow-origin", browser_origin.to_owned()),
+        ("access-control-allow-credentials", "true".to_owned()),
+    ];
+    if let Some(asked) = preflight {
+        headers.push(("access-control-allow-methods", asked.method.to_owned()));
+        if let Some(asked) = asked.headers.filter(|h| !h.trim().is_empty()) {
+            headers.push(("access-control-allow-headers", asked.to_owned()));
+        }
+    }
+    Allowance {
+        headers,
+        granted: Granted {
+            origin: browser_origin.to_owned(),
+            preflight: preflight.is_some(),
+        },
+    }
+}
+
+impl Allowance {
+    pub fn apply(self, mut set: impl FnMut(&'static str, &str)) -> Granted {
+        for (name, value) in &self.headers {
+            set(name, value);
+        }
+        self.granted
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_allowance_is_the_page_itself_with_what_its_preflight_asked() {
+        let mut set = Vec::new();
+        let granted = allow(
+            "https://main.shop.localhost",
+            Some(Preflight {
+                method: "PUT",
+                headers: Some("authorization, content-type"),
+            }),
+        )
+        .apply(|name, value| set.push((name, value.to_owned())));
+        assert_eq!(
+            set,
+            [
+                (
+                    "access-control-allow-origin",
+                    "https://main.shop.localhost".to_owned()
+                ),
+                ("access-control-allow-credentials", "true".to_owned()),
+                ("access-control-allow-methods", "PUT".to_owned()),
+                (
+                    "access-control-allow-headers",
+                    "authorization, content-type".to_owned()
+                ),
+            ]
+        );
+        assert!(granted.preflight);
+
+        let mut names = Vec::new();
+        let granted = allow("https://main.shop.localhost", None).apply(|name, _| names.push(name));
+        assert_eq!(
+            names,
+            ["access-control-allow-origin", "access-control-allow-credentials"]
+        );
+        assert_eq!(granted.origin, "https://main.shop.localhost");
+    }
 
     fn rewrite(origin: Option<&str>, referer: Option<&str>) -> Rewrite {
         Rewrite {

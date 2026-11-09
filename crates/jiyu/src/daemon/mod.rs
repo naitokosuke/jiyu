@@ -15,6 +15,8 @@
 //! - [`upgrade`] replaces the daemon when the binary behind it changes
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`network`] shares the URLs on the local network when asked to
+//! - [`projects`] hands the proxy what approved project configs set
+//! - [`unified`] tells the proxy which names convert to a unified origin
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -36,12 +38,14 @@ pub mod listeners;
 pub mod logfile;
 pub mod network;
 pub mod notifier;
+pub mod projects;
 pub mod records;
 pub mod reserve;
 pub mod retake;
 pub mod rotate;
 pub mod starts;
 pub mod state;
+pub mod unified;
 pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
@@ -114,9 +118,18 @@ pub async fn run() -> anyhow::Result<u8> {
     // shortens it, so the daemon is the only part that can.
     tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
 
+    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     let (notify_urls, urls) = mpsc::unbounded_channel();
+    let (tell_refusals, refusals) = mpsc::channel(16);
+    proxy.cors().tell(tell_refusals);
     tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
-    tokio::spawn(notifier::run(urls, notices, config.clone()));
+    tokio::spawn(notifier::run(
+        urls,
+        notices,
+        refusals,
+        notifier::Told::load(data_dir.join("cors-notified.json")),
+        config.clone(),
+    ));
     start_notifications(&tx).await?;
 
     let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
@@ -141,9 +154,10 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
+    tokio::spawn(projects::follow(proxy.clone(), view.clone(), approvals.clone()));
+    tokio::spawn(unified::follow(proxy.clone(), view.clone(), approvals.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
     if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld).await {
         tokio::spawn(health::check_trust(
@@ -183,7 +197,12 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let browser_proxy = intercept::start(proxy.clone(), view.clone(), approvals.clone()).await;
 
-    let reserved = reserve::take(&config.get(), &routes).await;
+    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
+    tokio::spawn(reserve::follow(
+        reserved.clone(),
+        config.clone(),
+        approvals.clone(),
+    ));
 
     tokio::spawn(detector::run(
         tx.clone(),
@@ -212,6 +231,7 @@ pub async fn run() -> anyhow::Result<u8> {
                     reserved,
                     network: Some(network),
                     browser_proxy,
+                    cors: Some(proxy.cors()),
                 },
             },
             stop(handover.clone()),

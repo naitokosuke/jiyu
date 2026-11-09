@@ -14,6 +14,11 @@ pub const APPROVALS_PATH: &str = "/v1/approvals";
 pub const LOG_PATH: &str = "/v1/log";
 pub const LOG_FOLLOW_PATH: &str = "/v1/log/follow";
 pub const TAKE_PATH: &str = "/v1/reserved/take";
+/// The CORS refusals the proxy suspects now, the last one for each project
+/// and API (ADR 0037).
+pub const CORS_PATH: &str = "/v1/cors";
+
+pub use jiyu_core::cors::{Reason as CorsReason, Refusal as CorsRefusal};
 
 /// `jiyu port --take`. `stop` is the process the user agreed to stop, and
 /// only that one: if another has the port by the time this arrives, the

@@ -155,6 +155,8 @@ referer = "http://localhost:1111/"   # API が Referer も見る場合だけ
 
 書く場所がプロジェクト設定ではなくグローバル設定なのは、[承認](project-config.md#承認)が守るのは clone で手元に入る他人の設定だからである（[ADR 0016](../adr/0016-project-approval.md)）
 自分の設定ファイルに自分で書いた値は承認の対象にならず、`jiyu setup` を待たずに使える
+チームで共有したいときは、プロジェクト設定に API ごとに書いて承認する（[Origin の書き換えと CORS の許可ヘッダー](project-config.md#origin-の書き換えと-cors-の許可ヘッダー)）
+両方に書いてあれば、こちらが先に効く
 
 jiyu は、上流が返した `Access-Control-Allow-Origin` をブラウザが実際に使っているオリジンへ書き戻し、`Vary: Origin` を足す
 `Access-Control-Allow-Credentials` はそのまま通すため、ブラウザ側の CORS は壊れない

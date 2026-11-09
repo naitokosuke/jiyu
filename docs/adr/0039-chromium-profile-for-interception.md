@@ -63,7 +63,9 @@ URL を省くと、`jiyu open` と同じ規則でいまの Worktree の URL を�
 
 ### 統一 Origin の直接の経路
 
-インターセプトした要求の `Origin` または `Referer` が jiyu の配っている名前のページであれば、そのページのプロジェクトの `Origin` の差し替えを適用し、応答の `Access-Control-Allow-Origin` をブラウザが送った Origin へ戻す
+インターセプトした要求の `Origin` または `Referer` が jiyu の配っている名前のページであれば、そのページの Worktree の設定に従って API に見せる Origin を変える
+`[unified_origin]` が `route = "domain"` であれば統一 Origin の変換を（[ADR 0035](0035-unified-origin-conversion.md)）、そうでなければ `Origin` の差し替え（利用者の設定、なければ承認済みの `[rewrite."<ドメイン>"]`、[ADR 0038](0038-approved-rewrite.md)）を適用する
+応答の `Access-Control-Allow-Origin` はブラウザが送った Origin へ戻して `Vary: Origin` を付け、`Set-Cookie` は変えない
 同一 Origin のパスを転送する経路と同じ判断であり、記録も同じ規則で `jiyu logs` に残す
 
 ## 根拠
@@ -97,8 +99,8 @@ Chromium は失敗したプロキシをしばらく使わないため、デー�
 
 対象を `CONNECT` のたびに 3 秒の範囲で読み直すのは、承認と pull に数秒で追いつき、要求のないときには何も読まないためである（[常駐時の資源](../requirements.md#常駐時の資源)）
 
-統一 Origin の直接の経路を差し替えの設定で決めるのは、経路の選択がインターセプトの対象の宣言で済むからである
-ブラウザが直接呼ぶ API のドメインを対象に書けば直接の経路になり、書かなければ同一 Origin のパスを転送する経路だけが働く
+`Set-Cookie` を変えないのは、ブラウザから見た接続先が API のドメインのままで、クッキーがそのドメインで完結するためである（ADR 0013）
+同一 Origin の経路のように `Domain` を外すと、クッキーが API のドメインに届かなくなる
 
 ## 帰結
 

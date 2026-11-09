@@ -28,6 +28,10 @@ pub async fn tie_ports(
     post_json(socket, jiyu_api::PORTS_PATH, change).await
 }
 
+pub async fn cors(socket: &Path) -> anyhow::Result<Vec<jiyu_api::CorsRefusal>> {
+    get_json(socket, jiyu_api::CORS_PATH).await
+}
+
 pub async fn approvals(socket: &Path) -> anyhow::Result<jiyu_core::approval::Approvals> {
     get_json(socket, jiyu_api::APPROVALS_PATH).await
 }

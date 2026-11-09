@@ -80,6 +80,8 @@ pub enum Command {
         /// The URL to open; this worktree's by default
         url: Option<String>,
     },
+    /// Show the requests jiyu thinks the browser refused by CORS, and why
+    Cors,
     /// Show what the daemon wrote
     Logs {
         /// Keep showing what it writes next
