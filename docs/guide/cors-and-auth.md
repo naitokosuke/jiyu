@@ -11,13 +11,13 @@ jiyu は Worktree ごとに別の URL を割り当てるため、Worktree ごと
 いずれも本番と異なる振る舞いを生むため、明示的に設定したときだけ働く
 
 これらは拡張機能であり、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
-いま動くのは次節の二つ、同一 Origin のパスを API へ転送する経路の[統一 Origin](#統一-origin)、予約ポートを示して取り戻す [`jiyu port`](commands.md#診断と修復) である
-`jiyu cors` と `jiyu browser` は[まだ実装していない](commands.md#まだ実装していないコマンド)
+いま動くのは次節の二つ、同一 Origin のパスを API へ転送する経路の[統一 Origin](#統一-origin)、予約ポートを示して取り戻す [`jiyu port`](commands.md#診断と修復)、[CORS の拒否の診断](#cors-の拒否を診断する)である
+`jiyu browser` は[まだ実装していない](commands.md#まだ実装していないコマンド)
 
 ## いま使えるもの
 
-上の機能のうち、**上流へ渡す `Origin` の差し替え**と、その**ポートの確保**が実装済みである
-自分の設定ファイル（`~/.config/jiyu/config.toml`）にプロジェクトごとに書く
+上の機能のうち、**上流へ渡す `Origin` の差し替え**と、その**ポートの確保**、プロジェクト設定による API ごとの書き換えと許可ヘッダーの付与が実装済みである
+差し替えとポートの確保は、自分の設定ファイル（`~/.config/jiyu/config.toml`）にプロジェクトごとに書く
 
 ```toml
 [projects.shop.rewrite]
@@ -34,6 +34,22 @@ origin = "http://localhost:3000"
 自分で書いた設定なので承認は要らない
 チームで共有するなら、リポジトリの `jiyu.toml` に[統一 Origin](#統一-origin)として書く
 
+統一 Origin のポートを要らない場合は、プロジェクト設定に API ごとに書き、`jiyu setup` で承認する（[Origin の書き換えと CORS の許可ヘッダー](project-config.md#origin-の書き換えと-cors-の許可ヘッダー)）
+
+```toml
+[rewrite.api]
+origin = "http://localhost:3000"
+
+[cors]
+allow = ["api"]
+```
+
+`[rewrite.api]` は、画面のページから `api.main.shop.localhost` のような API の名前への要求にだけ効き、画面の開発サーバー自身への要求は変えない
+`[cors]` の `allow` は、CORS に答えない API の代わりに、jiyu が画面のページを許可するヘッダーを付ける
+プロジェクト設定の `[rewrite]` はポートを確保しない
+同じプロジェクトについて自分の設定ファイルにも差し替えがあれば、そちらを先に使う
+統一 Origin の変換が効く要求には、こちらは効かない
+
 差し替えが効いたリクエストは、`[logs]` の `rewrites = true` でログに残せる
 ブラウザが送った値と上流へ渡した値が並ぶため、期待と違う要求が変わっていないかを `jiyu logs` で確かめられる（[状態の確かめ方と直し方](troubleshooting.md)）
 
@@ -44,16 +60,48 @@ origin = "http://localhost:3000"
 ## CORS の拒否を診断する
 
 CORS による拒否が疑われると、jiyu は同じプロジェクトと同じ API の組につき一度だけ通知を出す
+通知をクリックすると `jiyu cors` がクリップボードに入る
 
 ```sh
 jiyu cors
 ```
 
-`jiyu cors` は、拒否の理由の推定と、API 側が許可している Origin を示す
-診断はプロキシを通ったリクエストからの推定であり、ブラウザの最終判定そのものではない
+`jiyu cors` は、拒否の理由の推定と、API 側が許可している Origin を示す（[jiyu cors](commands.md#jiyu-cors)）
+診断はプロキシを通ったリクエストからの推定であり、ブラウザの最終判定そのものではない（[ADR 0037](../adr/0037-cors-diagnosis.md)）
 
-許可 Origin の候補から一つを選ぶと、それがプロジェクト設定に保存される
-この保存は利用者自身の操作であるため、再承認は要らない
+jiyu から見えるのは、次の二つの構成である
+
+- 画面の開発サーバーが、jiyu の別の名前の API サーバーを呼ぶ構成（モノレポで `web` と `api` を同時に起動する場合など）
+  ブラウザが判定に使う `Access-Control-Allow-Origin` などを、ブラウザと同じ順に読む
+- 画面の開発サーバーが `/api` などを、デプロイ済みの API へ転送する構成
+  ブラウザはこの要求を CORS で判定しないが、API がブラウザの付けた `Origin` を見て断ることがある
+  API が断った応答で、許可する Origin を名乗っている場合に限り、拒否と推定する
+
+ブラウザがデプロイ済みの API のドメインを直接呼ぶ構成は jiyu を通らないため、診断されない
+
+同じ API は Worktree が変わっても同じ組として扱う
+`api.main.shop.localhost` と `api.fix-cart.shop.localhost` はどちらもプロジェクト `shop` の API `api` であり、通知は合わせて一度である
+一度通知した組は、デーモンを再起動しても通知し直さない
+通知を止めたいときは、ほかの通知と同じく `notifications = false` にする（[設定ファイル](configuration.md#いま使える鍵)）
+
+端末で `jiyu cors` を実行すると、診断が示した許可 Origin の候補から一つを選べる
+選んだ Origin は、拒否を受けた開発サーバーの Worktree のプロジェクト設定に、`[rewrite.<API>]` の `origin` として書き足される
+
+```text
+Save an origin for jiyu to show the API in place of the page's, in the project config:
+  1. http://localhost:3000  for https://api.main.shop.localhost
+Which? [1-1, Enter for none] 1
+✓ Saved: requests from the pages jiyu serves to https://api.main.shop.localhost show the API http://localhost:3000, in /src/shop/jiyu.toml.
+It takes effect within a few seconds.
+```
+
+この保存は利用者自身の操作であるため、承認済みの設定に書き足した場合は再承認は要らない
+承認していない設定に書き足した場合は承認済みにならず、`jiyu setup` が要る
+設定ファイルがなかった場合は `jiyu.toml` を作り、その内容を示して承認済みとして記録する
+エージェントやスクリプトから実行した場合は、診断を示すだけで何も保存しない
+
+API が許可する Origin を名乗らない拒否には、選べる候補がない
+CORS に答えない API であれば、`jiyu cors` が示すとおり、プロジェクト設定の `[cors]` の `allow` にその API を書いて承認する
 
 ## 統一 Origin
 

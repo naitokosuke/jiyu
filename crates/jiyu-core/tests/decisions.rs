@@ -207,4 +207,26 @@ proptest! {
         let varied = vary.iter().any(|f| f.trim().eq_ignore_ascii_case("origin"));
         prop_assert_eq!(reflection.add_vary, !varied);
     }
+
+    #[test]
+    fn an_allowance_names_only_the_page_that_asked(
+        browser in any_url(),
+        preflight in proptest::option::of((
+            prop_oneof![Just("GET"), Just("PUT"), Just("DELETE")],
+            proptest::option::of(prop_oneof![Just(""), Just("content-type"), Just("authorization, x-csrf")]),
+        )),
+    ) {
+        let asked = preflight.map(|(method, headers)| proxy::Preflight { method, headers });
+        let mut set = Vec::new();
+        let granted = proxy::allow(&browser, asked).apply(|name, value| set.push((name, value.to_owned())));
+        prop_assert_eq!(&granted.origin, &browser);
+        prop_assert_eq!(granted.preflight, asked.is_some());
+        let value = |name: &str| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+        prop_assert_eq!(value("access-control-allow-origin"), Some(browser));
+        prop_assert_eq!(value("access-control-allow-credentials"), Some("true".to_owned()));
+        prop_assert_eq!(value("access-control-allow-methods"), asked.map(|a| a.method.to_owned()));
+        let headers = asked.and_then(|a| a.headers).filter(|h| !h.is_empty()).map(str::to_owned);
+        prop_assert_eq!(value("access-control-allow-headers"), headers);
+        prop_assert!(set.iter().all(|(_, v)| v != "*"), "never a wildcard");
+    }
 }

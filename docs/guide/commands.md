@@ -44,6 +44,7 @@ URL が付け替わったという意味ではない（[URL の決まり方](url
 
 開発サーバーが動いているプロジェクトの設定が、承認したあとで変わっている場合は、先頭にそのファイルと、`jiyu setup` を実行するディレクトリを示す
 承認が要る機能は、承認し直すまで止まっている
+一度も承認していない設定が承認の要る項目（`[rewrite]` と `[cors]`）を書いている場合も、同じく先頭に示す
 設定ファイルは表示のたびに読むため、ファイルを元に戻すか承認し直せば、次の `jiyu ls` から消える
 承認が要る項目（統一 Origin）を書いた設定を一度も承認していない場合も、同じ形で `jiyu setup` を促す
 
@@ -153,6 +154,31 @@ Stop node (pid 4121) and take port 4000? [y/N]
 Vite のように使用中のポートを避ける開発サーバーは別のポートで起動し、URL は前と同じになる
 すでに誰も使っていないポートは、尋ねずにその場で確保する
 ほかの利用者のプロセスは止められないため、管理者がそれを調べるコマンドを示して終える
+
+### jiyu cors
+
+jiyu を通った要求のうち、ブラウザが CORS で拒否したと jiyu が推定したものを、プロジェクトと API の組ごとに直近の一つずつ示す（[CORS の拒否を診断する](cors-and-auth.md#cors-の拒否を診断する)）
+各組には、要求のメソッドとパス、送ったページの Origin、応答の状態、拒否の理由の推定、API が許可している Origin が並ぶ
+
+```text
+$ jiyu cors
+What follows is an estimate from the requests and answers that passed through jiyu; the browser's console has the browser's own verdict.
+
+shop  https://api.main.shop.localhost
+    GET /v1/cart from https://main.shop.localhost  -> 200
+    Probably refused: the answer allows another origin than https://main.shop.localhost
+    The API allows: http://localhost:3000
+```
+
+推定であり、ブラウザの判定そのものではない
+ブラウザがデプロイ済みの API のドメインを直接呼ぶ要求は jiyu を通らないため、ここには出ない
+同じ組への次の要求が通ると推定されれば、その組は消える
+
+API が許可する Origin が示されていれば、続けてその中から一つを選ばせる
+選んだ Origin は、拒否を受けた開発サーバーの Worktree のプロジェクト設定に `[rewrite.<API>]` の `origin` として書き足され、数秒で効く（[Origin の書き換えと CORS の許可ヘッダー](project-config.md#origin-の書き換えと-cors-の許可ヘッダー)）
+Enter だけなら何も保存しない
+承認済みの設定に書き足した場合は承認済みのまま、承認していない設定に書き足した場合は `jiyu setup` を示す
+選ばせるのは標準入力が端末のときだけで、エージェントやスクリプトから実行した場合は診断を示すだけで終える
 
 ### jiyu logs [-f] [-n &lt;行数&gt;]
 
@@ -281,18 +307,13 @@ SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_pr
 以下は[要件](../requirements.md#cli)にあるが、まだ打っても動かない
 打つと `error: unrecognized subcommand` になる
 
-このうち `jiyu cors` と `jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
+このうち `jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
 残りは、どの段階に置くかをまだ決めていない
 
 ### jiyu self-update
 
 インストールスクリプトで導入した jiyu を最新版へ更新する
 Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
-
-### jiyu cors
-
-直近の CORS の診断の結果を表示する
-API 側が許可する Origin の候補から一つを選ぶと、それをプロジェクト設定へ保存する
 
 ### jiyu browser [&lt;url&gt;]
 

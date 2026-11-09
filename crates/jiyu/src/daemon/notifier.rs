@@ -1,8 +1,11 @@
 //! Desktop notifications for new URLs and for parts of jiyu that stopped
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use jiyu_api::CorsRefusal;
+use jiyu_core::cors::Notified;
 use jiyu_core::health::{Item, Notice};
 use jiyu_platform::notify::Permission;
 use tokio::sync::mpsc;
@@ -33,11 +36,55 @@ pub fn for_notice(notice: &Notice) -> Message {
     }
 }
 
-/// Sends a notification for each new URL and for each notice,
-/// unless the config turns notifications off.
+pub fn for_refusal(refusal: &CorsRefusal) -> Message {
+    let api = refusal.api_url();
+    let mut why = refusal.reason.explain(&refusal.origin, refusal.status);
+    if let Some(first) = why.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Message {
+        title: format!("jiyu: CORS probably refused {api}"),
+        body: format!("{why}.\nClick to copy `jiyu cors`, which says more."),
+        copy: "jiyu cors".to_owned(),
+    }
+}
+
+/// The project and API pairs already told about, kept on disk so that a
+/// restart does not tell them again.
+pub struct Told {
+    path: PathBuf,
+    notified: Notified,
+}
+
+impl Told {
+    pub fn load(path: PathBuf) -> Self {
+        Self {
+            notified: crate::store::read_json_or_default(&path),
+            path,
+        }
+    }
+
+    async fn first(&mut self, refusal: &CorsRefusal) -> bool {
+        if !self.notified.first(&refusal.project, &refusal.api) {
+            return false;
+        }
+        let (path, notified) = (self.path.clone(), self.notified.clone());
+        let saved = tokio::task::spawn_blocking(move || crate::store::write_json(&path, &notified)).await;
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!("saving which CORS refusals were told failed");
+        }
+        true
+    }
+}
+
+/// Sends a notification for each new URL, for each notice, and for each
+/// project and API the proxy first suspects a CORS refusal of, unless the
+/// config turns notifications off.
 pub async fn run(
     mut urls: mpsc::UnboundedReceiver<String>,
     mut notices: mpsc::UnboundedReceiver<Notice>,
+    mut refusals: mpsc::Receiver<CorsRefusal>,
+    mut told: Told,
     config: Arc<crate::config::Live>,
 ) {
     let send = |message: Message| {
@@ -57,6 +104,11 @@ pub async fn run(
                 // Nothing can announce that notifications stopped working.
                 if notice.item != Item::Notifications {
                     send(for_notice(&notice)).await;
+                }
+            }
+            Some(refusal) = refusals.recv() => {
+                if told.first(&refusal).await {
+                    send(for_refusal(&refusal)).await;
                 }
             }
             else => return,
@@ -109,5 +161,56 @@ mod tests {
         });
         assert_eq!(message.title, "jiyu: trust stopped working");
         assert_eq!(message.copy, "jiyu trust");
+    }
+
+    fn refusal(api: &str, host: &str) -> CorsRefusal {
+        CorsRefusal {
+            project: "shop".into(),
+            api: api.into(),
+            host: host.into(),
+            path: "/api/cart".into(),
+            method: "GET".into(),
+            origin: "https://main.shop.localhost".into(),
+            status: 200,
+            preflight: false,
+            reason: jiyu_api::CorsReason::OtherOrigin,
+            allowed: vec!["http://localhost:3000".into()],
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_api_and_copies_the_command_that_says_more() {
+        let message = for_refusal(&refusal("api", "api.main.shop.localhost"));
+        assert_eq!(
+            message.title,
+            "jiyu: CORS probably refused https://api.main.shop.localhost"
+        );
+        assert!(
+            message
+                .body
+                .starts_with("The answer allows another origin than https://main.shop.localhost."),
+            "{}",
+            message.body
+        );
+        assert_eq!(message.copy, "jiyu cors");
+        let behind = for_refusal(&refusal("/api", "main.shop.localhost"));
+        assert_eq!(
+            behind.title,
+            "jiyu: CORS probably refused https://main.shop.localhost/api"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_project_and_api_is_told_once_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cors-notified.json");
+        let mut told = Told::load(path.clone());
+        assert!(told.first(&refusal("api", "api.main.shop.localhost")).await);
+        assert!(!told.first(&refusal("api", "api.fix-cart.shop.localhost")).await);
+        assert!(told.first(&refusal("/api", "main.shop.localhost")).await);
+
+        let mut restarted = Told::load(path);
+        assert!(!restarted.first(&refusal("api", "api.main.shop.localhost")).await);
+        assert!(!restarted.first(&refusal("/api", "main.shop.localhost")).await);
     }
 }

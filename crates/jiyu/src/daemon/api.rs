@@ -16,8 +16,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, APPROVALS_PATH, CHOICES_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH, PORTS_PATH,
-    RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
+    API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH,
+    PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
@@ -57,6 +57,7 @@ pub struct Own {
     pub reserved: super::reserve::Reservations,
     /// The shared names, while the URLs are shared on the local network.
     pub network: Option<super::network::Published>,
+    pub cors: Option<Arc<jiyu_proxy::cors::Refusals>>,
 }
 
 impl Api {
@@ -175,6 +176,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
         (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
         (&Method::GET, APPROVALS_PATH) => json(&**api.approvals.borrow()),
+        (&Method::GET, CORS_PATH) => json(&api.own.cors.as_ref().map(|seen| seen.now()).unwrap_or_default()),
         (&Method::POST, APPROVALS_PATH) => approve(api, req).await,
         (&Method::POST, TAKE_PATH) => match read_json::<jiyu_api::Take>(req).await {
             Some(take) => json(&api.own.reserved.take(take.port, take.stop).await),
@@ -183,7 +185,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (
             _,
             STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | LOG_PATH | LOG_FOLLOW_PATH | CHOICES_PATH
-            | RESERVE_PATH | APPROVALS_PATH | TAKE_PATH,
+            | RESERVE_PATH | APPROVALS_PATH | TAKE_PATH | CORS_PATH,
         ) => empty(StatusCode::METHOD_NOT_ALLOWED),
         _ => empty(StatusCode::NOT_FOUND),
     }
@@ -696,5 +698,29 @@ mod tests {
         assert_eq!(branch_now(&running(Some(&root), Some("main"))), None);
 
         assert_eq!(branch_now(&running(None, None)), None);
+    }
+
+    #[test]
+    fn a_never_approved_rewrite_or_cors_allowance_is_named_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let config = root.join("jiyu.toml");
+        let approvals = crate::approval::Approvals::default();
+        let unapproved = |servers: &mut Servers| {
+            note_changed_configs(servers, &approvals);
+            servers.unapproved.clone()
+        };
+
+        std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+        assert!(unapproved(&mut running(Some(&root), None)).is_empty());
+
+        let named = [jiyu_api::Reapprove {
+            root: root.display().to_string(),
+            file: config.display().to_string(),
+        }];
+        std::fs::write(&config, "[cors]\nallow = [\"api\"]\n").unwrap();
+        assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+        std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
+        assert_eq!(unapproved(&mut running(Some(&root), None)), named);
     }
 }
