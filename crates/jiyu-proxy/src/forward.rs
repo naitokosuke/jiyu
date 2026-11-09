@@ -157,10 +157,10 @@ impl Proxy {
         }
     }
 
-    /// Trusts `roots` beside the system's for the upstreams of forwards,
-    /// as a test does whose upstream has a certificate from its own CA.
+    /// The CAs the upstreams of forwards are checked against (ADR 0041).
+    /// Without them, nothing is forwarded.
     #[must_use]
-    pub fn trusting(mut self, roots: Vec<rustls::pki_types::CertificateDer<'static>>) -> Self {
+    pub fn trusting(mut self, roots: crate::intercept::Roots) -> Self {
         self.outside = outside::Outside::trusting(roots);
         self
     }
@@ -697,7 +697,7 @@ async fn forward(
     if navigation && let Some(page) = &page {
         proxy.note_navigation(host, page);
     }
-    let mut target = match proxy.way(host, req.uri()) {
+    let mut target = match proxy.way(host, req.uri()).await {
         outside::Way::Answer(res) => return res,
         outside::Way::Outside(uri, client) => Target::Outside { uri, client },
         outside::Way::DevServer => {

@@ -38,9 +38,12 @@ use crate::forward::{
 };
 
 /// An API on the internet is further away than a dev server on loopback.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEAF_LIMIT: usize = 256;
+
+/// The CAs a server outside this machine is checked against, in PEM.
+pub type Roots = Arc<dyn Fn() -> io::Result<String> + Send + Sync>;
 
 pub struct Intercept {
     /// Whether an approved project config declares the host, asked at
@@ -52,7 +55,7 @@ pub struct Intercept {
     pub ca_dir: PathBuf,
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
-    pub upstream_roots: Arc<dyn Fn() -> io::Result<String> + Send + Sync>,
+    pub upstream_roots: Roots,
 }
 
 struct State {
@@ -424,7 +427,7 @@ fn server_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
     Arc::new(config)
 }
 
-fn client_config(pem: &str) -> Result<Arc<ClientConfig>, String> {
+pub(crate) fn client_config(pem: &str) -> Result<Arc<ClientConfig>, String> {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
         let _ = roots.add(cert);

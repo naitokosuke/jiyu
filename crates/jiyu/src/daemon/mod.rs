@@ -118,7 +118,9 @@ pub async fn run() -> anyhow::Result<u8> {
     // shortens it, so the daemon is the only part that can.
     tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
 
-    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
+    let proxy = Arc::new(
+        jiyu_proxy::Proxy::new(routes.clone()).trusting(Arc::new(jiyu_platform::trust::system_certificates)),
+    );
     let (notify_urls, urls) = mpsc::unbounded_channel();
     let (tell_refusals, refusals) = mpsc::channel(16);
     proxy.cors().tell(tell_refusals);

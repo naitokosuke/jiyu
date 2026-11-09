@@ -35,20 +35,18 @@ const PAGE: &str = "main.shop.localhost";
 
 /// A test CA, and a certificate from it for `127.0.0.1`.
 struct Tls {
-    ca: CertificateDer<'static>,
+    /// The CA, in PEM, as the OS's CAs are handed to the proxy.
+    ca: String,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 }
 
 fn tls() -> Tls {
-    let now = time::OffsetDateTime::now_utc();
     let ca_key = KeyPair::generate().unwrap();
     let mut ca = CertificateParams::default();
     ca.distinguished_name.push(DnType::CommonName, "jiyu test CA");
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    ca.not_before = now - time::Duration::hours(1);
-    ca.not_after = now + time::Duration::days(30);
     let ca_cert = ca.self_signed(&ca_key).unwrap();
 
     let key = KeyPair::generate().unwrap();
@@ -58,11 +56,9 @@ fn tls() -> Tls {
     leaf.distinguished_name.push(DnType::CommonName, "127.0.0.1");
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    leaf.not_before = now - time::Duration::hours(1);
-    leaf.not_after = now + time::Duration::days(30);
     let leaf = leaf.signed_by(&key, &Issuer::new(ca, ca_key)).unwrap();
     Tls {
-        ca: ca_cert.der().clone(),
+        ca: ca_cert.pem(),
         chain: vec![leaf.der().clone()],
         key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
     }
@@ -141,12 +137,12 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
 }
 
 /// `hosts` all run on one dev server, and each is approved to send `/api`
-/// to `upstream`.
+/// to `upstream`, whose certificate is checked against `trusted`'s CA.
 async fn proxy(
     hosts: &[&str],
     upstream: &str,
     rewrites: BTreeMap<String, Rewrite>,
-    trusted: Option<&Tls>,
+    trusted: &Tls,
 ) -> (SocketAddr, Arc<Proxy>) {
     let dev = Upstream {
         addr: common::dev_server("127.0.0.1:0").await,
@@ -164,10 +160,8 @@ async fn proxy(
             )
         })
         .collect();
-    let mut proxy = Proxy::new(shared(routes));
-    if let Some(tls) = trusted {
-        proxy = proxy.trusting(vec![tls.ca.clone()]);
-    }
+    let ca = trusted.ca.clone();
+    let proxy = Proxy::new(shared(routes)).trusting(Arc::new(move || Ok(ca.clone())));
     let approved = Approved {
         rewrites,
         forwards: BTreeMap::from([("/api".to_owned(), upstream.to_owned())]),
@@ -207,7 +201,7 @@ async fn a_forwarded_path_reaches_the_upstream_below_the_prefix_and_the_rest_rea
     let tls = tls();
     let (api, asked) = api(&tls).await;
     let upstream = format!("https://127.0.0.1:{}/v1", api.port());
-    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), Some(&tls)).await;
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
 
     let get = to(PAGE, Method::GET, "/api/cart?item=1&x=%20")
         .body(Empty::new())
@@ -243,7 +237,7 @@ async fn the_unified_origin_is_converted_for_what_jiyu_forwards_as_for_what_a_de
     let (api, _) = api(&tls).await;
     let upstream = format!("https://127.0.0.1:{}", api.port());
     let worktrees = [PAGE, "fix-cart.shop.localhost"];
-    let (proxy, hub) = proxy(&worktrees, &upstream, BTreeMap::new(), Some(&tls)).await;
+    let (proxy, hub) = proxy(&worktrees, &upstream, BTreeMap::new(), &tls).await;
     let unified = UnifiedOrigin {
         origin: Some(UNIFIED.to_owned()),
         route: Way::Path,
@@ -296,7 +290,7 @@ async fn an_approved_rewrite_applies_to_what_jiyu_forwards() {
         ..Rewrite::default()
     };
     let rewrites = BTreeMap::from([("/api".to_owned(), rewrite)]);
-    let (proxy, _) = proxy(&[PAGE], &upstream, rewrites, Some(&tls)).await;
+    let (proxy, _) = proxy(&[PAGE], &upstream, rewrites, &tls).await;
 
     let page = format!("https://{PAGE}");
     let post = to(PAGE, Method::POST, "/api/cart")
@@ -310,11 +304,12 @@ async fn an_approved_rewrite_applies_to_what_jiyu_forwards() {
 }
 
 #[tokio::test]
-async fn an_upstream_the_system_does_not_trust_is_sent_nothing() {
+async fn an_upstream_no_trusted_ca_vouches_for_is_sent_nothing() {
+    let another_ca = tls();
     let tls = tls();
     let (api, asked) = api(&tls).await;
     let upstream = format!("https://127.0.0.1:{}", api.port());
-    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), None).await;
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &another_ca).await;
 
     let get = to(PAGE, Method::GET, "/api/cart")
         .header("cookie", "sid=1")
@@ -329,7 +324,7 @@ async fn an_upstream_the_system_does_not_trust_is_sent_nothing() {
 
 #[tokio::test]
 async fn a_forward_to_what_is_not_a_url_says_so() {
-    let (proxy, _) = proxy(&[PAGE], "dev-api.example.com", BTreeMap::new(), None).await;
+    let (proxy, _) = proxy(&[PAGE], "dev-api.example.com", BTreeMap::new(), &tls()).await;
     let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
     let (status, _, body) = send(proxy, get).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);

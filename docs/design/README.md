@@ -252,7 +252,7 @@ PID を条件にすると、その開発サーバーが動いている限り、�
 `Host` を書き換えないのは、フレームワークのホスト検証で拒否されたときに、その拒否を検出して設定の差分を示すためである（[ADR 0014](../adr/0014-framework-compat.md)）
 
 承認済みのプロジェクト設定がパスの転送先を挙げた名前では、そのパスへの要求を開発サーバーではなく設定の URL へ送る（[ADR 0041](../adr/0041-path-forward.md)）
-転送先はどこにあるか分からないため、この接続だけは証明書を `rustls-platform-verifier` で OS の信頼に照らして検証し、`Host` を転送先の名前にして `X-Forwarded-*` を付けない
+転送先はどこにあるか分からないため、この接続だけは証明書を、インターセプトが本来のドメインを確かめるのと同じ OS が TLS のルートとして信頼する CA で検証し、`Host` を転送先の名前にして `X-Forwarded-*` を付けない
 統一 Origin の変換と書き換えは、転送先が開発サーバーか設定の URL かによらず、同じ判断を同じ要求に適用する
 
 要求と応答をどう変えるかの判断（`Origin` と `Referer` の差し替え、`Access-Control-Allow-Origin` の戻し、転送先のアドレスの正規化、画面かどうかの判定）は、要求と設定を入力に取る純粋な関数として `jiyu-core` に置き、hyper に触れる部分はその判断を適用するだけにする
@@ -539,7 +539,7 @@ CLI は、`main` が引数を解釈して `commands` の関数へ渡す形にし
 
 - 非同期の実行：tokio
 - HTTP：hyper と hyper-util（プロキシ）、axum（制御 API）
-- TLS：rustls と tokio-rustls、パスの転送先の証明書の検証に rustls-platform-verifier
+- TLS：rustls と tokio-rustls
 - 証明書：rcgen
 - 検知：listeners、sysinfo、gix
 - 設定：toml、serde_json、etcetera

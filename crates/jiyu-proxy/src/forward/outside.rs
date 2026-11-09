@@ -4,10 +4,8 @@
 //!
 //! Unlike a dev server, which detection found listening on loopback, such
 //! an upstream can be anywhere, so its certificate is checked against the
-//! system's trust.
-
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+//! CAs the OS trusts, as the interception checks the real domains
+//! ([`crate::intercept`]).
 
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode, Uri};
@@ -16,66 +14,58 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use jiyu_core::forward::Forward;
-use rustls::pki_types::CertificateDer;
-use rustls_platform_verifier::Verifier;
+use tokio::sync::OnceCell;
 
 use super::{Body, Proxy, text};
-
-/// Longer than a dev server's: the name is looked up, and the server is
-/// across a network.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::intercept::{self, Roots};
 
 pub(super) type OutsideClient = Client<HttpsConnector<HttpConnector>, Body>;
 
-/// Made on the first forward rather than with the proxy, because on Linux
-/// the verifier reads every certificate the system trusts, which nothing
-/// needs until a config forwards a path.
+/// Made on the first forward rather than with the proxy: reading the CAs
+/// asks the OS about each one, which nothing needs until a config forwards
+/// a path. A failed read is tried again on the next forward.
 #[derive(Default)]
 pub(super) struct Outside {
-    roots: Vec<CertificateDer<'static>>,
-    client: OnceLock<Result<OutsideClient, String>>,
+    roots: Option<Roots>,
+    client: OnceCell<OutsideClient>,
 }
 
 impl Outside {
-    pub(super) fn trusting(roots: Vec<CertificateDer<'static>>) -> Self {
+    pub(super) fn trusting(roots: Roots) -> Self {
         Self {
-            roots,
-            client: OnceLock::new(),
+            roots: Some(roots),
+            client: OnceCell::new(),
         }
     }
 
-    fn client(&self) -> Result<&OutsideClient, &str> {
+    async fn client(&self) -> Result<&OutsideClient, String> {
         self.client
-            .get_or_init(|| client(&self.roots))
-            .as_ref()
-            .map_err(String::as_str)
+            .get_or_try_init(|| async {
+                let roots = self.roots.clone().ok_or("there are no CAs to check it against")?;
+                let pem = tokio::task::spawn_blocking(move || roots())
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
+                Ok(client(intercept::client_config(&pem)?))
+            })
+            .await
     }
 }
 
-fn client(roots: &[CertificateDer<'static>]) -> Result<OutsideClient, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = if roots.is_empty() {
-        Verifier::new(provider.clone())
-    } else {
-        Verifier::new_with_extra_roots(roots.iter().cloned(), provider.clone())
-    }
-    .map_err(|err| err.to_string())?;
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
+    let mut config = std::sync::Arc::unwrap_or_clone(config);
+    // The connector names HTTP/1.1 itself, and refuses a config that has.
+    config.alpn_protocols.clear();
     let mut connector = HttpConnector::new();
     connector.set_nodelay(true);
-    connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    connector.set_connect_timeout(Some(intercept::CONNECT_TIMEOUT));
     connector.enforce_http(false);
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(config)
         .https_or_http()
         .enable_http1()
         .wrap_connector(connector);
-    Ok(Client::builder(TokioExecutor::new()).build(connector))
+    Client::builder(TokioExecutor::new()).build(connector)
 }
 
 /// Where a request goes, as far as the forwards say.
@@ -88,12 +78,11 @@ pub(super) enum Way<'a> {
 }
 
 impl Proxy {
-    pub(super) fn way(&self, host: &str, uri: &Uri) -> Way<'_> {
+    pub(super) async fn way(&self, host: &str, uri: &Uri) -> Way<'_> {
         let asked = uri
             .path_and_query()
             .map_or("/", hyper::http::uri::PathAndQuery::as_str);
-        let approved = self.approved.load();
-        let url = match approved.forward(host, asked) {
+        let url = match self.approved.load().forward(host, asked) {
             None => return Way::DevServer,
             Some(Forward::To(url)) => url,
             Some(Forward::NotAUrl(upstream)) => return Way::Answer(not_a_url(host, upstream)),
@@ -101,13 +90,14 @@ impl Proxy {
         let Ok(uri) = Uri::try_from(url.as_str()) else {
             return Way::Answer(not_a_url(host, jiyu_core::forward::origin(&url)));
         };
-        match self.outside.client() {
+        match self.outside.client().await {
             Ok(client) => Way::Outside(uri, client),
             Err(err) => {
-                tracing::warn!(%host, %err, "the system's trust could not be read for a forward");
+                let upstream = named(&uri);
+                tracing::warn!(%host, %upstream, %err, "the certificates of the upstream a forward names cannot be checked");
                 Way::Answer(text(
                     StatusCode::BAD_GATEWAY,
-                    &format!("jiyu could not read the certificates the system trusts: {err}\n"),
+                    &format!("jiyu cannot check the certificate of {upstream}: {err}\n"),
                 ))
             }
         }
