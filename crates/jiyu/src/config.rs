@@ -129,9 +129,9 @@ impl std::fmt::Display for UnknownKey {
 }
 
 /// Only a setting whose key the documents already fix belongs here. For the
-/// unbuilt settings left — publishing on the network, Docker's ports — no
-/// key name has been decided, and guessing one here would put a name in the
-/// user's mouth that nothing else in jiyu uses.
+/// unbuilt setting left — publishing on the network — no key name has been
+/// decided, and guessing one here would put a name in the user's mouth that
+/// nothing else in jiyu uses.
 const NOT_BUILT: [(&str, &str); 0] = [];
 
 /// Both files now skip a key they do not read rather than refusing the
