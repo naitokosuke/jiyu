@@ -39,7 +39,7 @@ pub fn script(files: &Files, shell: Shell) -> String {
     let repos = quote(&files.repos);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
-    let bypass = super::proxy::entry(crate::daemon::state::TLD);
+    let bypass = super::proxy::entry(crate::tld::current().as_str());
     match shell {
         Shell::Zsh => format!(
             r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
@@ -510,7 +510,7 @@ mod tests {
         let files = files(&tmp.path().join("data"));
         let elsewhere = tmp.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
-        let entry = super::super::proxy::entry(crate::daemon::state::TLD);
+        let entry = super::super::proxy::entry(crate::tld::current().as_str());
 
         for shell in Shell::ALL {
             let print = r#"echo "$NO_PROXY|$no_proxy""#;

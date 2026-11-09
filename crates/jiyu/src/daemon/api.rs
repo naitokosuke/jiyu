@@ -269,7 +269,7 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
             server.rejected = Some(jiyu_api::HostCheck {
                 framework: turned.rejection.framework.to_owned(),
                 file: turned.rejection.file.to_owned(),
-                diff: turned.rejection.diff.to_owned(),
+                diff: turned.rejection.diff_for(host),
             });
         }
         if let Some(refused) = refused

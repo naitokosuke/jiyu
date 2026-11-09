@@ -5,18 +5,37 @@ use std::path::{Path, PathBuf};
 
 use jiyu_platform::trust::{self, TrustError};
 
-use crate::daemon::state::TLD;
+use crate::tld::Tld;
 
 pub fn dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("ca"))
 }
 
-pub fn ensure(dir: &Path) -> anyhow::Result<()> {
+pub fn ensure(dir: &Path, tld: Tld) -> anyhow::Result<()> {
     if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate(dir, &[TLD])?;
-        tracing::info!(dir = %dir.display(), "created the local CA");
+        jiyu_pki::ca::generate(dir, &[tld.as_str()])?;
+        tracing::info!(dir = %dir.display(), %tld, "created the local CA");
     }
     Ok(())
+}
+
+/// A new CA for `tld` in place of the one in `dir`, with the old root taken
+/// out of the trust store first when `untrust_old`.
+pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
+    let root = jiyu_pki::ca::root_path(dir);
+    if untrust_old && !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty() {
+        trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
+            .map_err(|err| anyhow::anyhow!("removing the old CA failed: {err}"))?;
+    }
+    for file in ["root.pem", "intermediate.pem", "intermediate.key", "permitted"] {
+        match std::fs::remove_file(dir.join(file)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(anyhow::anyhow!("removing the old {file}: {err}"));
+            }
+            _ => {}
+        }
+    }
+    ensure(dir, tld)
 }
 
 /// Registering is the one step of the setup whose answer can come from

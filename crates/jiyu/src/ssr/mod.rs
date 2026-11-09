@@ -222,7 +222,7 @@ pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String 
 }
 
 pub fn ensure(files: &Files) -> anyhow::Result<()> {
-    crate::ca::ensure(&crate::ca::dir()?)?;
+    crate::ca::ensure(&crate::ca::dir()?, crate::tld::current())?;
     if !files.bundle.is_file() {
         files.write_bundle()?;
     }
@@ -245,7 +245,7 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     ensure(&files)?;
     let mut child = std::process::Command::new(program);
     child.args(args);
-    let bypass = proxy::bypass_here(crate::daemon::state::TLD);
+    let bypass = proxy::bypass_here(crate::tld::current().as_str());
     // A dev server that renames itself writes over the region holding both
     // its command line and its environment, and the marker below goes with
     // it — which is every Rails application, because Puma does this (#127).

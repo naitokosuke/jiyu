@@ -228,6 +228,19 @@ mod tests {
     }
 
     #[test]
+    fn the_urls_follow_the_tld_in_effect() {
+        let servers = Servers {
+            reserved: vec![row(3000, "shop", Standing::Held)],
+            running: vec![running("https://main.shop.test", 10, 5173)],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 3000  shop  held by jiyu\n    https://main.shop.test\n"
+        );
+    }
+
+    #[test]
     fn a_port_that_came_free_says_how_to_hold_it() {
         let servers = Servers {
             reserved: vec![row(4000, "docs", Standing::Free)],

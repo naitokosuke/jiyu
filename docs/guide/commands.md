@@ -109,6 +109,7 @@ jiyu はプロジェクトのファイルを書き換えないので、この項
 
 統一 Origin のために確保するポートを一行ずつ示し、それぞれを誰が使っているかを並べる（[予約ポート](cors-and-auth.md#予約ポート)）
 各行の下には、そのプロジェクトで稼働中の URL、すなわち Origin の差し替えが効く URL が並ぶ
+URL はいま効いている TLD のもので、次の例は既定の `.localhost` である（[ADR 0032](../adr/0032-switching-the-tld.md)）
 
 ```text
 $ jiyu port
@@ -160,6 +161,7 @@ Vite のように使用中のポートを避ける開発サーバーは別のポ
 該当する CA があれば `jiyu doctor` が知らせる
 デーモンは CA を見に行っているため、作り直した CA は数秒で使われるようになる
 デーモンを再起動する必要はない
+作り直す CA はいま効いている TLD のためのもので、設定で変えた TLD へ差し替えるのは `jiyu doctor --fix` である（[ADR 0032](../adr/0032-switching-the-tld.md)）
 
 ### jiyu untrust
 

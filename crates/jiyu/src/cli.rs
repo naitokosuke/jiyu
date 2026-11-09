@@ -173,12 +173,25 @@ pub struct Unreachable {
 /// table two days before the list was found to be a list, and until then
 /// `jiyu ls` printed every URL of a machine that resolved none of them and
 /// `jiyu url` handed an agent one and exited 0 (#193).
+///
+/// The browsers that resolve names themselves do it for `.localhost` only,
+/// so under another TLD (ADR 0032) the names they would reach are none.
 pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
+    let browsers_resolve = servers
+        .running
+        .iter()
+        .map(|s| &s.url)
+        .chain(servers.stopped.iter().map(|s| &s.url))
+        .all(|url| url.ends_with(".localhost"));
     let (reach, row) = servers
         .health
         .iter()
         .filter(|h| !h.ok)
         .filter_map(|h| Item::from_name(&h.item).map(|item| (item.reach_when_broken(), h)))
+        .map(|(reach, h)| match reach {
+            Reach::OwnResolverBrowsers if !browsers_resolve => (Reach::Nobody, h),
+            reach => (reach, h),
+        })
         .max_by_key(|(reach, _)| *reach)?;
     let cause = row.cause.as_deref().unwrap_or("not working");
     let item = &row.item;
@@ -690,6 +703,18 @@ mod tests {
         // the cause over again: the clients that get nothing are named
         // once on this screen.
         assert_eq!(out.matches("Safari, curl, and SSR").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn under_another_tld_names_that_do_not_resolve_reach_nobody() {
+        let servers = Servers {
+            running: vec![running("https://main.shop.test", "/src/shop")],
+            health: vec![broken(Item::NameResolution, false)],
+            ..Servers::default()
+        };
+        let blocked = unreachable(&servers).expect("the names do not resolve");
+        assert_eq!(blocked.reach, Reach::Nobody);
+        assert!(!ls(&servers, false).contains("Chrome"));
     }
 
     #[test]
