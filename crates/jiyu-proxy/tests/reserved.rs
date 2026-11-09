@@ -3,6 +3,7 @@
 //! The user is sent to this number by an API's allow-list, so what they
 //! meet has to be the list of worktrees rather than a refused connection.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty};
@@ -12,6 +13,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::routes::{Route, Routes};
 use jiyu_core::server::{Scheme, Upstream};
+use jiyu_proxy::Proxy;
 use tokio::net::{TcpListener, TcpStream};
 
 fn running(hosts: &[&str]) -> Routes {
@@ -58,14 +60,13 @@ async fn the_held_port_names_the_worktrees_whatever_is_asked_of_it() {
     let routes = jiyu_proxy::routes::shared(running(&["main.shop.localhost", "fix-cart.shop.localhost"]));
     tokio::spawn(jiyu_proxy::serve_reserved(
         listener,
-        routes.clone(),
+        Arc::new(Proxy::new(routes)),
         addr.port(),
         "shop".to_owned(),
     ));
 
-    // The path an auth provider sends the browser back to is as much this
-    // port as `/` is, and neither is a dev server's (ADR 0020 is where
-    // that one stops being this page).
+    // With no project declaring the path an auth provider sends the
+    // browser back to, it is as much this port as `/` is.
     for path in ["/", "/callback?code=1", "/api/cart"] {
         let (status, kind, body) = get(addr, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -84,7 +85,7 @@ async fn with_nothing_running_the_page_says_so_rather_than_listing_nothing() {
     let routes = jiyu_proxy::routes::shared(Routes::default());
     tokio::spawn(jiyu_proxy::serve_reserved(
         listener,
-        routes,
+        Arc::new(Proxy::new(routes)),
         addr.port(),
         "shop".to_owned(),
     ));
