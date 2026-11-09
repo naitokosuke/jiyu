@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub open_in_browser: bool,
     pub notifications: bool,
+    /// False keeps jiyu's root CA out of the trust store (ADR 0029).
+    pub trust: bool,
     pub dev_commands: Vec<String>,
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
@@ -125,10 +127,10 @@ impl std::fmt::Display for UnknownKey {
 }
 
 /// Only the one whose spelling the documents already fix is here: `tld` is
-/// the key ADR 0002 promised. For the rest of the unbuilt settings — not
-/// registering with the trust store, publishing on the network, Docker's
-/// ports — no key name has been decided, and guessing one here would put a
-/// name in the user's mouth that nothing else in jiyu uses.
+/// the key ADR 0002 promised. For the rest of the unbuilt settings —
+/// publishing on the network, Docker's ports — no key name has been
+/// decided, and guessing one here would put a name in the user's mouth that
+/// nothing else in jiyu uses.
 const NOT_BUILT: [(&str, &str); 1] = [(
     "tld",
     "every name still ends in `.localhost`, which the CA's name constraints, \
@@ -189,6 +191,7 @@ impl Default for Config {
             dev_commands: Vec::new(),
             disabled_presets: Vec::new(),
             notifications: true,
+            trust: true,
             ports: Ports::default(),
             ignore: Ignore::default(),
             logs: Logs::default(),
@@ -365,6 +368,15 @@ pub fn load(dir: &Path) -> anyhow::Result<Config> {
     };
     let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     parse(&path, &text).with_context(|| format!("reading {}", path.display()))
+}
+
+/// A file that cannot be read means the default; `jiyu doctor` names the
+/// error on its `Config` line.
+pub fn registers_trust() -> bool {
+    dir()
+        .ok()
+        .and_then(|dir| load(&dir).ok())
+        .is_none_or(|config| config.trust)
 }
 
 fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {

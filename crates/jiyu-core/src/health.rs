@@ -114,7 +114,15 @@ pub enum Reach {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
     Ok,
-    Failing { cause: String },
+    Failing {
+        cause: String,
+    },
+    /// Not working because a setting asks for it: shown as the user's
+    /// choice for as long as the setting says so, and recorded nowhere, so
+    /// that the next check without it is an ordinary failure.
+    TurnedOff {
+        cause: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +237,22 @@ impl Health {
                     notice,
                 )
             }
+            Check::TurnedOff { cause } => {
+                // What the setting kept out never worked meanwhile, so
+                // taking the setting away does not announce it as lost.
+                *history = History::default();
+                (
+                    Status {
+                        item,
+                        ok: false,
+                        cause: Some(cause),
+                        fix: None,
+                        declined: true,
+                        lost: false,
+                    },
+                    None,
+                )
+            }
         };
         self.current.insert(item, status);
         notice
@@ -304,6 +328,29 @@ mod tests {
         assert!(health.problems().is_empty());
         let status = &health.statuses()[0];
         assert!(status.declined && !status.ok && status.fix.is_none());
+    }
+
+    #[test]
+    fn a_part_a_setting_turns_off_is_a_choice_only_while_the_setting_says_so() {
+        let mut health = Health::default();
+        health.report(Item::Trust, Check::Ok);
+        let off = Check::TurnedOff {
+            cause: "trust = false".into(),
+        };
+        assert_eq!(health.report(Item::Trust, off), None);
+        assert!(health.problems().is_empty());
+        let status = &health.statuses()[0];
+        assert!(status.declined && !status.ok && status.fix.is_none());
+        // Nothing of it is kept: the user's recorded choices are untouched.
+        assert!(health.declined().is_empty());
+
+        // The setting gone, an untrusted root is an ordinary failure with
+        // its fix, and not a part that stopped working.
+        assert_eq!(health.report(Item::Trust, failing("not trusted")), None);
+        let problems = health.problems();
+        assert_eq!(problems.len(), 1);
+        assert!(!problems[0].lost);
+        assert_eq!(problems[0].fix.as_deref(), Some("jiyu trust"));
     }
 
     #[test]

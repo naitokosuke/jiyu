@@ -716,9 +716,8 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// A registered server, which would otherwise get a URL, kept from
-/// one by an ignore list; what comes back is the reason `jiyu ls --all`
-/// gives.
+/// A registered server, which would otherwise get a URL, kept from one by
+/// an ignore list; what comes back is the reason `jiyu ls --all` gives.
 async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(repo_name(stem));

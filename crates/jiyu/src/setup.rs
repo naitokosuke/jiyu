@@ -1,5 +1,5 @@
 //! `jiyu setup`: shows a project's config and records the user's approval
-//! of it (ADR 0016, ADR 0029).
+//! of it (ADR 0016, ADR 0031).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;

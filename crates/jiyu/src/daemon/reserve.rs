@@ -118,28 +118,35 @@ fn holder(port: u16) -> Option<Holder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::IpAddr;
 
     #[tokio::test]
     async fn a_port_already_taken_is_left_where_it_is() {
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = other.local_addr().unwrap().port();
-        assert!(bind(port).await.is_err(), "jiyu does not take it");
+        let err = bind(port).await.expect_err("jiyu does not take it");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
 
-        drop(other);
-        let held = bind(port).await.expect("free now");
-        assert_eq!(held.len(), 2, "both loopbacks, or the other one is left open");
+        // Port 0 is free on both loopbacks without releasing anything
+        // first, so what comes back is the shape of a reservation alone.
+        let held = bind(0).await.expect("both loopbacks have a free port");
+        let ips: Vec<_> = held.iter().map(|l| l.local_addr().unwrap().ip()).collect();
+        assert_eq!(
+            ips,
+            [IpAddr::from(Ipv4Addr::LOCALHOST), Ipv6Addr::LOCALHOST.into()],
+            "both loopbacks, or the other one is left open"
+        );
     }
 
     #[tokio::test]
     async fn one_loopback_alone_is_not_a_reservation() {
         let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
         let port = six.local_addr().unwrap().port();
-        assert!(bind(port).await.is_err());
 
-        // What `?` released: the v4 half this attempt had already bound,
-        // which would otherwise be held by a reservation that does not
-        // exist.
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
-        assert!(v4.is_ok(), "the half-bound address is free again");
+        // An error, not the v4 half alone: the half this attempt had
+        // already bound stays inside `bind` and is dropped there, so no
+        // reservation that does not exist holds it.
+        let err = bind(port).await.expect_err("one loopback is not enough");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
     }
 }

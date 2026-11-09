@@ -95,6 +95,7 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let ties = tied_ports.clone();
     tokio::spawn(records::save_ports_on_change(tied_ports.clone()));
+    let trust_rechecks = chosen.clone();
     tokio::spawn(records::save_choices_on_change(chosen));
     tokio::spawn(records::save_approvals_on_change(approvals.clone()));
     tokio::spawn(records::save_on_change(store, records.clone()));
@@ -136,10 +137,21 @@ pub async fn run() -> anyhow::Result<u8> {
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
-    serve_https(&tx, &routes, &proxy, &ports, &data_dir, ssr).await;
+    if serve_https(&routes, &proxy, &ports, &data_dir, ssr).await {
+        tokio::spawn(health::check_trust(
+            jiyu_pki::ca::root_path(&data_dir.join("ca")),
+            config.clone(),
+            trust_rechecks,
+            tx.clone(),
+        ));
+    }
 
     let dns_error = dns::start(state::TLD).await;
-    tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
+    tokio::spawn(health::watch_name_resolution(
+        dns_error,
+        routes.clone(),
+        tx.clone(),
+    ));
 
     if retake::wanted(started_at_login, standard) {
         tokio::spawn(retake::watch(
@@ -268,21 +280,21 @@ async fn serve_http(
 }
 
 /// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
-/// the control API keep running.
+/// the control API keep running. False then, and there is no CA to check
+/// the trust of.
 async fn serve_https(
-    core: &mpsc::Sender<state::Incoming>,
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
     ports: &crate::config::Ports,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
-) {
+) -> bool {
     let ca_dir = data_dir.join("ca");
     let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone()) {
         Ok(tls) => tls,
         Err(err) => {
             tracing::error!(%err, "HTTPS is unavailable");
-            return;
+            return false;
         }
     };
     // Made again at every start, so the bundle follows the OS's CAs and the
@@ -301,11 +313,8 @@ async fn serve_https(
     {
         tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
     }
-    tokio::spawn(health::check_trust(
-        jiyu_pki::ca::root_path(&ca_dir),
-        core.clone(),
-    ));
     tokio::spawn(follow_ca(resolver, ca_dir));
+    true
 }
 
 /// Keeps the certificates the daemon presents in step with the CA on disk.

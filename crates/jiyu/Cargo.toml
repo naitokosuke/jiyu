@@ -15,7 +15,7 @@ jiyu-pki.workspace = true
 jiyu-platform.workspace = true
 jiyu-proxy.workspace = true
 rustls.workspace = true
-# Already built for rustls; here for the digest of a project config (ADR 0029).
+# Already built for rustls; here for the digest of a project config (ADR 0031).
 ring = "0.17"
 
 anyhow.workspace = true

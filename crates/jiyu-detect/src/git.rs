@@ -261,7 +261,7 @@ pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
 }
 
 /// What every worktree of one repository shares, and a second clone does
-/// not: the Git directory the refs live in (ADR 0029).
+/// not: the Git directory the refs live in (ADR 0031).
 pub fn repository(worktree: &Path) -> Option<PathBuf> {
     common_git_dir(worktree).map(|common| canonical(&common))
 }

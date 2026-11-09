@@ -1,5 +1,5 @@
 //! Which project configs the user approved, and for which content
-//! (ADR 0016, ADR 0029).
+//! (ADR 0016, ADR 0031).
 //!
 //! The core owns the record, so `jiyu setup` and a rewrite by jiyu's own
 //! commands are one writer's changes. Reading the file and hashing it is

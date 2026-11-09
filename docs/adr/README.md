@@ -39,4 +39,5 @@
 - [プロキシの除外リストに jiyu の TLD を加える](0026-proxy-bypass-for-jiyus-tld.md)
 - [`jiyu run` が起動する開発サーバーに、割り当てる名前を環境変数で伝える](0027-run-tells-the-assigned-name.md)
 - [検知の無視リストのパターンを、`jiyu ls --all` が示すコマンドラインの一部として書く](0028-ignore-patterns.md)
-- [承認の記録を、Worktree が共有する Git ディレクトリと内容のハッシュで引き、端末の前の利用者だけが承認する](0029-approval-record.md)
+- [信頼ストアへの登録を試みない設定を、書いてある間だけ利用者の選択として扱う](0029-skip-trust-store-registration.md)
+- [承認の記録を、Worktree が共有する Git ディレクトリと内容のハッシュで引き、端末の前の利用者だけが承認する](0031-approval-record.md)

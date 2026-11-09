@@ -54,7 +54,7 @@ pub fn path(domain: &str) -> PathBuf {
 /// caller that does not exist yet. Labels of letters, digits and hyphens,
 /// separated by dots, which is what a resolver file may be named after
 /// (resolver(5)) and which cannot contain a separator or a `..`.
-fn is_domain(domain: &str) -> bool {
+pub(crate) fn is_domain(domain: &str) -> bool {
     !domain.is_empty()
         && domain.len() <= 253
         && domain.split('.').all(|label| {

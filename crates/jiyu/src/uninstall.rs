@@ -28,6 +28,14 @@ pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
     agent_step(&ask, &home).await?;
     ca_step(&ask)?;
     resolver_step(&ask)?;
+    if let Err(err) = crate::hosts::remove_step(&ask, &jiyu_platform::hosts::HostsFile::system()) {
+        println!(
+            "! Removing them failed: {err:#}\n  Deleting the lines that end in `{}` from {} does \
+             the same by hand.",
+            jiyu_platform::hosts::MARK,
+            jiyu_platform::hosts::PATH
+        );
+    }
     hooks_step(&ask, &home)?;
     let files_gone = files_step(&ask)?;
     settings_step(&ask)?;

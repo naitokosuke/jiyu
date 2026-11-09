@@ -1,5 +1,5 @@
 //! A project's config as approval sees it, and the file the approvals are
-//! kept in (ADR 0016, ADR 0029).
+//! kept in (ADR 0016, ADR 0031).
 //!
 //! The record is `jiyu_core::approval`, which the core owns; this is the
 //! disk around it. The daemon writes the record, and the CLI writes it
