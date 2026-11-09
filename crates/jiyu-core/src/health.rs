@@ -25,16 +25,20 @@ pub enum Item {
     Notifications,
     ShellHook,
     NameResolution,
+    /// Sharing the URLs on the local network (ADR 0012), while the setting
+    /// asks for it.
+    Network,
 }
 
 impl Item {
-    pub const ALL: [Item; 6] = [
+    pub const ALL: [Item; 7] = [
         Item::Trust,
         Item::StandardPorts,
         Item::Autostart,
         Item::Notifications,
         Item::ShellHook,
         Item::NameResolution,
+        Item::Network,
     ];
 
     pub fn fix(self) -> &'static str {
@@ -44,7 +48,8 @@ impl Item {
             | Item::Autostart
             | Item::Notifications
             | Item::ShellHook
-            | Item::NameResolution => "jiyu doctor --fix",
+            | Item::NameResolution
+            | Item::Network => "jiyu doctor --fix",
         }
     }
 
@@ -56,6 +61,7 @@ impl Item {
             Item::Notifications => "notifications",
             Item::ShellHook => "shell hook",
             Item::NameResolution => "name resolution",
+            Item::Network => "local network",
         }
     }
 
@@ -65,7 +71,11 @@ impl Item {
 
     pub fn reach_when_broken(self) -> Reach {
         match self {
-            Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook => Reach::Everyone,
+            // The shared names are an addition: the URLs on this machine
+            // reach what they reached before.
+            Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook | Item::Network => {
+                Reach::Everyone
+            }
             Item::NameResolution => Reach::OwnResolverBrowsers,
             Item::StandardPorts => Reach::Nobody,
         }
@@ -75,6 +85,7 @@ impl Item {
         match self {
             Item::Trust => Watch::Every(Duration::from_hours(1)),
             Item::StandardPorts => Watch::OnEvent,
+            Item::Network => Watch::Every(Duration::from_secs(3)),
             Item::Autostart | Item::Notifications | Item::ShellHook | Item::NameResolution => {
                 Watch::Every(Duration::from_secs(60))
             }
@@ -365,7 +376,13 @@ mod tests {
     fn only_the_ports_and_the_names_take_the_urls_away() {
         // 「一つの機能の縮退がほかの機能の稼働を妨げない」: the URL works,
         // and what is broken is felt elsewhere.
-        for item in [Item::Trust, Item::Autostart, Item::Notifications, Item::ShellHook] {
+        for item in [
+            Item::Trust,
+            Item::Autostart,
+            Item::Notifications,
+            Item::ShellHook,
+            Item::Network,
+        ] {
             assert_eq!(item.reach_when_broken(), Reach::Everyone, "{}", item.name());
         }
         // ADR 0006: a URL without a port number reaches nothing at all.

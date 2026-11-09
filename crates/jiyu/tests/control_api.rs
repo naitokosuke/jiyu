@@ -485,6 +485,7 @@ fn running_server(host: &str, pid: u32) -> jiyu_api::RunningServer {
         branch_now: None,
         rejected: None,
         refused_upgrade: None,
+        network_url: None,
         place: jiyu_api::Place {
             worktree: Some("/src/shop".into()),
             repo: Some("shop".into()),
@@ -665,6 +666,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
                 reserved: jiyu::daemon::reserve::Reservations::default(),
                 log: Some(log.clone()),
                 ports_explanation: None,
+                network: None,
             },
             ..Api::empty()
         },
@@ -743,6 +745,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
                 reserved: jiyu::daemon::reserve::Reservations::default(),
                 log: None,
                 ports_explanation: Some(why),
+                network: None,
             },
             ..Api::empty()
         },
@@ -938,6 +941,7 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
                 ),
                 log: None,
                 ports_explanation: None,
+                network: None,
             },
             ..Api::empty()
         },

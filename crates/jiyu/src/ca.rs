@@ -19,6 +19,20 @@ pub fn ensure(dir: &Path, tld: Tld) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The CA of the names shared on the local network (ADR 0034), which only
+/// other devices trust.
+pub fn network_dir() -> anyhow::Result<PathBuf> {
+    Ok(jiyu_platform::paths::data_dir()?.join("network-ca"))
+}
+
+pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
+    if !jiyu_pki::ca::exists(dir) {
+        jiyu_pki::ca::generate_network(dir)?;
+        tracing::info!(dir = %dir.display(), "created the CA for the local network");
+    }
+    Ok(())
+}
+
 /// A new CA for `tld` in place of the one in `dir`, with the old root taken
 /// out of the trust store first when `untrust_old`.
 pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {

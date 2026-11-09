@@ -157,7 +157,64 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
     }
+    let lan = crate::config::load(&config_dir).is_ok_and(|config| config.lan);
+    findings.push(network_finding(lan, servers.as_ref()));
     Ok(findings)
+}
+
+/// Shown whether it is on or off: on, it says the URLs are shared and
+/// lists them (requirements: 同一ネットワークへの公開); off, it is the
+/// setting's choice.
+pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Finding {
+    let finding = |state, detail: String, fix| Finding {
+        title: "Local network",
+        state,
+        detail,
+        fix,
+    };
+    if !lan {
+        return finding(
+            State::Declined,
+            "not shared; `lan = true` in the config shares every URL on the local network".to_owned(),
+            None,
+        );
+    }
+    let Some(servers) = servers else {
+        return finding(
+            State::Unknown,
+            "unknown while the daemon is not running".to_owned(),
+            None,
+        );
+    };
+    let Some(row) = servers.health.iter().find(|h| h.item == Item::Network.name()) else {
+        return finding(
+            State::Unknown,
+            "unknown: the running daemon is older than this jiyu".to_owned(),
+            Some(Fix::RestartDaemon),
+        );
+    };
+    if row.declined {
+        return finding(
+            State::Unknown,
+            "the daemon has not read `lan = true` yet; it does within seconds".to_owned(),
+            None,
+        );
+    }
+    if !row.ok {
+        let cause = row.cause.clone().unwrap_or_default();
+        let fix = cause.contains("Local Network").then_some(Fix::LocalNetwork);
+        return finding(State::Failing, cause, fix);
+    }
+    let mut detail = servers.network.as_ref().map_or_else(
+        || "shared on the local network".to_owned(),
+        |network| crate::cli::shared_line(network, crate::daemon::starts::now()),
+    );
+    for server in &servers.running {
+        if let Some(url) = &server.network_url {
+            let _ = write!(detail, "\n{url}  for {}", server.url);
+        }
+    }
+    finding(State::Ok, detail, None)
 }
 
 fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
@@ -993,6 +1050,7 @@ mod tests {
             branch_now: None,
             rejected: None,
             refused_upgrade: None,
+            network_url: None,
             place: jiyu_api::Place {
                 worktree: None,
                 repo: None,
@@ -1285,5 +1343,78 @@ mod tests {
         // What the daemon does with the file is unchanged, so the line must
         // not repeat the wording for a file it threw away.
         assert!(!named.detail.contains("last good config"), "{}", named.detail);
+    }
+
+    fn network_row(ok: bool, cause: Option<&str>) -> jiyu_api::HealthStatus {
+        jiyu_api::HealthStatus {
+            item: Item::Network.name().to_owned(),
+            ok,
+            cause: cause.map(str::to_owned),
+            fix: (!ok).then(|| Item::Network.fix().to_owned()),
+            declined: false,
+            lost: false,
+        }
+    }
+
+    #[test]
+    fn sharing_on_the_network_lists_the_shared_urls_while_it_is_on() {
+        let servers = jiyu_api::Servers {
+            running: vec![jiyu_api::RunningServer {
+                network_url: Some("https://main-shop.local".to_owned()),
+                ..running("https://main.shop.localhost")
+            }],
+            health: vec![network_row(true, None)],
+            network: Some(jiyu_api::Network {
+                addresses: vec!["192.168.1.5".to_owned()],
+                changed: None,
+            }),
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(true, Some(&servers));
+        assert_eq!(finding.state, State::Ok);
+        assert!(
+            finding
+                .detail
+                .starts_with("Shared on the local network at 192.168.1.5"),
+            "{}",
+            finding.detail
+        );
+        assert!(
+            finding
+                .detail
+                .contains("https://main-shop.local  for https://main.shop.localhost"),
+            "{}",
+            finding.detail
+        );
+
+        let off = network_finding(false, Some(&servers));
+        assert_eq!(off.state, State::Declined);
+        assert!(off.detail.contains("lan = true"), "{}", off.detail);
+    }
+
+    #[test]
+    fn no_permission_to_use_the_network_is_fixed_in_the_settings() {
+        let servers = jiyu_api::Servers {
+            health: vec![network_row(
+                false,
+                Some(
+                    "macOS has not let jiyu use the local network (System Settings, Privacy & Security, Local Network)",
+                ),
+            )],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(true, Some(&servers));
+        assert_eq!(finding.state, State::Failing);
+        assert_eq!(finding.fix, Some(Fix::LocalNetwork));
+
+        let taken = jiyu_api::Servers {
+            health: vec![network_row(false, Some("0.0.0.0:443 could not be taken"))],
+            ..jiyu_api::Servers::default()
+        };
+        assert_eq!(
+            network_finding(true, Some(&taken)).fix,
+            None,
+            "the settings do not help there"
+        );
     }
 }

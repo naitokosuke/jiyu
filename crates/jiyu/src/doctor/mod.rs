@@ -62,6 +62,9 @@ pub enum Fix {
     /// jiyu.app again from the binary that is asking when it holds another
     /// one, so this does move the daemon onto the new jiyu (ADR 0019).
     RestartDaemon,
+    /// Open the settings where macOS lets jiyu use the local network. Only
+    /// the user can turn it on there.
+    LocalNetwork,
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
@@ -177,6 +180,13 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         Fix::RestartDaemon => {
             crate::init::stop()?;
             crate::init::start().await?;
+        }
+        Fix::LocalNetwork => {
+            println!(
+                "  Turn on jiyu under Local Network in the settings that opened; jiyu announces \
+                 the names again by itself within seconds."
+            );
+            jiyu_platform::desktop::open(jiyu_platform::mdns::PERMISSION_SETTINGS_URL)?;
         }
         Fix::Notifications => {
             crate::choices::record(&[Item::Notifications], false).await?;

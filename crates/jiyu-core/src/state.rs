@@ -437,6 +437,7 @@ impl State {
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
+                    network_url: None,
                     place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
                     pids,
@@ -502,6 +503,9 @@ impl State {
             // Read off the project files when the list is asked for, as the
             // checked-out branch is (`jiyu::daemon::api`).
             reapprove: Vec::new(),
+            // Kept by the part that shares the names, which owns the
+            // sockets and the announcements (`jiyu::daemon::network`).
+            network: None,
         }
     }
 }

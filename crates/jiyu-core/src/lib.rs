@@ -9,6 +9,7 @@ pub mod health;
 pub mod ignore;
 pub mod judge;
 pub mod label;
+pub mod lan;
 pub mod name;
 pub mod ports;
 pub mod probe;

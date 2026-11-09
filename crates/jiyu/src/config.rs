@@ -24,6 +24,10 @@ use serde::{Deserialize, Serialize};
 // itself never writes the file.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a setting the user writes as true or false"
+)]
 pub struct Config {
     /// Takes effect with a CA made for it ([`crate::tld`]).
     pub tld: jiyu_core::tld::Tld,
@@ -31,6 +35,9 @@ pub struct Config {
     pub notifications: bool,
     /// False keeps jiyu's root CA out of the trust store (ADR 0029).
     pub trust: bool,
+    /// True shares every URL on the local network under a `.local` name
+    /// (ADR 0012).
+    pub lan: bool,
     pub dev_commands: Vec<String>,
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
@@ -128,10 +135,8 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Only a setting whose key the documents already fix belongs here. For the
-/// unbuilt setting left — publishing on the network — no key name has been
-/// decided, and guessing one here would put a name in the user's mouth that
-/// nothing else in jiyu uses.
+/// Only a setting whose key the documents already fix belongs here; every
+/// one of them is built now.
 const NOT_BUILT: [(&str, &str); 0] = [];
 
 /// Both files now skip a key they do not read rather than refusing the
@@ -190,6 +195,7 @@ impl Default for Config {
             disabled_presets: Vec::new(),
             notifications: true,
             trust: true,
+            lan: false,
             ports: Ports::default(),
             ignore: Ignore::default(),
             logs: Logs::default(),
@@ -586,6 +592,14 @@ mod tests {
     }
 
     #[test]
+    fn sharing_on_the_network_is_off_until_it_is_asked_for() {
+        assert!(!Config::default().lan);
+        let config: Config = toml::from_str("lan = true\n").unwrap();
+        assert!(config.lan);
+        assert!(config.unknown_keys().is_empty());
+    }
+
+    #[test]
     fn both_ignore_lists_take_patterns() {
         let config: Config = toml::from_str("[ignore]\npatterns = [\"storybook\"]\n").unwrap();
         assert!(config.unknown_keys().is_empty());
@@ -652,7 +666,7 @@ mod tests {
         let path = Path::new("config.json");
         let config: Config = parse(
             path,
-            r#"{"notifications": false, "lan": true, "ignore": {"processes": ["storybook"]}}"#,
+            r#"{"notifications": false, "opne_in_browser": true, "ignore": {"processes": ["storybook"]}}"#,
         )
         .unwrap();
         assert!(!config.notifications);
@@ -662,7 +676,7 @@ mod tests {
         );
         let named = config.unknown_keys();
         assert_eq!(named.len(), 1, "{named:?}");
-        assert_eq!(named[0].path, "lan");
+        assert_eq!(named[0].path, "opne_in_browser");
     }
 
     #[test]
@@ -702,7 +716,7 @@ mod tests {
         let live = Live::new(dir.path().to_owned());
         assert!(!live.get().notifications);
 
-        std::fs::write(&path, "lan = true\nopen_in_browser = false\n").unwrap();
+        std::fs::write(&path, "notifcations = true\nopen_in_browser = false\n").unwrap();
         bump_mtime(&path);
         let config = live.get();
         assert!(!config.open_in_browser, "the new file is in effect");
@@ -712,7 +726,7 @@ mod tests {
         );
         assert_eq!(
             config.unknown_keys().first().map(|k| k.path.clone()),
-            Some("lan".to_owned())
+            Some("notifcations".to_owned())
         );
     }
 

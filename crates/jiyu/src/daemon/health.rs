@@ -325,7 +325,7 @@ pub fn failing(cause: &str) -> Check {
 
 /// Sends one check to the core. False once the core has stopped, which ends
 /// the loops above.
-async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) -> bool {
+pub(super) async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) -> bool {
     core.send(state::Msg::Health { item, check }.into()).await.is_ok()
 }
 
@@ -413,6 +413,7 @@ mod tests {
             Item::Notifications => Some("daemon::start_notifications, then health::check_notifications"),
             Item::ShellHook => Some("health::watch_setup"),
             Item::NameResolution => Some("health::watch_name_resolution"),
+            Item::Network => Some("network::run"),
         }
     }
 
