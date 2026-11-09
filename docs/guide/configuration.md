@@ -185,11 +185,18 @@ Vite や Storybook のように、どれもプロセス名が `node` になる�
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
-最初から登録してある preset は、`vp run dev`、`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn`、`manage.py runserver`、`php artisan serve` である
+最初から登録してある preset は次のとおりである
+
+- JavaScript：`vp run dev`、`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`yarn run dev`、`bun dev`、`bun run dev`、`vite`、`vite dev`、`vp dev`、`next dev`、`nuxt dev`、`astro dev`、`wrangler dev`
+- そのほか：`cargo run`、`go run`、`python -m http.server`、`uvicorn`、`python -m uvicorn`、`manage.py runserver`、`php artisan serve`
+
+`vite` だけは、後ろに続くのがオプションだけのときに限って当たり、`vite build` や `vite preview` には当たらない
+どのコマンドをどう確かめたかは[フレームワークとの互換](frameworks.md#起動のコマンド)にある
 プロジェクト設定（リポジトリの直下の `jiyu.toml`）にも `dev_commands` を書ける
 
 別の実行系の上で動くコマンドは、実行系とスクリプトのパスを読み飛ばし、スクリプトの名前で比べる
-`pnpm dev` が `node /path/to/pnpm.cjs dev` として動くのと同じく、`uvicorn` や `gunicorn`、`flask` などの Python のコマンドは `python /path/to/bin/uvicorn main:app` として動くため、書くのは `uvicorn` や `flask run` でよい
+`yarn dev` が `node /path/to/bin/yarn dev` として、`vite` が `node /path/to/vite/bin/vite.js` として動くのと同じく、`uvicorn` や `gunicorn`、`flask` などの Python のコマンドは `python /path/to/bin/uvicorn main:app` として動くため、書くのは `uvicorn` や `flask run` でよい
+npm のように自分のコマンドラインをタイトルで書き換える祖先は、そのタイトル（`npm run dev`）で比べる
 プロジェクトの中のスクリプトは拡張子を含む名前で比べる。Django の `manage.py runserver` はこの形で preset に入っているため、書かなくてよい
 `python -m` と `python -c` の後ろはスクリプトではないため読み飛ばさない。`python -m uvicorn` で起動するなら、そのまま `python -m uvicorn` と書く
 

@@ -7,7 +7,7 @@ The documents below describe what it will do; there is no release yet
 
 ## What it does
 
-Run your usual dev command (`vp run dev`, `pnpm dev`, `rails s`) in any Worktree
+Run your usual dev command (`pnpm dev`, `npm run dev`, `cargo run`) in any Worktree
 jiyu notices the server, names it after the repository and branch, and serves it over trusted HTTPS
 
 ```text

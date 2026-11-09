@@ -47,7 +47,7 @@ jiyu ls --all
 Docker 由来のポートは既定で対象外であり、下で述べる `jiyu register <port>` で結び付けたものだけが対象になる
 
 jiyu が開発サーバーとみなすのは、登録したコマンドで起動したものだけである
-`vp run dev` や `cargo run` などの定番のコマンドは、preset として最初から登録してある
+`pnpm dev`、`npm run dev`、`vp run dev`、`cargo run` などの定番のコマンドは、preset として最初から登録してある
 `jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示す
 それ以外のコマンドで起動する場合は、そのコマンドを設定の `dev_commands` に登録するか、`jiyu run -- <command>` で起動する
 
