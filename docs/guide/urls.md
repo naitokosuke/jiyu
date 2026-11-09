@@ -6,6 +6,7 @@ jiyu は起動した開発サーバーを見つけて URL を割り当て、応�
 ## URL の形
 
 URL は `https://<branch>.<repo>.localhost` の形で、ポート番号を含まない
+末尾の TLD は、[設定](configuration.md)で `.test` か `.internal` に変えられる
 より細かい単位を左に置く DNS の慣例に合わせ、ブランチ、リポジトリの順に並ぶ
 
 リポジトリ名は、Worktree のディレクトリ名ではなく、リモート `origin` のリポジトリ名から取る

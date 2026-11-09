@@ -41,3 +41,4 @@
 - [検知の無視リストのパターンを、`jiyu ls --all` が示すコマンドラインの一部として書く](0028-ignore-patterns.md)
 - [信頼ストアへの登録を試みない設定を、書いてある間だけ利用者の選択として扱う](0029-skip-trust-store-registration.md)
 - [Docker が公開したポートは、全体の設定ではなく、ポートの結び付けで対象にする](0030-docker-ports-by-tie.md)
+- [TLD の差し替えを、その TLD を証明できる CA ができたときに効かせる](0032-switching-the-tld.md)

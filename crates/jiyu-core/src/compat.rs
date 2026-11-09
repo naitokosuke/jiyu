@@ -28,6 +28,16 @@ pub struct Rejection {
     pub diff: &'static str,
 }
 
+impl Rejection {
+    /// The change, for the TLD `host` is under: the diffs are written for
+    /// `.localhost`.
+    #[must_use]
+    pub fn diff_for(&self, host: &str) -> String {
+        let tld = host.trim_end_matches('.').rsplit('.').next().unwrap_or_default();
+        self.diff.replace(".localhost", &format!(".{tld}"))
+    }
+}
+
 const VITE: Rejection = Rejection {
     framework: "Vite",
     file: "vite.config.ts (or .js, .mjs)",
@@ -126,6 +136,16 @@ mod tests {
         assert_eq!(detect(403, rails.as_bytes()), Some(RAILS));
         let django = "Invalid HTTP_HOST header: 'main.shop.localhost'. You may need to add 'main.shop.localhost' to ALLOWED_HOSTS.";
         assert_eq!(detect(400, django.as_bytes()), Some(DJANGO));
+    }
+
+    #[test]
+    fn the_change_names_the_tld_of_the_name_turned_away() {
+        assert!(
+            VITE.diff_for("main.shop.test")
+                .contains("allowedHosts: [..., '.test']")
+        );
+        assert!(RAILS.diff_for("main.shop.test").contains("/.*\\.test/"));
+        assert_eq!(DJANGO.diff_for("main.shop.localhost"), DJANGO.diff);
     }
 
     #[test]

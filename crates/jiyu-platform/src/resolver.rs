@@ -44,14 +44,11 @@ pub fn path(domain: &str) -> PathBuf {
 }
 
 /// [`path`] joins it onto `/etc/resolver`, and what is written there is
-/// written as root. Today the only caller passes the TLD, which is a
-/// constant — but the requirements have it becoming a setting
-/// (割り当てる名前の TLD), and on the day it does, anything that reaches
-/// this from a file the user edits would otherwise choose a path for a
-/// root write: `../../..` and a name of its own is all it would take.
-///
-/// So the check is here, where the path is built, rather than at the
-/// caller that does not exist yet. Labels of letters, digits and hyphens,
+/// written as root. The caller passes the TLD, which comes from a file the
+/// user edits (ADR 0032); a value that reached this unchecked would choose
+/// a path for a root write: `../../..` and a name of its own is all it
+/// would take. The setting only takes three names, and this is checked
+/// again here, where the path is built. Labels of letters, digits and hyphens,
 /// separated by dots, which is what a resolver file may be named after
 /// (resolver(5)) and which cannot contain a separator or a `..`.
 pub(crate) fn is_domain(domain: &str) -> bool {
