@@ -138,6 +138,21 @@ macOS では System キーチェーンから取り除き、sudo がパスワー�
 `jiyu doctor` は `Trust` の行にそのことを示すが、通知はせず、`jiyu ls` の先頭にも出さない
 `jiyu trust` を実行すれば、また信頼される
 
+### jiyu hosts add / remove
+
+名前解決の最終手段として、jiyu が割り当てた名前を `/etc/hosts` に一つずつ書き込む、または取り除く（[ADR 0003](../adr/0003-name-resolution.md)）
+OS も `/etc/resolver` も名前を解決しない環境のためのもので、`jiyu doctor` はその場合にだけこのコマンドを示す
+名前がすでに解決される環境では、何も書かずに終わる
+
+`jiyu hosts add` は、稼働中と停止中の URL の名前のうち、まだ書いていないものを書き込む
+書き込む行を示してから許可を求め、sudo がパスワードを求める
+あとから割り当てた名前は自動では書き込まないため、そのときはもう一度実行する
+足りない名前があれば `jiyu doctor` と `jiyu ls` がその名前を挙げる
+
+`jiyu hosts remove` は、jiyu が書き込んだ行だけを、どの名前かを示したうえで取り除く
+ほかの行には触れない
+`jiyu uninstall` も同じものを取り除く
+
 ### jiyu daemon run / start / stop
 
 常駐デーモンを起動する、または止める
@@ -229,11 +244,6 @@ SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_pr
 
 インストールスクリプトで導入した jiyu を最新版へ更新する
 Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
-
-### jiyu hosts add / remove
-
-名前解決の最終手段として、割り当てた名前をホスト単位で登録する、または取り除く
-特権を要するため、内容を示したうえで許可を求める
 
 ### jiyu cors
 

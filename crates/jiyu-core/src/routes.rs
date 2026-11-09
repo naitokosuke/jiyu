@@ -40,6 +40,11 @@ impl Routes {
         &self.running
     }
 
+    /// Running and stopped alike, in no order.
+    pub fn hosts(&self) -> impl Iterator<Item = &str> {
+        self.hosts.keys().map(String::as_str)
+    }
+
     pub fn len(&self) -> usize {
         self.hosts.len()
     }
@@ -95,6 +100,17 @@ mod tests {
         assert!(routes.get("old.shop.localhost").is_some());
         assert_eq!(routes.len(), 3);
         assert!(!routes.is_empty());
+
+        let mut every: Vec<&str> = routes.hosts().collect();
+        every.sort_unstable();
+        assert_eq!(
+            every,
+            [
+                "api.main.shop.localhost",
+                "main.shop.localhost",
+                "old.shop.localhost"
+            ]
+        );
     }
 
     #[test]

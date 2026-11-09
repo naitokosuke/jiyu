@@ -2,6 +2,7 @@
 
 pub mod bundle;
 pub mod desktop;
+pub mod hosts;
 pub mod launchd;
 pub mod listen;
 pub mod notify;
