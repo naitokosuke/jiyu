@@ -229,7 +229,7 @@ fn print_urls(urls: &[String]) {
 
 pub fn ca_cert() -> anyhow::Result<ExitCode> {
     let dir = crate::ca::dir()?;
-    crate::ca::ensure(&dir)?;
+    crate::ca::ensure(&dir, crate::tld::current())?;
     print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
     Ok(ExitCode::SUCCESS)
 }
@@ -249,7 +249,7 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
     let here = std::env::current_dir().unwrap_or_default();
     let assigned = files.assigned_url_in(&here);
     let changes = files.changes(assigned, |name| std::env::var(name).ok());
-    let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
+    let bypass = ssr::proxy::bypass_here(crate::tld::current().as_str());
     print!("{}", ssr::ca_env(&changes, shell, bypass.as_deref()));
     if !assigned {
         let left_out = ssr::REPLACING.join(", ");
@@ -292,7 +292,7 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
     if renew {
         return renew_ca(&dir).await;
     }
-    crate::ca::ensure(&dir)?;
+    crate::ca::ensure(&dir, crate::tld::current())?;
     let root = jiyu_pki::ca::root_path(&dir);
     if trust::is_trusted(&root)? {
         println!("jiyu's root CA is already trusted.");
@@ -306,7 +306,7 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
     println!(
         "It can only vouch for {}.",
-        jiyu_pki::ca::permitted_scope(&[crate::daemon::state::TLD])
+        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
     );
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     // This command is the user asking for the trust directly, so a refusal
@@ -350,27 +350,18 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
 /// For a CA made by an older jiyu, which could vouch for `.local` and for
 /// every address in 127.0.0.0/8. Nothing else needs it: the CA lasts ten
 /// years and leaf certificates are made as they are needed.
+///
+/// The new CA is for the TLD in effect: switching to another one is
+/// `jiyu doctor --fix`'s, which also restarts the daemon (ADR 0032).
 async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
-    use jiyu_platform::trust;
-
     let root = jiyu_pki::ca::root_path(dir);
     println!("Making a new CA that vouches only for jiyu's own names, and trusting it.");
     println!("The old one is taken out of the System keychain first; sudo will ask for your password.");
-    if !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty()
-        && let Err(err) = trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
-    {
-        eprintln!("Removing the old CA failed: {err:#}");
+    let tld = crate::tld::in_effect(crate::tld::configured(), dir);
+    if let Err(err) = crate::ca::replace(dir, tld, true) {
+        eprintln!("{err:#}");
         return Ok(ExitCode::FAILURE);
     }
-    for file in ["root.pem", "intermediate.pem", "intermediate.key", "permitted"] {
-        match std::fs::remove_file(dir.join(file)) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                return Err(anyhow::anyhow!("removing the old {file}: {err}"));
-            }
-            _ => {}
-        }
-    }
-    crate::ca::ensure(dir)?;
     let outcome = crate::ca::register(&root);
     print!("{}", crate::ca::report(&outcome, &root));
     println!("{}", daemon_takes_up_the_new_ca().await);

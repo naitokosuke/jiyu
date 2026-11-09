@@ -15,9 +15,9 @@ use crate::init::Asker;
 use crate::{client, silence};
 
 pub async fn add() -> anyhow::Result<ExitCode> {
-    let tld = crate::daemon::state::TLD;
+    let tld = crate::tld::current();
     let hosts = HostsFile::system();
-    if crate::doctor::checks::resolves(tld) {
+    if crate::doctor::checks::resolves(tld.as_str()) {
         println!(
             "*.{tld} already resolves to loopback here, so {} needs none of jiyu's names.",
             hosts.path().display()
@@ -57,7 +57,7 @@ pub(crate) fn lacking<'a>(
 
 /// The cause for names that do not resolve while some of them are in the
 /// hosts file.
-pub(crate) fn lacking_cause(lacking: &[String]) -> String {
+pub(crate) fn lacking_cause(tld: crate::tld::Tld, lacking: &[String]) -> String {
     const SHOWN: usize = 3;
     let shown = lacking.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
     let named = match lacking.len().saturating_sub(SHOWN) {
@@ -65,11 +65,21 @@ pub(crate) fn lacking_cause(lacking: &[String]) -> String {
         more => format!("{shown} and {more} more"),
     };
     format!(
-        "*.{} does not resolve to loopback by itself, and {} has jiyu's names but not {named}, \
-         which Safari, curl, and SSR cannot reach; `jiyu hosts add` writes them",
-        crate::daemon::state::TLD,
-        jiyu_platform::hosts::PATH
+        "*.{tld} does not resolve to loopback by itself, and {} has jiyu's names but not {named}, \
+         which {} cannot reach; `jiyu hosts add` writes them",
+        jiyu_platform::hosts::PATH,
+        left_out(tld)
     )
+}
+
+/// Who cannot reach a name that does not resolve: everyone but the browsers
+/// that resolve `*.localhost` themselves (ADR 0003).
+pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
+    if tld.browsers_resolve() {
+        "Safari, curl, and SSR"
+    } else {
+        "browsers, curl, and SSR"
+    }
 }
 
 /// Stopped names too: `jiyu open` hands them out, and the guide page that
@@ -208,12 +218,12 @@ mod tests {
 
     #[test]
     fn the_cause_names_a_few_of_what_is_missing_and_how_to_add_them() {
-        let few = lacking_cause(&["a.localhost".to_owned()]);
+        let few = lacking_cause(crate::tld::Tld::LOCALHOST, &["a.localhost".to_owned()]);
         assert!(few.contains("not a.localhost,"), "{few}");
         assert!(few.contains("`jiyu hosts add`"), "{few}");
 
         let many: Vec<String> = (1..=5).map(|n| format!("n{n}.localhost")).collect();
-        let cause = lacking_cause(&many);
+        let cause = lacking_cause(crate::tld::Tld::LOCALHOST, &many);
         assert!(
             cause.contains("n1.localhost, n2.localhost, n3.localhost and 2 more"),
             "{cause}"

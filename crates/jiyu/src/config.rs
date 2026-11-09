@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    /// Takes effect with a CA made for it ([`crate::tld`]).
+    pub tld: jiyu_core::tld::Tld,
     pub open_in_browser: bool,
     pub notifications: bool,
     /// False keeps jiyu's root CA out of the trust store (ADR 0029).
@@ -126,16 +128,11 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Only the one whose spelling the documents already fix is here: `tld` is
-/// the key ADR 0002 promised. For the rest of the unbuilt settings —
-/// publishing on the network, Docker's ports — no key name has been
+/// Only a setting whose key the documents already fix belongs here. For the
+/// unbuilt setting left — publishing on the network — no key name has been
 /// decided, and guessing one here would put a name in the user's mouth that
 /// nothing else in jiyu uses.
-const NOT_BUILT: [(&str, &str); 1] = [(
-    "tld",
-    "every name still ends in `.localhost`, which the CA's name constraints, \
-     the resolver and the DNS answers all assume (ADR 0002)",
-)];
+const NOT_BUILT: [(&str, &str); 0] = [];
 
 /// Both files now skip a key they do not read rather than refusing the
 /// file. Only the global one names what it skipped: that file is the one
@@ -187,6 +184,7 @@ pub(crate) fn project_file(root: &Path) -> Located {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            tld: jiyu_core::tld::Tld::default(),
             open_in_browser: true,
             dev_commands: Vec::new(),
             disabled_presets: Vec::new(),
@@ -578,14 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn a_key_the_requirements_list_says_it_is_not_built_yet() {
-        let config: Config = toml::from_str("tld = \"test\"\n").unwrap();
-        let named = config.unknown_keys();
-        let paths: Vec<&str> = named.iter().map(|k| k.path.as_str()).collect();
-        assert_eq!(paths, ["tld"]);
-        assert!(named[0].not_built.is_some(), "{:?}", named[0]);
-        assert!(named[0].to_string().contains("is not built yet"), "{}", named[0]);
-        assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
+    fn the_tld_is_read_and_only_one_no_site_can_have() {
+        let config: Config = toml::from_str("tld = \".test\"\n").unwrap();
+        assert!(config.unknown_keys().is_empty(), "{:?}", config.unknown_keys());
+        let written = toml::Value::try_from(&config).unwrap();
+        assert_eq!(written["tld"].as_str(), Some("test"));
+        assert!(toml::from_str::<Config>("tld = \"com\"\n").is_err());
+        assert!(toml::from_str::<Config>("tld = \"local\"\n").is_err());
     }
 
     #[test]
@@ -655,7 +652,7 @@ mod tests {
         let path = Path::new("config.json");
         let config: Config = parse(
             path,
-            r#"{"notifications": false, "tld": "test", "ignore": {"processes": ["storybook"]}}"#,
+            r#"{"notifications": false, "lan": true, "ignore": {"processes": ["storybook"]}}"#,
         )
         .unwrap();
         assert!(!config.notifications);
@@ -665,7 +662,7 @@ mod tests {
         );
         let named = config.unknown_keys();
         assert_eq!(named.len(), 1, "{named:?}");
-        assert_eq!(named[0].path, "tld");
+        assert_eq!(named[0].path, "lan");
     }
 
     #[test]
@@ -705,7 +702,7 @@ mod tests {
         let live = Live::new(dir.path().to_owned());
         assert!(!live.get().notifications);
 
-        std::fs::write(&path, "tld = \"test\"\nopen_in_browser = false\n").unwrap();
+        std::fs::write(&path, "lan = true\nopen_in_browser = false\n").unwrap();
         bump_mtime(&path);
         let config = live.get();
         assert!(!config.open_in_browser, "the new file is in effect");
@@ -715,7 +712,7 @@ mod tests {
         );
         assert_eq!(
             config.unknown_keys().first().map(|k| k.path.clone()),
-            Some("tld".to_owned())
+            Some("lan".to_owned())
         );
     }
 

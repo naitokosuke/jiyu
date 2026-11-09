@@ -31,7 +31,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     println!("jiyu init sets up this machine once. Each step asks first; press Enter to accept.\n");
 
     let dir = ca::dir()?;
-    ca::ensure(&dir)?;
+    ca::ensure(&dir, crate::tld::current())?;
     let root = jiyu_pki::ca::root_path(&dir);
     let store = TrustStore {
         supported: trust::is_supported(),
@@ -61,10 +61,11 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         println!("! A jiyu daemon started by hand is running. Stop it (Ctrl+C) and run `jiyu init` again.");
         return Ok(ExitCode::FAILURE);
     }
-    if ask.yes(
-        "Start jiyu at login, serving https://<name>.localhost on ports 80 and 443? \
+    if ask.yes(&format!(
+        "Start jiyu at login, serving https://<name>.{} on ports 80 and 443? \
          launchd opens the ports for jiyu, so no password is needed.",
-    )? {
+        crate::tld::current()
+    ))? {
         Choices::set(&[Item::Autostart, Item::StandardPorts], false)?;
         let ports = install_agent(&home, &socket).await?;
         match ports {
@@ -195,12 +196,12 @@ fn trust_question() -> String {
     format!(
         "Trust jiyu's root CA in the System keychain? It can only vouch for {}. \
          sudo will ask for your password.",
-        jiyu_pki::ca::permitted_scope(&[crate::daemon::state::TLD])
+        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
     )
 }
 
 fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
-    let tld = crate::daemon::state::TLD;
+    let tld = crate::tld::current().as_str();
     let port = crate::daemon::dns::PORT;
     if crate::doctor::checks::resolves(tld) {
         Choices::set(&[Item::NameResolution], false)?;
@@ -241,10 +242,14 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
         // Remembered, so jiyu shows it as their choice rather than as a
         // fault to fix (requirements: 縮退と修復).
         Choices::set(&[Item::NameResolution], true)?;
-        println!(
-            "- Skipped. Chrome, Firefox, and Edge open jiyu's URLs anyway; Safari, curl, and SSR \
-             will not reach them until you run `jiyu doctor --fix`."
-        );
+        if crate::tld::current().browsers_resolve() {
+            println!(
+                "- Skipped. Chrome, Firefox, and Edge open jiyu's URLs anyway; Safari, curl, and SSR \
+                 will not reach them until you run `jiyu doctor --fix`."
+            );
+        } else {
+            println!("- Skipped. Nothing reaches jiyu's URLs until you run `jiyu doctor --fix`.");
+        }
     }
     Ok(())
 }
@@ -696,7 +701,7 @@ mod tests {
     #[test]
     fn the_trust_prompt_offers_nothing_the_ca_cannot_vouch_for() {
         let dir = tempfile::tempdir().unwrap();
-        jiyu_pki::ca::generate(dir.path(), &[crate::daemon::state::TLD]).unwrap();
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
         let permitted = jiyu_pki::ca::permitted(dir.path()).expect("a new CA writes down its scope");
 
         let question = trust_question();

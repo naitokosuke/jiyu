@@ -20,4 +20,5 @@ pub mod setup;
 pub mod silence;
 pub mod ssr;
 pub mod store;
+pub mod tld;
 pub mod uninstall;

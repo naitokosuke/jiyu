@@ -31,7 +31,10 @@ impl fmt::Display for Exclusion {
         match self {
             Exclusion::OwnProcess => write!(f, "the jiyu daemon itself"),
             Exclusion::OtherUser => write!(f, "owned by another user"),
-            Exclusion::Docker => write!(f, "published by Docker"),
+            Exclusion::Docker => write!(
+                f,
+                "published by Docker, which names no project → tie the port with `jiyu register`"
+            ),
             Exclusion::KnownService { name } => write!(
                 f,
                 "known non-HTTP service ({name}); an explicit start does not overrule this \

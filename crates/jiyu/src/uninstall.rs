@@ -231,7 +231,7 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
 /// resolver file for the same domain that points somewhere else belongs to
 /// another tool, and jiyu leaves it alone.
 fn resolver_step(ask: &Asker) -> anyhow::Result<()> {
-    let tld = crate::daemon::state::TLD;
+    let tld = crate::tld::current().as_str();
     let file = jiyu_platform::resolver::path(tld);
     if !jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT) {
         println!("- No resolver file of jiyu's for *.{tld}; nothing to remove.");

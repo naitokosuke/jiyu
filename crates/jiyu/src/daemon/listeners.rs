@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use tokio::net::TcpListener;
 
-use super::state;
-
 /// The unprivileged `port` on both loopbacks, since an assigned name may
 /// resolve to either (ADR 0003).
 pub fn fallback_addrs(port: u16) -> [String; 2] {
@@ -75,10 +73,11 @@ async fn bind_all(addrs: &[String]) -> Vec<TcpListener> {
 pub fn tls_config(
     dir: &Path,
     routes: jiyu_proxy::SharedRoutes,
+    tld: crate::tld::Tld,
 ) -> anyhow::Result<(Arc<rustls::ServerConfig>, Arc<jiyu_pki::Resolver>)> {
-    crate::ca::ensure(dir)?;
+    crate::ca::ensure(dir, tld)?;
     let authority = jiyu_pki::Authority::load(dir)?;
-    let resolver = Arc::new(jiyu_pki::Resolver::new(authority, state::TLD, move |host| {
+    let resolver = Arc::new(jiyu_pki::Resolver::new(authority, tld.as_str(), move |host| {
         routes.load().get(host).is_some()
     }));
     Ok((jiyu_proxy::tls_config(resolver.clone()), resolver))
