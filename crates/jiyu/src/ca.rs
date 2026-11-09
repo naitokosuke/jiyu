@@ -137,6 +137,34 @@ pub fn manual_steps(root: &Path) -> String {
     )
 }
 
+/// What `jiyu untrust` says, and whether it did what it was asked.
+pub fn untrust(installed: usize, unregister: impl FnOnce() -> Result<(), TrustError>) -> (String, bool) {
+    if installed == 0 {
+        return (
+            "- No trust store holds jiyu's root CA; nothing to untrust.".to_owned(),
+            true,
+        );
+    }
+    match unregister() {
+        Ok(()) => (
+            "✓ jiyu's root CA is out of the System keychain.\n  \
+             URLs and HTTPS keep working, and browsers reach them through a warning; \
+             `jiyu trust` trusts it again."
+                .to_owned(),
+            true,
+        ),
+        Err(err) => (removal_failed(&err), false),
+    }
+}
+
+pub fn removal_failed(err: &TrustError) -> String {
+    format!(
+        "! Removing it failed: {err}\n  \
+         Keychain Access can remove \"{}\" from the System keychain by hand.",
+        jiyu_pki::ca::ROOT_NAME
+    )
+}
+
 fn indented(lines: &str) -> String {
     lines
         .lines()
@@ -229,6 +257,26 @@ mod tests {
         assert!(!said.contains("sudo"), "{said}");
         assert!(!said.contains("Keychain Access"), "{said}");
         assert!(said.contains(ROOT), "{said}");
+    }
+
+    #[test]
+    fn untrusting_takes_out_what_is_there_and_says_how_to_trust_again() {
+        let mut asked = 0;
+        let (said, done) = untrust(2, || {
+            asked += 1;
+            Ok(())
+        });
+        assert!(done && asked == 1, "{said}");
+        assert!(said.contains("jiyu trust"), "{said}");
+        assert!(said.contains("keep working"), "{said}");
+
+        let (said, done) = untrust(0, || panic!("nothing is there to take out"));
+        assert!(done, "{said}");
+        assert!(said.contains("nothing to untrust"), "{said}");
+
+        let (said, done) = untrust(1, || Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))));
+        assert!(!done, "{said}");
+        assert!(said.contains("Keychain Access"), "{said}");
     }
 
     #[test]
