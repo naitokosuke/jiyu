@@ -42,6 +42,15 @@ Vite の `allowedHosts` によるプロキシ経由アクセスの拒否は、�
 `playground/node` では、SvelteKit を `pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun dev`、`bun run dev` で、Vite+、Nuxt、Astro、React Router を `pnpm dev` で、Vite と Next.js を `pnpm exec` で起動し、待ち受けるプロセスと祖先のコマンドラインが preset と一致することを確かめた（[#270](https://github.com/naitokosuke/jiyu/issues/270)）
 Wrangler は playground になく、開発に使っている Mac で動いていた `wrangler dev` の祖先を読んで確かめた
 
+一つの起動が開くポートも、同じ単位で確かめる（[#274](https://github.com/naitokosuke/jiyu/issues/274)）
+リポジトリの外の一時ディレクトリに Workers のプロジェクトを作り、Wrangler 4.156.0 の `wrangler dev` を既定のまま起動して、`ps` と `lsof` で読んだ
+`wrangler dev` 本人は待ち受けず、その子の Node.js のプロセスが二つ、孫の `workerd` の一つが `localhost:8787` と 9230、もう一つの `workerd` が三つのポートで待ち受けた
+Wrangler が利用者に示したのは `Ready on http://localhost:8787` だけで、8787 と 9230 のほかはすべて OS の選んだポートだった
+修正前の jiyu は、一つの `wrangler dev` に五つの URL を割り当てた
+OS の選んだポートは登録したコマンドの下のプロセスのものとして外し（[ADR 0023](0023-registered-dev-commands.md)）、9230 はデバッガのポートとして外れ、URL は 8787 の一つになる
+`playground/node` の Next.js、Nuxt、Astro、Vite（SvelteKit）、Vite+ は、どれも自分で選んだ一つのポートで待ち受け、それぞれ一つの URL を持つことを同じ方法で確かめた
+Next.js が待ち受けるのは `next dev` の子の `next-server` で、Nuxt、Astro、Vite の子のプロセスは TCP で待ち受けなかった
+
 ## 参照
 
 [競合と差別化](../tech-notes/prior-art.md)

@@ -172,6 +172,9 @@ JavaScript の開発サーバーは、プロジェクトのいつものコマン
 - フレームワーク：`playground/node` の Vite、Vite+、SvelteKit、Next.js、Nuxt、Astro、React Router
 - Wrangler（4.156.0）：playground にはなく、開発に使っている Mac で動いていた `wrangler dev` の祖先を読んだ
 
+`wrangler dev` は、Wrangler が示す 8787 のほかに、デバッガの 9230 と、`workerd` とつなぐために OS に選ばせた五つのポートを開く
+URL が付くのは 8787 の一つで、ほかは `jiyu ls --all` にデバッガのポートと内部のものとして出る（[#274](https://github.com/naitokosuke/jiyu/issues/274)）
+
 React Router の `react-router dev` は、単体では preset に当たらない
 CLI の実体が `bin.js` という名前のスクリプトで、コマンドラインからそれと分からないためである
 `pnpm dev` のようにパッケージマネージャーのスクリプトとして起動すれば当たる

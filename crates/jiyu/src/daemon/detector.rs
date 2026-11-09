@@ -546,6 +546,9 @@ fn registration(
         started: Some(jiyu_core::judge::Started {
             by_run: lineage.marked || run.is_some(),
             registered: matched.map(|(_, command)| command),
+            // A listener that wrote a title over its command line is not in
+            // `commands`, so the pid says which process matched, not the step.
+            below: matched.is_some_and(|(step, _)| lineage.command_pids.get(step) != Some(&candidate.id.pid)),
             renamed: lineage.renamed.as_deref(),
             commands: &commands,
         }),
