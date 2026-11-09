@@ -92,6 +92,9 @@ pub struct Proxy {
     rewrites: arc_swap::ArcSwap<Rewrites>,
     /// Each name's unified origin, from its project's approved config.
     unified: arc_swap::ArcSwap<HashMap<String, jiyu_core::unified::UnifiedOrigin>>,
+    /// The logins started and the pages opened, for the auth answers the
+    /// reserved ports receive (ADR 0020).
+    logins: Mutex<jiyu_core::login::Logins>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
     log_rewrites: AtomicBool,
@@ -132,6 +135,7 @@ impl Proxy {
             refusals: Arc::new(compat::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
             unified: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            logins: Mutex::new(jiyu_core::login::Logins::default()),
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
             announced: Mutex::new(HashSet::new()),
@@ -425,22 +429,32 @@ pub async fn serve_redirect(listener: TcpListener) {
     }
 }
 
-/// Answers every request on a port held for a unified origin with the page
-/// naming the worktrees (ADR 0008). Nothing is forwarded from here: the
-/// number is held so that no dev server has it, and the page is what makes
-/// that visible to whoever opens it.
-pub async fn serve_reserved(listener: TcpListener, routes: SharedRoutes, port: u16, project: String) {
+/// Answers a request on a port held for a unified origin (ADR 0008). An
+/// auth provider's answer goes to the worktree that started the login
+/// (ADR 0020); anything else gets the page naming the worktrees. Nothing is
+/// forwarded from here: the number is held so that no dev server has it,
+/// and the page is what makes that visible to whoever opens it.
+pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     loop {
         let Some((stream, peer)) = accept(&listener).await else {
             continue;
         };
-        let routes = routes.clone();
+        let proxy = proxy.clone();
         let project = project.clone();
         tokio::spawn(async move {
-            let service = service_fn(move |_req: Request<Incoming>| {
-                let running = routes.load().running_hosts().to_vec();
-                let project = project.clone();
-                async move { Ok::<_, Infallible>(guide::reserved_port(port, &project, &running)) }
+            let service = service_fn(move |req: Request<Incoming>| {
+                let path = req
+                    .uri()
+                    .path_and_query()
+                    .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+                let res = match proxy.deliver(port, path) {
+                    jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
+                    jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
+                    jiyu_core::login::Delivery::Guide => {
+                        guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
+                    }
+                };
+                async move { Ok::<_, Infallible>(res) }
             });
             let builder = auto::Builder::new(TokioExecutor::new());
             if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
@@ -448,6 +462,25 @@ pub async fn serve_reserved(listener: TcpListener, routes: SharedRoutes, port: u
             }
         });
     }
+}
+
+/// The URL carries the provider's `code`, so the log names only where it
+/// went.
+fn login_redirect(port: u16, url: &str) -> Response<Body> {
+    let Ok(location) = HeaderValue::try_from(url) else {
+        return text(StatusCode::BAD_REQUEST, "The request cannot be sent on.\n");
+    };
+    tracing::info!(
+        port,
+        to = %decide::origin_host(url).unwrap_or_default(),
+        "an auth answer to the unified origin went to the worktree that started the login"
+    );
+    let mut res = Response::new(empty());
+    *res.status_mut() = StatusCode::FOUND;
+    res.headers_mut().insert(header::LOCATION, location);
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
@@ -594,6 +627,10 @@ async fn forward(
     }
 
     let navigation = guide::is_navigation(req.headers());
+    let page = proxy.page_of(host, &req, conn.scheme);
+    if navigation && let Some(page) = &page {
+        proxy.note_navigation(host, page);
+    }
     let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
         let situation = match proxy.routes.load().get(host) {
             Some(Route::Stopped) => Situation::Stopped,
@@ -691,6 +728,9 @@ async fn forward(
         status: res.status(),
     });
     proxy.clear_suspect(host);
+    if let Some(page) = &page {
+        proxy.note_login(host, page, &res);
+    }
     // And whatever it answers with, a status no host check rejects with is
     // proof that the name reaches it. That is the event a held rejection
     // ends on, and it arrives on the very next request the dev server

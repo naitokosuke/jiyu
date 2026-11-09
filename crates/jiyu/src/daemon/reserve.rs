@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_api::Taking;
@@ -32,23 +33,29 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Reservations {
     rows: watch::Sender<Vec<ReservedPort>>,
-    routes: jiyu_proxy::SharedRoutes,
+    /// The proxy whose requests start the logins whose answers a held port
+    /// receives (ADR 0020).
+    proxy: Arc<jiyu_proxy::Proxy>,
 }
 
 impl Default for Reservations {
     fn default() -> Self {
-        Self::new(
-            Vec::new(),
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
-        )
+        Self::new(Vec::new(), no_proxy())
     }
 }
 
+/// A proxy with no names, for a daemon part that serves none.
+pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
+    Arc::new(jiyu_proxy::Proxy::new(jiyu_proxy::routes::shared(
+        jiyu_proxy::Routes::default(),
+    )))
+}
+
 impl Reservations {
-    pub fn new(rows: Vec<ReservedPort>, routes: jiyu_proxy::SharedRoutes) -> Self {
+    pub fn new(rows: Vec<ReservedPort>, proxy: Arc<jiyu_proxy::Proxy>) -> Self {
         Self {
             rows: watch::Sender::new(rows),
-            routes,
+            proxy,
         }
     }
 
@@ -133,7 +140,7 @@ impl Reservations {
         for listener in listeners {
             tokio::spawn(jiyu_proxy::serve_reserved(
                 listener,
-                self.routes.clone(),
+                self.proxy.clone(),
                 port,
                 project.to_owned(),
             ));
@@ -157,9 +164,9 @@ pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
 pub async fn take(
     config: &crate::config::Config,
     approvals: &crate::approval::Approvals,
-    routes: &jiyu_proxy::SharedRoutes,
+    proxy: &Arc<jiyu_proxy::Proxy>,
 ) -> Reservations {
-    let reservations = Reservations::new(Vec::new(), routes.clone());
+    let reservations = Reservations::new(Vec::new(), proxy.clone());
     reservations.add(declarations(config, approvals).await).await;
     reservations
 }
@@ -170,11 +177,11 @@ pub async fn take(
 /// it takes nothing from anyone.
 pub async fn follow(
     reservations: Reservations,
-    config: std::sync::Arc<crate::config::Live>,
-    mut approvals: watch::Receiver<std::sync::Arc<crate::approval::Approvals>>,
+    config: Arc<crate::config::Live>,
+    mut approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
 ) {
     while approvals.changed().await.is_ok() {
-        let approved = std::sync::Arc::clone(&approvals.borrow_and_update());
+        let approved = Arc::clone(&approvals.borrow_and_update());
         reservations
             .add(declarations(&config.get(), &approved).await)
             .await;
@@ -438,7 +445,7 @@ mod tests {
                 project: "shop".into(),
                 standing: Standing::Taken { by: None },
             }],
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+            no_proxy(),
         )
     }
 
@@ -520,8 +527,8 @@ mod tests {
         });
         let config = crate::config::Config::default();
         let mut approvals = crate::approval::Approvals::default();
-        let routes = jiyu_proxy::routes::shared(jiyu_proxy::Routes::default());
-        let reservations = take(&config, &approvals, &routes).await;
+        let proxy = no_proxy();
+        let reservations = take(&config, &approvals, &proxy).await;
         assert!(
             reservations.rows().is_empty(),
             "a config nobody approved declares nothing"
@@ -564,7 +571,7 @@ mod tests {
                     standing: Standing::Lost { to: "admin".into() },
                 },
             ],
-            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+            no_proxy(),
         );
         assert_eq!(reservations.take(3000, None).await, Taking::Held);
         assert_eq!(reservations.take(3001, None).await, Taking::Undeclared);
