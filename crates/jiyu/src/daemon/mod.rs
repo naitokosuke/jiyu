@@ -197,7 +197,16 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let browser_proxy = intercept::start(proxy.clone(), view.clone(), approvals.clone()).await;
+    let (publish_browser_proxy, browser_proxy) = tokio::sync::watch::channel(None);
+    tokio::spawn(intercept::run(intercept::Parts {
+        proxy: proxy.clone(),
+        servers: view.clone(),
+        approvals: approvals.clone(),
+        core: tx.clone(),
+        ca_dir: crate::browser::ca_dir()?,
+        take: Box::new(intercept::bind),
+        publish: publish_browser_proxy,
+    }));
 
     let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
     tokio::spawn(reserve::follow(
@@ -232,7 +241,7 @@ pub async fn run() -> anyhow::Result<u8> {
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                     reserved,
                     network: Some(network),
-                    browser_proxy,
+                    browser_proxy: Some(browser_proxy),
                     cors: Some(proxy.cors()),
                 },
             },

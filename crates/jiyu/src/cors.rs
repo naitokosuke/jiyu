@@ -45,11 +45,9 @@ pub async fn run() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     };
     let servers = client::servers(&socket).await?;
-    let Some(root) = root_of(&servers, &refusal.host) else {
-        println!(
-            "{} is not running now, so there is no worktree to save it in.",
-            refusal.host
-        );
+    let host = read_by(refusal);
+    let Some(root) = root_of(&servers, &host) else {
+        println!("{host} is not running now, so there is no worktree to save it in.");
         return Ok(ExitCode::FAILURE);
     };
     let saved = save(&root, &refusal.api, origin)?;
@@ -76,6 +74,18 @@ fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
                 .map(move |origin| (refusal, origin.as_str()))
         })
         .collect()
+}
+
+/// The name whose worktree's config applies to the refused request: the
+/// dev server's that got it, or for an intercepted domain, which no dev
+/// server gets, the page's (ADR 0039).
+fn read_by(refusal: &CorsRefusal) -> String {
+    if refusal.intercepted
+        && let Some(page) = jiyu_core::proxy::origin_host(&refusal.origin)
+    {
+        return page;
+    }
+    refusal.host.clone()
 }
 
 /// The worktree whose config the request to `host` is read from.
@@ -140,14 +150,20 @@ fn said(saved: &Saved, refusal: &CorsRefusal, origin: &str, standing: Standing) 
 pub fn shown(refusals: &[CorsRefusal]) -> String {
     if refusals.is_empty() {
         return "jiyu has seen no answer it thinks the browser refused by CORS.\n\
-                It sees only requests to jiyu's names: one a page sends straight to another domain does not pass through it.\n"
+                It sees only requests to jiyu's names, and to the domains it intercepts in the browser \
+                `jiyu browser` starts: one a page sends straight to another domain does not pass through it.\n"
             .to_owned();
     }
     let mut out = "What follows is an estimate from the requests and answers that passed through jiyu; \
                    the browser's console has the browser's own verdict.\n"
         .to_owned();
     for refusal in refusals {
-        let _ = writeln!(out, "\n{}  {}", refusal.project, refusal.api_url());
+        let intercepted = if refusal.intercepted {
+            "  (intercepted in the browser `jiyu browser` started)"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "\n{}  {}{intercepted}", refusal.project, refusal.api_url());
         let preflight = if refusal.preflight { " (preflight)" } else { "" };
         let _ = writeln!(
             out,
@@ -162,8 +178,8 @@ pub fn shown(refusals: &[CorsRefusal]) -> String {
         if refusal.allowed.is_empty() {
             let _ = writeln!(out, "    The answer names no origin the API allows.");
             // Headers only the browser reads, so no help for an API the
-            // dev server forwards to.
-            if !refusal.api.starts_with('/') {
+            // dev server forwards to; and the interception adds none.
+            if !refusal.api.starts_with('/') && !refusal.intercepted {
                 let _ = writeln!(
                     out,
                     "    For an API that answers no CORS itself, `allow = [\"{}\"]` under `[cors]` in the \
@@ -202,6 +218,7 @@ mod tests {
             preflight: true,
             reason: CorsReason::OtherOrigin,
             allowed: vec!["http://localhost:3000".into()],
+            intercepted: false,
         };
         assert_eq!(
             shown(&[refusal]),
@@ -213,6 +230,44 @@ mod tests {
              Probably refused: the answer allows another origin than https://main.shop.localhost\n    \
              The API allows: http://localhost:3000\n"
         );
+    }
+
+    /// An API's own domain in the browser `jiyu browser` starts (ADR 0039):
+    /// no dev server got the request, so the page's worktree is where the
+    /// origin is saved, and jiyu adds no CORS headers there to suggest.
+    #[test]
+    fn a_refusal_on_an_intercepted_domain_is_saved_for_the_page() {
+        let refusal = CorsRefusal {
+            project: "shop".into(),
+            api: "api.dev.example.com".into(),
+            host: "api.dev.example.com".into(),
+            path: "/v1/cart".into(),
+            method: "GET".into(),
+            origin: "https://main.shop.localhost".into(),
+            status: 200,
+            preflight: false,
+            reason: CorsReason::NoAllowedOrigin,
+            allowed: Vec::new(),
+            intercepted: true,
+        };
+        let out = shown(std::slice::from_ref(&refusal));
+        assert!(
+            out.contains(
+                "shop  https://api.dev.example.com  (intercepted in the browser `jiyu browser` started)"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("[cors]"), "{out}");
+        assert_eq!(read_by(&refusal), "main.shop.localhost");
+
+        let behind = CorsRefusal {
+            intercepted: false,
+            api: "api".into(),
+            host: "api.main.shop.localhost".into(),
+            ..refusal
+        };
+        assert!(shown(std::slice::from_ref(&behind)).contains("[cors]"));
+        assert_eq!(read_by(&behind), "api.main.shop.localhost");
     }
 
     async fn approve_at(dir: &Path, saved: &Saved) -> Standing {

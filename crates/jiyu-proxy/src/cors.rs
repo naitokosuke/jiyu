@@ -98,6 +98,16 @@ impl Refusals {
     }
 
     pub fn judge(&self, host: &str, asked: &Asked, status: StatusCode, answer: &HeaderMap) {
+        self.judged(host, asked, status, answer, false);
+    }
+
+    /// The same for a request carried to an API's own domain in the
+    /// browser `jiyu browser` starts (ADR 0039).
+    pub fn judge_intercepted(&self, host: &str, asked: &Asked, status: StatusCode, answer: &HeaderMap) {
+        self.judged(host, asked, status, answer, true);
+    }
+
+    fn judged(&self, host: &str, asked: &Asked, status: StatusCode, answer: &HeaderMap, intercepted: bool) {
         let exchange = Exchange {
             host,
             origin: &asked.origin,
@@ -127,6 +137,7 @@ impl Refusals {
                     preflight: asked.preflight.is_some(),
                     reason,
                     allowed,
+                    intercepted,
                 };
                 if self.keep(refusal.clone()) {
                     tracing::info!(

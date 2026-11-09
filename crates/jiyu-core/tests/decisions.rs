@@ -4,6 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use jiyu_core::health::{self, Check, Health, Item};
 use jiyu_core::probe::{self, Answer, MAX_INTERVAL, Next, NotHttp, Pending, Verdict};
 use jiyu_core::proxy::{self, Header, Outcome};
 use jiyu_core::rewrite::Rewrite;
@@ -228,5 +229,30 @@ proptest! {
         let headers = asked.and_then(|a| a.headers).filter(|h| !h.is_empty()).map(str::to_owned);
         prop_assert_eq!(value("access-control-allow-headers"), headers);
         prop_assert!(set.iter().all(|(_, v)| v != "*"), "never a wildcard");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The interception port held by another program (ADR 0042)
+
+proptest! {
+    #[test]
+    fn a_held_interception_port_costs_something_only_while_a_domain_is_declared(
+        steps in proptest::collection::vec((any::<bool>(), any::<bool>()), 0..20),
+    ) {
+        let mut health = Health::default();
+        for (held, declared) in steps {
+            let check = if held {
+                health::interception_held("port 8481 is held by node (pid 4121)".to_owned(), declared)
+            } else {
+                Check::Ok
+            };
+            let notice = health.report(Item::Interception, check);
+            let shown = health.problems().iter().any(|row| row.item == Item::Interception);
+            prop_assert_eq!(shown, held && declared, "jiyu ls shows it only while it costs something");
+            prop_assert!(notice.is_none() || (held && declared), "{:?}", notice);
+            let row = health.statuses().into_iter().find(|row| row.item == Item::Interception);
+            prop_assert_eq!(row.map(|row| row.ok), Some(!held), "jiyu doctor reads it, declared or not");
+        }
     }
 }

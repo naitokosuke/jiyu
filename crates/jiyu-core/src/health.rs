@@ -28,10 +28,13 @@ pub enum Item {
     /// Sharing the URLs on the local network (ADR 0012), while the setting
     /// asks for it.
     Network,
+    /// The port the browser `jiyu browser` starts sends its HTTPS to
+    /// (ADR 0039, ADR 0042).
+    Interception,
 }
 
 impl Item {
-    pub const ALL: [Item; 7] = [
+    pub const ALL: [Item; 8] = [
         Item::Trust,
         Item::StandardPorts,
         Item::Autostart,
@@ -39,6 +42,7 @@ impl Item {
         Item::ShellHook,
         Item::NameResolution,
         Item::Network,
+        Item::Interception,
     ];
 
     pub fn fix(self) -> &'static str {
@@ -50,6 +54,9 @@ impl Item {
             | Item::ShellHook
             | Item::NameResolution
             | Item::Network => "jiyu doctor --fix",
+            // Freeing the port means stopping another program, which
+            // `--fix` does not do; `jiyu doctor` names that program.
+            Item::Interception => "jiyu doctor",
         }
     }
 
@@ -62,6 +69,7 @@ impl Item {
             Item::ShellHook => "shell hook",
             Item::NameResolution => "name resolution",
             Item::Network => "local network",
+            Item::Interception => "interception",
         }
     }
 
@@ -73,9 +81,12 @@ impl Item {
         match self {
             // The shared names are an addition: the URLs on this machine
             // reach what they reached before.
-            Item::Trust | Item::Autostart | Item::Notifications | Item::ShellHook | Item::Network => {
-                Reach::Everyone
-            }
+            Item::Trust
+            | Item::Autostart
+            | Item::Notifications
+            | Item::ShellHook
+            | Item::Network
+            | Item::Interception => Reach::Everyone,
             Item::NameResolution => Reach::OwnResolverBrowsers,
             Item::StandardPorts => Reach::Nobody,
         }
@@ -85,7 +96,9 @@ impl Item {
         match self {
             Item::Trust => Watch::Every(Duration::from_hours(1)),
             Item::StandardPorts => Watch::OnEvent,
-            Item::Network => Watch::Every(Duration::from_secs(3)),
+            // As often as the intercepted domains are read again (ADR
+            // 0039), so that a freed port counts as soon as an approval.
+            Item::Network | Item::Interception => Watch::Every(Duration::from_secs(3)),
             Item::Autostart | Item::Notifications | Item::ShellHook | Item::NameResolution => {
                 Watch::Every(Duration::from_secs(60))
             }
@@ -134,6 +147,17 @@ pub enum Check {
     TurnedOff {
         cause: String,
     },
+}
+
+/// The interception port held by another program (ADR 0042). It costs the
+/// user something only while an approved project config declares a domain
+/// to intercept; until one does, it is what the configs chose.
+pub fn interception_held(cause: String, declared: bool) -> Check {
+    if declared {
+        Check::Failing { cause }
+    } else {
+        Check::TurnedOff { cause }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +406,7 @@ mod tests {
             Item::Notifications,
             Item::ShellHook,
             Item::Network,
+            Item::Interception,
         ] {
             assert_eq!(item.reach_when_broken(), Reach::Everyone, "{}", item.name());
         }
