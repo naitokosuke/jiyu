@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use jiyu::args::{Cli, Command, DaemonCommand};
+use jiyu::args::{Cli, Command, DaemonCommand, HostsCommand};
 
 use tracing_subscriber::EnvFilter;
 
@@ -70,6 +70,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::CaCert => commands::ca_cert(),
         Command::CaEnv { shell } => commands::ca_env(shell),
         Command::Run { command } => jiyu::ssr::run(&command).await,
+        Command::Hosts { command } => match command {
+            HostsCommand::Add => jiyu::hosts::add().await,
+            HostsCommand::Remove => jiyu::hosts::remove(),
+        },
         Command::Daemon { command } => match command {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,

@@ -102,6 +102,11 @@ pub enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Write jiyu's names into /etc/hosts, where nothing else resolves them
+    Hosts {
+        #[command(subcommand)]
+        command: HostsCommand,
+    },
     /// Manage the resident daemon
     Daemon {
         #[command(subcommand)]
@@ -114,6 +119,14 @@ pub enum Command {
         #[arg(long)]
         request: bool,
     },
+}
+
+#[derive(Subcommand)]
+pub enum HostsCommand {
+    /// Add the names jiyu has given out that /etc/hosts does not have yet
+    Add,
+    /// Take every line jiyu added out of /etc/hosts
+    Remove,
 }
 
 #[derive(Subcommand)]

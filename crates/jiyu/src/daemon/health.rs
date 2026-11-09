@@ -7,6 +7,10 @@ use std::time::Duration;
 use jiyu_core::health::{Check, Item};
 use tokio::sync::mpsc;
 
+use jiyu_platform::hosts::HostsFile;
+use jiyu_proxy::SharedRoutes;
+use jiyu_proxy::routes::RouteHub;
+
 use super::{notifier, state};
 
 /// The interval a row is asked at, as the table itself says it
@@ -125,8 +129,12 @@ const RESOLUTION_CONFIRM_AFTER: Duration = Duration::from_secs(3);
 /// something it costs them exactly this — the names stop resolving — so it
 /// is carried here as the cause rather than as a second row saying the
 /// same failure in jiyu's words instead of theirs.
-pub async fn watch_name_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Incoming>) {
-    watch_resolution(dns_error, core, ask_the_machine).await;
+pub async fn watch_name_resolution(
+    dns_error: Option<String>,
+    routes: SharedRoutes,
+    core: mpsc::Sender<state::Incoming>,
+) {
+    watch_resolution(dns_error, routes, core, ask_the_machine).await;
 }
 
 /// What the watcher asks, as a function a test can replace: the machine
@@ -138,7 +146,12 @@ fn ask_the_machine() -> bool {
     crate::doctor::checks::resolves(state::TLD)
 }
 
-async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::Incoming>, ask: Ask) {
+async fn watch_resolution(
+    dns_error: Option<String>,
+    routes: SharedRoutes,
+    core: mpsc::Sender<state::Incoming>,
+    ask: Ask,
+) {
     let mut tick = tokio::time::interval(resolution_check_interval());
     // A machine that slept wakes to one tick rather than to every tick it
     // was asleep through: they would all ask the same question and get one
@@ -146,7 +159,7 @@ async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::I
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let Some(check) = resolution(dns_error.as_deref(), ask).await else {
+        let Some(check) = resolution(dns_error.as_deref(), &routes, ask).await else {
             return;
         };
         if !send(&core, Item::NameResolution, check).await {
@@ -155,7 +168,7 @@ async fn watch_resolution(dns_error: Option<String>, core: mpsc::Sender<state::I
     }
 }
 
-async fn resolution(dns_error: Option<&str>, ask: Ask) -> Option<Check> {
+async fn resolution(dns_error: Option<&str>, routes: &RouteHub, ask: Ask) -> Option<Check> {
     if resolves(ask).await? {
         return Some(Check::Ok);
     }
@@ -163,16 +176,23 @@ async fn resolution(dns_error: Option<&str>, ask: Ask) -> Option<Check> {
     if resolves(ask).await? {
         return Some(Check::Ok);
     }
-    // Only now, because reading it is only worth a syscall when there is a
-    // failure to explain.
-    let ours =
-        tokio::task::spawn_blocking(|| jiyu_platform::resolver::points_at(state::TLD, super::dns::PORT))
-            .await
-            .ok()?;
+    // Only now, because reading them is only worth a syscall when there is
+    // a failure to explain.
+    let (ours, registered) = tokio::task::spawn_blocking(|| {
+        (
+            jiyu_platform::resolver::points_at(state::TLD, super::dns::PORT),
+            HostsFile::system().registered().unwrap_or_default(),
+        )
+    })
+    .await
+    .ok()?;
+    let routes = routes.load();
+    let lacking = crate::hosts::lacking(&registered, routes.hosts());
     Some(resolution_check(
         ours,
         jiyu_platform::resolver::is_supported(),
         dns_error,
+        lacking.as_deref(),
     ))
 }
 
@@ -197,7 +217,21 @@ async fn resolves(ask: Ask) -> Option<bool> {
 /// concludes from a resolver file with nothing behind it that the daemon
 /// has to be started again, while the daemon is the daemon and knows what
 /// happened to its socket.
-fn resolution_check(ours: bool, supported: bool, dns_error: Option<&str>) -> Check {
+///
+/// Lines of jiyu's in the hosts file answer before anything else: the user
+/// asked for them, so they are how the names resolve here, and the row
+/// works while every name jiyu has given out has one (ADR 0003).
+fn resolution_check(
+    ours: bool,
+    supported: bool,
+    dns_error: Option<&str>,
+    lacking: Option<&[String]>,
+) -> Check {
+    match lacking {
+        Some([]) => return Check::Ok,
+        Some(lacking) => return failing(&crate::hosts::lacking_cause(lacking)),
+        None => {}
+    }
     let tld = state::TLD;
     let file = jiyu_platform::resolver::path(tld);
     let lost = format!("*.{tld} does not resolve to loopback; Safari, curl, and SSR reach no URL of jiyu's");
@@ -224,7 +258,7 @@ fn resolution_check(ours: bool, supported: bool, dns_error: Option<&str>) -> Che
     // and the cause says what would work instead (ADR 0003).
     failing(&format!(
         "{lost}; Chrome, Firefox, and Edge resolve them on their own, and the rest need \
-         systemd-resolved or the names in /etc/hosts on this OS"
+         systemd-resolved on this OS, or `jiyu hosts add` to write the names into /etc/hosts"
     ))
 }
 
@@ -247,6 +281,10 @@ async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_names() -> SharedRoutes {
+        jiyu_proxy::routes::shared(jiyu_proxy::routes::Routes::default())
+    }
 
     #[test]
     fn the_setup_checks_cover_starting_at_login_and_the_shell_hook() {
@@ -292,9 +330,9 @@ mod tests {
         fn yes() -> bool {
             true
         }
-        assert_eq!(resolution(None, yes).await, Some(Check::Ok));
+        assert_eq!(resolution(None, &no_names(), yes).await, Some(Check::Ok));
         assert_eq!(
-            resolution(Some("Address already in use"), yes).await,
+            resolution(Some("Address already in use"), &no_names(), yes).await,
             Some(Check::Ok)
         );
     }
@@ -305,7 +343,7 @@ mod tests {
             static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
         }
-        assert_eq!(resolution(None, flicker).await, Some(Check::Ok));
+        assert_eq!(resolution(None, &no_names(), flicker).await, Some(Check::Ok));
     }
 
     #[tokio::test(start_paused = true)]
@@ -313,7 +351,7 @@ mod tests {
         fn no() -> bool {
             false
         }
-        let Some(Check::Failing { cause }) = resolution(None, no).await else {
+        let Some(Check::Failing { cause }) = resolution(None, &no_names(), no).await else {
             panic!("a machine that resolves nothing is a failing row");
         };
         assert!(cause.contains("does not resolve to loopback"), "{cause}");
@@ -325,7 +363,7 @@ mod tests {
             false
         }
         let (tx, mut rx) = mpsc::channel(4);
-        let watcher = tokio::spawn(watch_resolution(None, tx, no));
+        let watcher = tokio::spawn(watch_resolution(None, no_names(), tx, no));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first tick reports, so that a daemon started after the break says so");
         };
@@ -344,20 +382,20 @@ mod tests {
 
         // macOS, no resolver file: the one thing that would help is the
         // file `jiyu doctor --fix` writes.
-        let Check::Failing { cause } = resolution_check(false, true, None) else {
+        let Check::Failing { cause } = resolution_check(false, true, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains(&file), "{cause}");
         assert!(cause.contains("would send them"), "{cause}");
 
-        let Check::Failing { cause } = resolution_check(true, true, None) else {
+        let Check::Failing { cause } = resolution_check(true, true, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains("is not answering"), "{cause}");
 
         // Linux, where there is no /etc/resolver to write and `--fix` has
         // nothing to offer, so the cause carries what would work instead.
-        let Check::Failing { cause } = resolution_check(false, false, None) else {
+        let Check::Failing { cause } = resolution_check(false, false, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains("systemd-resolved"), "{cause}");
@@ -366,10 +404,24 @@ mod tests {
 
     #[test]
     fn the_dns_failing_to_take_its_port_is_the_same_row_and_names_it() {
-        let Check::Failing { cause } = resolution_check(true, true, Some("Address already in use")) else {
+        let Check::Failing { cause } = resolution_check(true, true, Some("Address already in use"), None)
+        else {
             panic!("a failing check");
         };
         assert!(cause.contains(&super::super::dns::PORT.to_string()), "{cause}");
         assert!(cause.contains("Address already in use"), "{cause}");
+    }
+
+    #[test]
+    fn jiyus_lines_in_the_hosts_file_answer_for_the_names_they_hold() {
+        for (ours, supported) in [(false, true), (true, true), (false, false)] {
+            assert_eq!(resolution_check(ours, supported, None, Some(&[])), Check::Ok);
+            let lacking = ["new.shop.localhost".to_owned()];
+            let Check::Failing { cause } = resolution_check(ours, supported, None, Some(&lacking)) else {
+                panic!("a name the hosts file lacks does not resolve");
+            };
+            assert!(cause.contains("new.shop.localhost"), "{cause}");
+            assert!(cause.contains("`jiyu hosts add`"), "{cause}");
+        }
     }
 }
