@@ -101,7 +101,7 @@ where
         let question = format!("Fix \"{}\"?", finding.title);
         // Something the user turned down is only turned on when they say so.
         let go = if finding.state == State::Declined {
-            ask.explicit_yes(&format!("{question} You turned this down in `jiyu init`."))?
+            ask.explicit_yes(&format!("{question} You turned this down."))?
         } else {
             ask.yes(&question)?
         };
@@ -208,7 +208,7 @@ pub fn report(findings: &[Finding]) -> String {
         match (f.state, f.fix) {
             (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
             (State::Declined, Some(_)) => {
-                out.push_str("  you turned this down in `jiyu init`; `jiyu doctor --fix` turns it on\n");
+                out.push_str("  you turned this down; `jiyu doctor --fix` turns it on\n");
             }
             _ => {}
         }

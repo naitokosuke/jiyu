@@ -90,6 +90,8 @@ pub enum Command {
         #[arg(long)]
         renew: bool,
     },
+    /// Take jiyu's root CA out of the OS trust store; `jiyu trust` puts it back
+    Untrust,
     /// Print jiyu's root CA certificate, to trust it on another device
     CaCert,
     /// Print shell code that sets the CA variables for SSR runtimes

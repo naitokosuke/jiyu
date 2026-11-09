@@ -268,6 +268,9 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
 pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
+    // Asking for the trust takes back a "no" from `jiyu init` or
+    // `jiyu untrust`, so that losing it later is a fault that is announced.
+    crate::choices::record(&[jiyu_core::health::Item::Trust], false).await?;
     let dir = crate::ca::dir()?;
     if renew {
         return renew_ca(&dir).await;
@@ -300,6 +303,28 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     } else {
         Ok(ExitCode::FAILURE)
     }
+}
+
+pub async fn untrust() -> anyhow::Result<ExitCode> {
+    use jiyu_platform::trust;
+
+    // Recorded before the root goes, so that the daemon's next check finds
+    // the user's choice rather than a lost trust to announce.
+    crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
+    let root = jiyu_pki::ca::root_path(&crate::ca::dir()?);
+    let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
+    if !installed.is_empty() {
+        println!("Taking jiyu's root CA out of the System keychain; sudo will ask for your password.");
+    }
+    let (said, done) = crate::ca::untrust(installed.len(), || {
+        trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
+    });
+    println!("{said}");
+    Ok(if done {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// For a CA made by an older jiyu, which could vouch for `.local` and for
