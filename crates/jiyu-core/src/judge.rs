@@ -21,6 +21,7 @@ pub enum Exclusion {
     UnknownDirectory,
     OnReservedPort { project: String },
     Ignored { rule: String },
+    IgnoredByProject { rule: String },
     NotRegistered { commands: Vec<String> },
     Renamed { title: String },
 }
@@ -50,6 +51,7 @@ impl fmt::Display for Exclusion {
                  the port out of `projects.{project}.rewrite`"
             ),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
+            Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
             Exclusion::NotRegistered { commands } => {
                 write!(f, "not started by a registered command")?;
                 if let Some(ran) = commands.first() {

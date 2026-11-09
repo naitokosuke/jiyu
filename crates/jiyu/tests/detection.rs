@@ -655,6 +655,67 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
+/// A server `jiyu run` started, which would otherwise get a URL, kept from
+/// one by an ignore list; what comes back is the reason `jiyu ls --all`
+/// gives.
+async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(repo_name(stem));
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir(&config_dir).unwrap();
+    if let Some(text) = global {
+        std::fs::write(config_dir.join("config.toml"), text).unwrap();
+    }
+    if let Some(text) = project {
+        std::fs::write(root.join("jiyu.toml"), text).unwrap();
+    }
+
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
+    let server = spawn_server_marked(&root, true);
+    let pid = server.id();
+
+    let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
+    assert!(servers.running.iter().all(|r| r.pid != pid));
+    servers
+        .excluded
+        .iter()
+        .find(|e| e.pid == pid)
+        .unwrap()
+        .reason
+        .clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pattern_in_the_ignore_list_matches_the_command_line() {
+    let reason = ignored_with_reason(
+        Some("[ignore]\npatterns = [\"helper_http_server\"]\n"),
+        None,
+        "pattern",
+    )
+    .await;
+    assert_eq!(reason, "ignored by the config (pattern `helper_http_server`)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_ships_its_own_ignore_list() {
+    let reason = ignored_with_reason(
+        None,
+        Some("[ignore]\npatterns = [\"--exact * --nocapture\"]\n"),
+        "project-ignore",
+    )
+    .await;
+    assert_eq!(
+        reason,
+        "ignored by the project config (pattern `--exact * --nocapture`)"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed() {
     let tmp = tempfile::tempdir().unwrap();
