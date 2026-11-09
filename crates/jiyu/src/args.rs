@@ -97,7 +97,12 @@ pub enum Command {
     /// Take jiyu's root CA out of the OS trust store; `jiyu trust` puts it back
     Untrust,
     /// Print jiyu's root CA certificate, to trust it on another device
-    CaCert,
+    CaCert {
+        /// The CA of the names shared on the local network instead, for the
+        /// devices that open them
+        #[arg(long)]
+        lan: bool,
+    },
     /// Print shell code that sets the CA variables for SSR runtimes
     CaEnv {
         /// zsh, bash, or fish; the login shell by default

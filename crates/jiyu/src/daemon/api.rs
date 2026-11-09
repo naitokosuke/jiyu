@@ -54,6 +54,8 @@ pub struct Own {
     /// about each (ADR 0008). Settled when the daemon took them, and
     /// changed after that only by `jiyu port --take`.
     pub reserved: super::reserve::Reservations,
+    /// The shared names, while the URLs are shared on the local network.
+    pub network: Option<super::network::Published>,
 }
 
 impl Api {
@@ -259,8 +261,18 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
         }
         cause.push_str(why);
     }
+    let shared = api
+        .own
+        .network
+        .as_ref()
+        .and_then(|network| network.borrow().clone());
+    servers.network = shared.as_ref().map(|shared| shared.network.clone());
     for server in &mut servers.running {
         let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+        server.network_url = shared
+            .as_ref()
+            .and_then(|shared| shared.names.get(host))
+            .map(|name| format!("https://{name}"));
         let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
         let refused = api.refusals.as_ref().and_then(|seen| seen.get(host));
         if let Some(turned) = turned
@@ -558,6 +570,7 @@ mod tests {
                 branch_now: None,
                 rejected: None,
                 refused_upgrade: None,
+                network_url: None,
                 place: Place {
                     worktree: worktree.map(|w| w.display().to_string()),
                     repo: Some("shop".into()),

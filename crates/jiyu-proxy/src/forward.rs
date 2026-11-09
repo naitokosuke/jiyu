@@ -95,6 +95,9 @@ pub struct Proxy {
     /// rather than only the ones that did not work (requirements: 観測性).
     log_requests: AtomicBool,
     announced: Mutex<HashSet<Shape>>,
+    /// The `Host` a dev server is sent in place of the name opened, for
+    /// the names shared on the local network (ADR 0034).
+    upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -127,6 +130,7 @@ impl Proxy {
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
             announced: Mutex::new(HashSet::new()),
+            upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
         }
     }
 
@@ -136,6 +140,12 @@ impl Proxy {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    /// From each name opened to the `Host` its dev server is sent. The
+    /// name opened stays in `X-Forwarded-Host`.
+    pub fn set_upstream_hosts(&self, hosts: HashMap<String, String>) {
+        self.upstream_hosts.store(Arc::new(hosts));
     }
 
     pub fn set_log_rewrites(&self, on: bool) {
@@ -632,7 +642,12 @@ async fn forward(
             proxy.note_rewrite(host, &record);
         }
     }
-    let template = Template::new(parts, upgrade, &conn, hops);
+    let mut template = Template::new(parts, upgrade, &conn, hops);
+    if let Some(upstream_host) = proxy.upstream_hosts.load().get(host)
+        && let Ok(value) = HeaderValue::from_str(upstream_host)
+    {
+        template.headers.insert(header::HOST, value);
+    }
 
     let mut result = proxy.send(template.request(upstream, body.boxed())).await;
     if retryable && matches!(&result, Err(err) if err.is_connect()) {

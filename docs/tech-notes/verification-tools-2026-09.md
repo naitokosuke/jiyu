@@ -178,6 +178,32 @@ CI の job を置かないのはそのためで、置いても native の実行�
 OS を呼ばずに生ポインタを触るコード（バッファの上の解析を `unsafe` で速くする、といった変更）が入った日に、上のコマンドを CI に足す
 それまでは、`unsafe` を足したときに手で一度回すための道具として置く
 
+### 同一ネットワークへの公開で検査するものができた（2026-11-09）
+
+同一ネットワークへの公開（[ADR 0034](../adr/0034-network-ca.md)）が、`crates/jiyu-platform/src/mdns.rs` に `unsafe` を足した
+外部関数の手前で止まるものと、OS を呼ばずに生ポインタを触るものに分かれる
+
+miri が呼べない外部関数は次のとおりである
+
+- `getifaddrs`、`freeifaddrs`、`if_nametoindex`（インターフェースの列挙）
+- `DNSServiceCreateConnection`、`DNSServiceRegisterRecord`、`DNSServiceRemoveRecord`、`DNSServiceProcessResult`、`DNSServiceRefSockFD`、`DNSServiceRefDeallocate`、`poll`（mDNSResponder への登録）
+
+OS を呼ばずに生ポインタを触るものは次のとおりで、どれも miri で確かめる
+
+- `getifaddrs` が返したリストをたどり、`sockaddr` を `sockaddr_in` として読む `read`
+  テストはリストを自分のメモリの上に組み立てて渡す（`mdns::tests::reading_the_list_keeps_only_the_interfaces_a_device_could_reach`）
+- DNS-SD の応答が受け取る文脈のポインタを、登録したときの `Slot` として読む `replied` と、そのポインタを持つ `Owned`
+  テストは応答をクライアントライブラリと同じ形で呼び、`Slot` を動かしたあとにも呼ぶ（`mdns::bonjour::tests::a_reply_reaches_the_slot_it_was_registered_with`）
+
+`Slot` を `Box` のまま表に入れていた最初の形では、`Box` を動かすことが中身を一意に持つという主張になり、Stacked Borrows のもとでは mDNSResponder が持つポインタを無効にしうる
+`Box::into_raw` で得た生ポインタを持つ `Owned` に替え、解放は表から外したときと接続を閉じたあとに一度だけ行う
+`getifaddrs` のリストは `IfAddrs` が持ち、どの抜け方でも `Drop` で `freeifaddrs` する
+
+`nix develop .#miri -c cargo miri test -p jiyu-platform --lib -- mdns::tests::reading_the_list mdns::bonjour::tests` は、2 本とも未定義動作の報告なしに通った
+外部関数を踏まないため、隔離を外す `MIRIFLAGS` も要らない
+CI には `miri` の job としてこの 2 本を足した
+macOS の対象として解釈するため、Linux のランナーでも DNS-SD の応答の側まで届く
+
 ## コアの一歩
 
 [設計の外枠](../design/README.md#コアの一歩)の三つを入れた

@@ -25,6 +25,8 @@ const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
 const PERMITTED_FILE: &str = "permitted";
 
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
+pub const NETWORK_ROOT_NAME: &str = "jiyu Network Root CA";
+const NETWORK_TLD: &str = "local";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
 /// Lifetime of the root and the intermediate. The intermediate lives as long
@@ -49,11 +51,36 @@ pub enum CaError {
 /// intermediate's key are written. The root's key never leaves this
 /// function, so nothing can later sign an unconstrained intermediate.
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
-    let constraints = name_constraints(tlds);
+    make(dir, ROOT_NAME, name_constraints(tlds), &permitted_list(tlds))
+}
+
+/// The CA for the names shared on the local network (ADR 0034), made the
+/// same way as the machine's but vouching for `local` and nothing else. It
+/// never enters this machine's trust store: only the devices the user
+/// installs it on trust it, which keeps the machine's own root out of the
+/// Bonjour namespace (ADR 0015).
+pub fn generate_network(dir: &Path) -> Result<(), CaError> {
+    let constraints = NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName(NETWORK_TLD.to_owned())],
+        // A constraint on DNS names alone leaves every IP address open.
+        excluded_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
+            GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
+        ],
+    };
+    make(
+        dir,
+        NETWORK_ROOT_NAME,
+        constraints,
+        &format!("dns:{NETWORK_TLD}\n"),
+    )
+}
+
+fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &str) -> Result<(), CaError> {
     let now = OffsetDateTime::now_utc();
 
     let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let root_params = ca_params(ROOT_NAME, 1, constraints.clone(), now);
+    let root_params = ca_params(root_name, 1, constraints.clone(), now);
     let root = root_params.self_signed(&root_key)?;
 
     let intermediate_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
@@ -70,7 +97,7 @@ pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
         0o600,
     )?;
     write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes(), 0o644)?;
-    write(&dir.join(PERMITTED_FILE), permitted_list(tlds).as_bytes(), 0o644)?;
+    write(&dir.join(PERMITTED_FILE), permitted.as_bytes(), 0o644)?;
     // Written last: its presence means the CA is complete.
     write(&dir.join(ROOT_FILE), root.pem().as_bytes(), 0o644)?;
     Ok(())
@@ -241,13 +268,12 @@ fn ca_params(
 }
 
 /// `local` was permitted here so that turning on sharing over the local
-/// network (ADR 0012) would not need a new CA. That saved a step nobody has
-/// taken yet — the feature is off by default and unimplemented — and paid
-/// for it with the whole Bonjour namespace: every NAS, printer, and
-/// colleague's machine on whatever network the user joins. Whoever can read
-/// the intermediate key, which is any process of this user, could then be a
-/// silent man in the middle for all of them. Turning sharing on will re-make
-/// the CA instead (ADR 0015).
+/// network (ADR 0012) would not need a new CA. That paid for one step with
+/// the whole Bonjour namespace: every NAS, printer, and colleague's machine
+/// on whatever network the user joins. Whoever can read the intermediate
+/// key, which is any process of this user, could then be a silent man in
+/// the middle for all of them (ADR 0015). The shared names have a CA of
+/// their own instead ([`generate_network`]), which this machine never trusts.
 fn name_constraints(tlds: &[&str]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = tlds
         .iter()
@@ -348,6 +374,23 @@ mod tests {
                 "a leaf for {name} must not verify"
             );
         }
+    }
+
+    #[test]
+    fn the_network_ca_vouches_for_local_names_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_network(dir.path()).unwrap();
+        let ca = Authority::load(dir.path()).unwrap();
+        let leaf = ca.issue("main-shop.local").unwrap().key;
+        verify(&ca, &leaf, "main-shop.local").unwrap();
+        for name in ["main.shop.localhost", "example.com", "127.0.0.1"] {
+            let leaf = ca.issue(name).unwrap().key;
+            assert!(
+                verify(&ca, &leaf, name).is_err(),
+                "a leaf for {name} must not verify"
+            );
+        }
+        assert_eq!(permitted(dir.path()).as_deref(), Some("dns:local\n"));
     }
 
     #[test]

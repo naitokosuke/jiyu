@@ -14,6 +14,7 @@
 //! - [`starts`] notices a daemon that cannot stay up and stops starting it
 //! - [`upgrade`] replaces the daemon when the binary behind it changes
 //! - [`retake`] takes the standard ports back once they are free again
+//! - [`network`] shares the URLs on the local network when asked to
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -32,6 +33,7 @@ pub mod dns;
 pub mod health;
 pub mod listeners;
 pub mod logfile;
+pub mod network;
 pub mod notifier;
 pub mod records;
 pub mod reserve;
@@ -148,6 +150,19 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
+    let (publish_network, network) = tokio::sync::watch::channel(None);
+    tokio::spawn(network::run(network::Parts {
+        config: config.clone(),
+        routes: routes.clone(),
+        tld,
+        core: tx.clone(),
+        ca_dir: crate::ca::network_dir()?,
+        addrs: network::ADDRS.map(str::to_owned),
+        advertiser: jiyu_platform::mdns::advertiser(),
+        interfaces: jiyu_platform::mdns::interfaces,
+        publish: publish_network,
+    }));
+
     let dns_error = dns::start(tld.as_str()).await;
     tokio::spawn(health::watch_name_resolution(
         dns_error,
@@ -188,6 +203,7 @@ pub async fn run() -> anyhow::Result<u8> {
                     log: started_at_login.then(crate::logs::path).transpose()?,
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                     reserved,
+                    network: Some(network),
                 },
             },
             stop(handover.clone()),

@@ -403,6 +403,7 @@ impl State {
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
+                    network_url: None,
                     place: place(&running.key, Some(&running.origin), base),
                     pid: id.pid,
                     pids,
@@ -465,6 +466,9 @@ impl State {
             // Settled once at the daemon's start, outside the core, and
             // put on the answer where it is written (`jiyu::daemon::api`).
             reserved: Vec::new(),
+            // Kept by the part that shares the names, which owns the
+            // sockets and the announcements (`jiyu::daemon::network`).
+            network: None,
         }
     }
 }

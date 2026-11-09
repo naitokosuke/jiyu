@@ -69,7 +69,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes).await,
         Command::Trust { renew } => commands::trust(renew).await,
         Command::Untrust => commands::untrust().await,
-        Command::CaCert => commands::ca_cert(),
+        Command::CaCert { lan } => commands::ca_cert(lan),
         Command::CaEnv { shell } => commands::ca_env(shell),
         Command::Run { command } => jiyu::ssr::run(&command).await,
         Command::Hosts { command } => match command {

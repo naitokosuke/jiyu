@@ -71,3 +71,19 @@ jobs:
           rustflags: ""
           target: aarch64-apple-darwin
       - run: cargo clippy -p jiyu-platform --all-targets --target aarch64-apple-darwin -- -D warnings
+
+  miri:
+    # The `unsafe` that walks raw pointers without calling the OS, under
+    # Miri (docs/tech-notes/verification-tools-2026-09.md, miri). Every
+    # other `unsafe` sits behind a foreign call Miri cannot make, so only
+    # the tests that reach this kind are run. Interpreted for macOS, which
+    # needs no C toolchain, because the DNS-SD replies are macOS code.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+          rustflags: ""
+      - run: cargo +nightly miri test -p jiyu-platform --lib --target aarch64-apple-darwin -- mdns::tests::reading_the_list mdns::bonjour::tests

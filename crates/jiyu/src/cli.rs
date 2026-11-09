@@ -91,6 +91,11 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         };
         let _ = writeln!(out, "{said}");
     }
+    let shared = sharing(servers);
+    if let Some(network) = shared {
+        let _ = writeln!(out, "{}", shared_line(network, crate::daemon::starts::now()));
+        out.push('\n');
+    }
     if blocked.as_ref().is_none_or(|b| b.reach != Reach::Nobody) {
         if blocked.is_some() {
             out.push('\n');
@@ -112,6 +117,9 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             );
             if let Some(more) = more_processes(server) {
                 let _ = write!(out, "  {more}");
+            }
+            if let (Some(_), Some(url)) = (shared, &server.network_url) {
+                let _ = write!(out, "  shared as {url}");
             }
             if let Some(other) = &server.collides_with {
                 let _ = write!(out, "  ({} is taken)", first_label(other));
@@ -157,6 +165,37 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         }
     }
     out
+}
+
+/// The URLs are shared only while the row for it is not failing; a failing
+/// one is at the head of the list with its cause instead.
+pub fn sharing(servers: &Servers) -> Option<&jiyu_api::Network> {
+    let failing = servers
+        .health
+        .iter()
+        .any(|row| row.item == Item::Network.name() && !row.ok && !row.declined);
+    servers.network.as_ref().filter(|_| !failing)
+}
+
+pub fn shared_line(network: &jiyu_api::Network, now: u64) -> String {
+    let mut line = if network.addresses.is_empty() {
+        "Shared on the local network, but this machine is on none right now".to_owned()
+    } else {
+        format!(
+            "Shared on the local network at {}; a device that trusts `jiyu ca-cert --lan` opens \
+             these without a warning",
+            network.addresses.join(", ")
+        )
+    };
+    if let Some(changed) = &network.changed {
+        let _ = write!(
+            line,
+            " (the address was {} until {})",
+            changed.from.join(", "),
+            crate::daemon::starts::ago(now.saturating_sub(changed.at))
+        );
+    }
+    line
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,6 +450,7 @@ mod tests {
             branch_now: None,
             rejected: None,
             refused_upgrade: None,
+            network_url: None,
             place: place(dir),
             pid: 1,
             pids: vec![1],
@@ -437,6 +477,75 @@ mod tests {
             ],
             ..Servers::default()
         }
+    }
+
+    fn shared_monorepo(network: jiyu_api::Network) -> Servers {
+        let mut servers = monorepo();
+        servers.running[0].network_url = Some("https://main-shop.local".to_owned());
+        servers.running[1].network_url = Some("https://api-main-shop.local".to_owned());
+        servers.network = Some(network);
+        servers
+    }
+
+    #[test]
+    fn ls_says_the_urls_are_shared_and_puts_each_shared_url_on_its_row() {
+        let out = ls(
+            &shared_monorepo(jiyu_api::Network {
+                addresses: vec!["192.168.1.5".to_owned()],
+                changed: None,
+            }),
+            false,
+        );
+        assert!(
+            out.starts_with(
+                "Shared on the local network at 192.168.1.5; a device that trusts `jiyu ca-cert --lan`"
+            ),
+            "{out}"
+        );
+        let main = out
+            .lines()
+            .find(|l| l.starts_with("https://main.shop.localhost"))
+            .unwrap();
+        assert!(main.ends_with("shared as https://main-shop.local"), "{main}");
+
+        assert!(
+            !ls(&monorepo(), false).contains("shared"),
+            "nothing is said while it is off"
+        );
+    }
+
+    #[test]
+    fn ls_says_the_address_changed() {
+        let network = jiyu_api::Network {
+            addresses: vec!["192.168.1.9".to_owned()],
+            changed: Some(jiyu_api::AddressChange {
+                from: vec!["192.168.1.5".to_owned()],
+                at: 1_000,
+            }),
+        };
+        let line = shared_line(&network, 1_000 + 300);
+        assert!(line.contains("at 192.168.1.9"), "{line}");
+        assert!(line.contains("was 192.168.1.5 until 5 minutes ago"), "{line}");
+    }
+
+    #[test]
+    fn ls_does_not_call_the_urls_shared_while_sharing_fails() {
+        let mut servers = shared_monorepo(jiyu_api::Network::default());
+        servers.health = vec![jiyu_api::HealthStatus {
+            item: Item::Network.name().to_owned(),
+            ok: false,
+            cause: Some("macOS has not let jiyu use the local network".to_owned()),
+            fix: Some(Item::Network.fix().to_owned()),
+            declined: false,
+            lost: false,
+        }];
+        let out = ls(&servers, false);
+        assert!(
+            out.starts_with("! local network: macOS has not let jiyu use the local network"),
+            "{out}"
+        );
+        assert!(!out.contains("Shared on"), "{out}");
+        assert!(!out.contains("shared as"), "{out}");
     }
 
     fn reserved(port: u16, project: &str, standing: jiyu_api::Standing) -> jiyu_api::ReservedPort {
