@@ -1,9 +1,11 @@
 //! The port a project's unified origin is declared on, which the daemon
 //! holds for as long as it runs (ADR 0008).
 //!
-//! The declaration is the project's `rewrite.origin`. That value is already
-//! the one the API's allow-list names — it is what jiyu presents upstream —
-//! so holding its number asks the user for nothing they have not written.
+//! The declaration is the project's `rewrite.origin` in the user's own
+//! settings, or the `unified_origin.origin` of an approved project config.
+//! That value is already the one the API's allow-list names — it is what
+//! jiyu presents upstream — so holding its number asks the user for
+//! nothing they have not written.
 //!
 //! Holding it is what makes the rewrite reliable rather than usually in
 //! effect: a dev server that took the number first serves the browser
@@ -48,27 +50,42 @@ pub struct Declaration {
     pub lost_to: Option<String>,
 }
 
-/// Every declaration the rewrites carry, by project.
+/// The user's own declarations, by project name: the order the user can
+/// see in their own file, rather than one that turns on which key the
+/// parser reached first.
+pub fn own(rewrites: &Rewrites) -> impl Iterator<Item = (String, String)> + '_ {
+    rewrites
+        .iter()
+        .filter_map(|(project, rewrite)| Some((project.to_owned(), rewrite.origin.clone()?)))
+}
+
+/// Every declaration of `(project, origin)` there is, first come first
+/// served.
 ///
-/// Two projects may name one number, and only one of them can have it. The
-/// requirements give it to the project approved first, and no project
-/// config declares one yet (ADR 0016): every declaration here comes from
-/// the user's own file, written at once. So the number goes to the project
-/// whose name sorts first, which is an order the user can see in their own
-/// file rather than one that turns on which key the parser reached first.
+/// Two projects may name one number, and only one of them can have it.
+/// The requirements give it to the project approved first, so the caller
+/// passes the user's own declarations, which need no approval, and then
+/// the approved project configs in the order they were approved. The
+/// worktrees of one project declare its number once between them.
 #[must_use]
-pub fn declared(rewrites: &Rewrites) -> Vec<Declaration> {
-    let mut holder: BTreeMap<u16, &str> = BTreeMap::new();
-    let mut declarations = Vec::new();
-    for (project, rewrite) in rewrites.iter() {
-        let Some(port) = rewrite.origin.as_deref().and_then(port_of) else {
+pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Declaration> {
+    let mut holder: BTreeMap<u16, String> = BTreeMap::new();
+    let mut declarations: Vec<Declaration> = Vec::new();
+    for (project, origin) in origins {
+        let Some(port) = port_of(&origin) else {
             continue;
         };
-        let held_by = *holder.entry(port).or_insert(project);
+        if declarations
+            .iter()
+            .any(|d| d.port == port && d.project == project)
+        {
+            continue;
+        }
+        let held_by = holder.entry(port).or_insert_with(|| project.clone());
         declarations.push(Declaration {
             port,
-            project: project.to_owned(),
-            lost_to: (held_by != project).then(|| held_by.to_owned()),
+            lost_to: (*held_by != project).then(|| held_by.clone()),
+            project,
         });
     }
     declarations
@@ -120,11 +137,11 @@ mod tests {
 
     #[test]
     fn every_project_that_named_a_port_has_a_declaration() {
-        let declared = declared(&rewrites(&[
+        let declared = declared(own(&rewrites(&[
             ("shop", "http://localhost:3000"),
             ("blog", "https://api.example.com"),
             ("docs", "http://127.0.0.1:4000"),
-        ]));
+        ])));
         assert_eq!(
             declared,
             vec![
@@ -144,11 +161,11 @@ mod tests {
 
     #[test]
     fn one_number_goes_to_one_project_and_the_rest_are_told_which() {
-        let declared = declared(&rewrites(&[
+        let declared = declared(own(&rewrites(&[
             ("shop", "http://localhost:3000"),
             ("admin", "http://localhost:3000"),
             ("docs", "http://localhost:3000"),
-        ]));
+        ])));
         let standing: Vec<(&str, Option<&str>)> = declared
             .iter()
             .map(|d| (d.project.as_str(), d.lost_to.as_deref()))
@@ -157,6 +174,33 @@ mod tests {
             standing,
             vec![("admin", None), ("docs", Some("admin")), ("shop", Some("admin")),],
             "the first by name holds it, and the rest name the holder"
+        );
+    }
+
+    #[test]
+    fn the_project_that_came_first_holds_it_and_its_worktrees_share_it() {
+        let origin = "http://localhost:3000".to_owned();
+        let declared = declared([
+            ("shop".to_owned(), origin.clone()),
+            ("admin".to_owned(), origin.clone()),
+            ("shop".to_owned(), origin.clone()),
+            ("admin".to_owned(), origin),
+        ]);
+        assert_eq!(
+            declared,
+            vec![
+                Declaration {
+                    port: 3000,
+                    project: "shop".into(),
+                    lost_to: None,
+                },
+                Declaration {
+                    port: 3000,
+                    project: "admin".into(),
+                    lost_to: Some("shop".into()),
+                },
+            ],
+            "a second worktree of shop is shop again, not a rival"
         );
     }
 }

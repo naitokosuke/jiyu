@@ -31,6 +31,8 @@ use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
 
+mod unified;
+
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
 const HOPS_HEADER: &str = "x-jiyu-hops";
@@ -89,6 +91,8 @@ pub struct Proxy {
     refusals: Arc<compat::Refusals>,
     cors: Arc<crate::cors::Refusals>,
     rewrites: arc_swap::ArcSwap<Rewrites>,
+    /// Each name's unified origin, from its project's approved config.
+    unified: arc_swap::ArcSwap<HashMap<String, jiyu_core::unified::UnifiedOrigin>>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
     log_rewrites: AtomicBool,
@@ -129,6 +133,7 @@ impl Proxy {
             refusals: Arc::new(compat::Refusals::default()),
             cors: Arc::new(crate::cors::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
+            unified: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
             announced: Mutex::new(HashSet::new()),
@@ -142,6 +147,12 @@ impl Proxy {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    /// From each name to the unified origin its worktree's approved
+    /// project config declares.
+    pub fn set_unified(&self, by_host: HashMap<String, jiyu_core::unified::UnifiedOrigin>) {
+        self.unified.store(Arc::new(by_host));
     }
 
     /// From each name opened to the `Host` its dev server is sent. The
@@ -637,7 +648,10 @@ async fn forward(
     // connection; a body is consumed by the first attempt.
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
-    if let Some(rewrite) = &rewrite {
+    let converted = proxy.convert_request(host, &mut parts);
+    if converted.is_none()
+        && let Some(rewrite) = &rewrite
+    {
         let text = |name: HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
         let presented = decide::present(rewrite, text(header::ORIGIN), text(header::REFERER));
         if let Some(presented) = presented {
@@ -743,7 +757,9 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    if rewrite.is_some()
+    if let Some(converted) = &converted {
+        converted.answer(res.headers_mut());
+    } else if rewrite.is_some()
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -951,6 +967,7 @@ impl Proxy {
             decide::Outcome::NotSent => None,
             decide::Outcome::Kept(sent) => Some((origin_of(sent), origin_of(sent))),
             decide::Outcome::Changed { sent, presented } => Some((origin_of(sent), origin_of(presented))),
+            decide::Outcome::Added { presented } => Some((String::new(), origin_of(presented))),
         };
         let shape = Shape {
             host: host.to_owned(),
@@ -997,6 +1014,7 @@ impl std::fmt::Display for Shown<'_> {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
             decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
             decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
         }
     }
 }
