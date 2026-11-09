@@ -745,16 +745,17 @@ mod tests {
         assert_eq!(shown, "ruby server.rb --port 4567");
     }
 
-    #[test]
-    fn a_tie_gets_a_known_service_port_past_its_exclusion() {
+    /// What detection makes of a port it excluded for `exclusion`, once the
+    /// port is tied to a directory.
+    fn tied(process_name: &str, port: u16, exclusion: Exclusion) -> Decision {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let socket = listen::ListeningSocket {
             pid: 42,
-            process_name: "redis-server".to_owned(),
-            executable: "/opt/homebrew/bin/redis-server".to_owned(),
-            addr: "127.0.0.1:6379".parse().expect("an address"),
+            process_name: process_name.to_owned(),
+            executable: format!("/usr/local/bin/{process_name}"),
+            addr: format!("127.0.0.1:{port}").parse().expect("an address"),
         };
-        let id = ServerId { pid: 42, port: 6379 };
+        let id = ServerId { pid: 42, port };
         let candidate = Candidate {
             id,
             process_name: socket.process_name.clone(),
@@ -764,9 +765,7 @@ mod tests {
             started_at: None,
         };
         let decision = Decision {
-            exclusion: Some(Exclusion::KnownService {
-                name: "redis".to_owned(),
-            }),
+            exclusion: Some(exclusion),
             placement: None,
             run: None,
             command: None,
@@ -774,19 +773,39 @@ mod tests {
         let mut scanned: Scanned = HashMap::from([(id, (candidate, decision))]);
 
         let mut ports = registered::Ports::default();
-        ports.add(6379, dir.path().to_path_buf());
+        ports.add(port, dir.path().to_path_buf());
         take_registered(
             &mut scanned,
             std::slice::from_ref(&socket),
             &ports,
             &BTreeMap::new(),
         );
+        scanned.remove(&id).expect("the tied port is scanned").1
+    }
 
-        let (_, decided) = &scanned[&id];
+    #[test]
+    fn a_tie_gets_a_known_service_port_past_its_exclusion() {
+        let decided = tied(
+            "redis-server",
+            6379,
+            Exclusion::KnownService {
+                name: "redis".to_owned(),
+            },
+        );
         assert!(decided.exclusion.is_none(), "{:?}", decided.exclusion);
         assert!(
             decided.placement.is_some(),
             "a tie names the server after its directory"
+        );
+    }
+
+    #[test]
+    fn a_tie_opts_a_port_docker_published_in() {
+        let decided = tied("com.docker.backend", 8080, Exclusion::Docker);
+        assert!(decided.exclusion.is_none(), "{:?}", decided.exclusion);
+        assert!(
+            decided.placement.is_some(),
+            "a tie names the server after its directory (ADR 0024)"
         );
     }
 

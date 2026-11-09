@@ -307,6 +307,14 @@ mod tests {
     }
 
     #[test]
+    fn a_docker_port_says_that_a_tie_opts_it_in() {
+        assert_eq!(
+            Exclusion::Docker.to_string(),
+            "published by Docker, which names no project → tie the port with `jiyu register`"
+        );
+    }
+
+    #[test]
     fn where_a_process_runs_from_no_longer_excludes_it() {
         let mut control_center = socket(737, "ControlCenter", "0.0.0.0:7000");
         control_center.executable =

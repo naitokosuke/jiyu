@@ -40,4 +40,5 @@
 - [`jiyu run` が起動する開発サーバーに、割り当てる名前を環境変数で伝える](0027-run-tells-the-assigned-name.md)
 - [検知の無視リストのパターンを、`jiyu ls --all` が示すコマンドラインの一部として書く](0028-ignore-patterns.md)
 - [信頼ストアへの登録を試みない設定を、書いてある間だけ利用者の選択として扱う](0029-skip-trust-store-registration.md)
+- [Docker が公開したポートは、全体の設定ではなく、ポートの結び付けで対象にする](0030-docker-ports-by-tie.md)
 - [予約ポートの取得は、同意した使用元に終了を求め、空いてから確保する](0033-taking-a-reserved-port.md)
