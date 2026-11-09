@@ -64,7 +64,7 @@ impl Rewrites {
     }
 }
 
-fn project_of(host: &str) -> Option<&str> {
+pub fn project_of(host: &str) -> Option<&str> {
     let host = host.split(':').next()?;
     let mut labels = host.rsplit('.');
     let _tld = labels.next()?;

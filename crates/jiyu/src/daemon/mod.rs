@@ -157,14 +157,14 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let (reserved, held) = reserve::take(&config.get(), &routes).await;
+    let reserved = reserve::take(&config.get(), &routes).await;
 
     tokio::spawn(detector::run(
         tx.clone(),
         config.clone(),
         tied_ports,
         crate::runmark::Marks::located()?,
-        Arc::new(held),
+        reserved.subscribe(),
     ));
 
     let path = jiyu_platform::paths::control_socket()?;

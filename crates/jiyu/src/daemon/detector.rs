@@ -44,6 +44,8 @@ fn next_interval(current: Duration, elapsed: Duration) -> Duration {
     interval
 }
 
+pub type Reserved = tokio::sync::watch::Receiver<Vec<jiyu_api::ReservedPort>>;
+
 pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
 /// How many scans a process is watched for after it appears, which is the
@@ -60,10 +62,9 @@ struct Listing {
     trusted: u32,
     registered: registered::Ports,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
-    /// The project whose unified origin jiyu answers on, by port
-    /// (`super::reserve`). Taken once at the daemon's start, so it cannot
-    /// change under a scan.
-    held: std::sync::Arc<BTreeMap<u16, String>>,
+    /// The ports declared for a unified origin (`super::reserve`). Read
+    /// once a scan, since `jiyu port --take` can hold another one.
+    reserved: Reserved,
     marks: crate::runmark::Marks,
     ties_changed: Vec<u16>,
     reconsider: Vec<ServerId>,
@@ -142,7 +143,7 @@ pub async fn run(
     config: std::sync::Arc<crate::config::Live>,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
     marks: crate::runmark::Marks,
-    held: std::sync::Arc<BTreeMap<u16, String>>,
+    reserved: Reserved,
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
@@ -155,7 +156,7 @@ pub async fn run(
         trusted: 0,
         registered: registered::Ports::default(),
         ties,
-        held,
+        reserved,
         marks,
         ties_changed: Vec::new(),
         reconsider: Vec::new(),
@@ -338,10 +339,11 @@ fn scan(
         known.extend(processes.inspect(&unknown));
     }
     known.retain(|pid, _| pids.binary_search(pid).is_ok());
-    let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid, &listing.held);
+    let held = super::reserve::held(&listing.reserved.borrow());
+    let (candidates, excluded) = candidate::sort(&sockets, known, own_pid, own_uid, &held);
     let commands = settings.commands();
     let marks = &listing.marks;
-    let held = &listing.held;
+    let held = &held;
     let mut scanned: Scanned = candidates
         .into_iter()
         .map(|c| {
@@ -370,7 +372,7 @@ fn scan(
             (c.id, (c, decision))
         }))
         .collect();
-    take_registered(&mut scanned, &sockets, &listing.registered, &listing.held);
+    take_registered(&mut scanned, &sockets, &listing.registered, held);
     listing.reconsider = scanned
         .keys()
         .filter(|id| ties_changed.contains(&id.port) || restarted.contains(&id.pid))

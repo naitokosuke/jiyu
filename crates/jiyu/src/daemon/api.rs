@@ -17,7 +17,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
     API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH, PORTS_PATH, RESERVE_PATH,
-    SERVERS_PATH, STATUS_PATH, Servers, Status,
+    SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
@@ -51,9 +51,9 @@ pub struct Own {
     /// not start, which never asked for them.
     pub ports_explanation: Option<fn() -> String>,
     /// The ports declared for a unified origin, and what jiyu could do
-    /// about each (ADR 0008). Settled when the daemon took them and
-    /// unchanging after that, so it is carried rather than asked for.
-    pub reserved: Vec<jiyu_api::ReservedPort>,
+    /// about each (ADR 0008). Settled when the daemon took them, and
+    /// changed after that only by `jiyu port --take`.
+    pub reserved: super::reserve::Reservations,
 }
 
 impl Api {
@@ -167,10 +167,14 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
         (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
+        (&Method::POST, TAKE_PATH) => match read_json::<jiyu_api::Take>(req).await {
+            Some(take) => json(&api.own.reserved.take(take.port, take.stop).await),
+            None => empty(StatusCode::BAD_REQUEST),
+        },
         (
             _,
             STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | LOG_PATH | LOG_FOLLOW_PATH | CHOICES_PATH
-            | RESERVE_PATH,
+            | RESERVE_PATH | TAKE_PATH,
         ) => empty(StatusCode::METHOD_NOT_ALLOWED),
         _ => empty(StatusCode::NOT_FOUND),
     }
@@ -241,7 +245,7 @@ fn follow_log(api: &Api) -> Response<Body> {
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
-    servers.reserved.clone_from(&api.own.reserved);
+    servers.reserved = api.own.reserved.rows();
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
             .health
