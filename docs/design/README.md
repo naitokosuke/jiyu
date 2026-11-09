@@ -652,6 +652,9 @@ OS ごとに分かれるコードは、OS のトレイトの偽の実装を与�
 
 CI は macOS と Linux で、フォーマット、lint、テストを回す
 
+miri は nightly を要するため `cargo xtask ci` に入れず、別のジョブで、OS を呼ばずに生ポインタを触る `unsafe` を通るテストだけを回す
+外部関数の手前で止まる `unsafe` は miri が届かないものとして、[検証の道具の記録](../tech-notes/verification-tools-2026-09.md#miri)に挙げる
+
 Kani は `cargo xtask ci` に入れず、別のジョブにする
 このリポジトリは非公開で CI の分数は課金され、Kani の実行は分単位であるためである
 ジョブは harness を持つファイルに触れる PR と、週に一度の定期実行で回し、所要時間を PR に記す

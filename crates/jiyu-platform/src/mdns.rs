@@ -15,6 +15,7 @@
 //! announced would publish on the network the machine is on, so none does.
 
 use std::collections::BTreeSet;
+use std::ffi::CStr;
 use std::net::Ipv4Addr;
 
 /// An interface the names can be announced on: up, able to multicast, and
@@ -105,17 +106,57 @@ impl Advertiser for Unsupported {
 }
 
 pub fn interfaces() -> Vec<Interface> {
-    let mut found = Vec::new();
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `list` is a valid out-pointer; on success it receives a list
-    // freed below with `freeifaddrs`.
-    if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
-        return found;
+    let Some(list) = IfAddrs::get() else {
+        return Vec::new();
+    };
+    let index_of = |name: &CStr| {
+        // SAFETY: `name` is NUL-terminated, and the call only reads it.
+        unsafe { libc::if_nametoindex(name.as_ptr()) }
+    };
+    // SAFETY: the list is the one `getifaddrs` returned, which `list` owns
+    // and keeps alive until it is dropped, after this call.
+    let mut found = unsafe { read(list.0, index_of) };
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The list `getifaddrs` returned, freed when this is dropped, so that no
+/// way out of [`interfaces`] — a panic included — leaves it allocated.
+struct IfAddrs(*mut libc::ifaddrs);
+
+impl IfAddrs {
+    fn get() -> Option<Self> {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: `list` is a valid out-pointer. On failure nothing is
+        // allocated and there is nothing to free.
+        (unsafe { libc::getifaddrs(&raw mut list) } == 0).then_some(Self(list))
     }
+}
+
+impl Drop for IfAddrs {
+    fn drop(&mut self) {
+        // SAFETY: the list came from a successful `getifaddrs`, and this is
+        // the only place it is freed.
+        unsafe { libc::freeifaddrs(self.0) };
+    }
+}
+
+/// Reads the interfaces worth announcing out of an `ifaddrs` list. Apart
+/// from `index_of`, it calls nothing, which is what lets Miri check the
+/// pointer walk (docs/tech-notes/verification-tools-2026-09.md).
+///
+/// # Safety
+///
+/// `list` is null or the head of a list in which every `ifa_next` is null
+/// or another such node, every `ifa_name` is a NUL-terminated string, and
+/// every `ifa_addr` is null or points at a socket address as long as its
+/// family says, all of it valid for the whole call.
+unsafe fn read(list: *const libc::ifaddrs, index_of: impl Fn(&CStr) -> u32) -> Vec<Interface> {
+    let mut found = Vec::new();
     let mut cursor = list;
     while !cursor.is_null() {
-        // SAFETY: `cursor` is a node of the list `getifaddrs` returned,
-        // which stays valid until `freeifaddrs`.
+        // SAFETY: a non-null node of the list, valid by the contract.
         let entry = unsafe { &*cursor };
         cursor = entry.ifa_next;
         let flags = entry.ifa_flags;
@@ -128,21 +169,20 @@ pub fn interfaces() -> Vec<Interface> {
         if !wanted || entry.ifa_addr.is_null() {
             continue;
         }
-        // SAFETY: `ifa_addr` is non-null and points at a sockaddr whose
-        // family says how to read the rest.
+        // SAFETY: `ifa_addr` is non-null, so it points at a socket address,
+        // and every socket address starts with its family.
         if i32::from(unsafe { (*entry.ifa_addr).sa_family }) != libc::AF_INET {
             continue;
         }
-        // SAFETY: an AF_INET address is a `sockaddr_in`.
+        // SAFETY: an address of the AF_INET family is a `sockaddr_in`.
         let sin = unsafe { &*entry.ifa_addr.cast::<libc::sockaddr_in>() };
         let addr = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
         if addr.is_link_local() {
             continue;
         }
-        // SAFETY: `ifa_name` is a NUL-terminated string owned by the list.
-        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) };
-        // SAFETY: as above.
-        let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
+        // SAFETY: `ifa_name` is NUL-terminated by the contract.
+        let name = unsafe { CStr::from_ptr(entry.ifa_name) };
+        let index = index_of(name);
         if index == 0 {
             continue;
         }
@@ -152,10 +192,6 @@ pub fn interfaces() -> Vec<Interface> {
             addr,
         });
     }
-    // SAFETY: `list` came from a successful `getifaddrs` and is freed once.
-    unsafe { libc::freeifaddrs(list) };
-    found.sort();
-    found.dedup();
     found
 }
 
@@ -288,17 +324,42 @@ mod bonjour {
         }
     }
 
+    /// Dropped, it deallocates the connection, which withdraws every record
+    /// registered on it; only then are the slots in `records` freed, so no
+    /// reply can reach one that is gone.
     struct Connection {
         sd: ServiceRef,
-        records: BTreeMap<Record, (RecordRef, Box<Slot>)>,
+        records: BTreeMap<Record, (RecordRef, Owned)>,
         heard: Arc<Mutex<Heard>>,
     }
 
-    /// What a reply needs to say which name it is about. Boxed so its
-    /// address stays put while the reply can still arrive.
+    /// What a reply needs to say which name it is about.
     struct Slot {
         name: String,
         heard: Arc<Mutex<Heard>>,
+    }
+
+    /// A slot on the heap, held through a raw pointer rather than a `Box`:
+    /// mDNSResponder keeps a copy of the pointer, and moving a `Box` would
+    /// assert that nothing else points at what it owns. Freed on drop.
+    struct Owned(*mut Slot);
+
+    impl Owned {
+        fn new(slot: Slot) -> Self {
+            Self(Box::into_raw(Box::new(slot)))
+        }
+
+        fn context(&self) -> *mut c_void {
+            self.0.cast()
+        }
+    }
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the pointer came from `Box::into_raw` in `new` and is
+            // freed here once.
+            drop(unsafe { Box::from_raw(self.0) });
+        }
     }
 
     impl Connection {
@@ -344,13 +405,14 @@ mod bonjour {
                 return;
             };
             let rdata = record.addr.octets();
-            let slot = Box::new(Slot {
+            let slot = Owned::new(Slot {
                 name: record.name.clone(),
                 heard: self.heard.clone(),
             });
             let mut reference: RecordRef = std::ptr::null_mut();
-            // SAFETY: every pointer is valid for the call; `slot` outlives
-            // the record, since both leave `records` together.
+            // SAFETY: every pointer is valid for the call, and the name and
+            // the address are copied before it returns. The slot outlives
+            // the record: both leave `records` together, the record first.
             let err = unsafe {
                 DNSServiceRegisterRecord(
                     self.sd,
@@ -364,7 +426,7 @@ mod bonjour {
                     rdata.as_ptr().cast(),
                     TTL,
                     replied,
-                    (&raw const *slot).cast_mut().cast(),
+                    slot.context(),
                 )
             };
             if err != 0 {
@@ -408,8 +470,9 @@ mod bonjour {
     }
 
     extern "C" fn replied(_sd: ServiceRef, _record: RecordRef, _flags: u32, err: i32, context: *mut c_void) {
-        // SAFETY: the context is the slot registered with this record,
-        // alive until the record is removed.
+        // SAFETY: the context is the `Owned` slot registered with this
+        // record, which is freed only after the record is withdrawn, and
+        // is only read here.
         let slot = unsafe { &*context.cast::<Slot>() };
         let mut heard = slot.heard.lock().unwrap_or_else(PoisonError::into_inner);
         match err {
@@ -432,11 +495,122 @@ mod bonjour {
     fn set_refusal(heard: &Arc<Mutex<Heard>>, refusal: Refusal) {
         heard.lock().unwrap_or_else(PoisonError::into_inner).refusal = Some(refusal);
     }
+
+    /// No mDNSResponder here: the reply is called the way the client
+    /// library calls it, with the context the record was registered with,
+    /// so that Miri checks the pointer behind it.
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_reply_reaches_the_slot_it_was_registered_with() {
+            let heard = Arc::new(Mutex::new(Heard::default()));
+            let slot = Owned::new(Slot {
+                name: "main-shop.local".to_owned(),
+                heard: heard.clone(),
+            });
+            let none = std::ptr::null_mut();
+            replied(none, none, 0, ERR_POLICY_DENIED, slot.context());
+            assert_eq!(heard.lock().unwrap().refusal, Some(Refusal::NoPermission));
+            replied(none, none, 0, 0, slot.context());
+            assert_eq!(heard.lock().unwrap().refusal, None);
+            replied(none, none, 0, ERR_NAME_CONFLICT, slot.context());
+
+            // Moved the way `records` moves it, the slot is still the one
+            // the reply points at.
+            let moved = vec![slot];
+            replied(none, none, 0, ERR_NAME_CONFLICT, moved[0].context());
+            drop(moved);
+            let heard = heard.lock().unwrap();
+            assert_eq!(heard.conflicts, BTreeSet::from(["main-shop.local".to_owned()]));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One node of a list built the way `getifaddrs` builds it, in memory
+    /// the test owns, so that Miri can follow the pointers.
+    struct Node {
+        name: std::ffi::CString,
+        addr: Option<Box<libc::sockaddr_in>>,
+        flags: libc::c_int,
+    }
+
+    fn node(name: &str, addr: Option<[u8; 4]>, flags: libc::c_int) -> Node {
+        let addr = addr.map(|octets| {
+            // SAFETY: every field of `sockaddr_in` is an integer or an array
+            // of them, for which zero is a value.
+            let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            sin.sin_family = libc::sa_family_t::try_from(libc::AF_INET).unwrap();
+            sin.sin_addr.s_addr = u32::from(Ipv4Addr::from(octets)).to_be();
+            Box::new(sin)
+        });
+        Node {
+            name: std::ffi::CString::new(name).unwrap(),
+            addr,
+            flags,
+        }
+    }
+
+    fn read_nodes(nodes: &mut [Node]) -> Vec<Interface> {
+        let mut list: Vec<libc::ifaddrs> = nodes
+            .iter_mut()
+            .map(|node| {
+                // SAFETY: zero is a value for every field of `ifaddrs`:
+                // integers and pointers, which null makes absent.
+                let mut entry: libc::ifaddrs = unsafe { std::mem::zeroed() };
+                entry.ifa_name = node.name.as_ptr().cast_mut();
+                entry.ifa_flags = node.flags.cast_unsigned();
+                entry.ifa_addr = node
+                    .addr
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), |sin| (&raw mut **sin).cast());
+                entry
+            })
+            .collect();
+        let base = list.as_mut_ptr();
+        for i in 1..list.len() {
+            // SAFETY: `i` and `i - 1` are within `list`, which is not moved
+            // again before it is read.
+            unsafe { (*base.add(i - 1)).ifa_next = base.add(i) };
+        }
+        let head = if list.is_empty() {
+            std::ptr::null()
+        } else {
+            base.cast_const()
+        };
+        // SAFETY: a list as `read` asks for, alive until the end of this
+        // function.
+        unsafe { read(head, |name| u32::from(name.to_bytes() != b"gone")) }
+    }
+
+    const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_MULTICAST;
+
+    #[test]
+    fn reading_the_list_keeps_only_the_interfaces_a_device_could_reach() {
+        let found = read_nodes(&mut [
+            node("en0", Some([192, 168, 1, 5]), UP),
+            node("lo0", Some([127, 0, 0, 1]), UP | libc::IFF_LOOPBACK),
+            node("utun0", Some([10, 8, 0, 2]), UP | libc::IFF_POINTOPOINT),
+            node("en1", None, UP),
+            node("en2", Some([169, 254, 3, 4]), UP),
+            node("en3", Some([192, 168, 2, 9]), libc::IFF_UP),
+            node("gone", Some([192, 168, 3, 1]), UP),
+        ]);
+        assert_eq!(
+            found,
+            [Interface {
+                name: "en0".to_owned(),
+                index: 1,
+                addr: Ipv4Addr::new(192, 168, 1, 5),
+            }]
+        );
+        assert!(read_nodes(&mut []).is_empty(), "an empty list is no interface");
+    }
 
     #[test]
     fn no_interface_listed_is_the_loopback_or_link_local() {
