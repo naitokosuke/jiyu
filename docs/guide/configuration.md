@@ -38,7 +38,7 @@ macOS でも同じ規則に従い、`XDG_CONFIG_HOME` を設定していなけ�
 Docker が公開したポートは既定で対象外であり、設定ではなく、そのディレクトリで `jiyu register <port>` を実行してポートごとに対象にする（[ADR 0030](../adr/0030-docker-ports-by-tie.md)）
 名前は、結び付けたディレクトリから組み立てる
 
-このうち、TLD、同一ネットワークへの公開、機微なヘッダー、ログの保存先は、まだ読む側がない
+このうち、TLD、機微なヘッダー、ログの保存先は、まだ読む側がない
 [要件定義書](../requirements.md#設定ファイル)が、項目ごとにいまどこにあるかを記している
 書いてしまっても、その鍵だけが読み飛ばされ、ファイルのほかの設定はそのまま効く
 読み飛ばした鍵は `jiyu doctor` の `Config` の行に名前が出る
@@ -55,6 +55,8 @@ open_in_browser = true
 notifications = true
 # Root CA を信頼ストアへ登録する
 trust = true
+# URL を同一ネットワークへ .local の名前で公開する
+lan = false
 
 # 開発サーバーとみなすコマンド（preset に加えて登録する）
 dev_commands = ["ruby server.rb", "./bin/server"]
@@ -94,6 +96,9 @@ URL と HTTPS はそのまま使え、ブラウザやクライアントは警告
 効くのはこの行が書いてある間だけで、jiyu はどこにも記録しない
 行を消せば既定に戻り、未信頼の Root CA は `jiyu doctor --fix` で直す縮退として示される
 すでに信頼されている Root CA を取り除くのは `jiyu untrust` である
+
+`lan` を `true` にすると、割り当てた URL を同じネットワークの別の端末から `.local` の名前で開けるようになる（[同じネットワークの別の端末から開く](lan.md)）
+デーモンは数秒のうちに公開を始め、`false` に戻すか行を消すと止める
 
 `logs.max_size` は、`B`、`KB`、`MB`、`GB` を付けた整数で書く
 大文字小文字と空白は自由で、`"512kb"` も `"512 KB"` も同じである

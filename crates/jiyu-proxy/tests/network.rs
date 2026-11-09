@@ -58,9 +58,11 @@ async fn shared_on_the_network(dev: SocketAddr) -> Shared {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let proxy = Proxy::new(shared_routes);
+    proxy.set_upstream_hosts(lan::upstream_hosts(&names));
     tokio::spawn(jiyu_proxy::serve_tls(
         listener,
-        Arc::new(Proxy::new(shared_routes)),
+        Arc::new(proxy),
         jiyu_proxy::tls_config(Arc::new(resolver)),
     ));
     Shared {
@@ -108,7 +110,12 @@ async fn the_shared_name_reaches_the_dev_server_under_the_network_ca() {
     let res = sender.send_request(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_text(res).await;
-    assert!(body.contains(&format!("host={SHARED_NAME}")), "{body}");
+    // The dev server's host check already lets the `.localhost` name
+    // through; the name the device opened travels beside it.
+    assert!(
+        body.contains(&format!("host={HOST_NAME} xfh={SHARED_NAME}")),
+        "{body}"
+    );
 }
 
 #[tokio::test]

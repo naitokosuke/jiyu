@@ -160,7 +160,7 @@ impl Sharing {
         for _ in 0..8 {
             let hosts: BTreeSet<String> = routes.hosts().map(str::to_owned).collect();
             self.names = lan::assign(&self.names, &hosts, state::TLD, &self.refused);
-            serving.publish(lan::routes(routes, &self.names));
+            serving.publish(routes, &self.names);
             let records = records(routes, &self.names, interfaces);
             let heard = advertiser.advertise(&records);
             if heard.conflicts.is_empty() {
@@ -218,6 +218,7 @@ fn records(routes: &Routes, names: &BTreeMap<String, String>, interfaces: &[Inte
 /// closes them and turns away whatever connection is still open.
 struct Serving {
     routes: SharedRoutes,
+    proxy: Arc<jiyu_proxy::Proxy>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -250,6 +251,7 @@ impl Serving {
         tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
         Ok(Self {
             routes,
+            proxy: proxy.clone(),
             tasks: vec![
                 tokio::spawn(jiyu_proxy::serve_redirect(http)),
                 tokio::spawn(jiyu_proxy::serve_tls(https, proxy, tls)),
@@ -257,8 +259,10 @@ impl Serving {
         })
     }
 
-    fn publish(&self, routes: Routes) {
+    fn publish(&self, local: &Routes, names: &BTreeMap<String, String>) {
+        let routes = lan::routes(local, names);
         if *self.routes.load() != routes {
+            self.proxy.set_upstream_hosts(lan::upstream_hosts(names));
             self.routes.publish(routes);
         }
     }

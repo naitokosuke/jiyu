@@ -74,6 +74,16 @@ pub fn routes(routes: &Routes, names: &BTreeMap<String, String>) -> Routes {
         .collect()
 }
 
+/// From each shared name to the name it shares, which is the `Host` its
+/// dev server is sent: a dev server's host check already lets jiyu's own
+/// names through, and has never heard of the shared ones (ADR 0034).
+pub fn upstream_hosts(names: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
+    names
+        .iter()
+        .map(|(host, name)| (name.clone(), host.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
