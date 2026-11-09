@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use jiyu_core::devcmd::DevCommands;
+use jiyu_core::ignore::Ignore;
 use jiyu_core::unknown::Unknown;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub open_in_browser: bool,
     pub notifications: bool,
-    /// False keeps jiyu's root CA out of the trust store (ADR 0028).
+    /// False keeps jiyu's root CA out of the trust store (ADR 0029).
     pub trust: bool,
     pub dev_commands: Vec<String>,
     pub disabled_presets: Vec<String>,
@@ -125,23 +126,16 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Only the two whose spelling the documents already fix are here: `tld` is
-/// the key ADR 0002 promised, and `patterns` is the third member of a table
-/// whose other two ([`Ignore`]) are read. For the rest of the unbuilt
-/// settings — publishing on the network, Docker's ports — no key name has
-/// been decided, and guessing one here would put a name in the user's
-/// mouth that nothing else in jiyu uses.
-const NOT_BUILT: [(&str, &str); 2] = [
-    (
-        "tld",
-        "every name still ends in `.localhost`, which the CA's name constraints, \
-         the resolver and the DNS answers all assume (ADR 0002)",
-    ),
-    (
-        "ignore.patterns",
-        "`ignore` takes whole ports and whole process names, matched exactly",
-    ),
-];
+/// Only the one whose spelling the documents already fix is here: `tld` is
+/// the key ADR 0002 promised. For the rest of the unbuilt settings —
+/// publishing on the network, Docker's ports — no key name has been
+/// decided, and guessing one here would put a name in the user's mouth that
+/// nothing else in jiyu uses.
+const NOT_BUILT: [(&str, &str); 1] = [(
+    "tld",
+    "every name still ends in `.localhost`, which the CA's name constraints, \
+     the resolver and the DNS answers all assume (ADR 0002)",
+)];
 
 /// Both files now skip a key they do not read rather than refusing the
 /// file. Only the global one names what it skipped: that file is the one
@@ -154,6 +148,9 @@ const NOT_BUILT: [(&str, &str); 2] = [
 pub struct ProjectConfig {
     pub dev_commands: Vec<String>,
     pub services: std::collections::BTreeMap<String, u16>,
+    /// Needs no approval (ADR 0016): it can only take a URL away from the
+    /// project's own servers.
+    pub ignore: Ignore,
 }
 
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {
@@ -330,27 +327,6 @@ impl Serialize for Size {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Ignore {
-    pub ports: Vec<u16>,
-    pub processes: Vec<String>,
-    #[serde(flatten)]
-    pub unknown: Unknown,
-}
-
-impl Ignore {
-    pub fn rule_for(&self, port: u16, process_name: &str) -> Option<String> {
-        if self.ports.contains(&port) {
-            return Some(format!("port {port}"));
-        }
-        self.processes
-            .iter()
-            .find(|p| *p == process_name)
-            .map(|p| format!("process {p}"))
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Located {
     pub path: Option<PathBuf>,
@@ -495,8 +471,11 @@ mod tests {
         assert!(config.notifications);
         assert_eq!(config.ports, Ports::default());
         assert_eq!(config.logs.max_size.bytes(), 1024 * 1024);
-        assert_eq!(config.ignore.rule_for(9229, "node").as_deref(), Some("port 9229"));
-        assert_eq!(config.ignore.rule_for(3000, "node"), None);
+        assert_eq!(
+            config.ignore.rule_for(9229, "node", None).as_deref(),
+            Some("port 9229")
+        );
+        assert_eq!(config.ignore.rule_for(3000, "node", None), None);
     }
 
     #[test]
@@ -600,16 +579,36 @@ mod tests {
 
     #[test]
     fn a_key_the_requirements_list_says_it_is_not_built_yet() {
-        let config: Config =
-            toml::from_str("tld = \"test\"\n[ignore]\npatterns = [\"*-storybook\"]\n").unwrap();
+        let config: Config = toml::from_str("tld = \"test\"\n").unwrap();
         let named = config.unknown_keys();
         let paths: Vec<&str> = named.iter().map(|k| k.path.as_str()).collect();
-        assert_eq!(paths, ["tld", "ignore.patterns"]);
-        for key in &named {
-            assert!(key.not_built.is_some(), "{key:?}");
-            assert!(key.to_string().contains("is not built yet"), "{key}");
-        }
+        assert_eq!(paths, ["tld"]);
+        assert!(named[0].not_built.is_some(), "{:?}", named[0]);
+        assert!(named[0].to_string().contains("is not built yet"), "{}", named[0]);
         assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
+    }
+
+    #[test]
+    fn both_ignore_lists_take_patterns() {
+        let config: Config = toml::from_str("[ignore]\npatterns = [\"storybook\"]\n").unwrap();
+        assert!(config.unknown_keys().is_empty());
+        assert_eq!(
+            config
+                .ignore
+                .rule_for(6006, "node", Some("storybook dev -p 6006"))
+                .as_deref(),
+            Some("pattern `storybook`")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("jiyu.toml"),
+            "[ignore]\nports = [6006]\npatterns = [\"mock-api\"]\n",
+        )
+        .unwrap();
+        let project = project_config(dir.path());
+        assert_eq!(project.ignore.ports, [6006]);
+        assert_eq!(project.ignore.patterns, ["mock-api"]);
     }
 
     #[test]
@@ -661,7 +660,7 @@ mod tests {
         .unwrap();
         assert!(!config.notifications);
         assert_eq!(
-            config.ignore.rule_for(6006, "storybook").as_deref(),
+            config.ignore.rule_for(6006, "storybook", None).as_deref(),
             Some("process storybook")
         );
         let named = config.unknown_keys();

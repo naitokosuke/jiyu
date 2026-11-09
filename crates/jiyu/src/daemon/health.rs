@@ -42,7 +42,7 @@ pub async fn check_trust(
 
 /// `trust = false` reaches the table as the user's "no" ahead of the check,
 /// so that a root the setting kept out is never announced as lost
-/// (ADR 0028).
+/// (ADR 0029).
 async fn report_trust(core: &mpsc::Sender<state::Incoming>, registers: bool, check: Check) -> bool {
     if !registers {
         let declined = state::Msg::Declined {

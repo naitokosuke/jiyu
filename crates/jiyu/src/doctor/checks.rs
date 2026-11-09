@@ -231,7 +231,7 @@ fn trust_finding(
 }
 
 /// No fix to offer: registering is what the setting asks jiyu not to do
-/// (ADR 0028).
+/// (ADR 0029).
 fn turned_off_trust_finding() -> Finding {
     Finding {
         title: "Trust",

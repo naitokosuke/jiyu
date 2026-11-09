@@ -1075,6 +1075,33 @@ mod tests {
         assert!(!lineage.marked);
     }
 
+    const IDLE: &str = "JIYU_TEST_IDLE";
+
+    #[test]
+    fn helper_idle() {
+        if std::env::var_os(IDLE).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+
+    /// The process does not listen, so no daemon on this machine takes it
+    /// for a dev server (#233).
+    #[test]
+    fn reads_the_marker_a_process_was_started_with() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "listen::tests::helper_idle"])
+            .env(IDLE, "1")
+            .env(RUN_MARKER, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let lineage = Processes::new().lineage(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(lineage.marked, "{:?}", lineage.commands.first());
+    }
+
     #[test]
     fn reads_the_owner_and_working_directory_of_this_process() {
         let pid = std::process::id();

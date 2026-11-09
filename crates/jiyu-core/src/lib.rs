@@ -5,6 +5,7 @@
 pub mod compat;
 pub mod devcmd;
 pub mod health;
+pub mod ignore;
 pub mod judge;
 pub mod label;
 pub mod name;
