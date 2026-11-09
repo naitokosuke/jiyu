@@ -988,17 +988,22 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
 async fn the_status_says_where_the_browser_sends_its_https() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
+    let (taken, browser_proxy) = watch::channel(None);
     let daemon = Running::start_with(
         &path,
         Api {
             own: jiyu::daemon::Own {
-                browser_proxy: Some("127.0.0.1:8481".to_owned()),
+                browser_proxy: Some(browser_proxy),
                 ..jiyu::daemon::Own::default()
             },
             ..Api::empty()
         },
     )
     .await;
+    let status = client::status(&path).await.unwrap();
+    assert_eq!(status.browser_proxy, None, "another program holds the port");
+    // Taken later, at one of the row's checks (ADR 0042).
+    taken.send_replace(Some("127.0.0.1:8481".to_owned()));
     let status = client::status(&path).await.unwrap();
     assert_eq!(status.browser_proxy.as_deref(), Some("127.0.0.1:8481"));
     daemon.stop().await;

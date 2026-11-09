@@ -414,6 +414,7 @@ mod tests {
             Item::ShellHook => Some("health::watch_setup"),
             Item::NameResolution => Some("health::watch_name_resolution"),
             Item::Network => Some("network::run"),
+            Item::Interception => Some("intercept::run"),
         }
     }
 

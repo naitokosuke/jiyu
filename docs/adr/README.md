@@ -49,3 +49,4 @@
 - [CORS の拒否を、jiyu を通った要求と応答のヘッダーから推定する](0037-cors-diagnosis.md)
 - [承認済みのプロジェクト設定による Origin の書き換えと CORS の許可ヘッダーの付与を、`jiyu cors` と同じ API の単位で効かせる](0038-approved-rewrite.md)
 - [専用のブラウザを Chromium 系に限り、起動時の引数だけでプロキシとインターセプト用の CA を与える](0039-chromium-profile-for-interception.md)
+- [インターセプトの待ち受けを縮退の表に載せ、空けば尋ねずに取り直す](0042-interception-port-as-a-degradation.md)

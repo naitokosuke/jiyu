@@ -159,7 +159,78 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     }
     let lan = crate::config::load(&config_dir).is_ok_and(|config| config.lan);
     findings.push(network_finding(lan, servers.as_ref()));
+    if let Some(servers) = &servers {
+        let row = servers
+            .health
+            .iter()
+            .find(|h| h.item == Item::Interception.name());
+        let now = match row {
+            Some(row) if !row.ok => {
+                let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, crate::browser::PORT));
+                Some(crate::daemon::reserve::held_now(crate::browser::PORT, &[addr]).await)
+            }
+            _ => None,
+        };
+        findings.push(interception_finding(row, now.as_ref()));
+    }
     Ok(findings)
+}
+
+/// The port the browser `jiyu browser` starts is pointed at, and, while
+/// another program has it, which one (ADR 0042). The holder is looked up
+/// here, as the reserved ports' is, because the one the daemon met may
+/// have exited since.
+pub fn interception_finding(
+    row: Option<&jiyu_api::HealthStatus>,
+    now: Option<&jiyu_api::Standing>,
+) -> Finding {
+    let port = crate::browser::PORT;
+    let finding = |state, detail: String, fix| Finding {
+        title: "Interception",
+        state,
+        detail,
+        fix,
+    };
+    let Some(row) = row else {
+        return finding(
+            State::Unknown,
+            "unknown: the running daemon is older than this jiyu".to_owned(),
+            Some(Fix::RestartDaemon),
+        );
+    };
+    if row.ok {
+        return finding(
+            State::Ok,
+            format!("listening on 127.0.0.1:{port} for the browser `jiyu browser` starts"),
+            None,
+        );
+    }
+    let cost = if row.declined {
+        "which costs nothing until an approved jiyu.toml declares `intercept`"
+    } else {
+        "so the browser `jiyu browser` starts has no way through jiyu and nothing is intercepted"
+    };
+    let detail = match now {
+        Some(jiyu_api::Standing::Taken { by: Some(holder) }) => format!(
+            "port {port} is held by {} (pid {}), {cost}; quit it (`kill {}`) and jiyu takes the \
+             port within seconds",
+            holder.process_name, holder.pid, holder.pid
+        ),
+        Some(jiyu_api::Standing::Taken { by: None }) => format!(
+            "port {port} is held by a program of another user on this machine, {cost}; only an \
+             administrator can see whose (sudo lsof -nP -iTCP:{port} -sTCP:LISTEN)"
+        ),
+        Some(jiyu_api::Standing::Free) => {
+            format!("port {port} is free now, and jiyu takes it within seconds")
+        }
+        _ => row.cause.clone().unwrap_or_default(),
+    };
+    let state = if row.declined {
+        State::Declined
+    } else {
+        State::Failing
+    };
+    finding(state, detail, None)
 }
 
 /// Shown whether it is on or off: on, it says the URLs are shared and
@@ -1417,5 +1488,63 @@ mod tests {
             None,
             "the settings do not help there"
         );
+    }
+
+    fn interception_row(ok: bool, declined: bool) -> jiyu_api::HealthStatus {
+        jiyu_api::HealthStatus {
+            item: Item::Interception.name().to_owned(),
+            ok,
+            cause: (!ok).then(|| "port 8481 is held by another program".to_owned()),
+            fix: (!ok && !declined).then(|| Item::Interception.fix().to_owned()),
+            declined,
+            lost: false,
+        }
+    }
+
+    #[test]
+    fn a_held_interception_port_names_its_holder_and_how_to_free_it() {
+        let node = jiyu_api::Standing::Taken {
+            by: Some(jiyu_api::Holder {
+                pid: 4121,
+                process_name: "node".to_owned(),
+            }),
+        };
+        let held = interception_finding(Some(&interception_row(false, false)), Some(&node));
+        assert_eq!(held.state, State::Failing);
+        assert!(
+            held.detail
+                .starts_with("port 8481 is held by node (pid 4121), so the browser"),
+            "{}",
+            held.detail
+        );
+        assert!(held.detail.contains("`kill 4121`"), "{}", held.detail);
+
+        let undeclared = interception_finding(Some(&interception_row(false, true)), Some(&node));
+        assert_eq!(
+            undeclared.state,
+            State::Declined,
+            "nothing is intercepted to lose"
+        );
+        assert!(
+            undeclared.detail.contains("node (pid 4121)"),
+            "{}",
+            undeclared.detail
+        );
+        assert!(
+            undeclared.detail.contains("costs nothing"),
+            "{}",
+            undeclared.detail
+        );
+
+        let other = jiyu_api::Standing::Taken { by: None };
+        let unseen = interception_finding(Some(&interception_row(false, false)), Some(&other));
+        assert!(
+            unseen.detail.contains("sudo lsof -nP -iTCP:8481"),
+            "{}",
+            unseen.detail
+        );
+
+        let ok = interception_finding(Some(&interception_row(true, false)), None);
+        assert_eq!(ok.state, State::Ok);
     }
 }

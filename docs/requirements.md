@@ -523,6 +523,8 @@ CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の答�
 - 外部 API のドメインのインターセプトは、承認済みのプロジェクト設定で対象を明示したときだけ、`jiyu browser` で起動した専用のブラウザの中で行う（[ADR](adr/0013-browser-scoped-proxy-intercept.md)）
   OS とふだんのブラウザの信頼ストアには、インターセプトのための証明書を一切加えない
   承認や設定の変更は、専用のブラウザを開き直さなくても、次の接続から効く（[ADR](adr/0039-chromium-profile-for-interception.md)）
+  専用のブラウザのための待ち受けをほかのプロセスが使っている間は、その使用元を `jiyu doctor` に示し、承認済みの設定が対象を書いていれば `jiyu ls` の先頭にも示す
+  使用元が待ち受けをやめれば、利用者の操作なしに数秒で取り直す（[ADR](adr/0042-interception-port-as-a-degradation.md)）
 
 ### 統一 Origin
 

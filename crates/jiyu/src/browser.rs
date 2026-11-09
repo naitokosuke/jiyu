@@ -46,9 +46,9 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     };
     let Some(proxy) = status.browser_proxy else {
         eprintln!(
-            "The running daemon does not listen on {} for the browser: another program may hold \
-             it, or the daemon is older than this jiyu. `jiyu logs` says which, and \
-             `jiyu daemon stop && jiyu daemon start` tries again.",
+            "The running daemon does not listen on {} for the browser: another program holds it, \
+             or the daemon is older than this jiyu. `jiyu doctor` says which, and names the \
+             program; once it lets go, jiyu takes the port within seconds.",
             proxy_addr()
         );
         return Ok(ExitCode::FAILURE);
