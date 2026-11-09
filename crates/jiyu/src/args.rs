@@ -74,6 +74,8 @@ pub enum Command {
         #[arg(long, value_name = "PORT")]
         take: Option<u16>,
     },
+    /// Show the requests jiyu thinks the browser refused by CORS, and why
+    Cors,
     /// Show what the daemon wrote
     Logs {
         /// Keep showing what it writes next

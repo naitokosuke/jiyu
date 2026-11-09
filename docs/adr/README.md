@@ -45,3 +45,4 @@
 - [TLD の差し替えを、その TLD を証明できる CA ができたときに効かせる](0032-switching-the-tld.md)
 - [予約ポートの取得は、同意した使用元に終了を求め、空いてから確保する](0033-taking-a-reserved-port.md)
 - [同一ネットワークへの公開の名前を、この端末が信頼しない専用の CA で証明する](0034-network-ca.md)
+- [CORS の拒否を、jiyu を通った要求と応答のヘッダーから推定する](0037-cors-diagnosis.md)

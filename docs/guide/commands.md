@@ -153,6 +153,25 @@ Vite のように使用中のポートを避ける開発サーバーは別のポ
 すでに誰も使っていないポートは、尋ねずにその場で確保する
 ほかの利用者のプロセスは止められないため、管理者がそれを調べるコマンドを示して終える
 
+### jiyu cors
+
+jiyu を通った要求のうち、ブラウザが CORS で拒否したと jiyu が推定したものを、プロジェクトと API の組ごとに直近の一つずつ示す（[CORS の拒否を診断する](cors-and-auth.md#cors-の拒否を診断する)）
+各組には、要求のメソッドとパス、送ったページの Origin、応答の状態、拒否の理由の推定、API が許可している Origin が並ぶ
+
+```text
+$ jiyu cors
+What follows is an estimate from the requests and answers that passed through jiyu; the browser's console has the browser's own verdict.
+
+shop  https://api.main.shop.localhost
+    GET /v1/cart from https://main.shop.localhost  -> 200
+    Probably refused: the answer allows another origin than https://main.shop.localhost
+    The API allows: http://localhost:3000
+```
+
+推定であり、ブラウザの判定そのものではない
+ブラウザがデプロイ済みの API のドメインを直接呼ぶ要求は jiyu を通らないため、ここには出ない
+同じ組への次の要求が通ると推定されれば、その組は消える
+
 ### jiyu logs [-f] [-n &lt;行数&gt;]
 
 デーモンが書いたものを表示する
@@ -280,18 +299,13 @@ SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_pr
 以下は[要件](../requirements.md#cli)にあるが、まだ打っても動かない
 打つと `error: unrecognized subcommand` になる
 
-このうち `jiyu cors` と `jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
+このうち `jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
 残りは、どの段階に置くかをまだ決めていない
 
 ### jiyu self-update
 
 インストールスクリプトで導入した jiyu を最新版へ更新する
 Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
-
-### jiyu cors
-
-直近の CORS の診断の結果を表示する
-API 側が許可する Origin の候補から一つを選ぶと、それをプロジェクト設定へ保存する
 
 ### jiyu browser [&lt;url&gt;]
 

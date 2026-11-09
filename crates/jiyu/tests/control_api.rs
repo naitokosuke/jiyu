@@ -667,6 +667,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
                 log: Some(log.clone()),
                 ports_explanation: None,
                 network: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -746,6 +747,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
                 log: None,
                 ports_explanation: Some(why),
                 network: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -942,6 +944,7 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
                 log: None,
                 ports_explanation: None,
                 network: None,
+                cors: None,
             },
             ..Api::empty()
         },
@@ -953,6 +956,44 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
         panic!("someone listens on it: {:?}", servers.reserved);
     };
     assert_eq!(by.pid, std::process::id(), "not the holder that exited");
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_cors_refusals_the_proxy_suspects_are_on_the_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let refusals = Arc::new(jiyu_proxy::cors::Refusals::default());
+    let request = hyper::Request::get("/v1/cart?x=1")
+        .header("origin", "https://main.shop.localhost")
+        .header("sec-fetch-mode", "cors")
+        .body(())
+        .unwrap();
+    let asked = jiyu_proxy::cors::Asked::of(&request, &request.headers()["origin"], |_| true).unwrap();
+    let mut answer = hyper::HeaderMap::new();
+    answer.insert(
+        "access-control-allow-origin",
+        "http://localhost:3000".parse().unwrap(),
+    );
+    refusals.judge("api.main.shop.localhost", &asked, hyper::StatusCode::OK, &answer);
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            own: jiyu::daemon::Own {
+                cors: Some(refusals),
+                ..jiyu::daemon::Own::default()
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let seen = client::cors(&path).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].api_url(), "https://api.main.shop.localhost");
+    assert_eq!(seen[0].allowed, ["http://localhost:3000"]);
+    assert!(jiyu::cors::shown(&seen).contains("The API allows: http://localhost:3000"));
 
     daemon.stop().await;
 }

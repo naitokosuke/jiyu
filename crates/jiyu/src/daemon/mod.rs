@@ -113,9 +113,18 @@ pub async fn run() -> anyhow::Result<u8> {
     // shortens it, so the daemon is the only part that can.
     tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
 
+    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     let (notify_urls, urls) = mpsc::unbounded_channel();
+    let (tell_refusals, refusals) = mpsc::channel(16);
+    proxy.cors().tell(tell_refusals);
     tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
-    tokio::spawn(notifier::run(urls, notices, config.clone()));
+    tokio::spawn(notifier::run(
+        urls,
+        notices,
+        refusals,
+        notifier::Told::load(data_dir.join("cors-notified.json")),
+        config.clone(),
+    ));
     start_notifications(&tx).await?;
 
     let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
@@ -140,7 +149,6 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
@@ -208,6 +216,7 @@ pub async fn run() -> anyhow::Result<u8> {
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                     reserved,
                     network: Some(network),
+                    cors: Some(proxy.cors()),
                 },
             },
             stop(handover.clone()),

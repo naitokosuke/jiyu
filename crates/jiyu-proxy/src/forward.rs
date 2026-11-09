@@ -87,6 +87,7 @@ pub struct Proxy {
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
     refusals: Arc<compat::Refusals>,
+    cors: Arc<crate::cors::Refusals>,
     rewrites: arc_swap::ArcSwap<Rewrites>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
@@ -126,6 +127,7 @@ impl Proxy {
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
             refusals: Arc::new(compat::Refusals::default()),
+            cors: Arc::new(crate::cors::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
@@ -168,6 +170,12 @@ impl Proxy {
     #[must_use]
     pub fn refusals(&self) -> Arc<compat::Refusals> {
         Arc::clone(&self.refusals)
+    }
+
+    /// Held here for the reason [`Proxy::rejections`] gives.
+    #[must_use]
+    pub fn cors(&self) -> Arc<crate::cors::Refusals> {
+        Arc::clone(&self.cors)
     }
 
     fn mark_rejected(&self, host: &str, rejection: compat::Rejection, pid: u32) {
@@ -603,6 +611,9 @@ async fn forward(
     let upgrade = wants_upgrade(req.headers());
     let origin = req.headers().get(header::ORIGIN).cloned();
     let browser_origin = (!upgrade).then(|| origin.clone()).flatten();
+    let cors = browser_origin
+        .as_ref()
+        .and_then(|origin| crate::cors::Asked::of(&req, origin, |origin| proxy.serves(origin)));
     let rewrite = (!upgrade)
         .then(|| {
             let rewrites = proxy.rewrites.load();
@@ -736,6 +747,9 @@ async fn forward(
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
+    }
+    if let Some(asked) = &cors {
+        proxy.cors.judge(host, asked, res.status(), res.headers());
     }
     if navigation && might_be_rejection(&res) {
         let (parts, body) = res.into_parts();
