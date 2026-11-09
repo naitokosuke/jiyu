@@ -195,7 +195,24 @@ mod tests {
                     allow_cors: Vec::new(),
                 },
             ),
+            (
+                "auth.main.shop.localhost".to_owned(),
+                Approved {
+                    rewrites: BTreeMap::from([(
+                        "auth".to_owned(),
+                        Rewrite {
+                            referer: Some("http://localhost:3000/".to_owned()),
+                            ..Rewrite::default()
+                        },
+                    )]),
+                    allow_cors: Vec::new(),
+                },
+            ),
         ]));
+        assert!(
+            approved.rewrite_for("auth.main.shop.localhost", "auth").is_some(),
+            "a rewrite alone is kept"
+        );
         let host = "api.main.shop.localhost";
         assert_eq!(
             approved
@@ -209,11 +226,8 @@ mod tests {
         assert!(!approved.allows_cors(host, "/api"));
         assert!(!approved.allows_cors("main.shop.localhost", "api"));
         assert_eq!(
-            approved,
-            ApprovedByHost::new(BTreeMap::from([(
-                host.to_owned(),
-                approved.by_host[host].clone()
-            )])),
+            approved.by_host.keys().collect::<Vec<_>>(),
+            ["api.main.shop.localhost", "auth.main.shop.localhost"],
             "a name whose settings say nothing is not kept"
         );
     }
