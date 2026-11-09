@@ -32,7 +32,7 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
     let (prefix, upstream) = forwards
         .iter()
         .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| path.starts_with('/') && (prefix.is_empty() || prefix.starts_with('/')))
+        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
         .filter(|(prefix, _)| under(path, prefix))
         .max_by_key(|(prefix, _)| prefix.len())?;
     let Some(base) = base(upstream) else {
