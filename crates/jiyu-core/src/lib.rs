@@ -6,6 +6,7 @@ pub mod approval;
 pub mod compat;
 pub mod cors;
 pub mod devcmd;
+pub mod forward;
 pub mod health;
 pub mod ignore;
 pub mod judge;

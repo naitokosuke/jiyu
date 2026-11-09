@@ -31,6 +31,7 @@ use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
 
+mod outside;
 mod unified;
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
@@ -111,6 +112,9 @@ pub struct Proxy {
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
+    /// The upstreams an approved project config forwards a path to
+    /// (ADR 0041).
+    outside: outside::Outside,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -149,7 +153,16 @@ impl Proxy {
             announced: Mutex::new(HashSet::new()),
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            outside: outside::Outside::default(),
         }
+    }
+
+    /// Trusts `roots` beside the system's for the upstreams of forwards,
+    /// as a test does whose upstream has a certificate from its own CA.
+    #[must_use]
+    pub fn trusting(mut self, roots: Vec<rustls::pki_types::CertificateDer<'static>>) -> Self {
+        self.outside = outside::Outside::trusting(roots);
+        self
     }
 
     pub fn set_rewrites(&self, rewrites: Rewrites) {
@@ -306,12 +319,15 @@ impl Proxy {
 
     async fn send(
         &self,
+        target: &Target<'_>,
         request: Request<Body>,
     ) -> Result<Response<Incoming>, hyper_util::client::legacy::Error> {
-        if request.uri().scheme_str() == Some("https") {
-            self.https.request(request).await
-        } else {
-            self.http.request(request).await
+        match target {
+            Target::Outside { client, .. } => client.request(request).await,
+            Target::Dev { upstream, .. } => match upstream.scheme {
+                Scheme::Https => self.https.request(request).await,
+                Scheme::Http => self.http.request(request).await,
+            },
         }
     }
 
@@ -347,6 +363,19 @@ fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Bo
         return guide::events(proxy.routes.clone(), host);
     }
     text(StatusCode::NOT_FOUND, "Not found.\n")
+}
+
+/// Where a request is carried: the name's dev server, or the upstream an
+/// approved project config forwards its path to (ADR 0041).
+enum Target<'a> {
+    Dev {
+        upstream: Upstream,
+        pid: u32,
+    },
+    Outside {
+        uri: Uri,
+        client: &'a outside::OutsideClient,
+    },
 }
 
 struct Template {
@@ -386,13 +415,18 @@ impl Template {
         }
     }
 
-    fn request(&self, upstream: Upstream, body: Body) -> Request<Body> {
-        let scheme = match upstream.scheme {
-            Scheme::Http => "http",
-            Scheme::Https => "https",
+    fn request(&self, target: &Target<'_>, body: Body) -> Request<Body> {
+        let uri = match target {
+            Target::Outside { uri, .. } => uri.clone(),
+            Target::Dev { upstream, .. } => {
+                let scheme = match upstream.scheme {
+                    Scheme::Http => "http",
+                    Scheme::Https => "https",
+                };
+                Uri::try_from(format!("{scheme}://{}{}", upstream.addr, self.path))
+                    .expect("an address and a path form a URI")
+            }
         };
-        let uri = Uri::try_from(format!("{scheme}://{}{}", upstream.addr, self.path))
-            .expect("an address and a path form a URI");
         let mut request = Request::new(body);
         *request.method_mut() = self.method.clone();
         *request.uri_mut() = uri;
@@ -663,22 +697,29 @@ async fn forward(
     if navigation && let Some(page) = &page {
         proxy.note_navigation(host, page);
     }
-    let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
-        let situation = match proxy.routes.load().get(host) {
-            Some(Route::Stopped) => Situation::Stopped,
-            _ => Situation::Unassigned,
-        };
-        return proxy.unavailable(host, situation, navigation);
-    };
-    if proxy.is_suspect(host, upstream.addr) {
-        match proxy.wait_for_server(host, upstream.addr).await {
-            Some((server, server_pid)) => {
-                upstream = server;
-                pid = server_pid;
+    let mut target = match proxy.way(host, req.uri()) {
+        outside::Way::Answer(res) => return res,
+        outside::Way::Outside(uri, client) => Target::Outside { uri, client },
+        outside::Way::DevServer => {
+            let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
+                let situation = match proxy.routes.load().get(host) {
+                    Some(Route::Stopped) => Situation::Stopped,
+                    _ => Situation::Unassigned,
+                };
+                return proxy.unavailable(host, situation, navigation);
+            };
+            if proxy.is_suspect(host, upstream.addr) {
+                match proxy.wait_for_server(host, upstream.addr).await {
+                    Some((server, server_pid)) => {
+                        upstream = server;
+                        pid = server_pid;
+                    }
+                    None => return proxy.unavailable(host, Situation::NotAnswering, navigation),
+                }
             }
-            None => return proxy.unavailable(host, Situation::NotAnswering, navigation),
+            Target::Dev { upstream, pid }
         }
-    }
+    };
 
     let upgrade = wants_upgrade(req.headers());
     let origin = req.headers().get(header::ORIGIN).cloned();
@@ -739,25 +780,31 @@ async fn forward(
         }
     }
     let mut template = Template::new(parts, upgrade, &conn, hops);
-    if let Some(upstream_host) = proxy.upstream_hosts.load().get(host)
+    if let Target::Outside { uri, .. } = &target {
+        outside::address(&mut template.headers, uri);
+    } else if let Some(upstream_host) = proxy.upstream_hosts.load().get(host)
         && let Ok(value) = HeaderValue::from_str(upstream_host)
     {
         template.headers.insert(header::HOST, value);
     }
 
-    let mut result = proxy.send(template.request(upstream, body.boxed())).await;
-    if retryable && matches!(&result, Err(err) if err.is_connect()) {
+    let mut result = proxy.send(&target, template.request(&target, body.boxed())).await;
+    if retryable
+        && let Target::Dev { upstream, pid } = &mut target
+        && matches!(&result, Err(err) if err.is_connect())
+    {
         proxy.mark_suspect(host, upstream.addr);
         if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
-            upstream = next;
-            pid = next_pid;
+            *upstream = next;
+            *pid = next_pid;
 
-            result = proxy.send(template.request(upstream, empty())).await;
+            result = proxy.send(&target, template.request(&target, empty())).await;
         }
     }
-    let mut res = match result {
-        Ok(res) => res,
-        Err(err) => {
+    let mut res = match (result, &target) {
+        (Ok(res), _) => res,
+        (Err(err), Target::Outside { uri, .. }) => return outside::not_reached(host, uri, &err),
+        (Err(err), Target::Dev { upstream, .. }) => {
             tracing::debug!(%host, %err, "forwarding failed");
             if err.is_connect() {
                 proxy.mark_suspect(host, upstream.addr);
@@ -769,19 +816,31 @@ async fn forward(
     // reports even where jiyu replaces the answer below: the guide page a
     // rejection becomes is jiyu's, the 403 behind it is the exchange.
     *carried = Some(Carried {
-        port: upstream.addr.port(),
+        from: match &target {
+            Target::Dev { upstream, .. } => Answerer::Port(upstream.addr.port()),
+            Target::Outside { uri, .. } => Answerer::Upstream(outside::named(uri)),
+        },
         status: res.status(),
     });
-    proxy.clear_suspect(host);
     if let Some(page) = &page {
         proxy.note_login(host, page, &res);
     }
-    // And whatever it answers with, a status no host check rejects with is
-    // proof that the name reaches it. That is the event a held rejection
-    // ends on, and it arrives on the very next request the dev server
-    // handles after the user adds the line the guide page shows (#104).
-    if !might_be_rejection(&res) {
-        proxy.mark_accepted(host);
+    // What follows is about the name's dev server, which an upstream the
+    // config forwards to says nothing of.
+    let dev_pid = match target {
+        Target::Dev { pid, .. } => Some(pid),
+        Target::Outside { .. } => None,
+    };
+    if dev_pid.is_some() {
+        proxy.clear_suspect(host);
+        // And whatever it answers with, a status no host check rejects
+        // with is proof that the name reaches it. That is the event a held
+        // rejection ends on, and it arrives on the very next request the
+        // dev server handles after the user adds the line the guide page
+        // shows (#104).
+        if !might_be_rejection(&res) {
+            proxy.mark_accepted(host);
+        }
     }
 
     // A WebSocket that is turned away leaves nothing behind: there is no
@@ -794,7 +853,7 @@ async fn forward(
     // somewhere else is another site's socket, and one that is missing
     // altogether is a client no origin check would have been reading, so
     // neither says anything about jiyu's names.
-    if upgrade {
+    if upgrade && let Some(pid) = dev_pid {
         if res.status() == StatusCode::SWITCHING_PROTOCOLS {
             proxy.mark_upgrade_accepted(host);
         } else if compat::refuses_upgrade(res.status())
@@ -857,7 +916,10 @@ async fn forward(
     if let Some(asked) = &cors {
         proxy.cors.judge(host, asked, res.status(), res.headers());
     }
-    if navigation && might_be_rejection(&res) {
+    if navigation
+        && let Some(pid) = dev_pid
+        && might_be_rejection(&res)
+    {
         let (parts, body) = res.into_parts();
         let bytes = match read_capped(body, compat::MAX_BODY).await {
             Ok(Read::Whole(bytes)) => bytes,
@@ -929,10 +991,16 @@ impl std::fmt::Display for Asked {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Carried {
-    port: u16,
+    from: Answerer,
     status: StatusCode,
+}
+
+enum Answerer {
+    Port(u16),
+    /// An upstream the approved project config forwards a path to, by its
+    /// scheme and authority.
+    Upstream(String),
 }
 
 struct Outcome {
@@ -949,7 +1017,7 @@ impl Outcome {
     /// nothing here — which is what lets the log still answer for a
     /// problem that started days ago (requirements: 観測性).
     fn notable(&self) -> bool {
-        match self.carried {
+        match &self.carried {
             Some(carried) => carried.status.is_client_error() || carried.status.is_server_error(),
             None => true,
         }
@@ -958,12 +1026,19 @@ impl Outcome {
 
 impl std::fmt::Display for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.carried {
+        match &self.carried {
             // The port, because the question behind a wrong answer is often
             // which dev server gave it: two worktrees of one project answer
             // for names that differ by a label, and `jiyu ls` says which
             // port each of them is.
-            Some(carried) => write!(f, "{} from port {}", carried.status.as_u16(), carried.port),
+            Some(Carried {
+                from: Answerer::Port(port),
+                status,
+            }) => write!(f, "{} from port {port}", status.as_u16()),
+            Some(Carried {
+                from: Answerer::Upstream(upstream),
+                status,
+            }) => write!(f, "{} from {upstream}", status.as_u16()),
             None => write!(f, "{} from jiyu", self.answered.as_u16()),
         }
     }
@@ -1256,6 +1331,22 @@ mod tests {
         let kept = decide::Outcome::Kept("https://main.shop.localhost".into());
         assert_eq!(Shown(&kept).to_string(), "https://main.shop.localhost (kept)");
         assert_eq!(Shown(&decide::Outcome::NotSent).to_string(), "(not sent)");
+    }
+
+    #[test]
+    fn the_log_names_what_answered() {
+        let outcome = |from| Outcome {
+            carried: Some(Carried {
+                from,
+                status: StatusCode::NOT_FOUND,
+            }),
+            answered: StatusCode::NOT_FOUND,
+        };
+        assert_eq!(outcome(Answerer::Port(5173)).to_string(), "404 from port 5173");
+        assert_eq!(
+            outcome(Answerer::Upstream("https://dev-api.example.com".into())).to_string(),
+            "404 from https://dev-api.example.com"
+        );
     }
 
     #[test]

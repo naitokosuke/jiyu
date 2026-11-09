@@ -48,3 +48,4 @@
 - [統一 Origin の変換を、承認済みのプロジェクト設定が挙げたパスへの要求に限って行う](0035-unified-origin-conversion.md)
 - [CORS の拒否を、jiyu を通った要求と応答のヘッダーから推定する](0037-cors-diagnosis.md)
 - [承認済みのプロジェクト設定による Origin の書き換えと CORS の許可ヘッダーの付与を、`jiyu cors` と同じ API の単位で効かせる](0038-approved-rewrite.md)
+- [承認済みのプロジェクト設定が挙げたパスへの要求を、開発サーバーの代わりに jiyu が設定の URL へ転送する](0041-path-forward.md)
