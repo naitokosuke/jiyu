@@ -283,6 +283,8 @@ struct Decision {
     exclusion: Option<Exclusion>,
     placement: Option<Placement>,
     run: Option<Process>,
+    /// What an ignore pattern is looked for in (ADR 0028).
+    command: Option<String>,
 }
 
 type Scanned = HashMap<ServerId, (Candidate, Decision)>;
@@ -352,7 +354,8 @@ fn scan(
                     decision
                 }
             };
-            if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name) {
+            let command = decision.command.as_deref();
+            if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name, command) {
                 decision.exclusion = Some(Exclusion::Ignored { rule });
             }
             (c.id, (c, decision))
@@ -362,6 +365,7 @@ fn scan(
                 exclusion: Some(reason),
                 placement: None,
                 run: None,
+                command: None,
             };
             (c.id, (c, decision))
         }))
@@ -472,6 +476,7 @@ fn take_registered(
             // started it, so it takes the tie's name and not a run's
             // (ADR 0024).
             run: None,
+            command: None,
         };
         scanned.insert(candidate.id, (candidate, decision));
     }
@@ -556,10 +561,24 @@ fn registration(
             unreachable!("what started the process was given")
         }
     };
+    // A process that wrote a title over its command line is shown by that
+    // title, so a pattern is looked for in it instead.
+    let command = match lineage.command_pids.first() {
+        Some(&pid) if pid == candidate.id.pid => {
+            Some(jiyu_core::devcmd::shown(&lineage.commands[0]).join(" "))
+        }
+        _ => lineage.renamed.clone(),
+    };
+    let exclusion = project
+        .ignore
+        .rule_for(candidate.id.port, &candidate.process_name, command.as_deref())
+        .map(|rule| Exclusion::IgnoredByProject { rule })
+        .or(exclusion);
     Decision {
         exclusion,
         placement,
         run,
+        command,
     }
 }
 
@@ -573,11 +592,8 @@ fn registration(
 /// spends the whole width on a store path, and the word the user needs to
 /// register is `uvicorn`.
 fn shorten(words: &[String]) -> String {
-    let folded = jiyu_core::devcmd::folded_script(words);
-    let words = folded.as_deref().unwrap_or(words);
     let mut line = String::new();
-    for (i, word) in words.iter().enumerate() {
-        let word = if i == 0 { file_name(word) } else { word };
+    for word in jiyu_core::devcmd::shown(words) {
         if !line.is_empty() {
             line.push(' ');
         }
@@ -585,13 +601,9 @@ fn shorten(words: &[String]) -> String {
             line.push('…');
             break;
         }
-        line.push_str(word);
+        line.push_str(&word);
     }
     line
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Probes a candidate, with the placement Git already gave for it: reading
@@ -755,6 +767,7 @@ mod tests {
             }),
             placement: None,
             run: None,
+            command: None,
         };
         let mut scanned: Scanned = HashMap::from([(id, (candidate, decision))]);
 
