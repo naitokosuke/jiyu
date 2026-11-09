@@ -1083,18 +1083,18 @@ mod tests {
     fn the_hosts_file_is_named_only_where_the_other_ways_have_failed() {
         let hosts = "`jiyu hosts add`";
 
-        // Names that resolve, or a resolver file still to write or to wake.
-        for (resolves, ours) in [(true, false), (true, true), (false, true)] {
+        // Names that resolve, or, where there is /etc/resolver, a resolver
+        // file still to write or to wake.
+        let supported = jiyu_platform::resolver::is_supported();
+        for (resolves, ours) in [(true, false), (true, true), (false, true), (false, false)] {
             let finding = name_resolution_finding(resolves, ours, false, None);
-            assert!(!finding.detail.contains(hosts), "{}", finding.detail);
+            assert_eq!(
+                finding.detail.contains(hosts),
+                !resolves && !supported,
+                "{}",
+                finding.detail
+            );
         }
-        let open = name_resolution_finding(false, false, false, None);
-        assert_eq!(
-            open.detail.contains(hosts),
-            !jiyu_platform::resolver::is_supported(),
-            "{}",
-            open.detail
-        );
 
         // The resolver file turned down: what is left is the hosts file.
         let declined = name_resolution_finding(false, false, true, None);
