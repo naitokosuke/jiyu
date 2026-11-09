@@ -352,6 +352,28 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_is_filed_under_its_pair_and_named_by_where_the_api_is() {
+        let refusal = |api: &str, host: &str| Refusal {
+            project: "shop".into(),
+            api: api.into(),
+            host: host.into(),
+            path: "/api/cart".into(),
+            method: "GET".into(),
+            origin: PAGE.into(),
+            status: 403,
+            preflight: false,
+            reason: Reason::OtherOrigin,
+            allowed: Vec::new(),
+        };
+        let other = refusal("api", "api.main.shop.localhost");
+        assert_eq!(other.key(), ("shop", "api"));
+        assert_eq!(other.api_url(), "https://api.main.shop.localhost");
+        let behind = refusal("/api", "main.shop.localhost");
+        assert_eq!(behind.key(), ("shop", "/api"));
+        assert_eq!(behind.api_url(), "https://main.shop.localhost/api");
+    }
+
+    #[test]
     fn each_pair_is_told_once() {
         let mut notified = Notified::default();
         assert!(notified.first("shop", "api"));
