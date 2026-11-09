@@ -53,6 +53,8 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Show this project's jiyu.toml and approve it
+    Setup,
     /// Tie a port to this directory, for a dev server jiyu cannot see by itself
     Register {
         /// The port; without it, the ties made so far are listed

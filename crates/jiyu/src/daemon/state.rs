@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jiyu_api::{Event, Servers};
+use jiyu_core::approval::Approvals;
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
 use jiyu_core::registry::Registry;
@@ -48,6 +49,7 @@ pub struct Handles {
     pub records: watch::Receiver<Vec<Record>>,
     pub health_history: watch::Receiver<BTreeMap<Item, History>>,
     pub tied_ports: watch::Receiver<Arc<Ports>>,
+    pub approvals: watch::Receiver<Arc<Approvals>>,
     pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
     /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
     /// events and should read the view again (docs/design/README.md).
@@ -57,17 +59,18 @@ pub struct Handles {
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
-    spawn_with(registry, health, Ports::default())
+    spawn_with(registry, health, Ports::default(), Approvals::default())
 }
 
-pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
+pub fn spawn_with(registry: Registry, health: Health, ports: Ports, approvals: Approvals) -> Handles {
     let (tx, rx) = mpsc::channel(256);
-    let state = State::new(registry, health, ports, alive);
+    let state = State::new(registry, health, ports, approvals, alive);
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry().table().kept_records());
     let (history_tx, health_history) = watch::channel(state.health().history().clone());
     let (ports_tx, tied_ports) = watch::channel(Arc::new(state.ports().clone()));
+    let (approvals_tx, approvals) = watch::channel(Arc::new(state.approvals().clone()));
     let (choices_tx, choices) = watch::channel(state.health().declined().clone());
     let (events, _) = broadcast::channel(256);
     let (announce_tx, announcements) = mpsc::unbounded_channel();
@@ -78,6 +81,7 @@ pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
         records: records_tx,
         history: history_tx,
         ports: ports_tx,
+        approvals: approvals_tx,
         choices: choices_tx,
         events: events.clone(),
         announcements: announce_tx,
@@ -91,6 +95,7 @@ pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
         records,
         health_history,
         tied_ports,
+        approvals,
         choices,
         events,
         announcements,
@@ -104,6 +109,7 @@ struct Publish {
     records: watch::Sender<Vec<Record>>,
     history: watch::Sender<BTreeMap<Item, History>>,
     ports: watch::Sender<Arc<Ports>>,
+    approvals: watch::Sender<Arc<Approvals>>,
     choices: watch::Sender<std::collections::BTreeSet<Item>>,
     events: broadcast::Sender<Event>,
     announcements: mpsc::UnboundedSender<Announcement>,
@@ -119,6 +125,7 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
             Incoming::Ask { msg, reply } => (msg, Some(reply)),
         };
         let health_changed = matches!(msg, Msg::Health { .. });
+        let approving = matches!(msg, Msg::Approve { .. });
         let effects = state.step(msg, now());
         if let (Some(reply), Some(answer)) = (reply, effects.answer) {
             let _ = reply.send(answer);
@@ -152,6 +159,13 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
         }
         if effects.ports_changed {
             publish.ports.send_replace(Arc::new(state.ports().clone()));
+        }
+        if approving {
+            publish.approvals.send_if_modified(|approvals| {
+                let changed = **approvals != *state.approvals();
+                *approvals = Arc::new(state.approvals().clone());
+                changed
+            });
         }
     }
 }
@@ -190,6 +204,7 @@ mod tests {
             Registry::new(Table::new()),
             Health::default(),
             Ports::default(),
+            Approvals::default(),
             |_| true,
         )
     }

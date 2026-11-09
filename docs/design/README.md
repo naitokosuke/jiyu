@@ -388,7 +388,7 @@ CLI がデーモンの書いたファイルを直接読む経路は作らない
 例外は、デーモンがまだ存在しない `jiyu init` の途中だけである
 
 このため制御 API は読み取り専用ではなく、コアが持つ状態を変える口を持つ
-`POST /v1/ports` が手で結び付けたポート（[ADR 0024](../adr/0024-registered-ports.md)）を、`POST /v1/choices` が利用者が断った項目を変える
+`POST /v1/ports` が手で結び付けたポート（[ADR 0024](../adr/0024-registered-ports.md)）を、`POST /v1/choices` が利用者が断った項目を、`POST /v1/approvals` が承認の記録（[ADR 0029](../adr/0029-approval-record.md)）を変える
 `POST /v1/reserve` は、これから開発サーバーを起動する `jiyu run` のために名前を取っておく（[#148](https://github.com/naitokosuke/jiyu/issues/148)）
 待ち受けるポートを見るまで名前は決まらないため、`jiyu run` がこれから残す目印（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）に対して割り当て、その目印を付けて現れたポートに渡す
 渡す名前は、同じディレクトリで同じコマンドが前回答えていた名前であり、初めてならば新しい名前である
@@ -490,8 +490,10 @@ Cargo のワークスペースとし、次の crate に分ける
 - `retake`：標準ポートが空くのを待ち、LaunchAgent を読み込み直させる（[ADR 0006](../adr/0006-standard-ports.md)）
 - `api`：制御 API
 
-`registered` と `runmark` は、デーモンと CLI の双方が読み書きするこのマシンの状態を持つ
+`registered`、`runmark`、`approval` は、デーモンと CLI の双方が読み書きするこのマシンの状態を持つ
 `registered` は手で結び付けたポート（[ADR 0024](../adr/0024-registered-ports.md)）、`runmark` は `jiyu run` がプロセスの外に残す印（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）である
+`approval` は承認の記録と、承認の対象となるプロジェクト設定の読み取りを持つ
+承認が要る機能は `approval::approved` から設定を受け取り、承認した内容だけを使う
 
 CLI は、`main` が引数を解釈して `commands` の関数へ渡す形にし、表示の組み立ては `cli` に置く
 `doctor` は、判定（`doctor::checks`）と表示（`doctor`）に分ける

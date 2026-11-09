@@ -10,6 +10,7 @@ pub const EVENTS_PATH: &str = "/v1/events";
 pub const PORTS_PATH: &str = "/v1/ports";
 pub const CHOICES_PATH: &str = "/v1/choices";
 pub const RESERVE_PATH: &str = "/v1/reserve";
+pub const APPROVALS_PATH: &str = "/v1/approvals";
 pub const LOG_PATH: &str = "/v1/log";
 pub const LOG_FOLLOW_PATH: &str = "/v1/log/follow";
 
@@ -32,9 +33,21 @@ pub struct Reserve {
     pub command: String,
 }
 
+/// Answered with the project's [`jiyu_core::approval::Standing`] once the
+/// change is made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approve {
+    pub project: jiyu_core::approval::Project,
+    /// The digest of the content one of jiyu's own commands wrote over;
+    /// `None` for `jiyu setup`, where the user saw the content and agreed.
+    #[serde(default)]
+    pub rewritten_from: Option<String>,
+}
+
 pub use jiyu_core::view::{
     BranchNow, ChoiceChange, Event, ExcludedServer, HealthStatus, Holder, HostCheck, Place, PortChange,
-    Reserved, ReservedPort, RunningServer, Servers, Standing, StoppedName, TiedPort, UpgradeRefused,
+    Reapprove, Reserved, ReservedPort, RunningServer, Servers, Standing, StoppedName, TiedPort,
+    UpgradeRefused,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

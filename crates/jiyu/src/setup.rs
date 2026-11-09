@@ -1,0 +1,91 @@
+//! `jiyu setup`: shows a project's config and records the user's approval
+//! of it (ADR 0016, ADR 0029).
+#![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
+
+use std::fmt::Write;
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
+use crate::approval::{self, ProjectFile, Standing};
+use crate::init::Asker;
+
+pub async fn setup() -> anyhow::Result<ExitCode> {
+    let root = approval::root(&std::env::current_dir()?);
+    let Some(file) = approval::read(&root) else {
+        println!(
+            "{} has no jiyu.toml or jiyu.json, so there is nothing to approve.",
+            root.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+    let standing = approval::current().await.standing(&file.project);
+    print!("{}", shown(&file, standing));
+    if standing == Standing::Approved {
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Someone else's settings are what is being let in, so an agent's
+    // shell, or a script, cannot say yes for the user.
+    if !std::io::stdin().is_terminal() {
+        println!("Not approved: only a person at a terminal can approve it. Run `jiyu setup` there.");
+        return Ok(ExitCode::FAILURE);
+    }
+    if !Asker::new(false).explicit_yes("Approve it as shown?")? {
+        println!("- Not approved. What it sets that needs approval stays off.");
+        return Ok(ExitCode::FAILURE);
+    }
+    approval::approve(&jiyu_api::Approve {
+        project: file.project,
+        rewritten_from: None,
+    })
+    .await?;
+    println!("✓ Approved. If the file changes, `jiyu ls` says so, and `jiyu setup` approves it again.");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shown(file: &ProjectFile, standing: Standing) -> String {
+    let path = file.path.display();
+    let mut out = match standing {
+        Standing::Approved => return format!("{path} is approved as it reads now.\n"),
+        Standing::Changed => format!("{path} changed since it was approved. It reads:\n\n"),
+        Standing::Unapproved => format!("{path} reads:\n\n"),
+    };
+    for line in file.text.lines() {
+        let _ = writeln!(out, "    {line}");
+    }
+    out.push('\n');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file() -> ProjectFile {
+        ProjectFile {
+            path: "/src/shop/jiyu.toml".into(),
+            text: "[services]\nweb = 5173\n".into(),
+            project: approval::Project {
+                root: "/src/shop".into(),
+                repository: None,
+                digest: "a".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_whole_file_is_shown_before_it_is_approved() {
+        assert_eq!(
+            shown(&file(), Standing::Unapproved),
+            "/src/shop/jiyu.toml reads:\n\n    [services]\n    web = 5173\n\n"
+        );
+        assert!(
+            shown(&file(), Standing::Changed)
+                .starts_with("/src/shop/jiyu.toml changed since it was approved.")
+        );
+        assert_eq!(
+            shown(&file(), Standing::Approved),
+            "/src/shop/jiyu.toml is approved as it reads now.\n",
+            "nothing to read through again"
+        );
+    }
+}

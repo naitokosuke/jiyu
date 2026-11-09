@@ -586,7 +586,12 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         .port();
     let mut tied = jiyu::registered::Ports::default();
     tied.add(port, std::fs::canonicalize(&root).unwrap());
-    let handles = state::spawn_with(Registry::new(Table::new()), Health::default(), tied);
+    let handles = state::spawn_with(
+        Registry::new(Table::new()),
+        Health::default(),
+        tied,
+        jiyu_core::approval::Approvals::default(),
+    );
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
     tokio::spawn(detector::run(

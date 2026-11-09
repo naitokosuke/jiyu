@@ -16,8 +16,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, CHOICES_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH, PORTS_PATH, RESERVE_PATH,
-    SERVERS_PATH, STATUS_PATH, Servers, Status,
+    API_VERSION, APPROVALS_PATH, CHOICES_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH, PORTS_PATH,
+    RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
@@ -36,6 +36,7 @@ pub struct Api {
     pub servers: watch::Receiver<Arc<Servers>>,
     pub events: broadcast::Sender<Event>,
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
+    pub approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
     pub core: Option<mpsc::Sender<super::state::Incoming>>,
     pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
     pub refusals: Option<Arc<jiyu_proxy::compat::Refusals>>,
@@ -61,10 +62,12 @@ impl Api {
         let (_tx, servers) = watch::channel(Arc::new(Servers::default()));
         let (events, _) = broadcast::channel(16);
         let (_ports_tx, ports) = watch::channel(Arc::new(crate::registered::Ports::default()));
+        let (_approvals_tx, approvals) = watch::channel(Arc::new(crate::approval::Approvals::default()));
         Self {
             servers,
             events,
             ports,
+            approvals,
             core: None,
             rejections: None,
             refusals: None,
@@ -167,10 +170,12 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
         (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
+        (&Method::GET, APPROVALS_PATH) => json(&**api.approvals.borrow()),
+        (&Method::POST, APPROVALS_PATH) => approve(api, req).await,
         (
             _,
             STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | LOG_PATH | LOG_FOLLOW_PATH | CHOICES_PATH
-            | RESERVE_PATH,
+            | RESERVE_PATH | APPROVALS_PATH,
         ) => empty(StatusCode::METHOD_NOT_ALLOWED),
         _ => empty(StatusCode::NOT_FOUND),
     }
@@ -241,6 +246,8 @@ fn follow_log(api: &Api) -> Response<Body> {
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
+    let approvals = Arc::clone(&api.approvals.borrow());
+    note_changed_configs(&mut servers, &approvals);
     servers.reserved.clone_from(&api.own.reserved);
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
@@ -325,6 +332,55 @@ pub fn note_branch_switches(servers: &mut Servers) {
             // here would be saying something false in the meantime.
             CheckedOut::Branch(_) | CheckedOut::Unknown => None,
         };
+    }
+}
+
+/// Read on request for the reason [`note_branch_switches`] gives: an edit
+/// to a project's file is nothing the daemon sees happen, and a pull that
+/// changes it starts and stops nothing.
+pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::Approvals) {
+    let mut roots: Vec<&str> = servers
+        .running
+        .iter()
+        .map(|server| server.place.worktree.as_deref().unwrap_or(&server.place.dir))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    servers.reapprove = roots
+        .into_iter()
+        .filter_map(|root| {
+            let file = crate::approval::read(Path::new(root))?;
+            (approvals.standing(&file.project) == crate::approval::Standing::Changed).then(|| {
+                jiyu_api::Reapprove {
+                    root: root.to_owned(),
+                    file: file.path.display().to_string(),
+                }
+            })
+        })
+        .collect();
+}
+
+async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {
+    let Some(change) = read_json::<jiyu_api::Approve>(req).await else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(core) = &api.core else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (reply, answered) = tokio::sync::oneshot::channel();
+    let ask = super::state::Incoming::Ask {
+        msg: super::state::Msg::Approve {
+            project: change.project,
+            rewritten_from: change.rewritten_from,
+        },
+        reply,
+    };
+    if core.send(ask).await.is_err() {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match answered.await {
+        Ok(super::state::Answer::Approval(standing)) => json(&standing),
+        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

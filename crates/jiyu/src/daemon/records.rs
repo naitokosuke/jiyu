@@ -45,6 +45,19 @@ pub async fn save_ports_on_change(mut ports: watch::Receiver<std::sync::Arc<crat
     }
 }
 
+pub async fn save_approvals_on_change(
+    mut approvals: watch::Receiver<std::sync::Arc<crate::approval::Approvals>>,
+) {
+    while approvals.changed().await.is_ok() {
+        let latest = crate::approval::Approvals::clone(&approvals.borrow_and_update());
+        match tokio::task::spawn_blocking(move || crate::approval::save(&latest)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "saving the approvals failed"),
+            Err(err) => tracing::error!(%err, "saving the approvals panicked"),
+        }
+    }
+}
+
 pub async fn save_choices_on_change(mut choices: watch::Receiver<std::collections::BTreeSet<Item>>) {
     while choices.changed().await.is_ok() {
         let latest = choices.borrow_and_update().clone();

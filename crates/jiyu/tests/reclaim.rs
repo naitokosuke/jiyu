@@ -22,6 +22,7 @@ fn stopped_row(dir: &Path) -> Vec<Record> {
         Registry::new(Table::new()),
         Health::default(),
         jiyu_core::ports::Ports::default(),
+        jiyu_core::approval::Approvals::default(),
         |_| true,
     );
     let id = ServerId { pid: 1, port: 5173 };
