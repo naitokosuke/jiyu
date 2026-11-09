@@ -204,7 +204,7 @@ const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
 /// held instead would be measuring the wrong thing: on macOS the monotonic
 /// clock stops while the machine sleeps, so a laptop that is shut most of
 /// the day would keep presenting a certificate that expired days ago.
-fn still_good(not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+pub(crate) fn still_good(not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
     now + RENEW_BEFORE < not_after
 }
 

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
     GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256,
+    PublicKeyData as _,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -26,6 +27,7 @@ const PERMITTED_FILE: &str = "permitted";
 
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
 pub const NETWORK_ROOT_NAME: &str = "jiyu Network Root CA";
+pub const BROWSER_ROOT_NAME: &str = "jiyu Browser Root CA";
 const NETWORK_TLD: &str = "local";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
@@ -74,6 +76,18 @@ pub fn generate_network(dir: &Path) -> Result<(), CaError> {
         constraints,
         &format!("dns:{NETWORK_TLD}\n"),
     )
+}
+
+/// The CA of the external API domains intercepted in the browser `jiyu
+/// browser` starts (ADR 0013, ADR 0039). It vouches for any name, which is
+/// why no trust store ever holds it: that browser alone accepts it, by the
+/// key [`Authority::pin`] names on its command line.
+pub fn generate_browser(dir: &Path) -> Result<(), CaError> {
+    let none = NameConstraints {
+        permitted_subtrees: Vec::new(),
+        excluded_subtrees: Vec::new(),
+    };
+    make(dir, BROWSER_ROOT_NAME, none, "")
 }
 
 fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &str) -> Result<(), CaError> {
@@ -166,6 +180,9 @@ pub struct Authority {
     issuer: Issuer<'static, KeyPair>,
     intermediate: CertificateDer<'static>,
     root: CertificateDer<'static>,
+    /// The intermediate's `SubjectPublicKeyInfo`, which every chain this
+    /// authority issues carries.
+    spki: Vec<u8>,
 }
 
 impl Authority {
@@ -179,6 +196,7 @@ impl Authority {
         };
         let key_pem = fs::read_to_string(dir.join(INTERMEDIATE_KEY_FILE))?;
         let key = KeyPair::from_pem(&key_pem).map_err(|e| invalid(e.to_string()))?;
+        let spki = key.subject_public_key_info();
         let intermediate =
             CertificateDer::from_pem_file(dir.join(INTERMEDIATE_FILE)).map_err(|e| invalid(e.to_string()))?;
         let root = CertificateDer::from_pem_file(dir.join(ROOT_FILE)).map_err(|e| invalid(e.to_string()))?;
@@ -195,7 +213,16 @@ impl Authority {
             issuer: Issuer::new(params, key),
             intermediate,
             root,
+            spki,
         })
+    }
+
+    /// The base64 SHA-256 of the intermediate's public key, the form
+    /// Chromium's `--ignore-certificate-errors-spki-list` takes.
+    pub fn pin(&self) -> String {
+        use base64::Engine as _;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &self.spki);
+        base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
     }
 
     pub fn root(&self) -> &CertificateDer<'static> {
@@ -244,6 +271,13 @@ impl Authority {
 pub struct Leaf {
     pub key: Arc<CertifiedKey>,
     pub not_after: OffsetDateTime,
+}
+
+impl Leaf {
+    /// Whether it can still be handed out rather than issued again.
+    pub fn still_good(&self) -> bool {
+        crate::resolver::still_good(self.not_after, OffsetDateTime::now_utc())
+    }
 }
 
 fn ca_params(
@@ -391,6 +425,32 @@ mod tests {
             );
         }
         assert_eq!(permitted(dir.path()).as_deref(), Some("dns:local\n"));
+    }
+
+    #[test]
+    fn the_browser_ca_vouches_for_api_domains_and_is_pinned_by_its_key() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        generate_browser(dir.path()).unwrap();
+        let ca = Authority::load(dir.path()).unwrap();
+        for name in ["api.example.com", "auth.dev.example.org"] {
+            let leaf = ca.issue(name).unwrap().key;
+            verify(&ca, &leaf, name).unwrap();
+        }
+
+        let digest = ring::digest::digest(&ring::digest::SHA256, &ca.spki);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(ca.pin())
+                .unwrap(),
+            digest.as_ref()
+        );
+        assert_eq!(Authority::load(dir.path()).unwrap().pin(), ca.pin());
+
+        let other = tempfile::tempdir().unwrap();
+        generate_browser(other.path()).unwrap();
+        assert_ne!(Authority::load(other.path()).unwrap().pin(), ca.pin());
     }
 
     #[test]

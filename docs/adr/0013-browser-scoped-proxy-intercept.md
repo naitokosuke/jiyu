@@ -49,6 +49,11 @@ CORS の補正や Origin の変換を、ブラウザが外部 API のドメイ�
 専用のブラウザとして起動できるのは、別のプロファイルでの起動と、そのプロファイルに限ったプロキシと信頼の追加ができるブラウザ（Chrome とその派生、Firefox）に限る
 Safari は対象外とする
 
+### Firefox を外した（2026-11-09 改定）
+
+専用のブラウザは Chrome とその派生に限る（[ADR 0039](0039-chromium-profile-for-interception.md)）
+Firefox のプロファイルに CA を加えるには Firefox に同梱されない `certutil` が要り、ポリシーで加えるとすべてのプロファイルに効くため、そのプロファイルに限った信頼の追加ができない
+
 ## 参照
 
 [競合と差別化](../tech-notes/prior-art.md)

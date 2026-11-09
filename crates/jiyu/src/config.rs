@@ -161,6 +161,9 @@ pub struct ProjectConfig {
     pub rewrite: std::collections::BTreeMap<String, jiyu_core::rewrite::Rewrite>,
     /// Needs approval (ADR 0038).
     pub cors: Cors,
+    /// Needs approval: the external API domains intercepted in the browser
+    /// `jiyu browser` starts (ADR 0013, ADR 0039).
+    pub intercept: Vec<String>,
     /// Needs approval (ADR 0041): the upstream URL each path prefix of the
     /// worktree's names goes to in place of the dev server.
     pub forward: std::collections::BTreeMap<String, String>,
@@ -191,7 +194,7 @@ impl ProjectConfig {
 
     /// Whether approving the config would turn something on.
     pub fn needs_approval(&self) -> bool {
-        self.unified_origin.origin.is_some() || !self.approved().is_empty()
+        self.unified_origin.origin.is_some() || !self.approved().is_empty() || !self.intercept.is_empty()
     }
 }
 

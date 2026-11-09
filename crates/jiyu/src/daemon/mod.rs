@@ -33,6 +33,7 @@ pub mod api;
 pub mod detector;
 pub mod dns;
 pub mod health;
+pub mod intercept;
 pub mod listeners;
 pub mod logfile;
 pub mod network;
@@ -194,6 +195,8 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
+    let browser_proxy = intercept::start(proxy.clone(), view.clone(), approvals.clone()).await;
+
     let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
     tokio::spawn(reserve::follow(
         reserved.clone(),
@@ -227,6 +230,7 @@ pub async fn run() -> anyhow::Result<u8> {
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
                     reserved,
                     network: Some(network),
+                    browser_proxy,
                     cors: Some(proxy.cors()),
                 },
             },

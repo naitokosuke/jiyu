@@ -667,6 +667,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
                 log: Some(log.clone()),
                 ports_explanation: None,
                 network: None,
+                browser_proxy: None,
                 cors: None,
             },
             ..Api::empty()
@@ -747,6 +748,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
                 log: None,
                 ports_explanation: Some(why),
                 network: None,
+                browser_proxy: None,
                 cors: None,
             },
             ..Api::empty()
@@ -983,6 +985,26 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
 }
 
 #[tokio::test]
+async fn the_status_says_where_the_browser_sends_its_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            own: jiyu::daemon::Own {
+                browser_proxy: Some("127.0.0.1:8481".to_owned()),
+                ..jiyu::daemon::Own::default()
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+    let status = client::status(&path).await.unwrap();
+    assert_eq!(status.browser_proxy.as_deref(), Some("127.0.0.1:8481"));
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn taking_a_port_no_project_declares_takes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
@@ -1032,6 +1054,7 @@ async fn a_taken_port_names_whoever_has_it_when_asked() {
                 log: None,
                 ports_explanation: None,
                 network: None,
+                browser_proxy: None,
                 cors: None,
             },
             ..Api::empty()
