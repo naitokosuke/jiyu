@@ -19,11 +19,29 @@ pub struct Asked {
     method: Method,
     path: String,
     mode: Option<String>,
-    preflight: bool,
+    /// For a preflight, the method and the headers it asks to send.
+    preflight: Option<(String, Option<String>)>,
     credentials: bool,
 }
 
 impl Asked {
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The API this request is for, as `jiyu cors` names it.
+    pub fn api(&self, host: &str) -> String {
+        cors::api_of(&self.page_host, host, &self.path)
+    }
+
+    pub fn preflight(&self) -> Option<jiyu_core::proxy::Preflight<'_>> {
+        let (method, headers) = self.preflight.as_ref()?;
+        Some(jiyu_core::proxy::Preflight {
+            method,
+            headers: headers.as_deref(),
+        })
+    }
+
     /// `None` for a request no page jiyu serves sent with an `Origin`.
     pub fn of<B>(
         req: &hyper::Request<B>,
@@ -41,8 +59,13 @@ impl Asked {
             method: req.method().clone(),
             path: req.uri().path().to_owned(),
             mode: text(headers, "sec-fetch-mode").map(str::to_owned),
-            preflight: req.method() == Method::OPTIONS
-                && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD),
+            preflight: (req.method() == Method::OPTIONS)
+                .then(|| text(headers, header::ACCESS_CONTROL_REQUEST_METHOD))
+                .flatten()
+                .map(|method| {
+                    let asked = text(headers, header::ACCESS_CONTROL_REQUEST_HEADERS).map(str::to_owned);
+                    (method.to_owned(), asked)
+                }),
             credentials: headers.contains_key(header::COOKIE),
         })
     }
@@ -79,7 +102,7 @@ impl Refusals {
             host,
             origin: &asked.origin,
             mode: asked.mode.as_deref(),
-            preflight: asked.preflight,
+            preflight: asked.preflight.is_some(),
             credentials: asked.credentials,
             status: status.as_u16(),
             allow_origin: text(answer, header::ACCESS_CONTROL_ALLOW_ORIGIN),
@@ -88,7 +111,7 @@ impl Refusals {
         let Some(project) = jiyu_core::rewrite::project_of(&asked.page_host) else {
             return;
         };
-        let api = cors::api_of(&asked.page_host, host, &asked.path);
+        let api = asked.api(host);
         match cors::diagnose(&exchange) {
             Verdict::Unknown => {}
             Verdict::Allowed => self.lock().retain(|kept| kept.key() != (project, api.as_str())),
@@ -101,7 +124,7 @@ impl Refusals {
                     method: asked.method.to_string(),
                     origin: asked.origin.clone(),
                     status: status.as_u16(),
-                    preflight: asked.preflight,
+                    preflight: asked.preflight.is_some(),
                     reason,
                     allowed,
                 };

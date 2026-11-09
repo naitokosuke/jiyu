@@ -5,12 +5,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use http_body_util::{BodyExt, Empty, Full};
+use hyper::HeaderMap;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::HOST;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use jiyu_core::rewrite::{Approved, ApprovedByHost, Rewrite};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_proxy::cors::{Reason, Refusal};
 use jiyu_proxy::routes::shared;
@@ -42,6 +44,9 @@ async fn answer(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
     let origin = req.headers().get("origin").cloned();
     let mut res = Response::new(Full::new(Bytes::new()));
     let headers = res.headers_mut();
+    if let Some(origin) = &origin {
+        headers.insert("x-seen-origin", origin.clone());
+    }
     match (req.method(), req.uri().path()) {
         // `cors({ origin: "http://localhost:3000" })` in Express: the one
         // origin it allows, whoever asks.
@@ -94,15 +99,46 @@ async fn fixture() -> Fixture {
 }
 
 async fn send(proxy: SocketAddr, req: Request<Empty<Bytes>>) -> StatusCode {
+    exchange(proxy, req).await.0
+}
+
+async fn exchange(proxy: SocketAddr, req: Request<Empty<Bytes>>) -> (StatusCode, HeaderMap) {
     let stream = TcpStream::connect(proxy).await.unwrap();
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
     tokio::spawn(conn);
     let res = sender.send_request(req).await.unwrap();
-    let status = res.status();
-    let _ = res.into_body().collect().await;
-    status
+    let (parts, body) = res.into_parts();
+    let _ = body.collect().await;
+    (parts.status, parts.headers)
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).map(|v| v.to_str().unwrap())
+}
+
+/// The approved settings of `host`, for its API `api` alone.
+fn approve(proxy: &Proxy, host: &str, api: &str, origin: Option<&str>, allow_cors: bool) {
+    let rewrite = Rewrite {
+        origin: origin.map(str::to_owned),
+        ..Default::default()
+    };
+    proxy.set_approved(ApprovedByHost::new(
+        [(
+            host.to_owned(),
+            Approved {
+                rewrites: [(api.to_owned(), rewrite)].into_iter().collect(),
+                allow_cors: if allow_cors {
+                    vec![api.to_owned()]
+                } else {
+                    Vec::new()
+                },
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ));
 }
 
 fn from_page(method: Method, host: &str, path: &str) -> hyper::http::request::Builder {
@@ -223,4 +259,97 @@ async fn a_rewrite_that_puts_the_page_back_into_the_answer_is_no_refusal() {
     ));
     send(fixture.addr, fetch("/fixed")).await;
     assert!(fixture.proxy.cors().now().is_empty());
+}
+
+#[tokio::test]
+async fn an_approved_project_presents_its_origin_and_answers_the_page_its_own() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", Some("http://localhost:3000"), false);
+    let (_, headers) = exchange(fixture.addr, fetch("/fixed")).await;
+    assert_eq!(header(&headers, "x-seen-origin"), Some("http://localhost:3000"));
+    assert_eq!(header(&headers, "access-control-allow-origin"), Some(PAGE));
+    assert!(fixture.proxy.cors().now().is_empty());
+
+    // Another name of the project, with its own config, is not approved.
+    let other = from_page(Method::GET, "main.shop.localhost", "/fixed")
+        .body(Empty::new())
+        .unwrap();
+    let (_, headers) = exchange(fixture.addr, other).await;
+    assert_eq!(header(&headers, "x-seen-origin"), Some(PAGE));
+}
+
+#[tokio::test]
+async fn a_rewrite_for_a_path_leaves_the_rest_of_the_page_alone() {
+    let fixture = fixture().await;
+    let page = "main.shop.localhost";
+    approve(&fixture.proxy, page, "/api", Some("http://localhost:3000"), false);
+    let to = |path: &str| from_page(Method::POST, page, path).body(Empty::new()).unwrap();
+    let (_, headers) = exchange(fixture.addr, to("/api/refuses")).await;
+    assert_eq!(header(&headers, "x-seen-origin"), Some("http://localhost:3000"));
+    // What the page sends its own server, such as a form or a server
+    // action that checks the `Origin` against the `Host`, is as it was.
+    let (_, headers) = exchange(fixture.addr, to("/checkout")).await;
+    assert_eq!(header(&headers, "x-seen-origin"), Some(PAGE));
+}
+
+#[tokio::test]
+async fn the_users_own_setting_comes_before_the_projects() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", Some("http://localhost:3000"), false);
+    fixture.proxy.set_rewrites(jiyu_core::rewrite::Rewrites::new(
+        [(
+            "shop".to_owned(),
+            Rewrite {
+                origin: Some("http://localhost:5173".to_owned()),
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ));
+    let (_, headers) = exchange(fixture.addr, fetch("/fixed")).await;
+    assert_eq!(header(&headers, "x-seen-origin"), Some("http://localhost:5173"));
+}
+
+#[tokio::test]
+async fn an_approved_allowance_answers_the_preflight_and_lets_the_page_read_the_answer() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", None, true);
+    let preflight = from_page(Method::OPTIONS, API, "/none")
+        .header("access-control-request-method", "PUT")
+        .header("access-control-request-headers", "authorization")
+        .body(Empty::new())
+        .unwrap();
+    let (status, headers) = exchange(fixture.addr, preflight).await;
+    assert_eq!(status, StatusCode::OK, "the API's own 404 would stop the browser");
+    assert_eq!(header(&headers, "access-control-allow-origin"), Some(PAGE));
+    assert_eq!(header(&headers, "access-control-allow-credentials"), Some("true"));
+    assert_eq!(header(&headers, "access-control-allow-methods"), Some("PUT"));
+    assert_eq!(
+        header(&headers, "access-control-allow-headers"),
+        Some("authorization")
+    );
+    assert_eq!(header(&headers, "vary"), Some("Origin"));
+
+    let (_, headers) = exchange(fixture.addr, fetch("/none")).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), Some(PAGE));
+    assert_eq!(
+        header(&headers, "x-seen-origin"),
+        Some(PAGE),
+        "the request itself is not changed"
+    );
+    assert!(fixture.proxy.cors().now().is_empty());
+}
+
+#[tokio::test]
+async fn an_allowance_is_only_for_a_page_jiyu_serves() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", None, true);
+    let elsewhere = Request::get("/none")
+        .header(HOST, API)
+        .header("origin", "https://evil.example.com")
+        .body(Empty::new())
+        .unwrap();
+    let (_, headers) = exchange(fixture.addr, elsewhere).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), None);
 }

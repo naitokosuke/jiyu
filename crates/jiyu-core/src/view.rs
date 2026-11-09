@@ -61,6 +61,10 @@ pub struct Servers {
     /// was approved, so what needs approval is off there (ADR 0016).
     #[serde(default)]
     pub reapprove: Vec<Reapprove>,
+    /// Projects with a dev server running whose config sets what needs
+    /// approval, and which were never approved (ADR 0031).
+    #[serde(default)]
+    pub unapproved: Vec<Reapprove>,
     /// `None` while the URLs are not shared on the local network (ADR 0012).
     #[serde(default)]
     pub network: Option<Network>,

@@ -1,18 +1,140 @@
-//! `jiyu cors`: the CORS refusals the proxy suspects, and why (ADR 0037).
+//! `jiyu cors`: the CORS refusals the proxy suspects, and why (ADR 0037),
+//! and saving an origin the API allows to the project config (ADR 0038).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
+use std::io::{BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use jiyu_api::CorsRefusal;
+use anyhow::Context;
+use jiyu_api::{CorsRefusal, Servers};
 
+use crate::approval::{self, ProjectFile, Standing};
 use crate::{client, silence};
 
 pub async fn run() -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let refusals = client::cors(&socket).await.map_err(silence::explained)?;
     print!("{}", shown(&refusals));
+    let choices = choices(&refusals);
+    if choices.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    // What is saved keeps the approval of the file it goes into, so an
+    // agent's shell cannot add to an approved config this way.
+    if !std::io::stdin().is_terminal() {
+        println!("\nOnly a person at a terminal can save one of these origins. Run `jiyu cors` there.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("\nSave an origin for jiyu to show the API in place of the page's, in the project config:");
+    for (n, (refusal, origin)) in choices.iter().enumerate() {
+        println!("  {}. {origin}  for {}", n + 1, refusal.api_url());
+    }
+    print!("Which? [1-{}, Enter for none] ", choices.len());
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    let Some(&(refusal, origin)) = answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| choices.get(n.checked_sub(1)?))
+    else {
+        println!("- Nothing saved.");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let servers = client::servers(&socket).await?;
+    let Some(root) = root_of(&servers, &refusal.host) else {
+        println!(
+            "{} is not running now, so there is no worktree to save it in.",
+            refusal.host
+        );
+        return Ok(ExitCode::FAILURE);
+    };
+    let saved = save(&root, &refusal.api, origin)?;
+    if saved.before.is_none() {
+        print!("Created {}:\n\n{}\n", saved.file.path.display(), saved.file.text);
+    }
+    let standing = approval::approve(&jiyu_api::Approve {
+        project: saved.file.project.clone(),
+        rewritten_from: saved.before.clone(),
+    })
+    .await?;
+    println!("{}", said(&saved, refusal, origin, standing));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Every origin a refusal names, with the refusal it came from.
+fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
+    refusals
+        .iter()
+        .flat_map(|refusal| {
+            refusal
+                .allowed
+                .iter()
+                .map(move |origin| (refusal, origin.as_str()))
+        })
+        .collect()
+}
+
+/// The worktree whose config the request to `host` is read from.
+fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
+    let url = format!("https://{host}");
+    let server = servers.running.iter().find(|server| server.url == url)?;
+    Some(
+        server
+            .place
+            .worktree
+            .as_deref()
+            .unwrap_or(&server.place.dir)
+            .into(),
+    )
+}
+
+pub struct Saved {
+    pub file: ProjectFile,
+    /// The digest of what the file said before, `None` when there was no file.
+    pub before: Option<String>,
+}
+
+/// Writes `origin` as the `origin` of `[rewrite.<api>]` in the config at
+/// `root`, making a `jiyu.toml` when there is none.
+pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
+    let before = approval::read(root);
+    let path = before
+        .as_ref()
+        .map_or_else(|| root.join("jiyu.toml"), |file| file.path.clone());
+    let text = before.as_ref().map_or("", |file| file.text.as_str());
+    let written = crate::config::with_origin(&path, text, api, origin).with_context(|| {
+        format!(
+            "{} is written in a way jiyu cannot add a line to; write `origin = \"{origin}\"` under \
+             `[rewrite.{api}]` there yourself",
+            path.display()
+        )
+    })?;
+    std::fs::write(&path, written).with_context(|| format!("writing {}", path.display()))?;
+    let file = approval::read(root).context("the config just written cannot be read back")?;
+    Ok(Saved {
+        file,
+        before: before.map(|file| file.project.digest),
+    })
+}
+
+fn said(saved: &Saved, refusal: &CorsRefusal, origin: &str, standing: Standing) -> String {
+    let path = saved.file.path.display();
+    let mut out = format!(
+        "✓ Saved: requests from the pages jiyu serves to {} show the API {origin}, in {path}.",
+        refusal.api_url()
+    );
+    out.push_str(match standing {
+        Standing::Approved => "\nIt takes effect within a few seconds.",
+        Standing::Changed | Standing::Unapproved => {
+            "\nThe file was not approved as it read before, so it is not approved now either: \
+             run `jiyu setup` there to approve it."
+        }
+    });
+    out
 }
 
 pub fn shown(refusals: &[CorsRefusal]) -> String {
@@ -39,6 +161,16 @@ pub fn shown(refusals: &[CorsRefusal]) -> String {
         );
         if refusal.allowed.is_empty() {
             let _ = writeln!(out, "    The answer names no origin the API allows.");
+            // Headers only the browser reads, so no help for an API the
+            // dev server forwards to.
+            if !refusal.api.starts_with('/') {
+                let _ = writeln!(
+                    out,
+                    "    For an API that answers no CORS itself, `allow = [\"{}\"]` under `[cors]` in the \
+                     project config has jiyu allow the page, once `jiyu setup` approves it.",
+                    refusal.api
+                );
+            }
         } else {
             let _ = writeln!(out, "    The API allows: {}", refusal.allowed.join(", "));
         }
@@ -81,5 +213,69 @@ mod tests {
              Probably refused: the answer allows another origin than https://main.shop.localhost\n    \
              The API allows: http://localhost:3000\n"
         );
+    }
+
+    async fn approve_at(dir: &Path, saved: &Saved) -> Standing {
+        approval::approve_at(
+            &dir.join("run/jiyu.sock"),
+            &dir.join("data/approvals.json"),
+            &jiyu_api::Approve {
+                project: saved.file.project.clone(),
+                rewritten_from: saved.before.clone(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_origin_saved_in_an_approved_config_keeps_it_approved() {
+        let jiyu = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("jiyu.toml");
+        std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+        let first = approval::read(root.path()).unwrap();
+        approval::approve_at(
+            &jiyu.path().join("run/jiyu.sock"),
+            &jiyu.path().join("data/approvals.json"),
+            &jiyu_api::Approve {
+                project: first.project,
+                rewritten_from: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let saved = save(root.path(), "api", "http://localhost:3000").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "[services]\nweb = 5173\n\n[rewrite.api]\norigin = \"http://localhost:3000\"\n"
+        );
+        assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Approved);
+        let records = approval::load_from(&jiyu.path().join("data/approvals.json"));
+        let approved = approval::approved(&records, root.path()).expect("still approved");
+        let rules = crate::config::project_settings(&approved.path, &approved.text).approved();
+        assert_eq!(
+            rules.rewrites["api"].origin.as_deref(),
+            Some("http://localhost:3000")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_config_never_approved_stays_unapproved_and_one_made_here_is_approved() {
+        let jiyu = tempfile::tempdir().unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        std::fs::write(theirs.path().join("jiyu.toml"), "[cors]\nallow = [\"api\"]\n").unwrap();
+        let saved = save(theirs.path(), "api", "http://localhost:3000").unwrap();
+        assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Unapproved);
+
+        let none = tempfile::tempdir().unwrap();
+        let saved = save(none.path(), "/api", "http://localhost:3000").unwrap();
+        assert_eq!(saved.before, None);
+        assert_eq!(
+            saved.file.text,
+            "[rewrite.\"/api\"]\norigin = \"http://localhost:3000\"\n"
+        );
+        assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Approved);
     }
 }

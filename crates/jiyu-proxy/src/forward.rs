@@ -18,7 +18,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use jiyu_core::proxy as decide;
-use jiyu_core::rewrite::Rewrites;
+use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
@@ -89,6 +89,8 @@ pub struct Proxy {
     refusals: Arc<compat::Refusals>,
     cors: Arc<crate::cors::Refusals>,
     rewrites: arc_swap::ArcSwap<Rewrites>,
+    /// What approved project configs set, by the name (ADR 0038).
+    approved: arc_swap::ArcSwap<ApprovedByHost>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
     log_rewrites: AtomicBool,
@@ -96,6 +98,9 @@ pub struct Proxy {
     /// rather than only the ones that did not work (requirements: 観測性).
     log_requests: AtomicBool,
     announced: Mutex<HashSet<Shape>>,
+    /// The host, the page and whether it was a preflight, for the CORS
+    /// allowances already written to the log.
+    announced_allowances: Mutex<HashSet<(String, String, bool)>>,
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
@@ -129,9 +134,11 @@ impl Proxy {
             refusals: Arc::new(compat::Refusals::default()),
             cors: Arc::new(crate::cors::Refusals::default()),
             rewrites: arc_swap::ArcSwap::from_pointee(Rewrites::default()),
+            approved: arc_swap::ArcSwap::from_pointee(ApprovedByHost::default()),
             log_rewrites: AtomicBool::new(false),
             log_requests: AtomicBool::new(false),
             announced: Mutex::new(HashSet::new()),
+            announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
         }
     }
@@ -139,6 +146,23 @@ impl Proxy {
     pub fn set_rewrites(&self, rewrites: Rewrites) {
         self.rewrites.store(Arc::new(rewrites));
         self.announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Only a change is taken, so that what was said once in the log about
+    /// a rewrite still in effect is not said again every few seconds.
+    pub fn set_approved(&self, approved: ApprovedByHost) {
+        if **self.approved.load() == approved {
+            return;
+        }
+        self.approved.store(Arc::new(approved));
+        self.announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.announced_allowances
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -614,10 +638,11 @@ async fn forward(
     let cors = browser_origin
         .as_ref()
         .and_then(|origin| crate::cors::Asked::of(&req, origin, |origin| proxy.serves(origin)));
+    let allow_cors = cors
+        .as_ref()
+        .filter(|asked| proxy.approved.load().allows_cors(host, &asked.api(host)));
     let rewrite = (!upgrade)
         .then(|| {
-            let rewrites = proxy.rewrites.load();
-            let rewrite = rewrites.for_host(host)?;
             let provenance = decide::provenance(
                 browser_origin.as_ref().and_then(|v| v.to_str().ok()),
                 req.headers().get(header::REFERER).and_then(|v| v.to_str().ok()),
@@ -629,7 +654,16 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            proxy.serves(provenance).then(|| rewrite.clone())
+            if !proxy.serves(provenance) {
+                return None;
+            }
+            // The user's own settings first: they are what the user wrote
+            // over whatever the project's file says.
+            if let Some(rewrite) = proxy.rewrites.load().for_host(host) {
+                return Some(rewrite.clone());
+            }
+            let api = jiyu_core::cors::api_of(&decide::origin_host(provenance)?, host, req.uri().path());
+            proxy.approved.load().rewrite_for(host, &api).cloned()
         })
         .flatten();
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -743,7 +777,20 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    if rewrite.is_some()
+    if let Some(asked) = allow_cors {
+        // A preflight the API does not answer is answered for it: the
+        // browser sends the request only after a 2xx.
+        if asked.preflight().is_some() && !res.status().is_success() {
+            *res.status_mut() = StatusCode::OK;
+        }
+        let granted = decide::allow(asked.origin(), asked.preflight()).apply(|name, value| {
+            if let Ok(value) = HeaderValue::from_str(value) {
+                res.headers_mut().insert(name, value);
+            }
+        });
+        proxy.note_allowance(host, &granted);
+    }
+    if (rewrite.is_some() || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -943,6 +990,28 @@ impl Proxy {
             origin = %origin,
             referer = %referer,
             "a rewrite changed what this request shows the upstream"
+        );
+    }
+
+    fn note_allowance(&self, host: &str, granted: &decide::Granted) {
+        let first = {
+            let mut announced = self
+                .announced_allowances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if announced.len() >= MAX_SHAPES {
+                announced.clear();
+            }
+            announced.insert((host.to_owned(), granted.origin.clone(), granted.preflight))
+        };
+        if !first && !self.log_rewrites.load(Ordering::Relaxed) {
+            return;
+        }
+        tracing::info!(
+            %host,
+            origin = %granted.origin,
+            preflight = granted.preflight,
+            "the approved project config had jiyu allow this page by CORS in the answer"
         );
     }
 

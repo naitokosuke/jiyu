@@ -15,6 +15,7 @@
 //! - [`upgrade`] replaces the daemon when the binary behind it changes
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`network`] shares the URLs on the local network when asked to
+//! - [`projects`] hands the proxy what approved project configs set
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -35,6 +36,7 @@ pub mod listeners;
 pub mod logfile;
 pub mod network;
 pub mod notifier;
+pub mod projects;
 pub mod records;
 pub mod reserve;
 pub mod retake;
@@ -151,6 +153,7 @@ pub async fn run() -> anyhow::Result<u8> {
 
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
+    tokio::spawn(projects::follow(proxy.clone(), view.clone(), approvals.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
     if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld).await {
         tokio::spawn(health::check_trust(

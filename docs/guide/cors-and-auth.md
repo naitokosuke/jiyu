@@ -16,8 +16,8 @@ jiyu は Worktree ごとに別の URL を割り当てるため、Worktree ごと
 
 ## いま使えるもの
 
-上の機能のうち、**上流へ渡す `Origin` の差し替え**と、その**ポートの確保**が実装済みである
-自分の設定ファイル（`~/.config/jiyu/config.toml`）にプロジェクトごとに書く
+上の機能のうち、**上流へ渡す `Origin` の差し替え**と、その**ポートの確保**、プロジェクト設定による API ごとの書き換えと許可ヘッダーの付与が実装済みである
+差し替えとポートの確保は、自分の設定ファイル（`~/.config/jiyu/config.toml`）にプロジェクトごとに書く
 
 ```toml
 [projects.shop.rewrite]
@@ -32,8 +32,21 @@ origin = "http://localhost:3000"
 `origin` がデプロイ済みの API のドメインを名乗る場合と、ポートを持たない場合は、確保するものがないため差し替えだけが働く
 
 自分で書いた設定なので承認は要らない
-プロジェクト設定（リポジトリの `jiyu.toml`）に書いて共有する形は、まだ実装していない
-承認（`jiyu setup`）はあるが、この項目をプロジェクト設定から読む側がまだない
+
+チームで共有するときは、プロジェクト設定（リポジトリの `jiyu.toml`）に API ごとに書き、`jiyu setup` で承認する（[Origin の書き換えと CORS の許可ヘッダー](project-config.md#origin-の書き換えと-cors-の許可ヘッダー)）
+
+```toml
+[rewrite.api]
+origin = "http://localhost:3000"
+
+[cors]
+allow = ["api"]
+```
+
+`[rewrite.api]` は、画面のページから `api.main.shop.localhost` のような API の名前への要求にだけ効き、画面の開発サーバー自身への要求は変えない
+`[cors]` の `allow` は、CORS に答えない API の代わりに、jiyu が画面のページを許可するヘッダーを付ける
+プロジェクト設定の `[rewrite]` はポートを確保しない
+同じプロジェクトについて自分の設定ファイルにも差し替えがあれば、そちらを先に使う
 
 差し替えが効いたリクエストは、`[logs]` の `rewrites = true` でログに残せる
 ブラウザが送った値と上流へ渡した値が並ぶため、期待と違う要求が変わっていないかを `jiyu logs` で確かめられる（[状態の確かめ方と直し方](troubleshooting.md)）
@@ -69,8 +82,24 @@ jiyu から見えるのは、次の二つの構成である
 一度通知した組は、デーモンを再起動しても通知し直さない
 通知を止めたいときは、ほかの通知と同じく `notifications = false` にする（[設定ファイル](configuration.md#いま使える鍵)）
 
-許可 Origin の候補から一つを選んでプロジェクト設定に保存することは、まだ実装していない
-いまは、示された Origin をグローバル設定の [`[projects.<名前>.rewrite]`](#いま使えるもの) に自分で書く
+端末で `jiyu cors` を実行すると、診断が示した許可 Origin の候補から一つを選べる
+選んだ Origin は、拒否を受けた開発サーバーの Worktree のプロジェクト設定に、`[rewrite.<API>]` の `origin` として書き足される
+
+```text
+Save an origin for jiyu to show the API in place of the page's, in the project config:
+  1. http://localhost:3000  for https://api.main.shop.localhost
+Which? [1-1, Enter for none] 1
+✓ Saved: requests from the pages jiyu serves to https://api.main.shop.localhost show the API http://localhost:3000, in /src/shop/jiyu.toml.
+It takes effect within a few seconds.
+```
+
+この保存は利用者自身の操作であるため、承認済みの設定に書き足した場合は再承認は要らない
+承認していない設定に書き足した場合は承認済みにならず、`jiyu setup` が要る
+設定ファイルがなかった場合は `jiyu.toml` を作り、その内容を示して承認済みとして記録する
+エージェントやスクリプトから実行した場合は、診断を示すだけで何も保存しない
+
+API が許可する Origin を名乗らない拒否には、選べる候補がない
+CORS に答えない API であれば、`jiyu cors` が示すとおり、プロジェクト設定の `[cors]` の `allow` にその API を書いて承認する
 
 ## 統一 Origin
 
