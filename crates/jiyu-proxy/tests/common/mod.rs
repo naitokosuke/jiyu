@@ -210,6 +210,21 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::BAD_REQUEST;
             Ok(res)
         }
+        // A file as `python3 -m http.server` answers it: dated, and
+        // saying nothing of how long it may be kept (#271).
+        "/static" => {
+            let mut res = Response::new(Full::new(Bytes::from_static(b"<p>old</p>")).boxed());
+            res.headers_mut()
+                .insert("last-modified", "Tue, 10 Nov 2026 00:00:00 GMT".parse().unwrap());
+            Ok(res)
+        }
+        // The same, from a dev server that says how long it may be kept.
+        "/static-cached" => {
+            let mut res = Response::new(Full::new(Bytes::from_static(b"<p>old</p>")).boxed());
+            res.headers_mut()
+                .insert("cache-control", "max-age=60".parse().unwrap());
+            Ok(res)
+        }
         // A path the dev server does not have, which is the commonest
         // thing to go wrong behind a name jiyu gave out.
         path if path.starts_with("/missing") => {

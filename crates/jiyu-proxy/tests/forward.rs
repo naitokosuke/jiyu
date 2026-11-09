@@ -636,6 +636,44 @@ async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
 }
 
 #[tokio::test]
+async fn a_page_that_says_nothing_of_caching_is_asked_for_again() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let cache_control = |res: &Response<Incoming>| {
+        res.headers()
+            .get("cache-control")
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    let navigate = |path: &str| {
+        get(path)
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap()
+    };
+
+    // Kept by heuristic, the page would be shown again after the dev
+    // server stopped, in place of the waiting page.
+    let page = send(proxy, navigate("/static")).await;
+    assert_eq!(cache_control(&page).as_deref(), Some("no-cache"));
+    // And a 304 stays possible.
+    assert!(page.headers().contains_key("last-modified"));
+
+    // What a dev server says of caching is its own.
+    let page = send(proxy, navigate("/static-cached")).await;
+    assert_eq!(cache_control(&page).as_deref(), Some("max-age=60"));
+
+    // And a script or an image is left as it was answered.
+    let script = send(
+        proxy,
+        get("/static")
+            .header("sec-fetch-mode", "no-cors")
+            .body(Empty::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cache_control(&script), None);
+}
+
+#[tokio::test]
 async fn a_rejection_is_recognized_in_a_page_longer_than_the_cap() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let page = send(
