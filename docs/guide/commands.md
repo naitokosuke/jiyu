@@ -119,13 +119,24 @@ jiyu はプロジェクトのファイルを書き換えないので、この項
 
 信頼ストアへ Root CA を登録し直す
 登録する用途は TLS のサーバー認証に限る
-取り除くのは `jiyu uninstall` である
+取り除くのは `jiyu untrust` である
 
 `--renew` は CA を作り直してから登録する
 古い jiyu が作った CA は `.local` と `127.0.0.0/8` に対しても発行できるため、それを jiyu 自身の名前だけに狭めたいときに使う（[ADR 0015](../adr/0015-ca-name-constraints.md)）
 該当する CA があれば `jiyu doctor` が知らせる
 デーモンは CA を見に行っているため、作り直した CA は数秒で使われるようになる
 デーモンを再起動する必要はない
+
+### jiyu untrust
+
+`jiyu trust` が登録した信頼ストアから Root CA を取り除く
+macOS では System キーチェーンから取り除き、sudo がパスワードを尋ねる
+ほかは何も変えないため、URL も HTTPS もそのまま使え、ブラウザは警告を経由して開く
+`jiyu run` とシェルのフックが SSR のランタイムに渡す CA 束はキーチェーンとは別なので、SSR は引き続き jiyu の CA を信頼する
+
+取り除いた信頼は自分で選んだものとして扱われる
+`jiyu doctor` は `Trust` の行にそのことを示すが、通知はせず、`jiyu ls` の先頭にも出さない
+`jiyu trust` を実行すれば、また信頼される
 
 ### jiyu hosts add / remove
 
@@ -233,11 +244,6 @@ SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_pr
 
 インストールスクリプトで導入した jiyu を最新版へ更新する
 Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
-
-### jiyu untrust
-
-信頼ストアから Root CA を取り除く
-いまは `jiyu uninstall` が同じことを、ほかの後片付けとあわせて行う
 
 ### jiyu cors
 

@@ -217,11 +217,7 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     }
     match trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME) {
         Ok(()) => println!("✓ jiyu's root CA is out of the System keychain."),
-        Err(err) => println!(
-            "! Removing it failed: {err}\n  \
-             Keychain Access can remove \"{}\" from the System keychain by hand.",
-            jiyu_pki::ca::ROOT_NAME
-        ),
+        Err(err) => println!("{}", ca::removal_failed(&err)),
     }
     Ok(())
 }

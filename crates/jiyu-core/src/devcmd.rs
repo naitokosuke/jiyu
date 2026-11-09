@@ -141,6 +141,17 @@ pub fn folded_script(argv: &[String]) -> Option<Vec<String>> {
     )
 }
 
+/// A command line as `jiyu ls --all` shows it, which is also what an ignore
+/// pattern is looked for in (ADR 0028): the program by its file name, and a
+/// script a runtime runs by the script's name.
+pub fn shown(argv: &[String]) -> Vec<String> {
+    let mut words = folded_script(argv).unwrap_or_else(|| argv.to_vec());
+    if let Some(program) = words.first_mut() {
+        *program = program.rsplit('/').next().unwrap_or(program).to_owned();
+    }
+    words
+}
+
 fn program_name(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let trimmed = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');

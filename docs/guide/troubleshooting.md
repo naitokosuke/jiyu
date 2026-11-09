@@ -28,10 +28,10 @@ jiyu doctor --fix
 OS のアップデートで証明書の信頼や名前解決が外れた場合も、`jiyu init` をやり直す必要はない
 
 以前は動いていたものが動かなくなったとき、jiyu は気付いた時点でデスクトップ通知を一度だけ出し、`jiyu doctor --fix` を示す
-`jiyu init` で利用者が断った項目は故障として扱わず、通知もしない
+`jiyu init` で利用者が断った項目と、`jiyu untrust` で外した信頼は故障として扱わず、通知もしない
 `--fix` も、断った項目は明示的な確認なしには変えない
 
-OS の認可ダイアログが出るのは、利用者が `jiyu init`、`jiyu trust`、`jiyu doctor --fix`、`jiyu uninstall` を実行した直後だけである
+OS の認可ダイアログが出るのは、利用者が `jiyu init`、`jiyu trust`、`jiyu untrust`、`jiyu doctor --fix`、`jiyu uninstall` を実行した直後だけである
 常駐デーモンが自分から認可を求めることはない
 
 ## URL が届かない
