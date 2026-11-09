@@ -893,6 +893,94 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
 }
 
 #[tokio::test]
+async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved() {
+    use jiyu::daemon::state::{Msg, Seen};
+    use jiyu_api::{Approve, Reapprove};
+    use jiyu_core::server::{Scheme, ServerId, Upstream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+            own: jiyu::daemon::Own::default(),
+        },
+    )
+    .await;
+    let configs = [
+        (
+            "shop",
+            "[unified_origin]\norigin = \"http://localhost:3000\"\npaths = [\"/api\"]\n",
+        ),
+        ("blog", "[services]\nweb = 5174\n"),
+    ];
+    for (port, (name, text)) in (5173..).zip(configs) {
+        let root = canonical.join(name);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("jiyu.toml"), text).unwrap();
+        let up = Msg::Up {
+            id: ServerId { pid: 1, port },
+            seen: Box::new(Seen {
+                placement: jiyu_detect::git::place(&root),
+                upstream: Upstream {
+                    addr: ([127, 0, 0, 1], port).into(),
+                    scheme: Scheme::Http,
+                },
+                process_name: "node".to_owned(),
+                process: None,
+                run: None,
+            }),
+            announce: false,
+        };
+        handles.tx.send(up.into()).await.unwrap();
+    }
+    let mut view = handles.view.clone();
+    view.wait_for(|servers| servers.running.len() == 2).await.unwrap();
+
+    let shop = canonical.join("shop");
+    let config = shop.join("jiyu.toml");
+    let servers = client::servers(&path).await.unwrap();
+    assert_eq!(
+        servers.unapproved,
+        [Reapprove {
+            root: shop.display().to_string(),
+            file: config.display().to_string(),
+        }],
+        "only the config approving would change something for"
+    );
+    let listed = jiyu::cli::ls(&servers, false);
+    assert!(
+        listed.contains(&format!(
+            "{} sets what needs approval, so it is off until you approve it  → run `jiyu setup` in {}",
+            config.display(),
+            shop.display()
+        )),
+        "{listed}"
+    );
+
+    let setup = Approve {
+        project: jiyu::approval::read(&shop).unwrap().project,
+        rewritten_from: None,
+    };
+    client::approve(&path, &setup).await.unwrap();
+    let servers = client::servers(&path).await.unwrap();
+    assert!(servers.unapproved.is_empty(), "{:?}", servers.unapproved);
+    assert!(servers.reapprove.is_empty());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn taking_a_port_no_project_declares_takes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
