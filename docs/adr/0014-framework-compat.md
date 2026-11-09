@@ -38,6 +38,10 @@ Vite の `allowedHosts` によるプロキシ経由アクセスの拒否は、�
 対応フレームワークの範囲は個別作業の量で決まり、自動的には広がらない
 検証済みのフレームワークと未検証のフレームワークを区別して示す必要がある
 
+開発サーバーを起動するコマンドも、同じ単位で確かめる（[ADR 0023](0023-registered-dev-commands.md)）
+`playground/node` では、SvelteKit を `pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`bun dev`、`bun run dev` で、Vite+、Nuxt、Astro、React Router を `pnpm dev` で、Vite と Next.js を `pnpm exec` で起動し、待ち受けるプロセスと祖先のコマンドラインが preset と一致することを確かめた（[#270](https://github.com/naitokosuke/jiyu/issues/270)）
+Wrangler は playground になく、開発に使っている Mac で動いていた `wrangler dev` の祖先を読んで確かめた
+
 ## 参照
 
 [競合と差別化](../tech-notes/prior-art.md)

@@ -43,6 +43,7 @@ jiyu を動かしていれば、起動から数秒で URL が割り当たる（`
   フロントエンド（`apps/web`、Vite）と API（`apps/api`、Bun）と Nuxt（`apps/nuxt`）と SvelteKit（`apps/sveltekit`）と Next.js（`apps/nextjs`）と Astro（`apps/astro`）と React Router（`apps/react-router`）が同時に起動する
   七つ同時に起動すると、最初の一回は読み込みが重なり、ポートを開けてから答えられるようになるまでに十秒近くかかるものが出る
   jiyu はその間も判定し直すため、答えられるようになった時点で URL が付く（#144）
+  一つずつ試すなら、各アプリのディレクトリで `pnpm dev` や `npm run dev` を打っても URL が付く（どちらも preset である）
 - Rust：`cd rust && cargo run`
 - Go：`cd go && go run .`
 - Ruby：`cd ruby && ruby server.rb`
@@ -80,8 +81,7 @@ Laravel も、Laravel 自身のドキュメントどおりの起動で URL が�
 待ち受けるのは `artisan serve` が起動する PHP の組み込みサーバーで、こちらは `public/` で動くが、名前は `php artisan serve` を打ったディレクトリから取る（[ADR 0017](../docs/adr/0017-url-naming.md)）
 
 Vite のほうだけ `jiyu run` を付ける
-`pnpm dev` は登録されたコマンドではないためである
-プロセスのタイトルは書き換わらないので、`jiyu ls --all` には何を起動したかが出る
+`pnpm dev` は preset なので付けなくても URL は付くが、`vite.config.js` が読む `JIYU_URL` を渡すのは `jiyu run` だけだからである
 
 Vite 側に `server.origin` を書くのは、画面が資材をどこから読むかを決めるのが Vite 側の設定だからである
 `public/hot` に書かれた origin がそのまま `<script src>` になり、既定ではそれが `http://[::1]:5174` になる

@@ -1,6 +1,6 @@
 # URL の決まり方と受け取り方
 
-jiyu を導入したあと、普段触るのはプロジェクト標準の起動コマンド（`vp run dev`、`pnpm dev`、`rails s` など）だけである
+jiyu を導入したあと、普段触るのはプロジェクト標準の起動コマンド（`pnpm dev`、`npm run dev`、`vp run dev`、`cargo run` など）だけである
 jiyu は起動した開発サーバーを見つけて URL を割り当て、応答できるようになってから 3 秒以内に知らせる
 
 ## URL の形

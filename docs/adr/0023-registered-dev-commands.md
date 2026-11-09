@@ -53,6 +53,33 @@ preset の範囲が、何もせずに使える範囲を決める
 preset には、実物で起動して一致を確かめたコマンドだけを載せる（[ADR 0014](0014-framework-compat.md)）
 パッケージマネージャーのように別の実行系の上で動くコマンド（Node.js で動く `pnpm` など）は、コマンドラインの読み方を実物で確かめる
 
+JavaScript の開発サーバーを起動するコマンドは、開発に使っている Mac で実物のコマンドラインを読み、次を preset にした（[#270](https://github.com/naitokosuke/jiyu/issues/270)）
+
+- パッケージマネージャーのスクリプト：`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`yarn run dev`、`bun dev`、`bun run dev`
+- フレームワークの CLI：`vite`、`vite dev`、`vp dev`、`next dev`、`nuxt dev`、`astro dev`、`wrangler dev`
+
+読んだ形はパッケージマネージャーごとに違った
+pnpm 12 と Bun は単体の実行ファイルで、打ったとおりの `pnpm dev` や `bun run dev` を持つ
+Yarn は classic も Berry も Nix がシェバンを付けたスクリプトで、`node /nix/store/…/bin/yarn dev` として動き、スクリプトの名前まで畳むと `yarn dev` になる
+npm は自分のコマンドラインの上に `npm run dev` というタイトルを書き込み、引数を一つも残さない
+そのため、祖先がタイトルを書き込んでいた場合は、そのタイトルをコマンドラインとして登録と比べる
+待ち受けるプロセス本人のタイトルは、これまでどおり「何を起動したか名乗らない」として扱う（[ADR 0025](0025-run-marks-outside-the-process.md)）
+Puma などのタイトルは、どの preset とも一致しない
+
+フレームワークの CLI は、`node_modules/.bin` のシムが `node …/vite/bin/vite.js dev` のように実行系にスクリプトを渡して起動するため、スクリプトの名前で比べる
+パッケージマネージャーの preset にない起動の仕方（`pnpm --filter web dev`、`pnpm dev:web`、`turbo dev` など）でも、その下で動く CLI が一致する
+一致するのは祖先のうち待ち受けるプロセスに最も近いものなので、`pnpm dev` が起動した Vite は `vite dev` として一致する
+Wrangler は `bin/wrangler.js` が `wrangler-dist/cli.js` を子として起動し、待ち受けるのはさらにその子の `workerd` であるため、一致するのは二つ上の `wrangler dev` である
+
+`vite` だけは、後ろに続くのがオプションだけの場合に限って一致する
+Vite はサブコマンドなしで開発サーバーを起動し、前方一致では `vite build` や `vite preview` と区別できないためである
+`pnpm test`、`npm run build`、`vite build`、`next build`、`vitest` などは、どの preset とも一致しない
+
+React Router の `react-router dev` は preset にしない
+CLI の実体が `@react-router/dev/bin.js` で、畳んだ名前が `bin` になり、コマンドラインから見分けられないためである
+パッケージマネージャーのスクリプトとして起動すれば、そちらの preset で一致する
+Nuxt 4 の `nuxi dev` は `nuxt/bin/nuxt.mjs` を起動するため、`nuxt dev` として一致する
+
 起動への非介在の方針は、起動コマンドを変えずに使えることを保つ
 変えるのは、preset にない起動の仕方をする利用者が、設定に一行を書くことだけである
 

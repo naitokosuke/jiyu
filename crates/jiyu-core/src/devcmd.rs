@@ -11,6 +11,20 @@
 /// a dev server in their ecosystem and are not plausibly anything else.
 pub const PRESETS: &[&str] = &[
     "vp run dev",
+    "pnpm dev",
+    "pnpm run dev",
+    "npm run dev",
+    "yarn dev",
+    "yarn run dev",
+    "bun dev",
+    "bun run dev",
+    "vite",
+    "vite dev",
+    "vp dev",
+    "next dev",
+    "nuxt dev",
+    "astro dev",
+    "wrangler dev",
     "cargo run",
     "go run",
     "python -m http.server",
@@ -19,6 +33,10 @@ pub const PRESETS: &[&str] = &[
     "manage.py runserver",
     "php artisan serve",
 ];
+
+/// Commands that are a dev server only when nothing but options follow:
+/// `vite` and `vite --port 5174` are, `vite build` and `vite preview` are not.
+const ONLY_OPTIONS_FOLLOW: &[&str] = &["vite"];
 
 const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno", "python"];
 
@@ -78,9 +96,19 @@ impl DevCommands {
             let argv = normalize(argv);
             self.commands
                 .iter()
-                .find(|c| argv.starts_with(&c.words))
+                .find(|c| c.matches(&argv))
                 .map(|c| (step, c.text.as_str()))
         })
+    }
+}
+
+impl Command {
+    fn matches(&self, argv: &[String]) -> bool {
+        argv.starts_with(&self.words)
+            && (!ONLY_OPTIONS_FOLLOW.iter().any(|only| self.words == [*only])
+                || argv
+                    .get(self.words.len())
+                    .is_none_or(|next| next.starts_with('-')))
     }
 }
 
@@ -214,12 +242,20 @@ mod tests {
     #[test]
     fn a_dev_server_under_a_registered_command_matches() {
         let lineage = [
-            argv("/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js"),
-            argv("sh -c vite"),
+            argv("/nix/store/x-bun/bin/bun --watch server.ts"),
+            argv("sh -c bun --watch server.ts"),
             argv("/nix/store/x-vite-plus/bin/vp run dev"),
             argv("-zsh"),
         ];
         assert_eq!(presets().find(&lineage), Some("vp run dev"));
+        // The closest process that matches is the one found, so a Vite
+        // under the same command is found as itself.
+        let vite = [
+            argv("/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js"),
+            argv("sh -c vite"),
+            argv("/nix/store/x-vite-plus/bin/vp run dev"),
+        ];
+        assert_eq!(presets().find_at(&vite), Some((0, "vite")));
     }
 
     #[test]
@@ -503,6 +539,117 @@ mod tests {
             ("rails s", "bundle exec rails s"),
         ] {
             assert_ne!(identity(before), identity(after), "{before} / {after}");
+        }
+    }
+
+    /// Each read from a real process on this Mac (#270): pnpm 12 and Bun
+    /// are binaries of their own, and Yarn, classic and Berry alike, is a
+    /// script Nix gives a shebang to. npm writes `npm run dev` over its
+    /// command line as its title, which is what an ancestor that did so is
+    /// read as.
+    #[test]
+    fn the_package_manager_scripts_people_type_match() {
+        for (line, preset) in [
+            ("pnpm dev", "pnpm dev"),
+            ("pnpm run dev", "pnpm run dev"),
+            ("npm run dev", "npm run dev"),
+            (
+                "/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-1.22.22/bin/yarn dev",
+                "yarn dev",
+            ),
+            (
+                "/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-berry-4.18.1/bin/yarn run dev",
+                "yarn run dev",
+            ),
+            ("bun dev", "bun dev"),
+            ("bun run dev", "bun run dev"),
+        ] {
+            assert_eq!(presets().find(&[argv(line)]), Some(preset), "{line}");
+        }
+    }
+
+    const PNPM_STORE: &str = "/src/shop/node_modules/.bin/../../node_modules/.pnpm";
+
+    fn node(script: &str, args: &str) -> Vec<String> {
+        argv(&format!("node {PNPM_STORE}/{script} {args}"))
+    }
+
+    #[test]
+    fn the_framework_clis_people_type_match_whatever_starts_them() {
+        for (command, preset) in [
+            (node("vite@7.3.6/node_modules/vite/bin/vite.js", ""), "vite"),
+            (
+                node("vite@7.3.6/node_modules/vite/bin/vite.js", "--port 5174"),
+                "vite",
+            ),
+            (
+                node("vite@7.3.6/node_modules/vite/bin/vite.js", "dev"),
+                "vite dev",
+            ),
+            (
+                node("vite-plus@0.3.3/node_modules/vite-plus/bin/vp", "dev"),
+                "vp dev",
+            ),
+            (
+                node("next@16.3.5/node_modules/next/dist/bin/next", "dev -p 3005"),
+                "next dev",
+            ),
+            (
+                node("nuxt@4.5.2/node_modules/nuxt/bin/nuxt.mjs", "dev"),
+                "nuxt dev",
+            ),
+            (
+                node("astro@5.18.2/node_modules/astro/astro.js", "dev"),
+                "astro dev",
+            ),
+        ] {
+            let lineage = [command, argv("/nix/store/x-pnpm-12.9.0/bin/pnpm exec x")];
+            assert_eq!(presets().find(&lineage), Some(preset), "{:?}", lineage[0]);
+        }
+        // Wrangler starts a second Node with its real entry point, which
+        // names itself `cli`, and leaves `workerd` to listen; it is the
+        // grandparent that says `wrangler dev`.
+        let wrangler = [
+            argv(
+                "/src/shop/node_modules/.pnpm/@cloudflare+workerd-darwin-arm64@1.20261023.1/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary --experimental --socket-addr=entry=localhost:8799 --control-fd=3 -",
+            ),
+            argv(
+                "/nix/store/x-nodejs-slim-26.12.1/bin/node --no-warnings /src/shop/node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/wrangler-dist/cli.js dev --local --port 8799",
+            ),
+            argv(
+                "node /src/shop/worker/node_modules/.bin/../../../node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/bin/wrangler.js dev --local --port 8799",
+            ),
+        ];
+        assert_eq!(presets().find_at(&wrangler), Some((2, "wrangler dev")));
+    }
+
+    #[test]
+    fn tests_builds_and_previews_do_not_match() {
+        let vite = "vite@7.3.6/node_modules/vite/bin/vite.js";
+        for command in [
+            argv("pnpm test"),
+            argv("pnpm build"),
+            argv("pnpm run build"),
+            argv("npm test"),
+            argv("npm run build"),
+            argv("/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-1.22.22/bin/yarn build"),
+            argv("bun test"),
+            argv("bun run build"),
+            node(vite, "build"),
+            node(vite, "preview"),
+            node("vitest@4.0.0/node_modules/vitest/vitest.mjs", ""),
+            node("vitest@4.0.0/node_modules/vitest/vitest.mjs", "--ui"),
+            node("next@16.3.5/node_modules/next/dist/bin/next", "build"),
+            node("next@16.3.5/node_modules/next/dist/bin/next", "start"),
+            node("nuxt@4.5.2/node_modules/nuxt/bin/nuxt.mjs", "build"),
+            node("astro@5.18.2/node_modules/astro/astro.js", "build"),
+            node("wrangler@4.156.0/node_modules/wrangler/bin/wrangler.js", "deploy"),
+        ] {
+            assert_eq!(
+                presets().find(std::slice::from_ref(&command)),
+                None,
+                "{command:?}"
+            );
         }
     }
 

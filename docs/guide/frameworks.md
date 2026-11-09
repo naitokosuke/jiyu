@@ -73,8 +73,8 @@ jiyu の https の名前はそこに載っていないため、ハンドシェ�
   この既定は `allowedDevOrigins` で置き換えられるものではなく後ろに足されるだけなので、設定で締め出されることもない
   `request.url` と `request.nextUrl` は jiyu の名前を持たない（後述の「開発時の絶対 URL」）
   `next dev` は待ち受ける側の子プロセスを作り、その子がプロセス名を `next-server (v16.3.5)` に書き換えるため、何を起動したかを自分では名乗らない
-  Rails の Puma と同じ形だが、祖先に登録済みのコマンドがあれば jiyu はそちらを見るので、`vp run dev` の下で起動するかぎり `jiyu run` は要らない
-  単体で `pnpm dev` のように起動すると `jiyu ls --all` に「名乗らない」プロセスとして出るので、そのときは `jiyu run` を付ける（[ADR 0025](../adr/0025-run-marks-outside-the-process.md)）
+  Rails の Puma と同じ形だが、祖先に登録済みのコマンドがあれば jiyu はそちらを見る
+  親の `next dev` が preset なので、`pnpm dev` でも `vp run dev` でも `jiyu run` は要らない（後述の「起動のコマンド」）
   ソケットを持つのは子だけなので、二重に出ることはない（#130）
 - Nuxt（4.5.2）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
 - SvelteKit（2.70.3、Svelte 5.57.1、Vite 7.3.6）：SSR した画面の表示、HMR の WebSocket、ファイルの変更の反映
@@ -152,6 +152,29 @@ jiyu 越しに返るのは `https://localhost:3005/…` という、どこにも
 
 jiyu に直せることではない
 どれもプロジェクトのファイルを書き換えなければ変わらず、jiyu はプロジェクトのファイルを書き換えないからである
+
+## 起動のコマンド
+
+JavaScript の開発サーバーは、プロジェクトのいつものコマンドで起動すれば URL が付く
+次のコマンドは preset で、書かなくても登録してある（[ADR 0023](../adr/0023-registered-dev-commands.md)）
+
+- パッケージマネージャーのスクリプト：`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`yarn run dev`、`bun dev`、`bun run dev`、`vp run dev`
+- フレームワークの CLI：`vite`、`vite dev`、`vp dev`、`next dev`、`nuxt dev`、`astro dev`、`wrangler dev`
+
+祖先も見るため、どちらか一方に当たれば足りる
+`pnpm --filter web dev` や `turbo dev` のように preset にないコマンドで起動しても、その下で Vite や `next dev` が動いていれば URL が付く
+`vite` は、後ろに続くのがオプションだけのときに限って当たる。`vite build` や `vite preview` には当たらない
+`pnpm test` や `npm run build` のようなテストとビルドのコマンドは、どれにも当たらない
+
+確かめたのは次のとおりである（[#270](https://github.com/naitokosuke/jiyu/issues/270)）
+
+- パッケージマネージャー：pnpm 12.9.0、npm（Node.js 24.20.0 と 26.13.0 に付属のもの）、Yarn 1.22.22 と 4.18.1、Bun 1.4.4
+- フレームワーク：`playground/node` の Vite、Vite+、SvelteKit、Next.js、Nuxt、Astro、React Router
+- Wrangler（4.156.0）：playground にはなく、開発に使っている Mac で動いていた `wrangler dev` の祖先を読んだ
+
+React Router の `react-router dev` は、単体では preset に当たらない
+CLI の実体が `bin.js` という名前のスクリプトで、コマンドラインからそれと分からないためである
+`pnpm dev` のようにパッケージマネージャーのスクリプトとして起動すれば当たる
 
 ## ここに出てこないフレームワーク
 
