@@ -208,6 +208,28 @@ pub fn reflect<'a>(
     })
 }
 
+/// The `Cache-Control` a dev server's answer to a page is given, or `None`
+/// when it is left as it is.
+///
+/// A dev server's pages are not meant to outlive it. One that says nothing
+/// of caching — `python3 -m http.server` sends `Last-Modified` alone — is
+/// kept by the browser's heuristic, and the page opened again after the
+/// dev server stopped comes from that cache instead of the waiting page
+/// (#271). `no-cache` has the browser ask jiyu each time, and an answer
+/// that carries `ETag` or `Last-Modified` is still revalidated to a 304.
+/// An answer that says how it may be cached, with `Cache-Control` or
+/// `Expires`, says what its dev server meant, and is not touched
+/// (ADR 0014).
+///
+/// `fields` is the name of every header the answer carries.
+pub fn revalidation<'a>(navigation: bool, mut fields: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    (navigation && !fields.any(says_how_to_keep)).then_some("no-cache")
+}
+
+fn says_how_to_keep(field: &str) -> bool {
+    field.eq_ignore_ascii_case("cache-control") || field.eq_ignore_ascii_case("expires")
+}
+
 /// What a preflight asks to send.
 #[derive(Clone, Copy, Debug)]
 pub struct Preflight<'a> {

@@ -890,6 +890,14 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
+    // So that a page opened again after its dev server stopped is the
+    // waiting page and not the browser's copy (#271).
+    if dev_pid.is_some()
+        && let Some(value) = decide::revalidation(navigation, res.headers().keys().map(HeaderName::as_str))
+    {
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
     // A unified origin's conversion answers for itself (ADR 0035).
     if converted.is_none()
         && let Some(asked) = allow_cors

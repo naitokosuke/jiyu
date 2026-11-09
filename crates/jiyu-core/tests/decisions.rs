@@ -233,6 +233,37 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
+// The browser's copy of a page (#271)
+
+fn any_field() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("Cache-Control".to_owned()),
+        Just("cache-control".to_owned()),
+        Just("EXPIRES".to_owned()),
+        Just("expires".to_owned()),
+        Just("last-modified".to_owned()),
+        Just("etag".to_owned()),
+        Just("pragma".to_owned()),
+        Just("x-cache-control".to_owned()),
+        "[a-z-]{0,16}",
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_page_is_asked_for_again_unless_its_dev_server_said_how_to_keep_it(
+        navigation in any::<bool>(),
+        fields in proptest::collection::vec(any_field(), 0..6),
+    ) {
+        let said = fields
+            .iter()
+            .any(|f| ["cache-control", "expires"].contains(&f.to_ascii_lowercase().as_str()));
+        let added = proxy::revalidation(navigation, fields.iter().map(String::as_str));
+        prop_assert_eq!(added, (navigation && !said).then_some("no-cache"));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The interception port held by another program (ADR 0042)
 
 proptest! {
