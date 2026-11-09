@@ -139,7 +139,8 @@ pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Bod
         .replace("{framework}", rejection.framework)
         .replace("{host}", &escape(host))
         .replace("{file}", &escape(rejection.file))
-        .replace("{diff}", &escape(rejection.diff));
+        .replace("{tld}", &escape(host.rsplit('.').next().unwrap_or_default()))
+        .replace("{diff}", &escape(&rejection.diff_for(host)));
     let mut res = Response::new(full(html));
     *res.status_mut() = StatusCode::FORBIDDEN;
     let headers = res.headers_mut();
@@ -281,7 +282,7 @@ const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <h1>{framework} turned this name away</h1>
 <p class="host">{host}</p>
 <p>{framework} checks the Host header against a list of allowed names, and this project's list does not include jiyu's names.
-Add <code>.localhost</code> to it in <code>{file}</code>, then reload:</p>
+Add <code>.{tld}</code> to it in <code>{file}</code>, then reload:</p>
 <pre>{diff}</pre>
 <p class="none">jiyu does not edit your project; this is the change to make.</p>
 </main>

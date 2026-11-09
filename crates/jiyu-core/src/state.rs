@@ -22,11 +22,10 @@ use crate::registry::{Registry, Running};
 use crate::routes::{Route, Routes};
 use crate::server::{Placement, ServerId, Upstream};
 use crate::table::{Key, Process, Record};
+use crate::tld::Tld;
 use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
 };
-
-pub const TLD: &str = "localhost";
 
 #[derive(Debug)]
 pub enum Msg {
@@ -116,6 +115,7 @@ pub struct State {
     health: Health,
     ports: Ports,
     alive: fn(Process) -> bool,
+    tld: Tld,
 }
 
 impl State {
@@ -127,7 +127,14 @@ impl State {
             health,
             ports,
             alive,
+            tld: Tld::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_tld(mut self, tld: Tld) -> Self {
+        self.tld = tld;
+        self
     }
 
     pub fn registry(&self) -> &Registry {
@@ -143,6 +150,7 @@ impl State {
     }
 
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
+        let tld = self.tld;
         let mut effects = Effects::default();
         match msg {
             Msg::Ports { change } => {
@@ -161,7 +169,7 @@ impl State {
             } => {
                 let dropped = self.registry.sweep_reserved(self.alive);
                 for record in &dropped {
-                    tracing::debug!(url = %url_of(record), "the run this URL was held for ended without listening");
+                    tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
                 }
                 let reserved = match self.registry.reserve(mark, command, *placement, now) {
                     Ok(reserved) => reserved,
@@ -171,17 +179,19 @@ impl State {
                         return effects;
                     }
                 };
-                let url = url(&reserved.name);
+                let url = url(tld, &reserved.name);
                 tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
                 // Neither the held row nor a swept one is on disk, so the
                 // file changes only where making room took a kept name.
                 effects.persist = !reserved.reclaimed.is_empty();
                 for record in reserved.reclaimed {
-                    tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
-                    effects.events.push(Event::Reclaimed { url: url_of(&record) });
+                    tracing::info!(url = %url_of(tld, &record), "reclaimed a stopped URL over the limit");
+                    effects.events.push(Event::Reclaimed {
+                        url: url_of(tld, &record),
+                    });
                 }
                 effects.answer = Some(Answer::Reserved(Some(crate::view::Reserved {
-                    host: reserved.name.host(TLD),
+                    host: reserved.name.host(tld.as_str()),
                     url,
                 })));
             }
@@ -234,13 +244,13 @@ impl State {
                     // it stopped would be false (#130).
                     Some(stopped) if !stopped.last => {
                         tracing::debug!(
-                            url = %url(&stopped.running.name),
+                            url = %url(tld, &stopped.running.name),
                             pid = id.pid,
                             "one process of this server stopped; others still hold its port"
                         );
                     }
                     Some(stopped) => {
-                        let url = url(&stopped.running.name);
+                        let url = url(tld, &stopped.running.name);
                         tracing::info!(%url, "server stopped");
                         effects.events.push(Event::Stopped { url });
                         effects.persist = true;
@@ -260,8 +270,10 @@ impl State {
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
                 for record in &reclaimed {
-                    tracing::info!(url = %url_of(record), "reclaimed a URL whose worktree, branch, or directory is gone");
-                    effects.events.push(Event::Reclaimed { url: url_of(record) });
+                    tracing::info!(url = %url_of(tld, record), "reclaimed a URL whose worktree, branch, or directory is gone");
+                    effects.events.push(Event::Reclaimed {
+                        url: url_of(tld, record),
+                    });
                 }
                 effects.persist = !reclaimed.is_empty();
             }
@@ -286,7 +298,8 @@ impl State {
             }
         };
         let assigned = up.assigned;
-        let url = url(&assigned.name);
+        let tld = self.tld;
+        let url = url(tld, &assigned.name);
         // (#130). Whether the row is saved is the registry's to say: the
         // table moved for a process it had not recorded, and did not for
         // one reported twice (#219).
@@ -299,7 +312,7 @@ impl State {
             if announce {
                 effects.announcements.push(Announcement {
                     url: url.clone(),
-                    host: assigned.name.host(TLD),
+                    host: assigned.name.host(tld.as_str()),
                     upstream,
                 });
             }
@@ -307,8 +320,10 @@ impl State {
             tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
         }
         for record in assigned.reclaimed {
-            tracing::info!(url = %url_of(&record), "reclaimed a stopped URL over the limit");
-            effects.events.push(Event::Reclaimed { url: url_of(&record) });
+            tracing::info!(url = %url_of(tld, &record), "reclaimed a stopped URL over the limit");
+            effects.events.push(Event::Reclaimed {
+                url: url_of(tld, &record),
+            });
         }
         effects.events.push(Event::Assigned {
             url,
@@ -340,23 +355,25 @@ impl State {
     }
 
     pub fn routes(&self) -> Routes {
+        let tld = self.tld;
         let running = self.registry.running().map(|(id, running)| {
             let route = Route::Running {
                 upstream: running.upstream,
                 pid: id.pid,
             };
-            (running.name.host(TLD), route)
+            (running.name.host(tld.as_str()), route)
         });
         let stopped = self
             .registry
             .table()
             .iter()
             .filter(|(_, entry)| !entry.running)
-            .map(|(_, entry)| (entry.name.host(TLD), Route::Stopped));
+            .map(|(_, entry)| (entry.name.host(tld.as_str()), Route::Stopped));
         stopped.chain(running).collect()
     }
 
     fn running_servers(&self) -> Vec<RunningServer> {
+        let tld = self.tld;
         let mut by_server: BTreeMap<&Key, Vec<(&ServerId, &Running)>> = BTreeMap::new();
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
@@ -381,8 +398,8 @@ impl State {
                 let mut pids: Vec<u32> = processes.iter().map(|(id, _)| id.pid).collect();
                 pids.sort_unstable();
                 RunningServer {
-                    url: url(&running.name),
-                    collides_with: (base != &running.name && taken.contains(base)).then(|| url(base)),
+                    url: url(tld, &running.name),
+                    collides_with: (base != &running.name && taken.contains(base)).then(|| url(tld, base)),
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
@@ -398,6 +415,7 @@ impl State {
     }
 
     pub fn view(&self) -> Servers {
+        let tld = self.tld;
         let running = self.running_servers();
         let stopped = self
             .registry
@@ -405,7 +423,7 @@ impl State {
             .iter()
             .filter(|(_, entry)| !entry.running)
             .map(|(key, entry)| StoppedName {
-                url: url(&entry.name),
+                url: url(tld, &entry.name),
                 place: place(key, None, &entry.base),
                 last_used: entry.last_used,
             })
@@ -480,12 +498,12 @@ pub fn tied(ports: &Ports) -> Vec<TiedPort> {
         .collect()
 }
 
-pub fn url(name: &Name) -> String {
-    format!("https://{}", name.host(TLD))
+pub fn url(tld: Tld, name: &Name) -> String {
+    format!("https://{}", name.host(tld.as_str()))
 }
 
-fn url_of(record: &Record) -> String {
-    url(&record.entry.name)
+fn url_of(tld: Tld, record: &Record) -> String {
+    url(tld, &record.entry.name)
 }
 
 /// Git the repository is read back from its last label, which is the
@@ -538,6 +556,18 @@ mod tests {
             self.announcements.extend(effects.announcements.iter().cloned());
             effects
         }
+    }
+
+    #[test]
+    fn every_name_ends_in_the_tld_the_core_was_given() {
+        let mut state = state().with_tld("test".parse().unwrap());
+        let mut log = Log::default();
+        log.take(state.step(up(1, "main"), 1));
+        assert_eq!(log.announcements[0].url, "https://main.shop.test");
+        assert_eq!(log.announcements[0].host, "main.shop.test");
+        assert_eq!(state.view().running[0].url, "https://main.shop.test");
+        assert!(state.routes().get("main.shop.test").is_some());
+        assert!(state.routes().get("main.shop.localhost").is_none());
     }
 
     #[test]
@@ -1314,7 +1344,7 @@ mod properties {
                 state.step(msg, u64::try_from(i).unwrap() + 1);
                 let mut by_name: BTreeMap<String, Key> = BTreeMap::new();
                 for record in state.registry.table().kept_records() {
-                    let host = url_of(&record);
+                    let host = url_of(state.tld, &record);
                     if let Some(other) = by_name.get(&host) {
                         prop_assert!(
                             false,

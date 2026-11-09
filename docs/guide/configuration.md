@@ -38,7 +38,7 @@ macOS でも同じ規則に従い、`XDG_CONFIG_HOME` を設定していなけ�
 Docker が公開したポートは既定で対象外であり、設定ではなく、そのディレクトリで `jiyu register <port>` を実行してポートごとに対象にする（[ADR 0030](../adr/0030-docker-ports-by-tie.md)）
 名前は、結び付けたディレクトリから組み立てる
 
-このうち、TLD、機微なヘッダー、ログの保存先は、まだ読む側がない
+このうち、機微なヘッダー、ログの保存先は、まだ読む側がない
 [要件定義書](../requirements.md#設定ファイル)が、項目ごとにいまどこにあるかを記している
 書いてしまっても、その鍵だけが読み飛ばされ、ファイルのほかの設定はそのまま効く
 読み飛ばした鍵は `jiyu doctor` の `Config` の行に名前が出る
@@ -49,6 +49,8 @@ Docker が公開したポートは既定で対象外であり、設定ではな�
 書かなかった鍵は既定の振る舞いになる
 
 ```toml
+# 割り当てる名前の TLD（localhost、test、internal のいずれか）
+tld = "localhost"
 # URL を初めて割り当てたときにブラウザで開く
 open_in_browser = true
 # デスクトップ通知を出す
@@ -87,6 +89,21 @@ rewrites = false
 [projects.shop.rewrite]
 origin = "http://localhost:1111"
 ```
+
+`tld` を変えると、URL の末尾が変わる（`https://main.shop.localhost` が `https://main.shop.test` になる）
+書けるのは `localhost`、`test`、`internal` の三つで、インターネット上のサイトが持つことのない TLD に限る（[ADR 0032](../adr/0032-switching-the-tld.md)）
+先頭のドットはあってもなくてもよい
+
+書いただけでは URL は変わらない
+Root CA が証明できる TLD は作ったときに決まり、ほかの TLD の名前にはどのクライアントも受理しない証明書しか出せないためである
+`jiyu doctor` の `TLD` の行がこのことを示し、`jiyu doctor --fix` が新しい TLD のための Root CA を作り直して信頼させ、デーモンを起動し直す
+それまでは元の TLD の URL がそのまま使え、起動し直したときに、割り当て済みの名前がすべて新しい TLD へ移る
+`trust = false` を書いているときと `jiyu untrust` で信頼を外したときは、作り直すだけで信頼させない
+
+`.test` と `.internal` は、`.localhost` と違って macOS も Chrome も自分では解決しない
+`jiyu doctor --fix` が `/etc/resolver/test` のような resolver ファイルを書き、jiyu の DNS へ向ける
+前の TLD の resolver ファイルが jiyu のものであれば、同じ実行で取り除く
+Vite、Rails、Django の host check も `.localhost` 以外の名前を既定では通さないため、host check に断られたときに jiyu が示す差分を設定に加える
 
 `trust` を `false` にすると、jiyu は Root CA を信頼ストアへ登録しようとしない
 コンテナや無人の環境のように、認可を求められても答える人がいない場所で使う

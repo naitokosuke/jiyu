@@ -46,6 +46,8 @@ const OFF: &str = "not shared; `lan = true` in the config shares every URL on th
 pub struct Parts {
     pub config: Arc<crate::config::Live>,
     pub routes: SharedRoutes,
+    /// The TLD the routes are under, which the shared names leave out.
+    pub tld: crate::tld::Tld,
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
     /// HTTP, then HTTPS.
@@ -60,6 +62,7 @@ pub async fn run(parts: Parts) {
     let Parts {
         config,
         routes,
+        tld,
         core,
         ca_dir,
         addrs,
@@ -67,7 +70,10 @@ pub async fn run(parts: Parts) {
         interfaces,
         publish,
     } = parts;
-    let mut sharing = Sharing::default();
+    let mut sharing = Sharing {
+        tld,
+        ..Sharing::default()
+    };
     let mut serving: Option<Serving> = None;
     let mut reported: Option<Check> = None;
     let mut published_routes = routes.subscribe();
@@ -136,6 +142,7 @@ fn cause_of(refusal: &Refusal) -> String {
 /// names another device answers for, and the addresses last announced.
 #[derive(Default)]
 struct Sharing {
+    tld: crate::tld::Tld,
     names: BTreeMap<String, String>,
     refused: BTreeSet<String>,
     addresses: Vec<String>,
@@ -159,7 +166,7 @@ impl Sharing {
         // network that answers every name with a conflict.
         for _ in 0..8 {
             let hosts: BTreeSet<String> = routes.hosts().map(str::to_owned).collect();
-            self.names = lan::assign(&self.names, &hosts, state::TLD, &self.refused);
+            self.names = lan::assign(&self.names, &hosts, self.tld.as_str(), &self.refused);
             serving.publish(routes, &self.names);
             let records = records(routes, &self.names, interfaces);
             let heard = advertiser.advertise(&records);
@@ -448,6 +455,7 @@ mod tests {
         let task = tokio::spawn(run(Parts {
             config: Arc::new(crate::config::Live::new(dir.path().to_owned())),
             routes: jiyu_proxy::routes::shared(table()),
+            tld: crate::tld::Tld::default(),
             core,
             ca_dir: ca.path().to_owned(),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],

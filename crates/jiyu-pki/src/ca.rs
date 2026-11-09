@@ -107,6 +107,19 @@ pub fn permitted(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join(PERMITTED_FILE)).ok()
 }
 
+/// The TLDs the CA vouches for, as recorded when it was made. `None` for a
+/// CA made by a jiyu that kept no record.
+pub fn permitted_tlds(dir: &Path) -> Option<Vec<String>> {
+    let written = permitted(dir)?;
+    Some(
+        written
+            .lines()
+            .filter_map(|line| line.strip_prefix("dns:"))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
 /// A CA that vouches for more is not wrong in a way that breaks anything,
 /// so it keeps working; `jiyu doctor` says it can be narrowed.
 pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
@@ -386,9 +399,11 @@ mod tests {
         generate(dir.path(), &["localhost"]).unwrap();
         assert!(permits_only(dir.path(), &["localhost"]));
         assert!(!permits_only(dir.path(), &["test"]));
+        assert_eq!(permitted_tlds(dir.path()), Some(vec!["localhost".to_owned()]));
 
         std::fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
         assert!(!permits_only(dir.path(), &["localhost"]));
+        assert_eq!(permitted_tlds(dir.path()), None);
     }
 
     #[test]

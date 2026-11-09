@@ -72,6 +72,10 @@ pub async fn run() -> anyhow::Result<u8> {
     // was watching are nothing to this one, so they go.
     table.forget_ended(|process| jiyu_platform::listen::started_at(process.pid) == Some(process.started_at));
     let choices = crate::choices::Choices::load()?;
+    // Read once: every name, certificate and DNS answer of this daemon
+    // ends in it, and another one comes with a restart (ADR 0032).
+    let tld = crate::tld::current();
+    tracing::info!(%tld, "assigning names under this TLD");
     let state::Handles {
         tx,
         routes,
@@ -87,6 +91,7 @@ pub async fn run() -> anyhow::Result<u8> {
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
+        tld,
     );
 
     let config = load_config()?;
@@ -136,7 +141,7 @@ pub async fn run() -> anyhow::Result<u8> {
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
-    if serve_https(&routes, &proxy, &ports, &data_dir, ssr).await {
+    if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld).await {
         tokio::spawn(health::check_trust(
             jiyu_pki::ca::root_path(&data_dir.join("ca")),
             config.clone(),
@@ -149,6 +154,7 @@ pub async fn run() -> anyhow::Result<u8> {
     tokio::spawn(network::run(network::Parts {
         config: config.clone(),
         routes: routes.clone(),
+        tld,
         core: tx.clone(),
         ca_dir: crate::ca::network_dir()?,
         addrs: network::ADDRS.map(str::to_owned),
@@ -157,7 +163,7 @@ pub async fn run() -> anyhow::Result<u8> {
         publish: publish_network,
     }));
 
-    let dns_error = dns::start(state::TLD).await;
+    let dns_error = dns::start(tld.as_str()).await;
     tokio::spawn(health::watch_name_resolution(
         dns_error,
         routes.clone(),
@@ -299,9 +305,10 @@ async fn serve_https(
     ports: &crate::config::Ports,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
+    tld: crate::tld::Tld,
 ) -> bool {
     let ca_dir = data_dir.join("ca");
-    let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone()) {
+    let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone(), tld) {
         Ok(tls) => tls,
         Err(err) => {
             tracing::error!(%err, "HTTPS is unavailable");

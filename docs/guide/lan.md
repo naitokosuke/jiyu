@@ -26,7 +26,7 @@ https://api.main.shop.localhost      -> https://api-main-shop.local
 ネットワークに名前を知らせるのは、稼働中の開発サーバーの名前だけである
 停止中の名前を開くと、自分のマシンと同じく案内ページが出る
 
-開発サーバーには、自分のマシンから開いたときと同じ `.localhost` の名前が `Host` として届き、開いた `.local` の名前は `X-Forwarded-Host` で届く
+開発サーバーには、自分のマシンから開いたときと同じ名前（`.localhost` の名前など）が `Host` として届き、開いた `.local` の名前は `X-Forwarded-Host` で届く
 Vite などのホスト検証はそのまま通るため、開発サーバーの設定を変える必要はない
 
 ## 公開中の表示

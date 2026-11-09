@@ -549,13 +549,11 @@ async fn the_state_at_size_stays_within_the_memory_target() {
     assert_eq!(routes.len(), URLS, "the snapshot holds every URL");
 
     let dir = tempfile::tempdir().expect("a temporary directory");
-    jiyu_pki::ca::generate(dir.path(), &[jiyu::daemon::state::TLD]).expect("a CA");
+    jiyu_pki::ca::generate(dir.path(), &["localhost"]).expect("a CA");
     let authority = jiyu_pki::ca::Authority::load(dir.path()).expect("the CA loads");
     let names: Vec<String> = routes.running_hosts().to_vec();
     let assigned: std::collections::HashSet<String> = names.iter().cloned().collect();
-    let resolver = jiyu_pki::Resolver::new(authority, jiyu::daemon::state::TLD, move |host| {
-        assigned.contains(host)
-    });
+    let resolver = jiyu_pki::Resolver::new(authority, "localhost", move |host| assigned.contains(host));
     let minting = Instant::now();
     for name in &names {
         assert!(resolver.leaf_for(name).is_some(), "no leaf for {name}");

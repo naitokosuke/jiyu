@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_core::health::{Check, Item};
+use jiyu_core::tld::Tld;
 use tokio::sync::{mpsc, watch};
 
 use jiyu_platform::hosts::HostsFile;
@@ -182,7 +183,7 @@ pub async fn watch_name_resolution(
 type Ask = fn() -> bool;
 
 fn ask_the_machine() -> bool {
-    crate::doctor::checks::resolves(state::TLD)
+    crate::doctor::checks::resolves(crate::tld::current().as_str())
 }
 
 async fn watch_resolution(
@@ -217,9 +218,11 @@ async fn resolution(dns_error: Option<&str>, routes: &RouteHub, ask: Ask) -> Opt
     }
     // Only now, because reading them is only worth a syscall when there is
     // a failure to explain.
-    let (ours, registered) = tokio::task::spawn_blocking(|| {
+    let (tld, ours, registered) = tokio::task::spawn_blocking(|| {
+        let tld = crate::tld::current();
         (
-            jiyu_platform::resolver::points_at(state::TLD, super::dns::PORT),
+            tld,
+            jiyu_platform::resolver::points_at(tld.as_str(), super::dns::PORT),
             HostsFile::system().registered().unwrap_or_default(),
         )
     })
@@ -228,6 +231,7 @@ async fn resolution(dns_error: Option<&str>, routes: &RouteHub, ask: Ask) -> Opt
     let routes = routes.load();
     let lacking = crate::hosts::lacking(&registered, routes.hosts());
     Some(resolution_check(
+        tld,
         ours,
         jiyu_platform::resolver::is_supported(),
         dns_error,
@@ -261,6 +265,7 @@ async fn resolves(ask: Ask) -> Option<bool> {
 /// asked for them, so they are how the names resolve here, and the row
 /// works while every name jiyu has given out has one (ADR 0003).
 fn resolution_check(
+    tld: Tld,
     ours: bool,
     supported: bool,
     dns_error: Option<&str>,
@@ -268,12 +273,14 @@ fn resolution_check(
 ) -> Check {
     match lacking {
         Some([]) => return Check::Ok,
-        Some(lacking) => return failing(&crate::hosts::lacking_cause(lacking)),
+        Some(lacking) => return failing(&crate::hosts::lacking_cause(tld, lacking)),
         None => {}
     }
-    let tld = state::TLD;
-    let file = jiyu_platform::resolver::path(tld);
-    let lost = format!("*.{tld} does not resolve to loopback; Safari, curl, and SSR reach no URL of jiyu's");
+    let file = jiyu_platform::resolver::path(tld.as_str());
+    let lost = format!(
+        "*.{tld} does not resolve to loopback; {} reach no URL of jiyu's",
+        crate::hosts::left_out(tld)
+    );
     if let Some(err) = dns_error {
         return failing(&format!(
             "{lost}; {} sends those names to jiyu's DNS, which could not take port {} ({err})",
@@ -295,6 +302,11 @@ fn resolution_check(
     }
     // No `/etc/resolver` to write, so there is nothing `--fix` can do here
     // and the cause says what would work instead (ADR 0003).
+    if !tld.browsers_resolve() {
+        return failing(&format!(
+            "{lost}; `jiyu hosts add` writes the names into /etc/hosts"
+        ));
+    }
     failing(&format!(
         "{lost}; Chrome, Firefox, and Edge resolve them on their own, and the rest need \
          systemd-resolved on this OS, or `jiyu hosts add` to write the names into /etc/hosts"
@@ -472,25 +484,25 @@ mod tests {
 
     #[test]
     fn the_cause_names_what_would_make_the_names_resolve_again() {
-        let file = jiyu_platform::resolver::path(state::TLD);
+        let file = jiyu_platform::resolver::path(Tld::LOCALHOST.as_str());
         let file = file.display().to_string();
 
         // macOS, no resolver file: the one thing that would help is the
         // file `jiyu doctor --fix` writes.
-        let Check::Failing { cause } = resolution_check(false, true, None, None) else {
+        let Check::Failing { cause } = resolution_check(Tld::LOCALHOST, false, true, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains(&file), "{cause}");
         assert!(cause.contains("would send them"), "{cause}");
 
-        let Check::Failing { cause } = resolution_check(true, true, None, None) else {
+        let Check::Failing { cause } = resolution_check(Tld::LOCALHOST, true, true, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains("is not answering"), "{cause}");
 
         // Linux, where there is no /etc/resolver to write and `--fix` has
         // nothing to offer, so the cause carries what would work instead.
-        let Check::Failing { cause } = resolution_check(false, false, None, None) else {
+        let Check::Failing { cause } = resolution_check(Tld::LOCALHOST, false, false, None, None) else {
             panic!("a failing check");
         };
         assert!(cause.contains("systemd-resolved"), "{cause}");
@@ -498,8 +510,26 @@ mod tests {
     }
 
     #[test]
+    fn under_another_tld_no_browser_is_said_to_resolve_the_names() {
+        let tld: Tld = "test".parse().unwrap();
+        let Check::Failing { cause } = resolution_check(tld, false, true, None, None) else {
+            panic!("a failing check");
+        };
+        assert!(cause.starts_with("*.test does not resolve"), "{cause}");
+        assert!(cause.contains("/etc/resolver/test"), "{cause}");
+        assert!(cause.contains("browsers, curl, and SSR"), "{cause}");
+
+        let Check::Failing { cause } = resolution_check(tld, false, false, None, None) else {
+            panic!("a failing check");
+        };
+        assert!(!cause.contains("Chrome"), "{cause}");
+        assert!(cause.contains("`jiyu hosts add`"), "{cause}");
+    }
+
+    #[test]
     fn the_dns_failing_to_take_its_port_is_the_same_row_and_names_it() {
-        let Check::Failing { cause } = resolution_check(true, true, Some("Address already in use"), None)
+        let Check::Failing { cause } =
+            resolution_check(Tld::LOCALHOST, true, true, Some("Address already in use"), None)
         else {
             panic!("a failing check");
         };
@@ -510,9 +540,14 @@ mod tests {
     #[test]
     fn jiyus_lines_in_the_hosts_file_answer_for_the_names_they_hold() {
         for (ours, supported) in [(false, true), (true, true), (false, false)] {
-            assert_eq!(resolution_check(ours, supported, None, Some(&[])), Check::Ok);
+            assert_eq!(
+                resolution_check(Tld::LOCALHOST, ours, supported, None, Some(&[])),
+                Check::Ok
+            );
             let lacking = ["new.shop.localhost".to_owned()];
-            let Check::Failing { cause } = resolution_check(ours, supported, None, Some(&lacking)) else {
+            let Check::Failing { cause } =
+                resolution_check(Tld::LOCALHOST, ours, supported, None, Some(&lacking))
+            else {
                 panic!("a name the hosts file lacks does not resolve");
             };
             assert!(cause.contains("new.shop.localhost"), "{cause}");

@@ -11,6 +11,7 @@ use jiyu_platform::trust;
 
 use super::{Finding, Fix, State, clients};
 use crate::choices::Choices;
+use crate::tld::Tld;
 use crate::{ca, client, notifications, ssr};
 
 pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
@@ -111,9 +112,14 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     });
 
     let ca_dir = ca::dir()?;
+    let configured = crate::tld::configured();
+    let tld = crate::tld::in_effect(configured, &ca_dir);
+    if let Some(finding) = tld_finding(configured, tld, !declined.contains(&Item::Trust)) {
+        findings.push(finding);
+    }
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
-    let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
+    let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[tld.as_str()]);
     findings.push(if trusted || registers {
         trust_finding(
             trusted,
@@ -126,7 +132,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         turned_off_trust_finding()
     });
 
-    findings.push(clients_finding(&home, &root, daemon.is_some(), trusted, &declined).await);
+    findings.push(clients_finding(tld, &home, &root, daemon.is_some(), trusted, &declined).await);
     findings.push(shell_hook_finding(&home, &state_for));
     if let Some(finding) = runtimes_finding(trusted) {
         findings.push(finding);
@@ -141,7 +147,10 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         findings.extend(host_check_findings(servers));
         findings.extend(upgrade_findings(servers));
     }
+    // The configured TLD rather than the one in effect: while the two
+    // differ, this says what the names need once `--fix` has switched.
     findings.push(name_resolution(
+        configured,
         declined.contains(&Item::NameResolution),
         servers.as_ref().map(crate::hosts::assigned).as_ref(),
     ));
@@ -304,14 +313,34 @@ fn turned_off_trust_finding() -> Finding {
     }
 }
 
+/// Only while the config asks for a TLD the CA cannot vouch for: the
+/// switch waits for a new CA, and making one is `--fix`'s (ADR 0032).
+fn tld_finding(configured: Tld, in_effect: Tld, trusts: bool) -> Option<Finding> {
+    if configured == in_effect {
+        return None;
+    }
+    let trusted = if trusts { ", trusts it" } else { "" };
+    Some(Finding {
+        title: "TLD",
+        state: State::Failing,
+        detail: format!(
+            "the config asks for .{configured}, but jiyu's CA vouches only for .{in_effect}, so \
+             every URL still ends in .{in_effect}; `--fix` makes a CA for .{configured}{trusted} \
+             and restarts the daemon, and the names jiyu has given out move to .{configured}"
+        ),
+        fix: Some(Fix::Tld(configured)),
+    })
+}
+
 async fn clients_finding(
+    tld: Tld,
     home: &std::path::Path,
     ca_root: &std::path::Path,
     daemon_running: bool,
     trusted: bool,
     declined: &std::collections::BTreeSet<Item>,
 ) -> Finding {
-    let url = format!("https://jiyu-doctor.{}", crate::daemon::state::TLD);
+    let url = format!("https://jiyu-doctor.{tld}");
     if !daemon_running {
         return clients::not_running(&url);
     }
@@ -319,8 +348,8 @@ async fn clients_finding(
         (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
         _ => false,
     };
-    let proxy = ssr::proxy::in_the_way(crate::daemon::state::TLD);
-    let bypass = ssr::proxy::bypass_here(crate::daemon::state::TLD);
+    let proxy = ssr::proxy::in_the_way(tld.as_str());
+    let bypass = ssr::proxy::bypass_here(tld.as_str());
     let asked = clients::ask_all(&url, bypass.as_deref()).await;
     let chose_this = declined.contains(&Item::Trust) || declined.contains(&Item::ShellHook);
     clients::finding(
@@ -334,7 +363,7 @@ async fn clients_finding(
             browsers: clients::browsers_installed(home),
             ca_root: ca_root.to_owned(),
             proxy,
-            tld: crate::daemon::state::TLD,
+            tld: tld.as_str(),
         },
     )
 }
@@ -729,15 +758,14 @@ pub fn resolves(tld: &str) -> bool {
 /// names work rather than offering a fix jiyu does not have.
 ///
 /// `assigned` is every name jiyu has given out, when the daemon answered.
-pub fn name_resolution(declined: bool, assigned: Option<&BTreeSet<String>>) -> Finding {
-    let tld = crate::daemon::state::TLD;
-    let ours = jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT);
+pub fn name_resolution(tld: Tld, declined: bool, assigned: Option<&BTreeSet<String>>) -> Finding {
+    let ours = jiyu_platform::resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
     let registered = jiyu_platform::hosts::HostsFile::system()
         .registered()
         .unwrap_or_default();
     let lacking =
         assigned.and_then(|assigned| crate::hosts::lacking(&registered, assigned.iter().map(String::as_str)));
-    name_resolution_finding(resolves(tld), ours, declined, lacking.as_deref())
+    name_resolution_finding(tld, resolves(tld.as_str()), ours, declined, lacking.as_deref())
 }
 
 /// The line itself, given what the machine answers. Split out because the
@@ -749,13 +777,13 @@ pub fn name_resolution(declined: bool, assigned: Option<&BTreeSet<String>>) -> F
 /// left to offer: on an OS without `/etc/resolver`, and where the user
 /// turned the resolver file down (ADR 0003).
 fn name_resolution_finding(
+    tld: Tld,
     resolves: bool,
     ours: bool,
     declined: bool,
     lacking: Option<&[String]>,
 ) -> Finding {
-    let tld = crate::daemon::state::TLD;
-    let helper = jiyu_platform::resolver::path(tld);
+    let helper = jiyu_platform::resolver::path(tld.as_str());
     if resolves {
         return Finding {
             title: "Name resolution",
@@ -791,22 +819,29 @@ fn name_resolution_finding(
             return Finding {
                 title: "Name resolution",
                 state: State::Failing,
-                detail: crate::hosts::lacking_cause(lacking),
+                detail: crate::hosts::lacking_cause(tld, lacking),
                 fix: None,
             };
         }
         None => {}
     }
-    let lost = format!("*.{tld} does not resolve to loopback; Safari and curl cannot reach jiyu's names");
+    let lost = format!(
+        "*.{tld} does not resolve to loopback; {} cannot reach jiyu's names",
+        crate::hosts::left_out(tld)
+    );
     if !jiyu_platform::resolver::is_supported() {
         return Finding {
             title: "Name resolution",
             state: State::Failing,
-            detail: format!(
-                "{lost}. Chrome, Firefox, and Edge resolve them on their own; for the rest, \
-                 this OS needs systemd-resolved, or `jiyu hosts add` to write the names into \
-                 /etc/hosts"
-            ),
+            detail: if tld.browsers_resolve() {
+                format!(
+                    "{lost}. Chrome, Firefox, and Edge resolve them on their own; for the rest, \
+                     this OS needs systemd-resolved, or `jiyu hosts add` to write the names into \
+                     /etc/hosts"
+                )
+            } else {
+                format!("{lost}. `jiyu hosts add` writes the names into /etc/hosts")
+            },
             fix: None,
         };
     }
@@ -1134,7 +1169,7 @@ mod tests {
 
     #[test]
     fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {
-        let finding = name_resolution_finding(false, false, false, None);
+        let finding = name_resolution_finding(Tld::LOCALHOST, false, false, false, None);
         assert_eq!(finding.state, State::Failing);
         assert!(finding.detail.contains("does not resolve"), "{}", finding.detail);
         if cfg!(target_os = "macos") {
@@ -1157,26 +1192,59 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_resolver_file_with_nothing_answering_is_called_out_as_that() {
-        let finding = name_resolution_finding(false, true, false, None);
+        let finding = name_resolution_finding(Tld::LOCALHOST, false, true, false, None);
         assert_eq!(finding.state, State::Failing);
         assert!(finding.detail.contains("not answering"), "{}", finding.detail);
         assert_eq!(finding.fix, Some(Fix::NameResolution));
 
         // Turned down in `jiyu init`: the user's choice, not a failure,
         // and `--fix` asks before turning it on (requirements: 縮退と修復).
-        let declined = name_resolution_finding(false, false, true, None);
+        let declined = name_resolution_finding(Tld::LOCALHOST, false, false, true, None);
         assert_eq!(declined.state, State::Declined);
         assert!(super::super::report(&[declined]).contains("you turned this down"));
     }
 
     #[test]
+    fn a_tld_the_ca_cannot_vouch_for_waits_for_the_fix() {
+        let test: Tld = "test".parse().unwrap();
+        assert_eq!(tld_finding(Tld::LOCALHOST, Tld::LOCALHOST, true), None);
+
+        let pending = tld_finding(test, Tld::LOCALHOST, true).expect("a switch to make");
+        assert_eq!(pending.state, State::Failing);
+        assert_eq!(pending.fix, Some(Fix::Tld(test)));
+        assert!(pending.detail.contains("asks for .test"), "{}", pending.detail);
+        assert!(
+            pending.detail.contains("still ends in .localhost"),
+            "{}",
+            pending.detail
+        );
+        assert!(pending.detail.contains("trusts it"), "{}", pending.detail);
+
+        // Untrusted by the user's choice: the new CA is made, not trusted.
+        let untrusted = tld_finding(test, Tld::LOCALHOST, false).expect("a switch to make");
+        assert!(!untrusted.detail.contains("trusts it"), "{}", untrusted.detail);
+
+        // Resolution is checked for the TLD asked for, not the one in effect.
+        let finding = name_resolution_finding(test, false, false, false, None);
+        assert!(finding.detail.starts_with("*.test"), "{}", finding.detail);
+        assert!(!finding.detail.contains("Chrome"), "{}", finding.detail);
+        if cfg!(target_os = "macos") {
+            assert!(
+                finding.detail.contains("/etc/resolver/test"),
+                "{}",
+                finding.detail
+            );
+        }
+    }
+
+    #[test]
     fn a_working_machine_says_whether_jiyu_is_what_makes_it_work() {
-        let native = name_resolution_finding(true, false, false, None);
+        let native = name_resolution_finding(Tld::LOCALHOST, true, false, false, None);
         assert_eq!(native.state, State::Ok);
         assert_eq!(native.fix, None);
         assert!(!native.detail.contains("/etc/resolver"), "{}", native.detail);
 
-        let through_jiyu = name_resolution_finding(true, true, false, None);
+        let through_jiyu = name_resolution_finding(Tld::LOCALHOST, true, true, false, None);
         assert_eq!(through_jiyu.state, State::Ok);
         assert!(
             through_jiyu.detail.contains("jiyu's own DNS"),
@@ -1193,7 +1261,7 @@ mod tests {
         // file still to write or to wake.
         let supported = jiyu_platform::resolver::is_supported();
         for (resolves, ours) in [(true, false), (true, true), (false, true), (false, false)] {
-            let finding = name_resolution_finding(resolves, ours, false, None);
+            let finding = name_resolution_finding(Tld::LOCALHOST, resolves, ours, false, None);
             assert_eq!(
                 finding.detail.contains(hosts),
                 !resolves && !supported,
@@ -1203,17 +1271,17 @@ mod tests {
         }
 
         // The resolver file turned down: what is left is the hosts file.
-        let declined = name_resolution_finding(false, false, true, None);
+        let declined = name_resolution_finding(Tld::LOCALHOST, false, false, true, None);
         assert!(declined.detail.contains(hosts), "{}", declined.detail);
 
         // jiyu's lines are there and hold every name.
-        let covered = name_resolution_finding(false, false, true, Some(&[]));
+        let covered = name_resolution_finding(Tld::LOCALHOST, false, false, true, Some(&[]));
         assert_eq!(covered.state, State::Ok);
         assert!(covered.detail.contains("/etc/hosts"), "{}", covered.detail);
 
         // A name given out since the last `jiyu hosts add`.
         let lacking = ["new.shop.localhost".to_owned()];
-        let behind = name_resolution_finding(false, false, false, Some(&lacking));
+        let behind = name_resolution_finding(Tld::LOCALHOST, false, false, false, Some(&lacking));
         assert_eq!(behind.state, State::Failing);
         assert!(behind.detail.contains("new.shop.localhost"), "{}", behind.detail);
         assert!(behind.detail.contains(hosts), "{}", behind.detail);
@@ -1258,11 +1326,7 @@ mod tests {
         let named = config_finding(dir.path());
         assert_eq!(named.state, State::Failing);
         assert!(named.detail.contains("is in effect, except"), "{}", named.detail);
-        assert!(
-            named.detail.contains("`tld` is not built yet"),
-            "{}",
-            named.detail
-        );
+        assert!(!named.detail.contains("`tld`"), "{}", named.detail);
         assert!(
             named
                 .detail

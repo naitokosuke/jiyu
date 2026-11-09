@@ -16,7 +16,7 @@ use jiyu_api::{Event, Servers};
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
 use jiyu_core::registry::Registry;
-pub use jiyu_core::state::{Announcement, Answer, Effects, Msg, NO_STANDARD_PORTS, Seen, State, TLD, url};
+pub use jiyu_core::state::{Announcement, Answer, Effects, Msg, NO_STANDARD_PORTS, Seen, State};
 use jiyu_core::table::{Process, Record};
 use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -57,12 +57,12 @@ pub struct Handles {
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
-    spawn_with(registry, health, Ports::default())
+    spawn_with(registry, health, Ports::default(), jiyu_core::tld::Tld::default())
 }
 
-pub fn spawn_with(registry: Registry, health: Health, ports: Ports) -> Handles {
+pub fn spawn_with(registry: Registry, health: Health, ports: Ports, tld: jiyu_core::tld::Tld) -> Handles {
     let (tx, rx) = mpsc::channel(256);
-    let state = State::new(registry, health, ports, alive);
+    let state = State::new(registry, health, ports, alive).with_tld(tld);
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry().table().kept_records());
