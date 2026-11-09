@@ -206,6 +206,9 @@ fn trust_finding(
              jiyu's certificates, and {} is the root to take to the clients that need it",
             root.display()
         ),
+        (false, _) if state == State::Declined => {
+            "browsers and curl warn about jiyu's certificates, as you chose".to_owned()
+        }
         (false, _) => format!(
             "browsers and curl warn about jiyu's certificates\n{}",
             crate::ca::manual_steps(root)
@@ -732,6 +735,20 @@ mod tests {
         let ok = trust_finding(true, true, true, root, State::Ok);
         assert_eq!(ok.detail, "the System keychain trusts jiyu's root CA");
         assert_eq!(ok.fix, None);
+    }
+
+    #[test]
+    fn a_trust_the_user_turned_down_is_shown_without_the_steps_to_undo_it() {
+        // `jiyu init` and `jiyu untrust` both end here, so the line names
+        // neither (requirements: 縮退と修復).
+        let root = std::path::Path::new("/data/ca/root.pem");
+        let finding = trust_finding(false, true, true, root, State::Declined);
+        assert!(finding.detail.contains("warn"), "{}", finding.detail);
+        assert!(!finding.detail.contains("add-trusted-cert"), "{}", finding.detail);
+        assert!(!finding.detail.contains("Keychain Access"), "{}", finding.detail);
+        let said = super::super::report(&[finding]);
+        assert!(said.contains("you turned this down"), "{said}");
+        assert!(!said.contains("jiyu init"), "{said}");
     }
 
     #[test]
