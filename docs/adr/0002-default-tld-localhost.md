@@ -27,6 +27,8 @@ RFC 6761 がサブドメイン込みの loopback 解決を規定しており、C
 
 同一ネットワークへの公開では `<branch>-<repo>.local` のような名前を mDNS のホスト名として広告するが、これは割り当てる URL の TLD とは別の用途である（[ADR 0012](0012-lan-mdns.md)）
 
+差し替えるオプションはグローバル設定の `tld` として実装し、受け付ける値と差し替えが効く時点は [ADR 0032](0032-switching-the-tld.md) で決めた
+
 ## 参照
 
 [名前解決](../tech-notes/name-resolution.md)

@@ -381,7 +381,12 @@ HTTP のポートへのアクセスは、同じホスト名の HTTPS の URL へ
 ### 割り当てる名前の TLD
 
 既定の TLD は `.localhost` とし、設定で差し替えられる（[ADR](adr/0002-default-tld-localhost.md)）
+差し替えられるのは、インターネット上のサイトが持つことのない `.test` と `.internal` に限る（[ADR](adr/0032-switching-the-tld.md)）
 `.local` はループバックの名前には用いない
+
+差し替えた TLD は、その TLD を証明できる CA を `jiyu doctor --fix` が作ったときに効く
+それまでは元の TLD の URL がそのまま使え、効いたときには割り当て済みの名前がすべて新しい TLD へ移る
+CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の答える範囲は、どれも効いている TLD に従う
 
 追加設定なしで名前を解決できる環境ではそのまま動作させる
 解決できない環境では `jiyu init` の補助設定へ、それも成り立たない場合は利用者が明示的に求めたときに限るホスト単位の登録へ、段階的に縮退する（[ADR](adr/0003-name-resolution.md)）
@@ -760,7 +765,8 @@ URL の割り当てと撤去、縮退の発生と解消を、起きた順に追�
   ヘッドレスブラウザは起動せず、手元にあれば信頼させる手順を示す
   起動するクライアントには除外リストを渡すため、この接続はプロキシを経由しない（[ADR](adr/0026-proxy-bypass-for-jiyus-tld.md)）
 - 環境変数のプロキシ（設定されていて、割り当てる TLD がその除外リストに入っていない場合に、変数とアドレスと加える項目を示す）
-- 名前解決
+- 設定した TLD を CA が証明できるか（できなければ、CA を作り直して TLD を差し替えることを `--fix` の対象にする）（[ADR](adr/0032-switching-the-tld.md)）
+- 名前解決（設定した TLD について確かめる）
 - 標準ポート
 - 自動起動とデーモンの稼働（稼働中のデーモンが、いま手元にある jiyu のバイナリかどうかを含む）
 - SSR 用のシェルの設定と、対応するランタイムとバージョンの下限
@@ -780,6 +786,7 @@ URL の割り当てと撤去、縮退の発生と解消を、起きた順に追�
 
 信頼ストアへの Root CA の登録をやり直す
 `--renew` を付けると、古い jiyu が作った、いまより広い範囲を証明できる CA を作り直したうえで登録する（[ADR](adr/0015-ca-name-constraints.md)）
+作り直す CA はいま効いている TLD のためのものであり、TLD を差し替えるのは `jiyu doctor --fix` である（[ADR](adr/0032-switching-the-tld.md)）
 
 ### jiyu untrust
 
@@ -898,9 +905,8 @@ jiyu が手元の環境に加えたものをすべて元に戻す
 
 ### グローバル設定の項目
 
-- TLD（既定は `.localhost`）
-  まだ実装しておらず、どの段階に置くかも決めていない
-  [ADR](adr/0002-default-tld-localhost.md)が差し替えるオプションを用意すると決めているが、いまは `.localhost` を定数として持ち、CA の名前制約、リゾルバ、DNS の応答、`jiyu init`、`jiyu doctor`、`jiyu uninstall` がすべてその値を前提にしている
+- TLD（既定は `.localhost`、ほかに `.test` と `.internal`）（[ADR](adr/0032-switching-the-tld.md)）
+  CA がその TLD を証明できるようになったときに効き、それまでは `jiyu doctor` が `--fix` の対象として示す
 - 開発サーバーのコマンドの登録と、preset の個別の無効化
 - 標準ポートを使えないときの待ち受けポート（既定は HTTP が 8480、HTTPS が 8443）
 - 信頼ストアへの登録を試みないこと（既定は試みる）（[ADR](adr/0029-skip-trust-store-registration.md)）

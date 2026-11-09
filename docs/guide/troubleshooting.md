@@ -109,7 +109,7 @@ jiyu は数十秒のあいだ空いたままであることを確かめてから
 `jiyu doctor` の `Name resolution` の行が、いまどちらなのかを示す
 
 ```
-✗ Name resolution  *.localhost does not resolve to loopback; Safari and curl cannot reach jiyu's names; /etc/resolver/localhost would send them to jiyu's own DNS
+✗ Name resolution  *.localhost does not resolve to loopback; Safari, curl, and SSR cannot reach jiyu's names; /etc/resolver/localhost would send them to jiyu's own DNS
   fix: jiyu doctor --fix
 ```
 
@@ -135,6 +135,18 @@ Linux で解決できないときと、`/etc/resolver/localhost` を断ったと
 ```
 
 `jiyu hosts remove` と `jiyu uninstall` は、jiyu が書き込んだ行だけを取り除く
+
+## 設定した TLD にならない
+
+設定の `tld` を変えても、Root CA を作り直すまで URL は元の TLD のままである（[設定ファイル](configuration.md)）
+`jiyu doctor` の `TLD` の行がそのことを示す
+
+```
+✗ TLD              the config asks for .test, but jiyu's CA vouches only for .localhost, so every URL still ends in .localhost; `--fix` makes a CA for .test, trusts it and restarts the daemon, and the names jiyu has given out move to .test
+  fix: jiyu doctor --fix
+```
+
+`.test` と `.internal` はどのブラウザも自分では解決しないため、同じ実行で `Name resolution` の行も直す
 
 ## プロキシが設定されている
 

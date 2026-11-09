@@ -54,6 +54,10 @@ pub enum Fix {
     /// Write the resolver file that sends jiyu's TLD to its own DNS, and
     /// restart the daemon so that the DNS is there to answer (ADR 0003).
     NameResolution,
+    /// Make a CA for the configured TLD in place of the one in effect, take
+    /// away the resolver file of the old one, and restart the daemon onto
+    /// the new one (ADR 0032).
+    Tld(crate::tld::Tld),
     /// Stop the daemon and start it again. `jiyu daemon start` builds
     /// jiyu.app again from the binary that is asking when it holds another
     /// one, so this does move the daemon onto the new jiyu (ADR 0019).
@@ -151,24 +155,24 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         }
         Fix::NameResolution => {
             crate::choices::record(&[Item::NameResolution], false).await?;
-            let tld = crate::daemon::state::TLD;
+            // The configured one, which the check was made for.
+            let tld = crate::tld::configured();
             let port = crate::daemon::dns::PORT;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
                  sudo will ask for your password.",
-                jiyu_platform::resolver::path(tld).display()
+                jiyu_platform::resolver::path(tld.as_str()).display()
             );
-            jiyu_platform::resolver::install(tld, port)?;
+            jiyu_platform::resolver::install(tld.as_str(), port)?;
             // The daemon reads that file once, when it starts, and
             // the one running now started before it existed. So
             // the file alone resolves nothing until the daemon
             // comes back (`jiyu::daemon::dns`).
-            if jiyu_platform::service::is_loaded() {
-                crate::init::stop()?;
-                crate::init::start().await?;
-            } else {
-                println!("  jiyu's DNS comes up with the daemon; `jiyu daemon start` starts it.");
-            }
+            restart_daemon("jiyu's DNS comes up with the daemon").await?;
+        }
+        Fix::Tld(tld) => {
+            switch_tld(tld)?;
+            restart_daemon("the daemon uses the new TLD once it starts").await?;
         }
         Fix::RestartDaemon => {
             crate::init::stop()?;
@@ -183,6 +187,48 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
                 notifications::open_settings()?;
             }
         }
+    }
+    Ok(())
+}
+
+async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
+    if jiyu_platform::service::is_loaded() {
+        crate::init::stop()?;
+        crate::init::start().await?;
+    } else {
+        println!("  {otherwise}; `jiyu daemon start` starts it.");
+    }
+    Ok(())
+}
+
+/// The new CA is trusted unless the user chose an untrusted one, and the
+/// resolver file of the old TLD goes, since jiyu's DNS stops answering for
+/// it (ADR 0032).
+fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
+    let dir = ca::dir()?;
+    let old = crate::tld::in_effect(tld, &dir);
+    let trusts =
+        crate::config::registers_trust() && !crate::choices::Choices::load()?.declined.contains(&Item::Trust);
+    println!(
+        "  making a CA that vouches for .{tld} in place of the one for .{old}{}",
+        if trusts {
+            "; trusting it needs sudo, which will ask for your password"
+        } else {
+            ", left untrusted as you chose"
+        }
+    );
+    ca::replace(&dir, tld, trusts)?;
+    if trusts {
+        let root = jiyu_pki::ca::root_path(&dir);
+        print!("{}", ca::report(&ca::register(&root), &root));
+    }
+    let port = crate::daemon::dns::PORT;
+    if jiyu_platform::resolver::points_at(old.as_str(), port) {
+        println!(
+            "  removing {}, which sent *.{old} to jiyu's DNS; sudo will ask for your password.",
+            jiyu_platform::resolver::path(old.as_str()).display()
+        );
+        jiyu_platform::resolver::remove(old.as_str())?;
     }
     Ok(())
 }
@@ -313,7 +359,10 @@ mod tests {
     fn this_machine_resolves_localhost_names_to_loopback() {
         // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
         if cfg!(target_os = "macos") {
-            assert_eq!(checks::name_resolution(false, None).state, State::Ok);
+            assert_eq!(
+                checks::name_resolution(crate::tld::Tld::LOCALHOST, false, None).state,
+                State::Ok
+            );
         }
     }
 }
