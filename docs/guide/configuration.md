@@ -185,6 +185,11 @@ Vite や Storybook のように、どれもプロセス名が `node` になる�
 データベースやキャッシュなどの既知のサービスと、デバッガのポート（`node --inspect` の 9229、`--inspect-brk` の 9230、worker スレッドの 6499）は、書かなくても対象外である
 デバッガのポートは HTTP と WebSocket を話すため応答確認を通ってしまい、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるからである
 
+登録したコマンドが自分の下で起動したプロセスの、OS の選んだポート（49152 から 65535）も、書かなくても対象外である
+`wrangler dev` が `workerd` とつなぐのに使うポートがこれに当たり、URL は Wrangler が示す 8787 の一つになる
+`jiyu ls --all` には `` a port the OS picked for a process `wrangler dev` started below it `` のように出る
+それが開くポートであれば、[結び付け](commands.md#jiyu-register-port)で URL を得る
+
 最初から登録してある preset は次のとおりである
 
 - JavaScript：`vp run dev`、`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`yarn run dev`、`bun dev`、`bun run dev`、`vite`、`vite dev`、`vp dev`、`next dev`、`nuxt dev`、`astro dev`、`wrangler dev`

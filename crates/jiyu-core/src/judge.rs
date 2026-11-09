@@ -24,6 +24,7 @@ pub enum Exclusion {
     IgnoredByProject { rule: String },
     NotRegistered { commands: Vec<String> },
     Renamed { title: String },
+    Internal { command: String },
 }
 
 impl fmt::Display for Exclusion {
@@ -70,6 +71,12 @@ impl fmt::Display for Exclusion {
                 f,
                 "does not say what it ran; it renamed itself \"{title}\" \
                  → start it with `jiyu run`, or tie the port with `jiyu register`"
+            ),
+            Exclusion::Internal { command } => write!(
+                f,
+                "a port the OS picked for a process `{command}` started below it, which it \
+                 uses to reach its own processes → if this is the one to open, tie the port \
+                 with `jiyu register`"
             ),
         }
     }
@@ -118,10 +125,19 @@ pub const DEBUGGER_PORTS: &[(u16, &str)] = &[
     (6499, "node worker thread"),
 ];
 
+/// The ports macOS picks from when a process binds port 0
+/// (`net.inet.ip.portrange.first` to `last`, IANA's dynamic range). A dev
+/// server tells the user a port it chose; one the OS picked is how the
+/// processes it started find each other (ADR 0023, #274).
+pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started<'a> {
     pub by_run: bool,
     pub registered: Option<&'a str>,
+    /// The registered command is an ancestor's, not this process's own: the
+    /// command started this process below itself.
+    pub below: bool,
     pub renamed: Option<&'a str>,
     pub commands: &'a [String],
 }
@@ -162,9 +178,11 @@ pub enum Judgement {
 /// overruled by what started the process: nothing on the lists names
 /// anything but one service, and letting a start through would send a
 /// probe to a database and log a possible attack in Redis (#151). Only
-/// then does what started the process count: a `jiyu run` or a registered
-/// command makes a dev server, a process that renamed itself says so, and
-/// the rest are not registered.
+/// then does what started the process count: a port the OS picked for a
+/// process a registered command started below itself is internal to that
+/// command, which tells the user a port it chose (#274); otherwise a
+/// `jiyu run` or a registered command makes a dev server, a process that
+/// renamed itself says so, and the rest are not registered.
 pub fn judge(facts: &Facts<'_>) -> Judgement {
     if facts.own_process {
         return Judgement::Excluded(Exclusion::OwnProcess);
@@ -185,6 +203,14 @@ pub fn judge(facts: &Facts<'_>) -> Judgement {
     let Some(started) = &facts.started else {
         return Judgement::AskWhatStartedIt;
     };
+    if let Some(command) = started.registered
+        && started.below
+        && EPHEMERAL_PORTS.contains(&facts.port)
+    {
+        return Judgement::Excluded(Exclusion::Internal {
+            command: command.to_owned(),
+        });
+    }
     if started.by_run || started.registered.is_some() {
         return Judgement::DevServer;
     }
@@ -316,6 +342,7 @@ mod tests {
         facts.started = Some(Started {
             by_run: false,
             registered: None,
+            below: false,
             renamed: None,
             commands: &commands,
         });
@@ -339,6 +366,174 @@ mod tests {
         assert!(matches!(
             judge(&facts),
             Judgement::Excluded(Exclusion::Renamed { .. })
+        ));
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Judges each listening socket as the detector would: the lineage's
+    /// first match against the presets says what started it, and whether
+    /// that was the listener itself (`below` is false) or an ancestor.
+    fn judged(sockets: &[(&'static str, u16, usize, &[Vec<String>])]) -> Vec<(u16, Judgement)> {
+        let presets = crate::devcmd::DevCommands::new(&[], &[]);
+        sockets
+            .iter()
+            .map(|&(name, port, listener_step, lineage)| {
+                let matched = presets.find_at(lineage);
+                let mut facts = plain(name, port);
+                facts.started = Some(Started {
+                    registered: matched.map(|(_, command)| command),
+                    below: matched.is_some_and(|(step, _)| step != listener_step),
+                    ..Started::default()
+                });
+                (port, judge(&facts))
+            })
+            .collect()
+    }
+
+    /// `wrangler dev` 4.156.0 with its defaults, read with `ps` and `lsof`
+    /// on the author's Mac (#274). It prints `Ready on
+    /// http://localhost:8787`; that port is the one `workerd` was told to
+    /// listen on. Wrangler's own Node.js process listens on two ports it
+    /// hands to the `workerd` processes on their command lines, and the
+    /// second `workerd` was told port 0 for everything it opens.
+    #[test]
+    fn one_wrangler_dev_gets_one_url_for_the_port_it_prints() {
+        let shell = words("/bin/zsh -c ./node_modules/.bin/wrangler dev");
+        let wrangler = words("node ./node_modules/.bin/wrangler dev");
+        let cli = words(
+            "/nix/store/jgyjf44yzvph1ds7hyixlkjj9spzb3w1-nodejs-slim-26.13.0/bin/node --no-warnings \
+             /src/hello-worker/node_modules/wrangler/wrangler-dist/cli.js dev",
+        );
+        let proxy = words(
+            "/src/hello-worker/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary \
+             --experimental --socket-addr=entry=localhost:8787 \
+             --external-addr=loopback=127.0.0.1:54947 --control-fd=3 -",
+        );
+        let user = words(
+            "/src/hello-worker/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary \
+             --experimental --socket-addr=entry=127.0.0.1:0 \
+             --external-addr=loopback=127.0.0.1:54949 --control-fd=3 - \
+             --inspector-addr=127.0.0.1:0 --debug-port=127.0.0.1:0",
+        );
+        let of_cli = [cli.clone(), wrangler.clone(), shell.clone()];
+        let of_proxy = [proxy, cli.clone(), wrangler.clone(), shell.clone()];
+        let of_user = [user, cli, wrangler, shell];
+        let judged = judged(&[
+            ("node", 54947, 0, &of_cli),
+            ("node", 54949, 0, &of_cli),
+            ("workerd", 8787, 0, &of_proxy),
+            ("workerd", 9230, 0, &of_proxy),
+            ("workerd", 54952, 0, &of_user),
+            ("workerd", 54953, 0, &of_user),
+            ("workerd", 54955, 0, &of_user),
+        ]);
+
+        let urls: Vec<u16> = judged
+            .iter()
+            .filter(|(_, judgement)| *judgement == Judgement::DevServer)
+            .map(|(port, _)| *port)
+            .collect();
+        assert_eq!(urls, [8787], "{judged:#?}");
+        let internal = Judgement::Excluded(Exclusion::Internal {
+            command: "wrangler dev".into(),
+        });
+        for (port, judgement) in &judged {
+            match port {
+                8787 => {}
+                9230 => assert!(matches!(
+                    judgement,
+                    Judgement::Excluded(Exclusion::Debugger { .. })
+                )),
+                _ => assert_eq!(*judgement, internal, "port {port}"),
+            }
+        }
+        let Judgement::Excluded(said) = &internal else {
+            unreachable!()
+        };
+        let said = said.to_string();
+        assert!(said.contains("`wrangler dev`") && said.contains('→'), "{said}");
+    }
+
+    /// The other dev servers in `playground/node`, read the same way, each
+    /// keep the one port they listen on (#274). `next dev` listens in a
+    /// child that writes `next-server (v16.3.5)` over its command line, so
+    /// the lineage starts at the parent; Nuxt, Vite and Astro listen in the
+    /// process the command line names, and their children listen on none.
+    #[test]
+    fn a_dev_server_listening_below_its_command_on_a_port_it_chose_keeps_its_url() {
+        let next = [words(
+            "node /src/shop/apps/nextjs/node_modules/.bin/../next/dist/bin/next dev -p 3005",
+        )];
+        let nuxt = [words(
+            "node /src/shop/apps/nuxt/node_modules/.bin/../nuxt/bin/nuxt.mjs dev",
+        )];
+        let vite = [words(
+            "node /src/shop/apps/sveltekit/node_modules/.bin/../vite/bin/vite.js dev",
+        )];
+        let astro = [words(
+            "node /src/shop/apps/astro/node_modules/.bin/../astro/astro.js dev",
+        )];
+        let judged = judged(&[
+            // The listener is `next-server`, which left no command line.
+            ("node", 3005, usize::MAX, &next),
+            ("node", 3002, 0, &nuxt),
+            ("node", 3004, 0, &vite),
+            ("node", 4321, 0, &astro),
+        ]);
+        assert!(
+            judged
+                .iter()
+                .all(|(_, judgement)| *judgement == Judgement::DevServer),
+            "{judged:#?}"
+        );
+    }
+
+    #[test]
+    fn only_a_registered_command_below_the_listener_makes_a_picked_port_internal() {
+        let mut facts = plain("node", 54952);
+        facts.started = Some(Started {
+            registered: Some("node server.js"),
+            ..Started::default()
+        });
+        assert_eq!(
+            judge(&facts),
+            Judgement::DevServer,
+            "the command itself listens there"
+        );
+        facts.started = Some(Started {
+            by_run: true,
+            below: true,
+            ..Started::default()
+        });
+        assert_eq!(
+            judge(&facts),
+            Judgement::DevServer,
+            "nothing registered started it"
+        );
+        facts.started = Some(Started {
+            registered: Some("pnpm dev"),
+            below: true,
+            ..Started::default()
+        });
+        assert_eq!(
+            judge(&facts),
+            Judgement::Excluded(Exclusion::Internal {
+                command: "pnpm dev".into()
+            })
+        );
+        facts.port = *EPHEMERAL_PORTS.start() - 1;
+        assert_eq!(
+            judge(&facts),
+            Judgement::DevServer,
+            "a port below the range was chosen"
+        );
+        facts.port = *EPHEMERAL_PORTS.end();
+        assert!(matches!(
+            judge(&facts),
+            Judgement::Excluded(Exclusion::Internal { .. })
         ));
     }
 }

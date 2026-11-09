@@ -868,16 +868,72 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     let config = Arc::new(jiyu::config::Live::new(config_dir));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // `php artisan serve` listens on a port it chose, below the command;
+    // one the OS picked would be internal to the command (#274).
+    let port = chosen_port();
     let _server = spawn_server_serving_below(&project, &project.join("public"), port);
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
+}
+
+/// A free port outside the ranges macOS and Linux pick from for port 0, so
+/// no other test's listener can be handed it between this check and the
+/// helper's bind.
+fn chosen_port() -> u16 {
+    let from = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
+    (from..32_768)
+        .chain(20_000..from)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port below the ephemeral ranges")
+}
+
+/// `wrangler dev` listens on ports the OS picked in the processes it starts
+/// below itself, and prints none of them (#274). macOS alone: Linux picks
+/// from 32768, below the range jiyu reads as picked.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = repo_name("worker");
+    let root = tmp.path().join(&name);
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir(&config_dir).unwrap();
+    let command = format!(
+        "{} {STARTS_THE_SERVER} --exact helper_http_server --nocapture",
+        std::env::current_exe().unwrap().display()
+    );
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("dev_commands = [\"{command}\"]\n"),
+    )
+    .unwrap();
+
+    let handles = state::spawn(Registry::new(Table::new()), Health::default());
+    let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
+
+    // Port 0: the helper below the command binds whatever the OS gives it.
+    let _server = spawn_server_serving_below(&root, &root, 0);
+
+    // Other dev servers on the machine are seen too, so this one is told
+    // by the command that started it.
+    let ours = |e: &&jiyu_core::view::ExcludedServer| {
+        e.reason.contains("the OS picked") && e.reason.contains(&command)
+    };
+    let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| ours(&e))).await;
+    let excluded = servers.excluded.iter().find(ours).unwrap();
+    assert!(
+        jiyu_core::judge::EPHEMERAL_PORTS.contains(&excluded.port),
+        "{excluded:?}"
+    );
+    assert!(servers.running.iter().all(|r| r.port != excluded.port));
 }
 
 #[cfg(target_os = "macos")]
