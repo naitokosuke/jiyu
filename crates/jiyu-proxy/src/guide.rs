@@ -119,6 +119,45 @@ pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<B
     res
 }
 
+/// What the browser gets for an auth provider's answer that cannot be told
+/// apart: the worktrees it could be for, each link carrying the path and
+/// query the provider sent (ADR 0020).
+pub fn choose_worktree(port: u16, urls: &[String]) -> Response<Body> {
+    let list = if urls.is_empty() {
+        "<p class=\"none\">No dev servers are running.</p>".to_owned()
+    } else {
+        let items = urls.iter().fold(String::new(), |mut items, url| {
+            let host = jiyu_core::proxy::origin_host(url).unwrap_or_default();
+            let _ = write!(
+                items,
+                "<li><a href=\"{}\">{}</a></li>",
+                escape(url),
+                escape(&host)
+            );
+            items
+        });
+        format!("<ul>{items}</ul>")
+    };
+    let html = CHOOSE_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{port}", &port.to_string())
+        .replace("{list}", &list);
+    let mut res = Response::new(full(html));
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
+    );
+    res
+}
+
 fn list_of(running: &[String]) -> String {
     if running.is_empty() {
         return "<p class=\"none\">No dev servers are running.</p>".to_owned();
@@ -263,6 +302,25 @@ const RESERVED_TEMPLATE: &str = r#"<!doctype html>
 <p class="host">http://localhost:{port}</p>
 <p>jiyu holds it so that no dev server takes it: it is the origin <code>{project}</code> presents to its API, and a dev server answering here would take the browser off jiyu's path.</p>
 <h2>Running now</h2>
+{list}
+</main>
+</body>
+</html>
+"#;
+
+const CHOOSE_TEMPLATE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which worktree is logging in? · jiyu</title>
+<style>{style}</style>
+</head>
+<body>
+<main>
+<h1>Which worktree is logging in?</h1>
+<p class="host">http://localhost:{port}</p>
+<p>The sign-in came back to the unified origin, and jiyu cannot tell which worktree started it. Pick the one you were logging in to:</p>
 {list}
 </main>
 </body>
