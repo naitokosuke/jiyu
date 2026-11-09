@@ -1,11 +1,13 @@
 //! The checks the daemon repeats while it runs, and how it reports them to
 //! the degradation table (requirements: 縮退と修復).
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_core::health::{Check, Item};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use jiyu_platform::hosts::HostsFile;
 use jiyu_proxy::SharedRoutes;
@@ -22,21 +24,58 @@ fn every(item: Item) -> Duration {
         .unwrap_or_else(|| panic!("{} is reported on the event, not asked", item.name()))
 }
 
-pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
+pub async fn check_trust(
+    root: PathBuf,
+    config: Arc<crate::config::Live>,
+    choices: watch::Receiver<BTreeSet<Item>>,
+    core: mpsc::Sender<state::Incoming>,
+) {
+    watch_trust(root, jiyu_platform::trust::is_trusted, config, choices, core).await;
+}
+
+type AskTrust = fn(&Path) -> Result<bool, jiyu_platform::trust::TrustError>;
+
+async fn watch_trust(
+    root: PathBuf,
+    ask: AskTrust,
+    config: Arc<crate::config::Live>,
+    mut choices: watch::Receiver<BTreeSet<Item>>,
+    core: mpsc::Sender<state::Incoming>,
+) {
     let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
-        tick.tick().await;
+        // `jiyu trust` and `jiyu untrust` record a choice once they are
+        // done, so that `jiyu ls` follows them now rather than within the
+        // hour.
+        tokio::select! {
+            _ = tick.tick() => {}
+            changed = choices.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
         let root = root.clone();
-        let check = match tokio::task::spawn_blocking(move || jiyu_platform::trust::is_trusted(&root)).await {
+        let check = match tokio::task::spawn_blocking(move || ask(&root)).await {
             Ok(Ok(true)) => Check::Ok,
             Ok(Ok(false)) => failing("browsers do not trust jiyu's root CA and will warn"),
             Ok(Err(err)) => failing(&format!("checking trust failed: {err}")),
             Err(err) => failing(&format!("checking trust failed: {err}")),
         };
-        if !send(&core, Item::Trust, check).await {
+        if !report_trust(&core, config.get().trust, check).await {
             return;
         }
     }
+}
+
+async fn report_trust(core: &mpsc::Sender<state::Incoming>, registers: bool, check: Check) -> bool {
+    let check = match check {
+        Check::Failing { cause } if !registers => Check::TurnedOff {
+            cause: format!("{cause}, as `trust = false` in the config asks"),
+        },
+        check => check,
+    };
+    send(core, Item::Trust, check).await
 }
 
 pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
@@ -281,6 +320,61 @@ async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(clippy::unnecessary_wraps, reason = "it stands in for the OS's answer")]
+    fn untrusted(_: &Path) -> Result<bool, jiyu_platform::trust::TrustError> {
+        Ok(false)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_choice_about_trust_is_checked_at_once_rather_than_within_the_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(crate::config::Live::new(dir.path().to_owned()));
+        let (chosen, choices) = watch::channel(BTreeSet::new());
+        let (tx, mut rx) = mpsc::channel(4);
+        let started = tokio::time::Instant::now();
+        tokio::spawn(watch_trust(
+            PathBuf::from("/data/ca/root.pem"),
+            untrusted,
+            config,
+            choices,
+            tx,
+        ));
+        assert!(rx.recv().await.is_some(), "the first check is at once");
+
+        // What `jiyu trust` and `jiyu untrust` send once they are done.
+        chosen.send_replace(BTreeSet::from([Item::Trust]));
+        let Some(state::Incoming::Plain(state::Msg::Health { item, .. })) = rx.recv().await else {
+            panic!("a check");
+        };
+        assert_eq!(item, Item::Trust);
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "checked after {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_setting_not_to_register_leaves_no_choice_behind() {
+        let (tx, mut rx) = mpsc::channel(4);
+        assert!(report_trust(&tx, false, failing("not trusted")).await);
+        // A refusal sent to the core would be written to the choices file
+        // and outlive the line in the config (ADR 0029).
+        let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
+            panic!("the setting reaches the table as the check, not as a recorded refusal");
+        };
+        assert_eq!(item, Item::Trust);
+        assert!(matches!(check, Check::TurnedOff { .. }), "{check:?}");
+        assert!(rx.try_recv().is_err(), "nothing but the check");
+
+        // Without the setting, the check goes as it is.
+        assert!(report_trust(&tx, true, failing("not trusted")).await);
+        let Some(state::Incoming::Plain(state::Msg::Health { check, .. })) = rx.recv().await else {
+            panic!("the check");
+        };
+        assert_eq!(check, failing("not trusted"));
+    }
 
     fn no_names() -> SharedRoutes {
         jiyu_proxy::routes::shared(jiyu_proxy::routes::Routes::default())
