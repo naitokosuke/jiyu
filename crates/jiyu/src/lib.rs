@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod args;
+pub mod browser;
 pub mod ca;
 pub mod choices;
 pub mod cli;

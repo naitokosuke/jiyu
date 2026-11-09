@@ -153,6 +153,22 @@ pub struct ProjectConfig {
     /// Needs no approval (ADR 0016): it can only take a URL away from the
     /// project's own servers.
     pub ignore: Ignore,
+    /// The external API domains intercepted in the browser `jiyu browser`
+    /// starts (ADR 0013). Needs approval.
+    pub intercept: Vec<String>,
+}
+
+impl ProjectConfig {
+    /// The settings in a file approval returned, so that what is used is
+    /// the content that was approved (ADR 0031).
+    pub fn of(file: &crate::approval::ProjectFile) -> Self {
+        parse(&file.path, &file.text).unwrap_or_default()
+    }
+
+    /// Whether it sets anything that is off until the config is approved.
+    pub fn needs_approval(&self) -> bool {
+        !self.intercept.is_empty()
+    }
 }
 
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {

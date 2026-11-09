@@ -1,5 +1,6 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+pub mod browser;
 pub mod bundle;
 pub mod desktop;
 pub mod hosts;

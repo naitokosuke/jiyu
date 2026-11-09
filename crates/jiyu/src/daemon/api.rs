@@ -57,6 +57,8 @@ pub struct Own {
     pub reserved: super::reserve::Reservations,
     /// The shared names, while the URLs are shared on the local network.
     pub network: Option<super::network::Published>,
+    /// Where the browser `jiyu browser` starts sends its HTTPS.
+    pub browser_proxy: Option<String>,
 }
 
 impl Api {
@@ -160,6 +162,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             api_version: API_VERSION,
             usage: Some(usage()),
             pid: Some(std::process::id()),
+            browser_proxy: api.own.browser_proxy.clone(),
         }),
         (&Method::GET, SERVERS_PATH) => {
             let why = ports_explanation(api).await;
@@ -363,18 +366,30 @@ pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::
         .collect();
     roots.sort_unstable();
     roots.dedup();
-    servers.reapprove = roots
-        .into_iter()
-        .filter_map(|root| {
-            let file = crate::approval::read(Path::new(root))?;
-            (approvals.standing(&file.project) == crate::approval::Standing::Changed).then(|| {
-                jiyu_api::Reapprove {
-                    root: root.to_owned(),
-                    file: file.path.display().to_string(),
-                }
-            })
-        })
-        .collect();
+    let mut reapprove = Vec::new();
+    let mut unapproved = Vec::new();
+    for root in roots {
+        let Some(file) = crate::approval::read(Path::new(root)) else {
+            continue;
+        };
+        let listed = match approvals.standing(&file.project) {
+            crate::approval::Standing::Changed => &mut reapprove,
+            // A project approving would change nothing for is not asked
+            // about (ADR 0031).
+            crate::approval::Standing::Unapproved
+                if crate::config::ProjectConfig::of(&file).needs_approval() =>
+            {
+                &mut unapproved
+            }
+            _ => continue,
+        };
+        listed.push(jiyu_api::Reapprove {
+            root: root.to_owned(),
+            file: file.path.display().to_string(),
+        });
+    }
+    servers.reapprove = reapprove;
+    servers.unapproved = unapproved;
 }
 
 async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {

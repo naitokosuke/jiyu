@@ -401,13 +401,24 @@ pub async fn takes_up_the_new_ca(socket: &std::path::Path) -> String {
 }
 
 pub async fn open() -> anyhow::Result<ExitCode> {
+    let Some(url) = url_here().await? else {
+        return Ok(ExitCode::FAILURE);
+    };
+    jiyu_platform::desktop::open(&url)?;
+    println!("{url}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The URL of this worktree that `jiyu open` and `jiyu browser` open, or
+/// `None` once the user has been told why there is none.
+pub(crate) async fn url_here() -> anyhow::Result<Option<String>> {
     let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
     // Opening a browser at a name that resolves to nothing tells the user
     // less than saying why there is nothing to open (#106).
     if let Some(blocked) = cli::unreachable(&servers) {
         eprintln!("{}", blocked.with_cause);
         if blocked.reach == jiyu_core::health::Reach::Nobody {
-            return Ok(ExitCode::FAILURE);
+            return Ok(None);
         }
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
@@ -415,17 +426,11 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     if let Some(said) = said {
         eprintln!("{said}");
     }
-    let url = match what {
-        Open::Url(url) => Some(url),
-        Open::OneOf(urls) => choose(&urls)?,
-        Open::Nothing => return Ok(ExitCode::FAILURE),
-    };
-    let Some(url) = url else {
-        return Ok(ExitCode::FAILURE);
-    };
-    jiyu_platform::desktop::open(&url)?;
-    println!("{url}");
-    Ok(ExitCode::SUCCESS)
+    match what {
+        Open::Url(url) => Ok(Some(url)),
+        Open::OneOf(urls) => choose(&urls),
+        Open::Nothing => Ok(None),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

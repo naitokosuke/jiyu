@@ -888,6 +888,7 @@ mod tests {
             api_version: api,
             usage: None,
             pid: None,
+            browser_proxy: None,
         }
     }
 

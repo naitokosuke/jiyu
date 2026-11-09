@@ -292,8 +292,9 @@ fn hooks_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
 }
 
 /// Removes the directories jiyu writes to: the CA, the app bundle, the CA
-/// bundle for SSR, the log, the URLs kept for stopped servers, and the
-/// approvals of project configs.
+/// bundle for SSR, the log, the URLs kept for stopped servers, the
+/// approvals of project configs, and the profile and the CA of the browser
+/// `jiyu browser` starts.
 ///
 /// Returns whether anything went, because the CA bundle is among it and
 /// the shells that are open are still pointing at it ([`open_shells_note`]).
@@ -310,10 +311,8 @@ fn files_step(ask: &Asker) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let shown: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-    if !ask.yes(&format!(
-        "Remove jiyu's files ({})? This takes the CA, the URLs kept for stopped servers, and the approvals of project configs with it.",
-        shown.join(", ")
-    ))? {
+    let browser_open = jiyu_platform::browser::profile_in_use(&crate::browser::profile_dir()?);
+    if !ask.yes(&files_question(&shown, browser_open))? {
         println!("- Kept.");
         return Ok(false);
     }
@@ -322,6 +321,19 @@ fn files_step(ask: &Asker) -> anyhow::Result<bool> {
         println!("✓ Removed {}.", dir.display());
     }
     Ok(true)
+}
+
+fn files_question(dirs: &[String], browser_open: bool) -> String {
+    let mut question = format!(
+        "Remove jiyu's files ({})? This takes the CA, the URLs kept for stopped servers, the \
+         approvals of project configs, and the profile of the browser `jiyu browser` starts \
+         with it.",
+        dirs.join(", ")
+    );
+    if browser_open {
+        question.push_str(" That browser is still open; quit it first, or it writes its profile back.");
+    }
+    question
 }
 
 /// The settings are the user's own, so this one defaults to keeping them.
@@ -397,6 +409,27 @@ mod tests {
             "Stop jiyu and stop it from starting at login?"
         );
         assert_eq!(agent_kept(found), "- Kept. jiyu still starts at login.");
+    }
+
+    #[test]
+    fn the_browsers_profile_goes_with_the_files_and_an_open_one_is_named() {
+        let data = jiyu_platform::paths::data_dir().unwrap();
+        assert!(
+            crate::browser::profile_dir().unwrap().starts_with(&data),
+            "the profile is in what this step removes"
+        );
+        let dirs = [data.display().to_string()];
+        let closed = files_question(&dirs, false);
+        assert!(
+            closed.contains("the profile of the browser `jiyu browser` starts"),
+            "{closed}"
+        );
+        assert!(!closed.contains("still open"), "{closed}");
+        let open = files_question(&dirs, true);
+        assert!(
+            open.contains("That browser is still open; quit it first"),
+            "{open}"
+        );
     }
 
     #[test]

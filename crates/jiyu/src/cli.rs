@@ -87,7 +87,19 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             project.file, project.root
         );
     }
-    if !problems.is_empty() || !unheld.is_empty() || !servers.reapprove.is_empty() {
+    for project in &servers.unapproved {
+        let _ = writeln!(
+            out,
+            "! {} sets what needs approval, and it is off until the file is approved  \
+             → run `jiyu setup` in {}",
+            project.file, project.root
+        );
+    }
+    if !problems.is_empty()
+        || !unheld.is_empty()
+        || !servers.reapprove.is_empty()
+        || !servers.unapproved.is_empty()
+    {
         out.push('\n');
     }
     let blocked = unreachable(servers);

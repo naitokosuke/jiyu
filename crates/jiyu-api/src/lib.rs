@@ -82,6 +82,10 @@ pub struct Status {
     /// with `jiyu daemon run` is on this socket and nowhere else (#173).
     #[serde(default)]
     pub pid: Option<u32>,
+    /// Where the browser `jiyu browser` starts sends its HTTPS; `None`
+    /// while the daemon could not listen there (ADR 0039).
+    #[serde(default)]
+    pub browser_proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

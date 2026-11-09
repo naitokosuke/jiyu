@@ -87,13 +87,13 @@ pub struct Proxy {
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
     refusals: Arc<compat::Refusals>,
-    rewrites: arc_swap::ArcSwap<Rewrites>,
+    pub(crate) rewrites: arc_swap::ArcSwap<Rewrites>,
     /// Whether *every* request a rewrite changed is written to the log,
     /// rather than the first of each shape (requirements: 設定と可視化).
     log_rewrites: AtomicBool,
     /// Whether every request the proxy carried is written to the log,
     /// rather than only the ones that did not work (requirements: 観測性).
-    log_requests: AtomicBool,
+    pub(crate) log_requests: AtomicBool,
     announced: Mutex<HashSet<Shape>>,
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
@@ -197,7 +197,7 @@ impl Proxy {
         self.routes.load().running(host)
     }
 
-    fn serves(&self, origin: &str) -> bool {
+    pub(crate) fn serves(&self, origin: &str) -> bool {
         decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
@@ -492,7 +492,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     }
 }
 
-async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
+pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
     match listener.accept().await {
         Ok((stream, peer)) => {
             let _ = stream.set_nodelay(true);
@@ -849,7 +849,7 @@ impl std::fmt::Display for Outcome {
     }
 }
 
-struct Millis(Duration);
+pub(crate) struct Millis(pub(crate) Duration);
 
 impl std::fmt::Display for Millis {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -918,7 +918,7 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
 }
 
 impl Proxy {
-    fn note_rewrite(&self, host: &str, record: &decide::Record) {
+    pub(crate) fn note_rewrite(&self, host: &str, record: &decide::Record) {
         let origin = Shown(&record.origin);
         let referer = Shown(&record.referer);
         if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, record) {
@@ -987,7 +987,7 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
+pub(crate) fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
     const ALLOW_ORIGIN: HeaderName = header::ACCESS_CONTROL_ALLOW_ORIGIN;
     let Ok(browser) = origin.to_str() else {
         return;
@@ -1017,7 +1017,7 @@ fn hops(headers: &HeaderMap) -> u32 {
         .unwrap_or(0)
 }
 
-fn wants_upgrade(headers: &HeaderMap) -> bool {
+pub(crate) fn wants_upgrade(headers: &HeaderMap) -> bool {
     headers.contains_key(header::UPGRADE)
         && connection_tokens(headers).any(|t| t.eq_ignore_ascii_case("upgrade"))
 }
@@ -1031,7 +1031,7 @@ fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
-fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
+pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
         .collect();
@@ -1059,11 +1059,11 @@ fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     }
 }
 
-fn text(status: StatusCode, body: &str) -> Response<Body> {
+pub(crate) fn text(status: StatusCode, body: &str) -> Response<Body> {
     guide::text(status, body)
 }
 
-fn empty() -> Body {
+pub(crate) fn empty() -> Body {
     Full::new(Bytes::new()).map_err(|never| match never {}).boxed()
 }
 
