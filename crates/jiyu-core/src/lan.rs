@@ -40,7 +40,9 @@ pub fn assign(
             continue;
         }
         let base = joined(host, tld);
-        let name = (1..=u32::MAX)
+        // One candidate more than there are names taken, so one is free.
+        let candidates = u32::try_from(taken.len() + 1).unwrap_or(u32::MAX);
+        let name = (1..=candidates)
             .map(|n| {
                 let label = if n == 1 {
                     base.clone()
@@ -50,7 +52,7 @@ pub fn assign(
                 format!("{label}.{TLD}")
             })
             .find(|name| !taken.contains(name))
-            .expect("only finitely many names are taken");
+            .expect("more candidates than names taken");
         taken.insert(name.clone());
         names.insert(host.clone(), name);
     }
