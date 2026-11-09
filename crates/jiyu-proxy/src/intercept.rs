@@ -247,6 +247,10 @@ impl State {
         let asked = format!("{} {}", req.method(), req.uri().path());
         let upgrade = wants_upgrade(req.headers());
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
+        let cors = (!upgrade)
+            .then(|| req.headers().get(header::ORIGIN))
+            .flatten()
+            .and_then(|origin| crate::cors::Asked::of(&req, origin, |origin| self.proxy.serves(origin)));
         let (mut parts, body) = req.into_parts();
         let browser_origin = parts.headers.get(header::ORIGIN).cloned();
         let rewrote = !upgrade && self.present_unified_origin(host, parts.uri.path(), &mut parts.headers);
@@ -289,6 +293,11 @@ impl State {
         strip_hop_by_hop(res.headers_mut(), false);
         if rewrote && let Some(origin) = &browser_origin {
             reflect_origin(res.headers_mut(), origin);
+        }
+        if let Some(asked) = &cors {
+            self.proxy
+                .cors()
+                .judge_intercepted(host, asked, res.status(), res.headers());
         }
         res.map(BodyExt::boxed)
     }

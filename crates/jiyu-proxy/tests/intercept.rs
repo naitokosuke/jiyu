@@ -79,6 +79,7 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
 }
 
 struct Setup {
+    proxy: Arc<Proxy>,
     intercept: SocketAddr,
     browser_root: CertificateDer<'static>,
     api_port: u16,
@@ -122,7 +123,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
     let intercept = listener.local_addr().unwrap();
     tokio::spawn(jiyu_proxy::serve_intercept(
         listener,
-        proxy,
+        proxy.clone(),
         Intercept {
             is_target: Box::new(move |host| intercepted && host == "localhost"),
             ca_dir: dir.path().to_owned(),
@@ -130,6 +131,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
         },
     ));
     Setup {
+        proxy,
         intercept,
         browser_root,
         api_port,
@@ -267,6 +269,42 @@ async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
         }
         assert_eq!(text(res).await, shown, "{route:?}");
     }
+}
+
+/// The rules and the bookkeeping of ADR 0037, for a request jiyu carried to
+/// the API's own domain: nothing pins the origin, so the API's answer
+/// allows another one than the page's.
+#[tokio::test]
+async fn a_refusal_on_an_intercepted_domain_is_diagnosed_and_begins_once() {
+    let setup = setup_with(true, |_| {}).await;
+    let (began, mut beginnings) = tokio::sync::mpsc::channel(4);
+    setup.proxy.cors().tell(began);
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+
+    for _ in 0..2 {
+        let res = get(&mut sender, &format!("https://{PAGE}")).await;
+        assert_eq!(res.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], API_ALLOWS);
+        text(res).await;
+    }
+    let refusals = setup.proxy.cors().now();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let refusal = &refusals[0];
+    assert_eq!(refusal.key(), ("shop", "localhost"));
+    assert_eq!(refusal.reason, jiyu_proxy::cors::Reason::OtherOrigin);
+    assert_eq!(refusal.allowed, [API_ALLOWS]);
+    assert!(refusal.intercepted);
+    assert_eq!(beginnings.try_recv().ok().as_ref(), Some(refusal));
+    assert!(beginnings.try_recv().is_err(), "the pair began once");
+
+    // Another site's page is none of jiyu's business.
+    let res = get(&mut sender, "https://elsewhere.example").await;
+    text(res).await;
+    assert_eq!(setup.proxy.cors().now().len(), 1);
 }
 
 #[tokio::test]

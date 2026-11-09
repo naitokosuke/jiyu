@@ -168,6 +168,10 @@ pub struct Refusal {
     pub preflight: bool,
     pub reason: Reason,
     pub allowed: Vec<String>,
+    /// Sent to an API's own domain in the browser `jiyu browser` starts
+    /// (ADR 0039), not to one of jiyu's names.
+    #[serde(default)]
+    pub intercepted: bool,
 }
 
 impl Refusal {
@@ -349,6 +353,11 @@ mod tests {
             api_of("web.main.shop.localhost", "main.shop.localhost", "/"),
             "main.shop.localhost"
         );
+        // An intercepted domain (ADR 0039) is the API by its whole name,
+        // the key `[rewrite."<domain>"]` is read under.
+        for page in ["main.shop.localhost", "fix-cart.shop.localhost"] {
+            assert_eq!(api_of(page, "api.dev.example.com", "/v1"), "api.dev.example.com");
+        }
     }
 
     #[test]
@@ -383,6 +392,7 @@ mod tests {
             preflight: false,
             reason: Reason::OtherOrigin,
             allowed: Vec::new(),
+            intercepted: false,
         };
         let other = refusal("api", "api.main.shop.localhost");
         assert_eq!(other.key(), ("shop", "api"));

@@ -175,6 +175,7 @@ mod tests {
             preflight: false,
             reason: jiyu_api::CorsReason::OtherOrigin,
             allowed: vec!["http://localhost:3000".into()],
+            intercepted: false,
         }
     }
 
@@ -208,9 +209,15 @@ mod tests {
         assert!(told.first(&refusal("api", "api.main.shop.localhost")).await);
         assert!(!told.first(&refusal("api", "api.fix-cart.shop.localhost")).await);
         assert!(told.first(&refusal("/api", "main.shop.localhost")).await);
+        let intercepted = CorsRefusal {
+            intercepted: true,
+            ..refusal("api.dev.example.com", "api.dev.example.com")
+        };
+        assert!(told.first(&intercepted).await);
 
         let mut restarted = Told::load(path);
         assert!(!restarted.first(&refusal("api", "api.main.shop.localhost")).await);
         assert!(!restarted.first(&refusal("/api", "main.shop.localhost")).await);
+        assert!(!restarted.first(&intercepted).await);
     }
 }
