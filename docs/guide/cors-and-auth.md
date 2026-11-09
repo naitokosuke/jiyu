@@ -69,15 +69,18 @@ jiyu cors
 `jiyu cors` は、拒否の理由の推定と、API 側が許可している Origin を示す（[jiyu cors](commands.md#jiyu-cors)）
 診断はプロキシを通ったリクエストからの推定であり、ブラウザの最終判定そのものではない（[ADR 0037](../adr/0037-cors-diagnosis.md)）
 
-jiyu から見えるのは、次の二つの構成である
+jiyu から見えるのは、次の三つの構成である
 
 - 画面の開発サーバーが、jiyu の別の名前の API サーバーを呼ぶ構成（モノレポで `web` と `api` を同時に起動する場合など）
   ブラウザが判定に使う `Access-Control-Allow-Origin` などを、ブラウザと同じ順に読む
 - 画面の開発サーバーが `/api` などを、デプロイ済みの API へ転送する構成
   ブラウザはこの要求を CORS で判定しないが、API がブラウザの付けた `Origin` を見て断ることがある
   API が断った応答で、許可する Origin を名乗っている場合に限り、拒否と推定する
+- ブラウザがデプロイ済みの API のドメインを直接呼び、そのドメインを [`jiyu browser` のブラウザでインターセプトしている](#外部-api-のインターセプト)構成
+  一つ目と同じく、ブラウザと同じ順に応答のヘッダーを読む
+  API はドメインの名前そのもので表し、`api.dev.example.com` であれば、どの Worktree から呼んでも同じ組になる
 
-ブラウザがデプロイ済みの API のドメインを直接呼ぶ構成は jiyu を通らないため、診断されない
+ブラウザがデプロイ済みの API のドメインを直接呼ぶ構成でも、インターセプトしていない要求は jiyu を通らないため、診断されない
 
 同じ API は Worktree が変わっても同じ組として扱う
 `api.main.shop.localhost` と `api.fix-cart.shop.localhost` はどちらもプロジェクト `shop` の API `api` であり、通知は合わせて一度である
@@ -86,6 +89,7 @@ jiyu から見えるのは、次の二つの構成である
 
 端末で `jiyu cors` を実行すると、診断が示した許可 Origin の候補から一つを選べる
 選んだ Origin は、拒否を受けた開発サーバーの Worktree のプロジェクト設定に、`[rewrite.<API>]` の `origin` として書き足される
+インターセプトしたドメインへの要求は開発サーバーを通らないため、要求を送った画面の Worktree の設定に書き足す
 
 ```text
 Save an origin for jiyu to show the API in place of the page's, in the project config:
@@ -102,6 +106,7 @@ It takes effect within a few seconds.
 
 API が許可する Origin を名乗らない拒否には、選べる候補がない
 CORS に答えない API であれば、`jiyu cors` が示すとおり、プロジェクト設定の `[cors]` の `allow` にその API を書いて承認する
+`[cors]` はインターセプトしたドメインへの応答には効かないため、`jiyu cors` もそのときは示さない
 
 ## 統一 Origin
 
