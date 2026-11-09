@@ -268,6 +268,16 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
 pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
+    if !crate::config::registers_trust() {
+        let dir = crate::config::dir()?;
+        let file = crate::config::locate(&dir).path.unwrap_or(dir);
+        eprintln!(
+            "jiyu: `trust = false` in {} keeps jiyu's root CA out of the trust store; \
+             take the line out to let `jiyu trust` register it.",
+            file.display()
+        );
+        return Ok(ExitCode::FAILURE);
+    }
     // Asking for the trust takes back a "no" from `jiyu init` or
     // `jiyu untrust`, so that losing it later is a fault that is announced.
     crate::choices::record(&[jiyu_core::health::Item::Trust], false).await?;

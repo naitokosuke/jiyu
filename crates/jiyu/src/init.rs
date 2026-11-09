@@ -39,6 +39,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         // and the step below says so in words. Leaving through here instead
         // would end the setup over the one part of it nothing else needs.
         trusted: trust::is_trusted(&root).unwrap_or(false),
+        registers: crate::config::registers_trust(),
     };
     let step = trust_step(&mut std::io::stdout(), &ask, &root, store, &mut || {
         ca::register(&root)
@@ -97,7 +98,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     // Said last as well as where it happened, so that a run which finished
     // without the trust it asked for does not read as one where everything
     // worked (requirements: 縮退したまま成功したかのように振る舞わない).
-    if !step.trusted {
+    if !step.trusted && !step.declined {
         println!(
             "Browsers warn about jiyu's certificates until its root CA is trusted; \
              `jiyu doctor` says how at any time."
@@ -110,6 +111,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
 struct TrustStore {
     supported: bool,
     trusted: bool,
+    registers: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -139,6 +141,17 @@ fn trust_step(
         return Ok(TrustStep {
             trusted: false,
             declined: false,
+        });
+    }
+    if !store.registers {
+        writeln!(
+            out,
+            "- Not registering jiyu's root CA, as `trust = false` in the config asks. \
+             Browsers will warn about jiyu's certificates."
+        )?;
+        return Ok(TrustStep {
+            trusted: false,
+            declined: true,
         });
     }
     if !ask.yes(&trust_question())? {
@@ -580,6 +593,7 @@ mod tests {
         let store = TrustStore {
             supported: true,
             trusted: false,
+            registers: true,
         };
         // Not `Unsupported`, which no macOS answers and which has its own
         // test below: there the question is never put at all.
@@ -613,6 +627,7 @@ mod tests {
         let store = TrustStore {
             supported: false,
             trusted: false,
+            registers: true,
         };
         let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Unsupported);
         assert_eq!(
@@ -633,11 +648,33 @@ mod tests {
         let store = TrustStore {
             supported: true,
             trusted: true,
+            registers: true,
         };
         let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Yes);
         assert!(step.trusted && !step.declined);
         assert_eq!(asked, 0);
         assert!(said.starts_with('✓'), "{said}");
+    }
+
+    #[test]
+    fn the_setting_not_to_register_is_honoured_without_a_question() {
+        let store = TrustStore {
+            supported: true,
+            trusted: false,
+            registers: false,
+        };
+        let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Yes);
+        // Recorded as the user's own "no", so nothing announces it later.
+        assert_eq!(
+            step,
+            TrustStep {
+                trusted: false,
+                declined: true
+            }
+        );
+        assert_eq!(asked, 0);
+        assert!(said.contains("trust = false"), "{said}");
+        assert!(!said.contains("sudo"), "{said}");
     }
 
     #[test]

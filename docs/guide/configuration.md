@@ -36,7 +36,7 @@ macOS でも同じ規則に従い、`XDG_CONFIG_HOME` を設定していなけ�
 
 標準ポートを使えないときの待ち受けポートを変えても、アクセスする URL にポート番号が付くことはない
 
-このうち、TLD、信頼ストアへの登録を試みないこと、同一ネットワークへの公開、無視リストのパターン、Docker 由来のポート、機微なヘッダー、ログの保存先は、まだ読む側がない
+このうち、TLD、同一ネットワークへの公開、無視リストのパターン、Docker 由来のポート、機微なヘッダー、ログの保存先は、まだ読む側がない
 [要件定義書](../requirements.md#設定ファイル)が、項目ごとにいまどこにあるかを記している
 書いてしまっても、その鍵だけが読み飛ばされ、ファイルのほかの設定はそのまま効く
 読み飛ばした鍵は `jiyu doctor` の `Config` の行に名前が出る
@@ -51,6 +51,8 @@ macOS でも同じ規則に従い、`XDG_CONFIG_HOME` を設定していなけ�
 open_in_browser = true
 # デスクトップ通知を出す
 notifications = true
+# Root CA を信頼ストアへ登録する
+trust = true
 
 # 開発サーバーとみなすコマンド（preset に加えて登録する）
 dev_commands = ["ruby server.rb", "./bin/server"]
@@ -79,6 +81,13 @@ rewrites = false
 [projects.shop.rewrite]
 origin = "http://localhost:1111"
 ```
+
+`trust` を `false` にすると、jiyu は Root CA を信頼ストアへ登録しようとしない
+コンテナや無人の環境のように、認可を求められても答える人がいない場所で使う
+`jiyu init` は登録について尋ねずに次の項目へ進み、`jiyu trust` は登録せずにこの設定を示して失敗を返す
+URL と HTTPS はそのまま使え、ブラウザやクライアントは警告を経由してアクセスする
+これは自分で選んだ未信頼として扱われ、`jiyu doctor` の `Trust` の行に示されるが、通知はせず、`jiyu doctor --fix` も登録を勧めない
+すでに信頼されている Root CA を取り除くのは `jiyu untrust` である
 
 `logs.max_size` は、`B`、`KB`、`MB`、`GB` を付けた整数で書く
 大文字小文字と空白は自由で、`"512kb"` も `"512 KB"` も同じである

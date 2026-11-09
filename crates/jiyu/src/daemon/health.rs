@@ -2,6 +2,7 @@
 //! the degradation table (requirements: 縮退と修復).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_core::health::{Check, Item};
@@ -18,7 +19,11 @@ fn every(item: Item) -> Duration {
         .unwrap_or_else(|| panic!("{} is reported on the event, not asked", item.name()))
 }
 
-pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
+pub async fn check_trust(
+    root: PathBuf,
+    config: Arc<crate::config::Live>,
+    core: mpsc::Sender<state::Incoming>,
+) {
     let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
         tick.tick().await;
@@ -29,10 +34,26 @@ pub async fn check_trust(root: PathBuf, core: mpsc::Sender<state::Incoming>) {
             Ok(Err(err)) => failing(&format!("checking trust failed: {err}")),
             Err(err) => failing(&format!("checking trust failed: {err}")),
         };
-        if !send(&core, Item::Trust, check).await {
+        if !report_trust(&core, config.get().trust, check).await {
             return;
         }
     }
+}
+
+/// `trust = false` reaches the table as the user's "no" ahead of the check,
+/// so that a root the setting kept out is never announced as lost
+/// (ADR 0028).
+async fn report_trust(core: &mpsc::Sender<state::Incoming>, registers: bool, check: Check) -> bool {
+    if !registers {
+        let declined = state::Msg::Declined {
+            items: vec![Item::Trust],
+            declined: true,
+        };
+        if core.send(declined.into()).await.is_err() {
+            return false;
+        }
+    }
+    send(core, Item::Trust, check).await
 }
 
 pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
@@ -247,6 +268,31 @@ async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_setting_not_to_register_reaches_the_table_as_the_users_choice() {
+        let (tx, mut rx) = mpsc::channel(4);
+        assert!(report_trust(&tx, false, failing("not trusted")).await);
+        let Some(state::Incoming::Plain(state::Msg::Declined { items, declined })) = rx.recv().await else {
+            panic!("the refusal goes first, so the check after it announces nothing");
+        };
+        assert_eq!(items, [Item::Trust]);
+        assert!(declined);
+        assert!(matches!(
+            rx.recv().await,
+            Some(state::Incoming::Plain(state::Msg::Health {
+                item: Item::Trust,
+                ..
+            }))
+        ));
+
+        assert!(report_trust(&tx, true, Check::Ok).await);
+        assert!(matches!(
+            rx.recv().await,
+            Some(state::Incoming::Plain(state::Msg::Health { .. }))
+        ));
+        assert!(rx.try_recv().is_err(), "without the setting, only the check");
+    }
 
     #[test]
     fn the_setup_checks_cover_starting_at_login_and_the_shell_hook() {

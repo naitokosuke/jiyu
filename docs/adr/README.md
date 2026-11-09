@@ -38,3 +38,4 @@
 - [自分の名前を書き換える開発サーバーのために、`jiyu run` の印をプロセスの外にも残す](0025-run-marks-outside-the-process.md)
 - [プロキシの除外リストに jiyu の TLD を加える](0026-proxy-bypass-for-jiyus-tld.md)
 - [`jiyu run` が起動する開発サーバーに、割り当てる名前を環境変数で伝える](0027-run-tells-the-assigned-name.md)
+- [信頼ストアへの登録を試みない設定を、利用者の拒否として扱う](0028-skip-trust-store-registration.md)

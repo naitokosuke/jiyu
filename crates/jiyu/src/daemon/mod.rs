@@ -133,7 +133,7 @@ pub async fn run() -> anyhow::Result<u8> {
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
-    serve_https(&tx, &routes, &proxy, &ports, &data_dir, ssr).await;
+    serve_https(&tx, &routes, &proxy, &ports, &config, &data_dir, ssr).await;
 
     let dns_error = dns::start(state::TLD).await;
     tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
@@ -270,6 +270,7 @@ async fn serve_https(
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
     ports: &crate::config::Ports,
+    settings: &Arc<crate::config::Live>,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
 ) {
@@ -299,6 +300,7 @@ async fn serve_https(
     }
     tokio::spawn(health::check_trust(
         jiyu_pki::ca::root_path(&ca_dir),
+        settings.clone(),
         core.clone(),
     ));
     tokio::spawn(follow_ca(resolver, ca_dir));
