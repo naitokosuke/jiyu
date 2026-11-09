@@ -84,7 +84,7 @@ API を先頭のラベルで表すのは、Worktree ごとに名前が変わっ�
 推定は推定であり、`jiyu cors` と通知はそのことを示す
 次のものは推定できない
 
-- jiyu を通らない要求（ブラウザがデプロイ済みの API を直接呼ぶ構成）
+- jiyu を通らない要求（ブラウザがデプロイ済みの API を直接呼ぶ構成のうち、`jiyu browser` のブラウザでインターセプトしていないもの、[ADR 0039](0039-chromium-profile-for-interception.md)）
 - ブラウザが判定するほかの条件（`Access-Control-Allow-Methods` と `Access-Control-Allow-Headers` が要求の内容を覆うか、資格情報の扱いのうち `Cookie` に現れないもの）
 - 同じ Origin への要求で、API が許可する Origin を名乗らずに断る場合（Spring の `Invalid CORS request` など）
 
