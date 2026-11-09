@@ -57,6 +57,27 @@ pub struct Servers {
     /// project's entry (ADR 0008).
     #[serde(default)]
     pub reserved: Vec<ReservedPort>,
+    /// `None` while the URLs are not shared on the local network (ADR 0012).
+    #[serde(default)]
+    pub network: Option<Network>,
+}
+
+/// Where the shared names point, so that every UI can say the URLs are
+/// shared and what changed under them (requirements: 同一ネットワークへの公開).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Network {
+    /// This machine's addresses on the local network the names are
+    /// announced with; empty while it is on none.
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub changed: Option<AddressChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressChange {
+    pub from: Vec<String>,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// A port a project declared its unified origin on, and what jiyu could do
@@ -155,6 +176,10 @@ pub struct RunningServer {
     /// different settings and end on different events.
     #[serde(default)]
     pub refused_upgrade: Option<UpgradeRefused>,
+    /// The URL another device on the local network opens this server at,
+    /// while the URLs are shared (ADR 0012).
+    #[serde(default)]
+    pub network_url: Option<String>,
     pub place: Place,
     /// The process that has held the port longest, which for a server that
     /// reloads by forking is the reloader rather than the worker (#130).

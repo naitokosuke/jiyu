@@ -261,6 +261,7 @@ fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
         branch_now: None,
         rejected: None,
         refused_upgrade: None,
+        network_url: None,
         place: jiyu_api::Place {
             worktree: Some(worktree.display().to_string()),
             repo: Some("shop".to_owned()),

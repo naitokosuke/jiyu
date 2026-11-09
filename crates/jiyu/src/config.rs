@@ -24,11 +24,18 @@ use serde::{Deserialize, Serialize};
 // itself never writes the file.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a setting the user writes as true or false"
+)]
 pub struct Config {
     pub open_in_browser: bool,
     pub notifications: bool,
     /// False keeps jiyu's root CA out of the trust store (ADR 0029).
     pub trust: bool,
+    /// True shares every URL on the local network under a `.local` name
+    /// (ADR 0012).
+    pub lan: bool,
     pub dev_commands: Vec<String>,
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
@@ -128,9 +135,8 @@ impl std::fmt::Display for UnknownKey {
 
 /// Only the one whose spelling the documents already fix is here: `tld` is
 /// the key ADR 0002 promised. For the rest of the unbuilt settings —
-/// publishing on the network, Docker's ports — no key name has been
-/// decided, and guessing one here would put a name in the user's mouth that
-/// nothing else in jiyu uses.
+/// Docker's ports — no key name has been decided, and guessing one here
+/// would put a name in the user's mouth that nothing else in jiyu uses.
 const NOT_BUILT: [(&str, &str); 1] = [(
     "tld",
     "every name still ends in `.localhost`, which the CA's name constraints, \
@@ -192,6 +198,7 @@ impl Default for Config {
             disabled_presets: Vec::new(),
             notifications: true,
             trust: true,
+            lan: false,
             ports: Ports::default(),
             ignore: Ignore::default(),
             logs: Logs::default(),
@@ -586,6 +593,14 @@ mod tests {
         assert!(named[0].not_built.is_some(), "{:?}", named[0]);
         assert!(named[0].to_string().contains("is not built yet"), "{}", named[0]);
         assert!(named[0].to_string().contains(".localhost"), "{}", named[0]);
+    }
+
+    #[test]
+    fn sharing_on_the_network_is_off_until_it_is_asked_for() {
+        assert!(!Config::default().lan);
+        let config: Config = toml::from_str("lan = true\n").unwrap();
+        assert!(config.lan);
+        assert!(config.unknown_keys().is_empty());
     }
 
     #[test]

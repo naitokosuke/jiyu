@@ -227,9 +227,16 @@ fn print_urls(urls: &[String]) {
     }
 }
 
-pub fn ca_cert() -> anyhow::Result<ExitCode> {
-    let dir = crate::ca::dir()?;
-    crate::ca::ensure(&dir)?;
+pub fn ca_cert(lan: bool) -> anyhow::Result<ExitCode> {
+    let dir = if lan {
+        let dir = crate::ca::network_dir()?;
+        crate::ca::ensure_network(&dir)?;
+        dir
+    } else {
+        let dir = crate::ca::dir()?;
+        crate::ca::ensure(&dir)?;
+        dir
+    };
     print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
     Ok(ExitCode::SUCCESS)
 }
@@ -618,6 +625,7 @@ mod tests {
                 branch_now: None,
                 rejected: None,
                 refused_upgrade: None,
+                network_url: None,
                 place: Place {
                     worktree: worktree.map(|w| w.display().to_string()),
                     repo: Some("shop".into()),

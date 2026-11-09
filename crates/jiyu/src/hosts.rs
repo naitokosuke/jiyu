@@ -170,6 +170,7 @@ mod tests {
                 branch_now: None,
                 rejected: None,
                 refused_upgrade: None,
+                network_url: None,
                 place: place.clone(),
                 pid: 1,
                 pids: vec![1],

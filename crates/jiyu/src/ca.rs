@@ -19,6 +19,20 @@ pub fn ensure(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The CA of the names shared on the local network (ADR 0034), which only
+/// other devices trust.
+pub fn network_dir() -> anyhow::Result<PathBuf> {
+    Ok(jiyu_platform::paths::data_dir()?.join("network-ca"))
+}
+
+pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
+    if !jiyu_pki::ca::exists(dir) {
+        jiyu_pki::ca::generate_network(dir)?;
+        tracing::info!(dir = %dir.display(), "created the CA for the local network");
+    }
+    Ok(())
+}
+
 /// Registering is the one step of the setup whose answer can come from
 /// something other than the user — a cancelled authorization dialog, a
 /// mistyped sudo password, a profile on a managed Mac, an OS with no trust

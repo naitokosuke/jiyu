@@ -63,6 +63,10 @@ pub fn info_plist(version: &str, source: &Source) -> String {
             "  <key>{digest_key}</key><string>{digest}</string>\n",
             "  <key>{path_key}</key><string>{path}</string>\n",
             "  <key>LSUIElement</key><true/>\n",
+            // What macOS shows when it asks to let jiyu use the local
+            // network, which sharing the URLs needs (ADR 0012).
+            "  <key>NSLocalNetworkUsageDescription</key><string>jiyu shares your dev servers' URLs \
+             with the other devices on this network, because the config asks it to.</string>\n",
             "</dict>\n</plist>\n",
         ),
         id = IDENTIFIER,
