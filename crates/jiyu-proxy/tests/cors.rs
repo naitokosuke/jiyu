@@ -134,6 +134,7 @@ fn approve(proxy: &Proxy, host: &str, api: &str, origin: Option<&str>, allow_cor
                 } else {
                     Vec::new()
                 },
+                ..Approved::default()
             },
         )]
         .into_iter()

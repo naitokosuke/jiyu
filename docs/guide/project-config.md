@@ -20,8 +20,9 @@ Git 管理外のディレクトリでは、そのディレクトリに置く
 - API ごとの、上流へ渡す Origin と Referer の書き換え（`[rewrite]`、承認が要る）
 - API ごとの、CORS の許可ヘッダーの付与（`[cors]`、承認が要る）
 - 外部 API のインターセプトの対象（`intercept`、承認が要る）
+- パスごとの転送先（`[forward]`、承認が要る）
 
-最初の三つは[承認](#承認)を要さない側にあり、残りの四つは承認したときだけ効く
+最初の三つは[承認](#承認)を要さない側にあり、残りの五つは承認したときだけ効く
 統一 Origin の書き方は[統一 Origin](cors-and-auth.md#統一-origin)にある
 書いていない鍵は読まれない
 
@@ -44,7 +45,7 @@ allow = ["api"]
 
 `api` と `/api` は、[`jiyu cors`](cors-and-auth.md#cors-の拒否を診断する) が示すのと同じ API の書き方である
 `api` は、画面のページから見た API の名前の先頭のラベルで、`main.shop.localhost` から `api.main.shop.localhost` への要求がこれに当たる
-`/api` は、画面のページが自分の名前のそのパスへ送り、開発サーバーがデプロイ済みの API へ転送する要求である
+`/api` は、画面のページが自分の名前のそのパスへ送り、開発サーバーか [`[forward]`](#パスごとの転送先) がデプロイ済みの API へ転送する要求である
 書いた API への要求だけが変わり、画面の開発サーバー自身への要求は変わらない
 `Origin` を `Host` と突き合わせるフレームワーク（Next.js の Server Actions など）が、自分の画面からの要求を拒むことはない
 
@@ -59,6 +60,42 @@ allow = ["api"]
 
 `jiyu cors` で許可 Origin を選ぶと、この `[rewrite.<API>]` の `origin` が書き足される
 効いた要求は `jiyu logs` に一度ずつ出る（[状態の確かめ方と直し方](troubleshooting.md)）
+デーモンは設定を数秒ごとに読み直すため、承認した設定は開発サーバーを起動し直さなくても数秒で効く
+
+## パスごとの転送先
+
+開発サーバーが `/api` をデプロイ済みの API へ転送していない場合は、jiyu に転送させる（[ADR 0041](../adr/0041-path-forward.md)）
+利用者のクッキーを付けた要求を設定の URL へ送るため、[承認](#承認)したときだけ効く
+
+```toml
+[forward]
+"/api" = "https://dev-api.example.com"
+```
+
+この Worktree の名前への、`/api` と `/api/` の下への要求は、開発サーバーではなく `https://dev-api.example.com` へ届く
+`/apis` のように接頭辞の文字で始まるだけのパスは、開発サーバーへ届く
+複数の接頭辞が当たる場合は、長い方を使う
+
+書いた URL が接頭辞の位置に入り、接頭辞より下のパスとクエリはそのまま続く
+`/api/cart?x=1` は `https://dev-api.example.com/cart?x=1` へ送られる
+API が `/api` を含むパスを待っている場合は、URL にそれを書く
+
+```toml
+[forward]
+"/api" = "https://dev-api.example.com/api"
+```
+
+Vite の `server.proxy` の `"/api": "https://dev-api.example.com"` は `/api` を残して送るため、同じ API を指すなら後者の書き方になる
+
+`https` の API の証明書は、OS の信頼で確かめる
+社内の CA の証明書を持つ API も、この Mac がその CA を信頼していれば届く
+確かめられない API には何も送らず、理由を示す 502 を返す
+API には、`Host` を API の名前にして送り、`X-Forwarded-For` などの jiyu の転送のヘッダーは付けない
+
+[統一 Origin](cors-and-auth.md#統一-origin) の `paths` と、`[rewrite."/api"]` と `[cors]` の `allow` の `/api` は、開発サーバーが転送する場合と同じく、この転送にも効く
+開発サーバーの `server.proxy` から `[forward]` へ移っても、ほかの項目は書き直さずに済む
+
+API が答えた要求は、`jiyu logs` に `from port 5173` の代わりに `from https://dev-api.example.com` と出る（[状態の確かめ方と直し方](troubleshooting.md#何が起きたかを追う)）
 デーモンは設定を数秒ごとに読み直すため、承認した設定は開発サーバーを起動し直さなくても数秒で効く
 
 ## 検知の無視リスト
@@ -91,13 +128,7 @@ intercept = ["api.dev.example.com"]
 承認してから数秒のうちに効く
 `[unified_origin]` の `route = "domain"` と、`[rewrite."<ドメイン>"]` は、ここに並べたドメインへの要求に効く
 
-## まだ書けない項目
-
-要件にはあるが、読む側をまだ実装していない
-
-- パスごとの転送先（承認が要る）
-
-拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
+## グローバル設定と読まない鍵
 
 上流へ渡す `Origin` と `Referer` の差し替えは、[グローバル設定](configuration.md#いま使える鍵)の側にも `[projects.<名前>.rewrite]` として実装してある
 自分の設定ファイルに自分で書く値であり、承認の対象にならないためである
@@ -122,8 +153,8 @@ jiyu setup
 承認できるのは端末の前の利用者だけである
 エージェントやスクリプトが `jiyu setup` を実行しても、内容を示すだけで承認しない（[ADR 0031](../adr/0031-approval-record.md)）
 
-いまプロジェクト設定から読む項目のうち、承認が要るのは `[unified_origin]`、`[rewrite]`、`[cors]`、`intercept` である（[ADR 0016](../adr/0016-project-approval.md)、[ADR 0038](../adr/0038-approved-rewrite.md)、[ADR 0039](../adr/0039-chromium-profile-for-interception.md)）
-`[rewrite]`、`[cors]`、`intercept` は、承認したあとで内容が変わると数秒のうちに効かなくなり、承認し直せば数秒のうちにまた効く
+いまプロジェクト設定から読む項目のうち、承認が要るのは `[unified_origin]`、`[rewrite]`、`[cors]`、`intercept`、`[forward]` である（[ADR 0016](../adr/0016-project-approval.md)、[ADR 0038](../adr/0038-approved-rewrite.md)、[ADR 0039](../adr/0039-chromium-profile-for-interception.md)、[ADR 0041](../adr/0041-path-forward.md)）
+`[rewrite]`、`[cors]`、`intercept`、`[forward]` は、承認したあとで内容が変わると数秒のうちに効かなくなり、承認し直せば数秒のうちにまた効く
 
 承認がなくても、URL の割り当てや SSR 用の環境変数など、他人の書いた設定に左右されない機能は動く
 承認が要る項目を書いた未承認のプロジェクトで開発サーバーが動いている場合は、承認すれば有効になる機能があることが `jiyu ls` に表示される
@@ -149,4 +180,4 @@ Worktree を増やすたびに `jiyu setup` を実行する必要はない
 jiyu を使うメンバーは、clone したあと `jiyu setup` で一度承認すれば、同じ設定で使える
 
 `[services]`、`dev_commands`、`[ignore]` は承認を要さない側にあるため、clone しただけで効く
-`[unified_origin]`、`[rewrite]`、`[cors]`、`intercept` は、メンバーそれぞれが承認したときに効く
+`[unified_origin]`、`[rewrite]`、`[cors]`、`intercept`、`[forward]` は、メンバーそれぞれが承認したときに効く

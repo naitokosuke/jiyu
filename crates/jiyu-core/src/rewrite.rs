@@ -73,11 +73,16 @@ pub struct Approved {
     /// The APIs jiyu allows the pages it serves by CORS for, answering
     /// their preflights.
     pub allow_cors: Vec<String>,
+    /// The upstream each path prefix of the names goes to in place of the
+    /// dev server ([`crate::forward`]; ADR 0041).
+    pub forwards: BTreeMap<String, String>,
 }
 
 impl Approved {
     pub fn is_empty(&self) -> bool {
-        self.rewrites.values().all(Rewrite::is_empty) && self.allow_cors.is_empty()
+        self.rewrites.values().all(Rewrite::is_empty)
+            && self.allow_cors.is_empty()
+            && self.forwards.is_empty()
     }
 }
 
@@ -102,6 +107,12 @@ impl ApprovedByHost {
             .rewrites
             .get(api)
             .filter(|rewrite| !rewrite.is_empty())
+    }
+
+    /// Where a request to `host` for `path_and_query` goes, when the config
+    /// sends its path elsewhere than the dev server.
+    pub fn forward(&self, host: &str, path_and_query: &str) -> Option<crate::forward::Forward<'_>> {
+        crate::forward::target(&self.by_host.get(host)?.forwards, path_and_query)
     }
 
     pub fn allows_cors(&self, host: &str, api: &str) -> bool {
@@ -186,6 +197,7 @@ mod tests {
                         },
                     )]),
                     allow_cors: vec!["api".to_owned()],
+                    forwards: BTreeMap::new(),
                 },
             ),
             (
@@ -193,6 +205,7 @@ mod tests {
                 Approved {
                     rewrites: BTreeMap::from([("/api".to_owned(), Rewrite::default())]),
                     allow_cors: Vec::new(),
+                    forwards: BTreeMap::new(),
                 },
             ),
             (
@@ -206,6 +219,7 @@ mod tests {
                         },
                     )]),
                     allow_cors: Vec::new(),
+                    forwards: BTreeMap::new(),
                 },
             ),
         ]));
@@ -230,5 +244,23 @@ mod tests {
             ["api.main.shop.localhost", "auth.main.shop.localhost"],
             "a name whose settings say nothing is not kept"
         );
+    }
+
+    #[test]
+    fn a_forward_alone_is_kept_and_is_for_its_name_only() {
+        let approved = ApprovedByHost::new(BTreeMap::from([(
+            "main.shop.localhost".to_owned(),
+            Approved {
+                forwards: BTreeMap::from([("/api".to_owned(), "https://dev-api.example.com".to_owned())]),
+                ..Approved::default()
+            },
+        )]));
+        assert_eq!(
+            approved.forward("main.shop.localhost", "/api/cart"),
+            Some(crate::forward::Forward::To(
+                "https://dev-api.example.com/cart".to_owned()
+            ))
+        );
+        assert_eq!(approved.forward("fix-cart.shop.localhost", "/api/cart"), None);
     }
 }

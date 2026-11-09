@@ -257,7 +257,9 @@ INFO jiyu_proxy::forward: GET / -> 503 from jiyu host=fix-cart.shop.localhost ms
 
 `from port` に続くのは、答えた開発サーバーの待ち受けポートである
 worktree を並べていると名前を取り違えることがあるため、どのサーバーが答えたかはここで確かめる
+プロジェクト設定の [`[forward]`](project-config.md#パスごとの転送先) で API へ送った要求は、`from https://dev-api.example.com` のように答えた API の名前が出る
 `from jiyu` は、開発サーバーまで届かず jiyu が代わりに答えたことを示す
+`[forward]` の API に届かなかったときは、その API の名前と理由が別の行に出る
 `ms` はブラウザが待った時間である
 
 うまくいったリクエストも含めて全部を見るには、設定で有効にする

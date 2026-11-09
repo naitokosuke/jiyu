@@ -1,0 +1,332 @@
+//! A path the approved project config sends to another upstream in place
+//! of the dev server, with the unified origin and the rewrites applied to
+//! it as to what a dev server forwards (ADR 0041). The upstream is a local
+//! HTTPS server with a certificate from a CA of the test's own.
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{HOST, ORIGIN, REFERER};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use jiyu_core::rewrite::{Approved, ApprovedByHost, Rewrite};
+use jiyu_core::server::{Scheme, Upstream};
+use jiyu_core::unified::{Route as Way, UnifiedOrigin};
+use jiyu_proxy::routes::shared;
+use jiyu_proxy::{Proxy, Route, Routes};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, SanType,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::net::{TcpListener, TcpStream};
+
+const UNIFIED: &str = "http://localhost:3000";
+const PAGE: &str = "main.shop.localhost";
+
+/// A test CA, and a certificate from it for `127.0.0.1`.
+struct Tls {
+    /// The CA, in PEM, as the OS's CAs are handed to the proxy.
+    ca: String,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+}
+
+fn tls() -> Tls {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::default();
+    ca.distinguished_name.push(DnType::CommonName, "jiyu test CA");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+
+    let key = KeyPair::generate().unwrap();
+    let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    leaf.subject_alt_names
+        .push(SanType::IpAddress([127, 0, 0, 1].into()));
+    leaf.distinguished_name.push(DnType::CommonName, "127.0.0.1");
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf = leaf.signed_by(&key, &Issuer::new(ca, ca_key)).unwrap();
+    Tls {
+        ca: ca_cert.pem(),
+        chain: vec![leaf.der().clone()],
+        key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+    }
+}
+
+type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
+
+/// A deployed dev API over HTTPS whose allow-list names one origin. It
+/// answers with what it was shown, and counts the requests that reached it.
+async fn api(tls: &Tls) -> (SocketAddr, Arc<AtomicUsize>) {
+    let config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(tls.chain.clone(), tls.key.clone_key())
+            .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let service = service_fn(move |req| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    std::future::ready(Ok::<_, Infallible>(answer(&req)))
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (addr, asked)
+}
+
+fn answer(req: &Request<Incoming>) -> Response<TestBody> {
+    let header = |name: &str| {
+        req.headers()
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    let body = format!(
+        "host={} path={} origin={} referer={} xff={}",
+        header("host"),
+        req.uri().path_and_query().unwrap(),
+        header("origin"),
+        header("referer"),
+        header("x-forwarded-for"),
+    );
+    let origin = header("origin");
+    let mut res = Response::new(Full::new(Bytes::from(body)).boxed());
+    if !origin.is_empty() && origin != UNIFIED {
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        return res;
+    }
+    let headers = res.headers_mut();
+    headers.insert("access-control-allow-origin", UNIFIED.parse().unwrap());
+    headers.insert("access-control-allow-credentials", "true".parse().unwrap());
+    headers.append(
+        "set-cookie",
+        "sid=1; Domain=dev-api.example.com; Path=/; HttpOnly; SameSite=None"
+            .parse()
+            .unwrap(),
+    );
+    res
+}
+
+/// `hosts` all run on one dev server, and each is approved to send `/api`
+/// to `upstream`, whose certificate is checked against `trusted`'s CA.
+async fn proxy(
+    hosts: &[&str],
+    upstream: &str,
+    rewrites: BTreeMap<String, Rewrite>,
+    trusted: &Tls,
+) -> (SocketAddr, Arc<Proxy>) {
+    let dev = Upstream {
+        addr: common::dev_server("127.0.0.1:0").await,
+        scheme: Scheme::Http,
+    };
+    let routes: Routes = hosts
+        .iter()
+        .map(|host| {
+            (
+                (*host).to_owned(),
+                Route::Running {
+                    upstream: dev,
+                    pid: 1,
+                },
+            )
+        })
+        .collect();
+    let ca = trusted.ca.clone();
+    let proxy = Proxy::new(shared(routes)).trusting(Arc::new(move || Ok(ca.clone())));
+    let approved = Approved {
+        rewrites,
+        forwards: BTreeMap::from([("/api".to_owned(), upstream.to_owned())]),
+        ..Approved::default()
+    };
+    proxy.set_approved(ApprovedByHost::new(
+        hosts
+            .iter()
+            .map(|host| ((*host).to_owned(), approved.clone()))
+            .collect(),
+    ));
+    let proxy = Arc::new(proxy);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+    (addr, proxy)
+}
+
+async fn send(proxy: SocketAddr, req: Request<Empty<Bytes>>) -> (StatusCode, hyper::HeaderMap, String) {
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let res = sender.send_request(req).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn to(host: &str, method: Method, path: &str) -> hyper::http::request::Builder {
+    Request::builder().method(method).uri(path).header(HOST, host)
+}
+
+#[tokio::test]
+async fn a_forwarded_path_reaches_the_upstream_below_the_prefix_and_the_rest_reaches_the_dev_server() {
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}/v1", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    let get = to(PAGE, Method::GET, "/api/cart?item=1&x=%20")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        format!(
+            "host=127.0.0.1:{} path=/v1/cart?item=1&x=%20 origin= referer= xff=",
+            api.port()
+        ),
+        "the upstream is named in Host, sees the path below the prefix with the query, \
+         and is not told the request came from loopback"
+    );
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+    let app = to(PAGE, Method::GET, "/echo").body(Empty::new()).unwrap();
+    let (_, _, body) = send(proxy, app).await;
+    assert!(body.starts_with(&format!("host={PAGE} ")), "{body}");
+    let apis = to(PAGE, Method::GET, "/apis").body(Empty::new()).unwrap();
+    send(proxy, apis).await;
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        1,
+        "the app's own paths stay with the dev server"
+    );
+}
+
+#[tokio::test]
+async fn the_unified_origin_is_converted_for_what_jiyu_forwards_as_for_what_a_dev_server_does() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let worktrees = [PAGE, "fix-cart.shop.localhost"];
+    let (proxy, hub) = proxy(&worktrees, &upstream, BTreeMap::new(), &tls).await;
+    let unified = UnifiedOrigin {
+        origin: Some(UNIFIED.to_owned()),
+        route: Way::Path,
+        paths: vec!["/api".to_owned()],
+        callbacks: Vec::new(),
+    };
+    hub.set_unified(
+        worktrees
+            .iter()
+            .map(|host| ((*host).to_owned(), unified.clone()))
+            .collect::<HashMap<_, _>>(),
+    );
+
+    for host in worktrees {
+        let page = format!("https://{host}");
+        let post = to(host, Method::POST, "/api/cart")
+            .header(ORIGIN, &page)
+            .header(REFERER, format!("{page}/cart?x=1"))
+            .body(Empty::new())
+            .unwrap();
+        let (status, headers, body) = send(proxy, post).await;
+        assert_eq!(status, StatusCode::OK, "{host}: {body}");
+        assert!(
+            body.contains(&format!(
+                " path=/cart origin={UNIFIED} referer={UNIFIED}/cart?x=1 "
+            )),
+            "{body}"
+        );
+        assert_eq!(headers["access-control-allow-origin"], page.as_str());
+        assert!(
+            headers
+                .get_all("vary")
+                .iter()
+                .any(|v| v.to_str().unwrap().contains("Origin"))
+        );
+        assert_eq!(
+            headers["set-cookie"],
+            "sid=1; Path=/; HttpOnly; SameSite=None; Secure"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_approved_rewrite_applies_to_what_jiyu_forwards() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let rewrite = Rewrite {
+        origin: Some(UNIFIED.to_owned()),
+        ..Rewrite::default()
+    };
+    let rewrites = BTreeMap::from([("/api".to_owned(), rewrite)]);
+    let (proxy, _) = proxy(&[PAGE], &upstream, rewrites, &tls).await;
+
+    let page = format!("https://{PAGE}");
+    let post = to(PAGE, Method::POST, "/api/cart")
+        .header(ORIGIN, &page)
+        .body(Empty::new())
+        .unwrap();
+    let (status, headers, body) = send(proxy, post).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(&format!(" origin={UNIFIED} ")), "{body}");
+    assert_eq!(headers["access-control-allow-origin"], page.as_str());
+}
+
+#[tokio::test]
+async fn an_upstream_no_trusted_ca_vouches_for_is_sent_nothing() {
+    let another_ca = tls();
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &another_ca).await;
+
+    let get = to(PAGE, Method::GET, "/api/cart")
+        .header("cookie", "sid=1")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains(&upstream), "the answer names the upstream: {body}");
+    assert!(body.contains("certificate"), "and says why: {body}");
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the cookie never left");
+}
+
+#[tokio::test]
+async fn a_forward_to_what_is_not_a_url_says_so() {
+    let (proxy, _) = proxy(&[PAGE], "dev-api.example.com", BTreeMap::new(), &tls()).await;
+    let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("`dev-api.example.com`"), "{body}");
+}

@@ -164,6 +164,9 @@ pub struct ProjectConfig {
     /// Needs approval: the external API domains intercepted in the browser
     /// `jiyu browser` starts (ADR 0013, ADR 0039).
     pub intercept: Vec<String>,
+    /// Needs approval (ADR 0041): the upstream URL each path prefix of the
+    /// worktree's names goes to in place of the dev server.
+    pub forward: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -179,12 +182,13 @@ impl ProjectConfig {
         parse(&file.path, &file.text).unwrap_or_default()
     }
 
-    /// What it sets for the rewrites and the CORS allowance, for the proxy
-    /// to use once it is approved (ADR 0038).
+    /// What it sets for the rewrites, the CORS allowance and the forwards,
+    /// for the proxy to use once it is approved (ADR 0038, ADR 0041).
     pub fn approved(&self) -> jiyu_core::rewrite::Approved {
         jiyu_core::rewrite::Approved {
             rewrites: self.rewrite.clone(),
             allow_cors: self.cors.allow.clone(),
+            forwards: self.forward.clone(),
         }
     }
 
@@ -639,6 +643,13 @@ mod tests {
         );
         assert_eq!(approved.allow_cors, ["api"]);
         assert!(!project_settings(Path::new("jiyu.toml"), "[services]\nweb = 5173\n").needs_approval());
+
+        let forward = project_settings(
+            Path::new("jiyu.toml"),
+            "[forward]\n\"/api\" = \"https://dev-api.example.com\"\n",
+        );
+        assert!(forward.needs_approval(), "a forward sends requests elsewhere");
+        assert_eq!(forward.approved().forwards["/api"], "https://dev-api.example.com");
     }
 
     #[test]
