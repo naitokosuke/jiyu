@@ -352,6 +352,25 @@ mod tests {
     }
 
     #[test]
+    fn each_reason_says_what_the_browser_minds() {
+        let said = |reason: Reason| reason.explain(PAGE, 404);
+        assert_eq!(
+            said(Reason::PreflightStatus),
+            "the preflight was answered with 404, and the browser sends the request only after a 2xx"
+        );
+        assert_eq!(
+            said(Reason::NoAllowedOrigin),
+            format!("the answer allows no origin, so a page on {PAGE} cannot read it")
+        );
+        assert_eq!(
+            said(Reason::OtherOrigin),
+            format!("the answer allows another origin than {PAGE}")
+        );
+        assert!(said(Reason::Wildcard).contains("`*`"));
+        assert!(said(Reason::NoCredentials).contains("Access-Control-Allow-Credentials: true"));
+    }
+
+    #[test]
     fn a_refusal_is_filed_under_its_pair_and_named_by_where_the_api_is() {
         let refusal = |api: &str, host: &str| Refusal {
             project: "shop".into(),
