@@ -182,7 +182,7 @@ pub fn project_config(root: &Path) -> ProjectConfig {
     }
 }
 
-fn project_file(root: &Path) -> Located {
+pub(crate) fn project_file(root: &Path) -> Located {
     located(root.join("jiyu.toml"), root.join("jiyu.json"))
 }
 

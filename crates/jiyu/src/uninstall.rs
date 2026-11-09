@@ -292,7 +292,8 @@ fn hooks_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
 }
 
 /// Removes the directories jiyu writes to: the CA, the app bundle, the CA
-/// bundle for SSR, the log, and the URLs kept for stopped servers.
+/// bundle for SSR, the log, the URLs kept for stopped servers, and the
+/// approvals of project configs.
 ///
 /// Returns whether anything went, because the CA bundle is among it and
 /// the shells that are open are still pointing at it ([`open_shells_note`]).
@@ -310,7 +311,7 @@ fn files_step(ask: &Asker) -> anyhow::Result<bool> {
     }
     let shown: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
     if !ask.yes(&format!(
-        "Remove jiyu's files ({})? This takes the CA and the URLs kept for stopped servers with it.",
+        "Remove jiyu's files ({})? This takes the CA, the URLs kept for stopped servers, and the approvals of project configs with it.",
         shown.join(", ")
     ))? {
         println!("- Kept.");

@@ -51,8 +51,8 @@ pub struct Declaration {
 /// Every declaration the rewrites carry, by project.
 ///
 /// Two projects may name one number, and only one of them can have it. The
-/// requirements give it to the project approved first, and nothing
-/// approves a project yet (ADR 0016): every declaration here comes from
+/// requirements give it to the project approved first, and no project
+/// config declares one yet (ADR 0016): every declaration here comes from
 /// the user's own file, written at once. So the number goes to the project
 /// whose name sorts first, which is an order the user can see in their own
 /// file rather than one that turns on which key the parser reached first.

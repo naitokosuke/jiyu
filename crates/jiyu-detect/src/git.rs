@@ -260,6 +260,12 @@ pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
     }
 }
 
+/// What every worktree of one repository shares, and a second clone does
+/// not: the Git directory the refs live in (ADR 0031).
+pub fn repository(worktree: &Path) -> Option<PathBuf> {
+    common_git_dir(worktree).map(|common| canonical(&common))
+}
+
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_dir(worktree)?;
     // A linked worktree's own directory holds a `commondir` file pointing
@@ -451,6 +457,28 @@ mod tests {
         let placement = place(&elsewhere);
         assert_eq!(host(&placement), "fix-cart.shop.localhost");
         assert_eq!(placement.branch.as_deref(), Some("fix/cart"));
+    }
+
+    #[test]
+    fn worktrees_share_a_repository_and_a_second_clone_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let linked = tmp.path().join("shop-fix");
+        git(
+            &root,
+            &["worktree", "add", "-q", "-b", "fix", linked.to_str().unwrap()],
+        );
+        let clone = tmp.path().join("shop-clone");
+        git(
+            tmp.path(),
+            &["clone", "-q", root.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+
+        let shared = repository(&root).expect("a repository");
+        assert_eq!(shared, root.join(".git"));
+        assert_eq!(repository(&linked), Some(shared.clone()));
+        assert_ne!(repository(&clone), Some(shared));
+        assert_eq!(repository(&root.join("apps")), None, "not a worktree root");
     }
 
     #[test]

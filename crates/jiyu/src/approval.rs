@@ -1,0 +1,220 @@
+//! A project's config as approval sees it, and the file the approvals are
+//! kept in (ADR 0016, ADR 0031).
+//!
+//! The record is `jiyu_core::approval`, which the core owns; this is the
+//! disk around it. The daemon writes the record, and the CLI writes it
+//! itself only when no daemon answers, as `jiyu register` does.
+//!
+//! A feature that needs approval asks [`approved`] for the project's config
+//! and reads its settings from what that returns, so that what it uses is
+//! the content that was approved and not whatever the file says a moment
+//! later.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use jiyu_core::approval::{Approvals, Project, Standing};
+
+use crate::client;
+use crate::store::{read_json_or_default, write_json};
+
+/// A project's config file as it reads now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: PathBuf,
+    /// The content `project.digest` is the digest of.
+    pub text: String,
+    pub project: Project,
+}
+
+/// The directory whose config applies to `dir`: the root of its worktree,
+/// or outside Git the directory itself.
+pub fn root(dir: &Path) -> PathBuf {
+    let place = jiyu_detect::git::place(dir);
+    place.worktree.unwrap_or(place.dir)
+}
+
+/// `None` when the project has no config file, which asks for no approval.
+pub fn read(root: &Path) -> Option<ProjectFile> {
+    let path = crate::config::project_file(root).path?;
+    let bytes = std::fs::read(&path).ok()?;
+    Some(ProjectFile {
+        project: Project {
+            root: root.to_owned(),
+            repository: jiyu_detect::git::repository(root),
+            digest: digest(&bytes),
+        },
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        path,
+    })
+}
+
+/// The project's config, when the user approved it as it reads now.
+pub fn approved(approvals: &Approvals, root: &Path) -> Option<ProjectFile> {
+    read(root).filter(|file| approvals.approves(&file.project))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// Records the change through the daemon, or in the file when no daemon
+/// answers, and says how the project stands after it.
+pub async fn approve(change: &jiyu_api::Approve) -> anyhow::Result<Standing> {
+    approve_at(&jiyu_platform::paths::control_socket()?, &path()?, change).await
+}
+
+pub async fn approve_at(
+    socket: &Path,
+    record: &Path,
+    change: &jiyu_api::Approve,
+) -> anyhow::Result<Standing> {
+    if let Ok(standing) = client::approve(socket, change).await {
+        return Ok(standing);
+    }
+    let mut approvals = load_from(record);
+    if approvals.apply(change.project.clone(), change.rewritten_from.as_deref(), now()) {
+        write_json(record, &approvals)?;
+    }
+    Ok(approvals.standing(&change.project))
+}
+
+/// The approvals as the daemon holds them, or as the file has them when no
+/// daemon answers.
+pub async fn current() -> Approvals {
+    let socket = jiyu_platform::paths::control_socket();
+    match socket {
+        Ok(socket) => match client::approvals(&socket).await {
+            Ok(approvals) => approvals,
+            Err(_) => load(),
+        },
+        Err(_) => load(),
+    }
+}
+
+/// A missing or unreadable file means nothing is approved, which asks the
+/// user again rather than trusting a record that cannot be read.
+pub fn load() -> Approvals {
+    path().map(|path| load_from(&path)).unwrap_or_default()
+}
+
+pub fn load_from(path: &Path) -> Approvals {
+    read_json_or_default(path)
+}
+
+pub fn save(approvals: &Approvals) -> anyhow::Result<()> {
+    write_json(&path()?, approvals)?;
+    Ok(())
+}
+
+/// In the data directory, which `jiyu uninstall` removes; never in the
+/// repository (ADR 0016).
+pub fn path() -> anyhow::Result<PathBuf> {
+    Ok(jiyu_platform::paths::data_dir()?.join("approvals.json"))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_digest_is_sha256_of_the_bytes() {
+        assert_eq!(
+            digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_project_without_a_config_has_nothing_to_approve() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read(dir.path()), None);
+    }
+
+    #[test]
+    fn the_file_read_is_the_one_the_settings_come_from() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jiyu.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("jiyu.toml"), "[services]\nweb = 5173\n").unwrap();
+        let file = read(dir.path()).expect("a config");
+        assert_eq!(file.path, dir.path().join("jiyu.toml"));
+        assert_eq!(file.text, "[services]\nweb = 5173\n");
+        assert_eq!(file.project.repository, None);
+    }
+
+    #[test]
+    fn only_the_content_approved_is_handed_to_a_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("jiyu.toml");
+        std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+        let mut approvals = Approvals::default();
+        assert_eq!(approved(&approvals, dir.path()), None);
+
+        approvals.approve(read(dir.path()).unwrap().project, 1);
+        let file = approved(&approvals, dir.path()).expect("approved as it reads");
+        assert_eq!(file.text, "[services]\nweb = 5173\n");
+
+        std::fs::write(&config, "[services]\nweb = 3000\n").unwrap();
+        assert_eq!(approved(&approvals, dir.path()), None, "an edit turns it off");
+    }
+
+    #[tokio::test]
+    async fn with_no_daemon_the_cli_keeps_the_record_and_it_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("run/jiyu.sock");
+        let record = dir.path().join("data/approvals.json");
+        let project = Project {
+            root: "/src/shop".into(),
+            repository: None,
+            digest: "a".into(),
+        };
+        let setup = jiyu_api::Approve {
+            project: project.clone(),
+            rewritten_from: None,
+        };
+        assert_eq!(
+            approve_at(&socket, &record, &setup).await.unwrap(),
+            Standing::Approved
+        );
+        assert!(
+            load_from(&record).approves(&project),
+            "a daemon started later reads it"
+        );
+
+        let by_hand_then_jiyu = jiyu_api::Approve {
+            project: Project {
+                digest: "c".into(),
+                ..project.clone()
+            },
+            rewritten_from: Some("b".into()),
+        };
+        assert_eq!(
+            approve_at(&socket, &record, &by_hand_then_jiyu).await.unwrap(),
+            Standing::Changed
+        );
+        assert!(load_from(&record).approves(&project), "the record is as it was");
+    }
+
+    #[test]
+    fn the_record_is_among_the_files_uninstall_removes() {
+        assert!(
+            path()
+                .unwrap()
+                .starts_with(jiyu_platform::paths::data_dir().unwrap())
+        );
+    }
+}

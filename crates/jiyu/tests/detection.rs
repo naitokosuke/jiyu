@@ -599,6 +599,7 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         Registry::new(Table::new()),
         Health::default(),
         tied,
+        jiyu_core::approval::Approvals::default(),
         jiyu::tld::Tld::LOCALHOST,
     );
     let mut view = handles.view.clone();

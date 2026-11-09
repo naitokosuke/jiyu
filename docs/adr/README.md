@@ -41,6 +41,7 @@
 - [検知の無視リストのパターンを、`jiyu ls --all` が示すコマンドラインの一部として書く](0028-ignore-patterns.md)
 - [信頼ストアへの登録を試みない設定を、書いてある間だけ利用者の選択として扱う](0029-skip-trust-store-registration.md)
 - [Docker が公開したポートは、全体の設定ではなく、ポートの結び付けで対象にする](0030-docker-ports-by-tie.md)
+- [承認の記録を、Worktree が共有する Git ディレクトリと内容のハッシュで引き、端末の前の利用者だけが承認する](0031-approval-record.md)
 - [TLD の差し替えを、その TLD を証明できる CA ができたときに効かせる](0032-switching-the-tld.md)
 - [予約ポートの取得は、同意した使用元に終了を求め、空いてから確保する](0033-taking-a-reserved-port.md)
 - [同一ネットワークへの公開の名前を、この端末が信頼しない専用の CA で証明する](0034-network-ca.md)

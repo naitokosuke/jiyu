@@ -1,5 +1,6 @@
 //! The jiyu daemon and CLI.
 
+pub mod approval;
 pub mod args;
 pub mod ca;
 pub mod choices;
@@ -16,6 +17,7 @@ pub mod notifications;
 pub mod port;
 pub mod registered;
 pub mod runmark;
+pub mod setup;
 pub mod silence;
 pub mod ssr;
 pub mod store;

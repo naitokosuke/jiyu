@@ -57,6 +57,10 @@ pub struct Servers {
     /// project's entry (ADR 0008).
     #[serde(default)]
     pub reserved: Vec<ReservedPort>,
+    /// Projects with a dev server running whose config changed since it
+    /// was approved, so what needs approval is off there (ADR 0016).
+    #[serde(default)]
+    pub reapprove: Vec<Reapprove>,
     /// `None` while the URLs are not shared on the local network (ADR 0012).
     #[serde(default)]
     pub network: Option<Network>,
@@ -78,6 +82,12 @@ pub struct AddressChange {
     pub from: Vec<String>,
     /// Seconds since the Unix epoch.
     pub at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reapprove {
+    pub root: String,
+    pub file: String,
 }
 
 /// A port a project declared its unified origin on, and what jiyu could do

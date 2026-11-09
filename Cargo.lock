@@ -560,6 +560,7 @@ dependencies = [
  "jiyu-platform",
  "jiyu-proxy",
  "proptest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

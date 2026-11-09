@@ -83,6 +83,7 @@ pub async fn run() -> anyhow::Result<u8> {
         records,
         health_history,
         tied_ports,
+        approvals,
         choices: chosen,
         events,
         announcements,
@@ -91,6 +92,7 @@ pub async fn run() -> anyhow::Result<u8> {
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
+        crate::approval::load(),
         tld,
     );
 
@@ -102,6 +104,7 @@ pub async fn run() -> anyhow::Result<u8> {
     tokio::spawn(records::save_ports_on_change(tied_ports.clone()));
     let trust_rechecks = chosen.clone();
     tokio::spawn(records::save_choices_on_change(chosen));
+    tokio::spawn(records::save_approvals_on_change(approvals.clone()));
     tokio::spawn(records::save_on_change(store, records.clone()));
     tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
     tokio::spawn(records::save_history_on_change(health_history));
@@ -196,6 +199,7 @@ pub async fn run() -> anyhow::Result<u8> {
                 servers: view,
                 events,
                 ports: ties,
+                approvals,
                 core: Some(tx),
                 rejections: Some(proxy.rejections()),
                 refusals: Some(proxy.refusals()),

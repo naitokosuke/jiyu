@@ -2,6 +2,7 @@
 //!
 //! This crate holds the rules and performs no I/O.
 
+pub mod approval;
 pub mod compat;
 pub mod devcmd;
 pub mod health;

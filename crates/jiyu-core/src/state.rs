@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use crate::approval::{Approvals, Project, Standing};
 use crate::health::{Check, Health, Item, Notice};
 use crate::name::{Name, Origin};
 use crate::ports::Ports;
@@ -67,12 +68,21 @@ pub enum Msg {
         /// too slow to ask while the core holds every other decision.
         placement: Box<Placement>,
     },
+    /// The user approved `project` with `jiyu setup`, or, with
+    /// `rewritten_from`, one of jiyu's own commands wrote it over content
+    /// with that digest (ADR 0016).
+    Approve {
+        project: Project,
+        rewritten_from: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Ports(Vec<TiedPort>),
     Reserved(Option<crate::view::Reserved>),
+    /// How the project stands once the message is handled.
+    Approval(Standing),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -114,18 +124,26 @@ pub struct State {
     withheld: BTreeMap<ServerId, Seen>,
     health: Health,
     ports: Ports,
+    approvals: Approvals,
     alive: fn(Process) -> bool,
     tld: Tld,
 }
 
 impl State {
-    pub fn new(registry: Registry, health: Health, ports: Ports, alive: fn(Process) -> bool) -> Self {
+    pub fn new(
+        registry: Registry,
+        health: Health,
+        ports: Ports,
+        approvals: Approvals,
+        alive: fn(Process) -> bool,
+    ) -> Self {
         Self {
             registry,
             excluded: BTreeMap::new(),
             withheld: BTreeMap::new(),
             health,
             ports,
+            approvals,
             alive,
             tld: Tld::default(),
         }
@@ -149,6 +167,10 @@ impl State {
         &self.ports
     }
 
+    pub fn approvals(&self) -> &Approvals {
+        &self.approvals
+    }
+
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
         let tld = self.tld;
         let mut effects = Effects::default();
@@ -157,6 +179,18 @@ impl State {
                 apply(&mut self.ports, change);
                 effects.answer = Some(Answer::Ports(tied(&self.ports)));
                 effects.ports_changed = true;
+            }
+            Msg::Approve {
+                project,
+                rewritten_from,
+            } => {
+                if self
+                    .approvals
+                    .apply(project.clone(), rewritten_from.as_deref(), now)
+                {
+                    tracing::info!(root = %project.root.display(), "approved the project config");
+                }
+                effects.answer = Some(Answer::Approval(self.approvals.standing(&project)));
             }
             Msg::Declined { items, declined } => {
                 self.health.set_declined(&items, declined);
@@ -466,6 +500,9 @@ impl State {
             // Settled once at the daemon's start, outside the core, and
             // put on the answer where it is written (`jiyu::daemon::api`).
             reserved: Vec::new(),
+            // Read off the project files when the list is asked for, as the
+            // checked-out branch is (`jiyu::daemon::api`).
+            reapprove: Vec::new(),
             // Kept by the part that shares the names, which owns the
             // sockets and the announcements (`jiyu::daemon::network`).
             network: None,
@@ -540,6 +577,7 @@ mod tests {
             Registry::new(Table::new()),
             Health::default(),
             Ports::default(),
+            Approvals::default(),
             |_| true,
         )
     }
@@ -646,6 +684,41 @@ mod tests {
                 },
                 Event::Recovered { item: "trust".into() },
             ]
+        );
+    }
+
+    #[test]
+    fn an_approval_is_kept_by_the_core_and_answered_with_where_it_stands() {
+        let mut state = state();
+        let shop = Project {
+            root: PathBuf::from("/src/shop"),
+            repository: None,
+            digest: "a".into(),
+        };
+        let by_jiyu = |digest: &str, before: &str| Msg::Approve {
+            project: Project {
+                digest: digest.into(),
+                ..shop.clone()
+            },
+            rewritten_from: Some(before.into()),
+        };
+
+        let unapproved = state.step(by_jiyu("b", "a"), 1);
+        assert_eq!(unapproved.answer, Some(Answer::Approval(Standing::Unapproved)));
+        assert!(state.approvals().approvals.is_empty());
+
+        let setup = Msg::Approve {
+            project: shop.clone(),
+            rewritten_from: None,
+        };
+        assert_eq!(
+            state.step(setup, 2).answer,
+            Some(Answer::Approval(Standing::Approved))
+        );
+        assert!(state.approvals().approves(&shop));
+        assert_eq!(
+            state.step(by_jiyu("b", "a"), 3).answer,
+            Some(Answer::Approval(Standing::Approved))
         );
     }
 

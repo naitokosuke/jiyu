@@ -28,6 +28,17 @@ pub async fn tie_ports(
     post_json(socket, jiyu_api::PORTS_PATH, change).await
 }
 
+pub async fn approvals(socket: &Path) -> anyhow::Result<jiyu_core::approval::Approvals> {
+    get_json(socket, jiyu_api::APPROVALS_PATH).await
+}
+
+pub async fn approve(
+    socket: &Path,
+    change: &jiyu_api::Approve,
+) -> anyhow::Result<jiyu_core::approval::Standing> {
+    post_json(socket, jiyu_api::APPROVALS_PATH, change).await
+}
+
 /// Asks the daemon to hold the name of the dev server this run is about to
 /// start, against the mark it is about to leave (#148).
 pub async fn reserve(socket: &Path, asked: &jiyu_api::Reserve) -> anyhow::Result<jiyu_api::Reserved> {

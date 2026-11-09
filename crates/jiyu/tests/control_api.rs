@@ -106,6 +106,7 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             servers: handles.view.clone(),
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -156,6 +157,7 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
             servers: handles.view.clone(),
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -208,6 +210,7 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             servers: handles.view.clone(),
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -296,6 +299,7 @@ async fn serves_the_latest_view_of_servers() {
             servers,
             events,
             ports,
+            approvals: Api::empty().approvals,
             core: None,
             rejections: None,
             refusals: None,
@@ -551,6 +555,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
             servers: handles.view.clone(),
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -601,6 +606,7 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
             servers: handles.view.clone(),
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -772,6 +778,117 @@ async fn what_is_left_to_do_after_a_new_ca_depends_on_the_daemon() {
         "a daemon of this version needs nothing doing: {running}"
     );
     assert!(!running.contains("restart"), "{running}");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_again() {
+    use jiyu::daemon::state::{Msg, Seen};
+    use jiyu_api::{Approve, Reapprove};
+    use jiyu_core::approval::Standing;
+    use jiyu_core::server::{Scheme, ServerId, Upstream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let root = std::fs::canonicalize(dir.path()).unwrap().join("shop");
+    std::fs::create_dir(&root).unwrap();
+    let config = root.join("jiyu.toml");
+    std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+
+    let handles =
+        jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+            own: jiyu::daemon::Own::default(),
+        },
+    )
+    .await;
+    let mut view = handles.view.clone();
+    handles
+        .tx
+        .send(
+            Msg::Up {
+                id: ServerId { pid: 1, port: 5173 },
+                seen: Box::new(Seen {
+                    placement: jiyu_detect::git::place(&root),
+                    upstream: Upstream {
+                        addr: ([127, 0, 0, 1], 5173).into(),
+                        scheme: Scheme::Http,
+                    },
+                    process_name: "node".to_owned(),
+                    process: None,
+                    run: None,
+                }),
+                announce: false,
+            }
+            .into(),
+        )
+        .await
+        .unwrap();
+    view.wait_for(|servers| !servers.running.is_empty())
+        .await
+        .unwrap();
+
+    let file = jiyu::approval::read(&root).expect("the project has a config");
+    let setup = Approve {
+        project: file.project.clone(),
+        rewritten_from: None,
+    };
+    assert_eq!(client::approve(&path, &setup).await.unwrap(), Standing::Approved);
+    assert!(client::approvals(&path).await.unwrap().approves(&file.project));
+    assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
+
+    std::fs::write(&config, "[services]\nweb = 3000\n").unwrap();
+    let servers = client::servers(&path).await.unwrap();
+    assert_eq!(
+        servers.reapprove,
+        [Reapprove {
+            root: root.display().to_string(),
+            file: config.display().to_string(),
+        }]
+    );
+    let listed = jiyu::cli::ls(&servers, false);
+    assert!(
+        listed.contains(&format!(
+            "{} changed since it was approved, so what it sets that needs approval is off  → run `jiyu setup` in {}",
+            config.display(),
+            root.display()
+        )),
+        "{listed}"
+    );
+    assert!(jiyu::approval::approved(&handles.approvals.borrow(), &root).is_none());
+
+    // Approved again, and then changed by one of jiyu's own commands, which
+    // asks nothing more.
+    let edited = jiyu::approval::read(&root).unwrap();
+    let again = Approve {
+        project: edited.project.clone(),
+        rewritten_from: None,
+    };
+    assert_eq!(client::approve(&path, &again).await.unwrap(), Standing::Approved);
+    std::fs::write(&config, "[services]\nweb = 3000\napi = 3001\n").unwrap();
+    let by_jiyu = Approve {
+        project: jiyu::approval::read(&root).unwrap().project,
+        rewritten_from: Some(edited.project.digest.clone()),
+    };
+    assert_eq!(
+        client::approve(&path, &by_jiyu).await.unwrap(),
+        Standing::Approved
+    );
+    assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
+    assert_eq!(
+        jiyu::approval::approved(&handles.approvals.borrow(), &root).map(|file| file.text),
+        Some("[services]\nweb = 3000\napi = 3001\n".to_owned())
+    );
+
     daemon.stop().await;
 }
 
