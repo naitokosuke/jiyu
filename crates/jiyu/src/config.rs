@@ -153,6 +153,21 @@ pub struct ProjectConfig {
     /// Needs no approval (ADR 0016): it can only take a URL away from the
     /// project's own servers.
     pub ignore: Ignore,
+    /// Needs approval: it changes what the browser's requests show an API.
+    /// Read only from [`crate::approval::approved`].
+    pub unified_origin: jiyu_core::unified::UnifiedOrigin,
+}
+
+impl ProjectConfig {
+    /// The approved content of a project's config, as settings.
+    pub fn of(file: &crate::approval::ProjectFile) -> Self {
+        parse(&file.path, &file.text).unwrap_or_default()
+    }
+
+    /// Whether approving the config would turn something on.
+    pub fn needs_approval(&self) -> bool {
+        self.unified_origin.origin.is_some()
+    }
 }
 
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {

@@ -54,7 +54,8 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
                 )),
                 jiyu_api::Standing::Lost { to } => Some(format!(
                     "port {port} is declared by `{project}` and by `{to}`, and `{to}` has it  \
-                     → give `{project}` a number of its own in `projects.{project}.rewrite`"
+                     → give `{project}` a number of its own in `projects.{project}.rewrite` \
+                     or in its project config's `unified_origin`"
                 )),
             }
         })
@@ -87,7 +88,19 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             project.file, project.root
         );
     }
-    if !problems.is_empty() || !unheld.is_empty() || !servers.reapprove.is_empty() {
+    for project in &servers.unapproved {
+        let _ = writeln!(
+            out,
+            "! {} sets what needs approval, so it is off until you approve it  \
+             → run `jiyu setup` in {}",
+            project.file, project.root
+        );
+    }
+    if !problems.is_empty()
+        || !unheld.is_empty()
+        || !servers.reapprove.is_empty()
+        || !servers.unapproved.is_empty()
+    {
         out.push('\n');
     }
     let blocked = unreachable(servers);

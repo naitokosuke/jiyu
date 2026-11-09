@@ -503,6 +503,7 @@ impl State {
             // Read off the project files when the list is asked for, as the
             // checked-out branch is (`jiyu::daemon::api`).
             reapprove: Vec::new(),
+            unapproved: Vec::new(),
             // Kept by the part that shares the names, which owns the
             // sockets and the announcements (`jiyu::daemon::network`).
             network: None,

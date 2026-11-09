@@ -363,18 +363,26 @@ pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::
         .collect();
     roots.sort_unstable();
     roots.dedup();
-    servers.reapprove = roots
-        .into_iter()
-        .filter_map(|root| {
-            let file = crate::approval::read(Path::new(root))?;
-            (approvals.standing(&file.project) == crate::approval::Standing::Changed).then(|| {
-                jiyu_api::Reapprove {
-                    root: root.to_owned(),
-                    file: file.path.display().to_string(),
-                }
-            })
-        })
-        .collect();
+    servers.reapprove.clear();
+    servers.unapproved.clear();
+    for root in roots {
+        let Some(file) = crate::approval::read(Path::new(root)) else {
+            continue;
+        };
+        let listed = match approvals.standing(&file.project) {
+            crate::approval::Standing::Changed => &mut servers.reapprove,
+            crate::approval::Standing::Unapproved
+                if crate::config::ProjectConfig::of(&file).needs_approval() =>
+            {
+                &mut servers.unapproved
+            }
+            _ => continue,
+        };
+        listed.push(jiyu_api::Reapprove {
+            root: root.to_owned(),
+            file: file.path.display().to_string(),
+        });
+    }
 }
 
 async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {
