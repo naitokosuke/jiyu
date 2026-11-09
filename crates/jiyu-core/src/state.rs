@@ -188,7 +188,7 @@ impl State {
             Msg::Health { item, check } => {
                 let was_ok = self.health.is_ok(item);
                 let failing_cause = match &check {
-                    Check::Failing { cause } => Some(cause.clone()),
+                    Check::Failing { cause } | Check::TurnedOff { cause } => Some(cause.clone()),
                     Check::Ok => None,
                 };
                 if let Some(notice) = self.health.report(item, check) {

@@ -14,7 +14,11 @@ use crate::choices::Choices;
 use crate::{ca, client, notifications, ssr};
 
 pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
-    let declined = Choices::load()?.declined;
+    let mut declined = Choices::load()?.declined;
+    let registers = crate::config::registers_trust();
+    if !registers {
+        declined.insert(Item::Trust);
+    }
     let state_for = |ok: bool, item: Item| match (ok, declined.contains(&item)) {
         (true, _) => State::Ok,
         (false, true) => State::Declined,
@@ -110,13 +114,17 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && trust::is_trusted(&root)?;
     let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[crate::daemon::state::TLD]);
-    findings.push(trust_finding(
-        trusted,
-        narrow,
-        trust::is_supported(),
-        &root,
-        state_for(trusted, Item::Trust),
-    ));
+    findings.push(if trusted || registers {
+        trust_finding(
+            trusted,
+            narrow,
+            trust::is_supported(),
+            &root,
+            state_for(trusted, Item::Trust),
+        )
+    } else {
+        turned_off_trust_finding()
+    });
 
     findings.push(clients_finding(&home, &root, daemon.is_some(), trusted, &declined).await);
     findings.push(shell_hook_finding(&home, &state_for));
@@ -223,6 +231,19 @@ fn trust_finding(
         state,
         detail,
         fix: (!trusted && supported).then_some(Fix::Trust),
+    }
+}
+
+/// No fix to offer: registering is what the setting asks jiyu not to do
+/// (ADR 0029).
+fn turned_off_trust_finding() -> Finding {
+    Finding {
+        title: "Trust",
+        state: State::Declined,
+        detail: "not registered, as `trust = false` in the config asks; browsers and curl warn \
+                 about jiyu's certificates"
+            .to_owned(),
+        fix: None,
     }
 }
 
@@ -799,6 +820,16 @@ mod tests {
         let said = super::super::report(&[finding]);
         assert!(said.contains("you turned this down"), "{said}");
         assert!(!said.contains("jiyu init"), "{said}");
+    }
+
+    #[test]
+    fn the_setting_not_to_register_is_shown_without_offering_to_register() {
+        let finding = turned_off_trust_finding();
+        assert!(finding.detail.contains("trust = false"), "{}", finding.detail);
+        let said = super::super::report(&[finding]);
+        assert!(said.starts_with("- Trust"), "{said}");
+        assert!(!said.contains("--fix"), "{said}");
+        assert!(!said.contains("sudo"), "{said}");
     }
 
     #[test]
