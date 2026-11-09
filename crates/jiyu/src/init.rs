@@ -44,7 +44,9 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let step = trust_step(&mut std::io::stdout(), &ask, &root, store, &mut || {
         ca::register(&root)
     })?;
-    Choices::set(&[Item::Trust], step.declined)?;
+    if let Some(declined) = step.declined {
+        Choices::set(&[Item::Trust], declined)?;
+    }
 
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
 
@@ -98,7 +100,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     // Said last as well as where it happened, so that a run which finished
     // without the trust it asked for does not read as one where everything
     // worked (requirements: 縮退したまま成功したかのように振る舞わない).
-    if !step.trusted && !step.declined {
+    if !step.trusted && step.declined == Some(false) {
         println!(
             "Browsers warn about jiyu's certificates until its root CA is trusted; \
              `jiyu doctor` says how at any time."
@@ -117,7 +119,9 @@ struct TrustStore {
 #[derive(Debug, PartialEq, Eq)]
 struct TrustStep {
     trusted: bool,
-    declined: bool,
+    /// What to record; `None` leaves the record alone, for a step the
+    /// config decided rather than the user (ADR 0029).
+    declined: Option<bool>,
 }
 
 fn trust_step(
@@ -131,7 +135,7 @@ fn trust_step(
         writeln!(out, "{}", ca::Trusted::Yes.said())?;
         return Ok(TrustStep {
             trusted: true,
-            declined: false,
+            declined: Some(false),
         });
     }
     if !store.supported {
@@ -140,7 +144,7 @@ fn trust_step(
         write!(out, "{}", ca::report(&ca::Trusted::Unsupported, root))?;
         return Ok(TrustStep {
             trusted: false,
-            declined: false,
+            declined: Some(false),
         });
     }
     if !store.registers {
@@ -151,7 +155,7 @@ fn trust_step(
         )?;
         return Ok(TrustStep {
             trusted: false,
-            declined: true,
+            declined: None,
         });
     }
     if !ask.yes(&trust_question())? {
@@ -162,7 +166,7 @@ fn trust_step(
         )?;
         return Ok(TrustStep {
             trusted: false,
-            declined: true,
+            declined: Some(true),
         });
     }
     let mut outcome = register();
@@ -178,7 +182,7 @@ fn trust_step(
     write!(out, "{}", ca::advice(&outcome, root))?;
     Ok(TrustStep {
         trusted: outcome.is_trusted(),
-        declined: false,
+        declined: Some(false),
     })
 }
 
@@ -610,7 +614,7 @@ mod tests {
                     // The user said yes to the question and something else
                     // said no, so this is a fault to fix rather than their
                     // choice: `jiyu doctor` goes on reporting it.
-                    declined: false,
+                    declined: Some(false),
                 },
                 "{outcome:?}"
             );
@@ -634,7 +638,7 @@ mod tests {
             step,
             TrustStep {
                 trusted: false,
-                declined: false
+                declined: Some(false)
             }
         );
         assert_eq!(asked, 0);
@@ -651,7 +655,7 @@ mod tests {
             registers: true,
         };
         let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Yes);
-        assert!(step.trusted && !step.declined);
+        assert!(step.trusted && step.declined == Some(false));
         assert_eq!(asked, 0);
         assert!(said.starts_with('✓'), "{said}");
     }
@@ -664,12 +668,12 @@ mod tests {
             registers: false,
         };
         let (step, said, asked) = run_step(&unattended(), store, &ca::Trusted::Yes);
-        // Recorded as the user's own "no", so nothing announces it later.
+        // Nothing recorded: taking the line out leaves no "no" behind.
         assert_eq!(
             step,
             TrustStep {
                 trusted: false,
-                declined: true
+                declined: None
             }
         );
         assert_eq!(asked, 0);

@@ -266,8 +266,6 @@ pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
 }
 
 pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
-    use jiyu_platform::trust;
-
     if !crate::config::registers_trust() {
         let dir = crate::config::dir()?;
         let file = crate::config::locate(&dir).path.unwrap_or(dir);
@@ -278,9 +276,18 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
         );
         return Ok(ExitCode::FAILURE);
     }
+    let code = register_root(renew).await?;
     // Asking for the trust takes back a "no" from `jiyu init` or
     // `jiyu untrust`, so that losing it later is a fault that is announced.
+    // Recorded once the root is in, because recording is also what has the
+    // daemon check the trust again for `jiyu ls`.
     crate::choices::record(&[jiyu_core::health::Item::Trust], false).await?;
+    Ok(code)
+}
+
+async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
+    use jiyu_platform::trust;
+
     let dir = crate::ca::dir()?;
     if renew {
         return renew_ca(&dir).await;
@@ -330,6 +337,9 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
         trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
     });
     println!("{said}");
+    // Again, now that the root is gone, so that the daemon checks the trust
+    // at once and `jiyu ls` does not wait for the hourly check.
+    crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
     Ok(if done {
         ExitCode::SUCCESS
     } else {

@@ -89,6 +89,8 @@ origin = "http://localhost:1111"
 `jiyu init` は登録について尋ねずに次の項目へ進み、`jiyu trust` は登録せずにこの設定を示して失敗を返す
 URL と HTTPS はそのまま使え、ブラウザやクライアントは警告を経由してアクセスする
 これは自分で選んだ未信頼として扱われ、`jiyu doctor` の `Trust` の行に示されるが、通知はせず、`jiyu doctor --fix` も登録を勧めない
+効くのはこの行が書いてある間だけで、jiyu はどこにも記録しない
+行を消せば既定に戻り、未信頼の Root CA は `jiyu doctor --fix` で直す縮退として示される
 すでに信頼されている Root CA を取り除くのは `jiyu untrust` である
 
 `logs.max_size` は、`B`、`KB`、`MB`、`GB` を付けた整数で書く
