@@ -86,6 +86,10 @@ fn standing(servers: &Servers, row: &ReservedPort) -> String {
             by.process_name, by.pid, row.port
         ),
         Standing::Taken { by: None } => "used by a process of another user, not by jiyu".to_owned(),
+        Standing::Free => format!(
+            "free, and not held by jiyu  → run `jiyu port --take {}`",
+            row.port
+        ),
         Standing::Lost { to } => format!("declared by `{to}` too, which holds it"),
     }
 }
@@ -221,6 +225,22 @@ mod tests {
             ..Servers::default()
         };
         assert!(list(&servers).contains("node (pid 77) listens on every interface"));
+    }
+
+    #[test]
+    fn a_port_that_came_free_says_how_to_hold_it() {
+        let servers = Servers {
+            reserved: vec![row(4000, "docs", Standing::Free)],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 4000  docs  free, and not held by jiyu  → run `jiyu port --take 4000`\n"
+        );
+        assert!(
+            crate::cli::ls(&servers, false).contains("jiyu port --take 4000"),
+            "`jiyu ls` says it too"
+        );
     }
 
     #[test]

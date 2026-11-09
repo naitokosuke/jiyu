@@ -45,7 +45,7 @@ impl Default for Reservations {
 }
 
 impl Reservations {
-    fn new(rows: Vec<ReservedPort>, routes: jiyu_proxy::SharedRoutes) -> Self {
+    pub fn new(rows: Vec<ReservedPort>, routes: jiyu_proxy::SharedRoutes) -> Self {
         Self {
             rows: watch::Sender::new(rows),
             routes,
@@ -54,6 +54,27 @@ impl Reservations {
 
     pub fn rows(&self) -> Vec<ReservedPort> {
         self.rows.borrow().clone()
+    }
+
+    /// The rows with whoever has each port jiyu does not hold looked up
+    /// again, as `jiyu port`, `jiyu ls` and `jiyu doctor` ask: the process
+    /// recorded at the start may have exited or been replaced since. Read
+    /// on request, which is not a poll (requirements: UI の分離), and only
+    /// read: a port found free is still not taken without `--take`.
+    pub async fn now(&self) -> Vec<ReservedPort> {
+        let mut rows = self.rows();
+        for row in &mut rows {
+            if !matches!(row.standing, Standing::Taken { .. }) {
+                continue;
+            }
+            row.standing = match holder(row.port) {
+                Some(by) => Standing::Taken { by: Some(by) },
+                // A process of another user is not listed, but it answers.
+                None if super::retake::nothing_listens(&loopbacks(row.port)).await => Standing::Free,
+                None => Standing::Taken { by: None },
+            };
+        }
+        rows
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<ReservedPort>> {
@@ -91,12 +112,12 @@ impl Reservations {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
-        let standing = match claim(port).await {
+        let (standing, taking) = match claim(port).await {
             Ok(listeners) => {
                 self.serve(listeners, port, &row.project);
-                Standing::Held
+                (Standing::Held, Taking::Held)
             }
-            Err(by) => Standing::Taken { by },
+            Err(by) => (Standing::Taken { by: by.clone() }, Taking::InUse { by }),
         };
         self.rows.send_modify(|rows| {
             for kept in rows.iter_mut() {
@@ -105,11 +126,7 @@ impl Reservations {
                 }
             }
         });
-        match standing {
-            Standing::Held => Taking::Held,
-            Standing::Taken { by } => Taking::InUse { by },
-            Standing::Lost { .. } => unreachable!("a port is claimed only for the project it went to"),
-        }
+        taking
     }
 
     fn serve(&self, listeners: Vec<TcpListener>, port: u16, project: &str) {
@@ -204,13 +221,17 @@ async fn claim(port: u16) -> Result<Vec<TcpListener>, Option<Holder>> {
 /// which releases it.
 async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
-    for addr in [
-        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
-    ] {
+    for addr in loopbacks(port) {
         listeners.push(TcpListener::bind(addr).await?);
     }
     Ok(listeners)
+}
+
+fn loopbacks(port: u16) -> [SocketAddr; 2] {
+    [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ]
 }
 
 /// Who has it instead. `None` for a process of another user, whose

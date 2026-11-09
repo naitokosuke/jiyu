@@ -48,6 +48,10 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
                     "port {port} for `{project}` belongs to another user on this machine  \
                      → run `jiyu doctor` to see what can be said about it"
                 )),
+                jiyu_api::Standing::Free => Some(format!(
+                    "port {port} for `{project}` is free now, and jiyu does not hold it  \
+                     → run `jiyu port --take {port}` to hold it"
+                )),
                 jiyu_api::Standing::Lost { to } => Some(format!(
                     "port {port} is declared by `{project}` and by `{to}`, and `{to}` has it  \
                      → give `{project}` a number of its own in `projects.{project}.rewrite`"

@@ -158,7 +158,9 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         }),
         (&Method::GET, SERVERS_PATH) => {
             let why = ports_explanation(api).await;
-            json(&servers(api, why.as_deref()))
+            let mut servers = servers(api, why.as_deref());
+            servers.reserved = api.own.reserved.now().await;
+            json(&servers)
         }
         (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),
         (&Method::GET, EVENTS_PATH) => events(api),
@@ -245,7 +247,6 @@ fn follow_log(api: &Api) -> Response<Body> {
 fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let mut servers = Servers::clone(&api.servers.borrow());
     note_branch_switches(&mut servers);
-    servers.reserved = api.own.reserved.rows();
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
             .health
