@@ -149,25 +149,23 @@ fn param(query: &str, name: &str) -> Option<String> {
 
 /// Percent-decoding as a form encodes a query, `+` for a space included.
 fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let byte = bytes[at];
-        let hex = || {
-            let digits = text.get(at + 1..at + 3)?;
-            u8::from_str_radix(digits, 16).ok()
-        };
-        match (byte, hex()) {
-            (b'%', Some(decoded)) => {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        rest = tail;
+        let escaped = (byte == b'%')
+            .then(|| rest.get(..2))
+            .flatten()
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match (byte, escaped) {
+            (_, Some(decoded)) => {
                 out.push(decoded);
-                at += 3;
-                continue;
+                rest = &rest[2..];
             }
-            (b'+', _) => out.push(b' '),
-            _ => out.push(byte),
+            (b'+', None) => out.push(b' '),
+            (_, None) => out.push(byte),
         }
-        at += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -218,6 +216,16 @@ mod tests {
         ] {
             assert_eq!(login_started(location, UNIFIED), None, "{location}");
         }
+    }
+
+    #[test]
+    fn a_query_is_read_as_a_form_writes_it() {
+        assert_eq!(decode("a+b%2Bc%2fd"), "a b+c/d");
+        assert_eq!(
+            decode("%zz%4%+1%"),
+            "%zz%4% 1%",
+            "what is not an escape stays as it is"
+        );
     }
 
     #[test]
