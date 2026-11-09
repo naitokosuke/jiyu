@@ -123,10 +123,18 @@ jiyu は数十秒のあいだ空いたままであることを確かめてから
 この場合も `jiyu doctor` がそう述べ、`jiyu doctor --fix` が起動し直す
 
 Linux には `/etc/resolver` に当たる仕組みがない
-systemd-resolved のある環境なら追加の設定は要らず、無い環境では `/etc/hosts` に書くほかない
+systemd-resolved のある環境なら追加の設定は要らない
 
-それでも解決できない場合の最終手段として、名前をホスト単位で登録する `jiyu hosts add` を用意する予定だが、まだ実装していない（[コマンド一覧](commands.md#まだ実装していないコマンド)）
-いまは `/etc/hosts` に手で書くほかない
+どちらも使えない場合の最終手段は、`jiyu hosts add` で名前を一つずつ `/etc/hosts` に書き込むことである（[コマンド一覧](commands.md#診断と修復)）
+Linux で解決できないときと、`/etc/resolver/localhost` を断ったときに、`jiyu doctor` がこれを示す
+書き込むたびに sudo のパスワードが要り、あとから割り当てた名前はもう一度実行するまで解決しない
+足りない名前は、`jiyu doctor` と `jiyu ls` の `name resolution` の行が挙げる
+
+```
+✗ Name resolution  *.localhost does not resolve to loopback by itself, and /etc/hosts has jiyu's names but not fix.shop.localhost, which Safari, curl, and SSR cannot reach; `jiyu hosts add` writes them
+```
+
+`jiyu hosts remove` と `jiyu uninstall` は、jiyu が書き込んだ行だけを取り除く
 
 ## プロキシが設定されている
 

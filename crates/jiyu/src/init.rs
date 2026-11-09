@@ -211,7 +211,8 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
         println!(
             "! *.{tld} does not resolve here, and this OS has no /etc/resolver for jiyu to point \
              at its own DNS.\n  Chrome, Firefox, and Edge resolve the names themselves; Safari, \
-             curl, and SSR need systemd-resolved or the names in /etc/hosts."
+             curl, and SSR need systemd-resolved, or `jiyu hosts add` once jiyu has given out \
+             names."
         );
         return Ok(());
     }

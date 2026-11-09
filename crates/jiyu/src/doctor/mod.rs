@@ -313,7 +313,7 @@ mod tests {
     fn this_machine_resolves_localhost_names_to_loopback() {
         // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
         if cfg!(target_os = "macos") {
-            assert_eq!(checks::name_resolution(false).state, State::Ok);
+            assert_eq!(checks::name_resolution(false, None).state, State::Ok);
         }
     }
 }

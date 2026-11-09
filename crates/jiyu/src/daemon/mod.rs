@@ -144,7 +144,11 @@ pub async fn run() -> anyhow::Result<u8> {
     }
 
     let dns_error = dns::start(state::TLD).await;
-    tokio::spawn(health::watch_name_resolution(dns_error, tx.clone()));
+    tokio::spawn(health::watch_name_resolution(
+        dns_error,
+        routes.clone(),
+        tx.clone(),
+    ));
 
     if retake::wanted(started_at_login, standard) {
         tokio::spawn(retake::watch(
