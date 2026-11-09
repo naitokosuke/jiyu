@@ -58,6 +58,8 @@ pub struct Own {
     /// The shared names, while the URLs are shared on the local network.
     pub network: Option<super::network::Published>,
     pub cors: Option<Arc<jiyu_proxy::cors::Refusals>>,
+    /// Where the browser `jiyu browser` starts sends its HTTPS.
+    pub browser_proxy: Option<String>,
 }
 
 impl Api {
@@ -161,6 +163,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             api_version: API_VERSION,
             usage: Some(usage()),
             pid: Some(std::process::id()),
+            browser_proxy: api.own.browser_proxy.clone(),
         }),
         (&Method::GET, SERVERS_PATH) => {
             let why = ports_explanation(api).await;

@@ -74,6 +74,12 @@ pub enum Command {
         #[arg(long, value_name = "PORT")]
         take: Option<u16>,
     },
+    /// Start a browser of jiyu's own, where the API domains an approved
+    /// jiyu.toml declares are intercepted
+    Browser {
+        /// The URL to open; this worktree's by default
+        url: Option<String>,
+    },
     /// Show the requests jiyu thinks the browser refused by CORS, and why
     Cors,
     /// Show what the daemon wrote

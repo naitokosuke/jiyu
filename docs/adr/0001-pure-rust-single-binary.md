@@ -22,7 +22,7 @@ OS との接点のうち、次のものだけは OS に標準で入っている�
 - 通知用の app bundle の署名（macOS の `codesign`、[ADR 0019](0019-macos-app-bundle.md)）
 - ブラウザで URL を開くこと（macOS の `open`、Linux の `xdg-open`）
 
-`jiyu browser` は、利用者の手元にある Chrome とその派生、または Firefox を起動する（[ADR 0013](0013-browser-scoped-proxy-intercept.md)）
+`jiyu browser` は、利用者の手元にある Chrome とその派生を起動する（[ADR 0013](0013-browser-scoped-proxy-intercept.md)、[ADR 0039](0039-chromium-profile-for-interception.md)）
 
 Git 情報の取得には、libgit2 バインディングの git2 ではなく純 Rust の gix を使う
 

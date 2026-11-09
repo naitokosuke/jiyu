@@ -19,8 +19,9 @@ Git 管理外のディレクトリでは、そのディレクトリに置く
 - 統一 Origin の値、経路、変換を適用するパス、認証のリダイレクト先のパス（`[unified_origin]`、承認が要る）
 - API ごとの、上流へ渡す Origin と Referer の書き換え（`[rewrite]`、承認が要る）
 - API ごとの、CORS の許可ヘッダーの付与（`[cors]`、承認が要る）
+- 外部 API のインターセプトの対象（`intercept`、承認が要る）
 
-最初の三つは[承認](#承認)を要さない側にあり、残りの三つは承認したときだけ効く
+最初の三つは[承認](#承認)を要さない側にあり、残りの四つは承認したときだけ効く
 統一 Origin の書き方は[統一 Origin](cors-and-auth.md#統一-origin)にある
 書いていない鍵は読まれない
 
@@ -78,14 +79,25 @@ patterns = ["storybook dev"]
 
 ほかのプロジェクト設定と同じく、開発サーバーを検知したときに読むため、書き換えたあとは開発サーバーを起動し直すと効く
 
+## インターセプトの対象
+
+ブラウザがデプロイ済みの API のドメインを直接呼ぶ構成では、そのドメインを `intercept` に並べる
+
+```toml
+intercept = ["api.dev.example.com"]
+```
+
+並べたドメインへの通信は、[`jiyu browser`](cors-and-auth.md#外部-api-のインターセプト) で起動した専用のブラウザの中でだけ jiyu を通る
+承認してから数秒のうちに効く
+`[unified_origin]` の `route = "domain"` と、`[rewrite."<ドメイン>"]` は、ここに並べたドメインへの要求に効く
+
 ## まだ書けない項目
 
 要件にはあるが、読む側をまだ実装していない
 
 - パスごとの転送先（承認が要る）
-- 外部 API のインターセプトの対象（承認が要る）
 
-どれも拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
+拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
 
 上流へ渡す `Origin` と `Referer` の差し替えは、[グローバル設定](configuration.md#いま使える鍵)の側にも `[projects.<名前>.rewrite]` として実装してある
 自分の設定ファイルに自分で書く値であり、承認の対象にならないためである
@@ -110,8 +122,8 @@ jiyu setup
 承認できるのは端末の前の利用者だけである
 エージェントやスクリプトが `jiyu setup` を実行しても、内容を示すだけで承認しない（[ADR 0031](../adr/0031-approval-record.md)）
 
-いまプロジェクト設定から読む項目のうち、承認が要るのは `[unified_origin]`、`[rewrite]`、`[cors]` である（[ADR 0016](../adr/0016-project-approval.md)、[ADR 0038](../adr/0038-approved-rewrite.md)）
-`[rewrite]` と `[cors]` は、承認したあとで内容が変わると数秒のうちに効かなくなり、承認し直せば数秒のうちにまた効く
+いまプロジェクト設定から読む項目のうち、承認が要るのは `[unified_origin]`、`[rewrite]`、`[cors]`、`intercept` である（[ADR 0016](../adr/0016-project-approval.md)、[ADR 0038](../adr/0038-approved-rewrite.md)、[ADR 0039](../adr/0039-chromium-profile-for-interception.md)）
+`[rewrite]`、`[cors]`、`intercept` は、承認したあとで内容が変わると数秒のうちに効かなくなり、承認し直せば数秒のうちにまた効く
 
 承認がなくても、URL の割り当てや SSR 用の環境変数など、他人の書いた設定に左右されない機能は動く
 承認が要る項目を書いた未承認のプロジェクトで開発サーバーが動いている場合は、承認すれば有効になる機能があることが `jiyu ls` に表示される
@@ -137,4 +149,4 @@ Worktree を増やすたびに `jiyu setup` を実行する必要はない
 jiyu を使うメンバーは、clone したあと `jiyu setup` で一度承認すれば、同じ設定で使える
 
 `[services]`、`dev_commands`、`[ignore]` は承認を要さない側にあるため、clone しただけで効く
-`[unified_origin]`、`[rewrite]`、`[cors]` は、メンバーそれぞれが承認したときに効く
+`[unified_origin]`、`[rewrite]`、`[cors]`、`intercept` は、メンバーそれぞれが承認したときに効く

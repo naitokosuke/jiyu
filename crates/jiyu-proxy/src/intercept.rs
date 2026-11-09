@@ -1,0 +1,459 @@
+//! The proxy the browser `jiyu browser` starts sends its HTTPS through
+//! (ADR 0013, ADR 0039).
+//!
+//! A `CONNECT` to a domain an approved project config declares is answered
+//! with TLS under the browser's CA, and each request in it is carried to
+//! the real domain over TLS checked against the OS's CAs. Every other
+//! `CONNECT` is a tunnel jiyu does not look into.
+
+use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use http_body_util::BodyExt;
+use hyper::body::Incoming;
+use hyper::client::conn::http1::SendRequest;
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
+use hyper_util::rt::TokioIo;
+use jiyu_core::proxy as decide;
+use jiyu_core::unified::{Route, UnifiedOrigin};
+use jiyu_pki::Authority;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::sign::CertifiedKey;
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::OnceCell;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use crate::forward::{
+    Body, Millis, Proxy, accept, empty, reflect_origin, strip_hop_by_hop, text, wants_upgrade,
+};
+
+/// An API on the internet is further away than a dev server on loopback.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const LEAF_LIMIT: usize = 256;
+
+pub struct Intercept {
+    /// Whether an approved project config declares the host, asked at
+    /// every `CONNECT` so that a config changed or approved since counts
+    /// from the next connection on.
+    pub is_target: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The browser's CA, which `jiyu browser` makes; read when the first
+    /// target is asked for.
+    pub ca_dir: PathBuf,
+    /// The CAs the real domains are checked against, in PEM; read when
+    /// the first target is asked for.
+    pub upstream_roots: Arc<dyn Fn() -> io::Result<String> + Send + Sync>,
+}
+
+struct State {
+    proxy: Arc<Proxy>,
+    parts: Intercept,
+    leaves: Mutex<Option<Leaves>>,
+    unreadable_ca_said: AtomicBool,
+    upstream_tls: OnceCell<Arc<ClientConfig>>,
+    announced: Mutex<HashSet<String>>,
+}
+
+struct Leaves {
+    authority: Authority,
+    issued: HashMap<String, jiyu_pki::ca::Leaf>,
+}
+
+type Upstream = tokio::sync::Mutex<Option<SendRequest<Body>>>;
+
+pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept: Intercept) {
+    let state = Arc::new(State {
+        proxy,
+        parts: intercept,
+        leaves: Mutex::new(None),
+        unreadable_ca_said: AtomicBool::new(false),
+        upstream_tls: OnceCell::new(),
+        announced: Mutex::new(HashSet::new()),
+    });
+    loop {
+        let Some((stream, peer)) = accept(&listener).await else {
+            continue;
+        };
+        let state = state.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |req| {
+                let state = state.clone();
+                async move { Ok::<_, Infallible>(state.connect(req).await) }
+            });
+            if let Err(err) = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await
+            {
+                tracing::debug!(%err, %peer, "a connection from the browser ended with an error");
+            }
+        });
+    }
+}
+
+impl State {
+    async fn connect(self: Arc<Self>, mut req: Request<Incoming>) -> Response<Body> {
+        if req.method() != Method::CONNECT {
+            return text(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "This port carries the HTTPS of the browser `jiyu browser` started, and nothing else.\n",
+            );
+        }
+        let Some((host, port)) = target_of(req.uri()) else {
+            return text(StatusCode::BAD_REQUEST, "CONNECT names no host and port.\n");
+        };
+        let upgrade = hyper::upgrade::on(&mut req);
+        if (self.parts.is_target)(&host)
+            && let Some(leaf) = self.leaf_for(&host)
+        {
+            self.announce(&host);
+            tokio::spawn(async move {
+                match upgrade.await {
+                    Ok(upgraded) => self.intercept(TokioIo::new(upgraded), host, port, leaf).await,
+                    Err(err) => tracing::debug!(%err, "the browser's CONNECT was not upgraded"),
+                }
+            });
+            return Response::new(empty());
+        }
+        let mut upstream =
+            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port))).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(err)) => {
+                    return text(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("{host}:{port} could not be reached: {err}\n"),
+                    );
+                }
+                Err(_) => {
+                    return text(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        &format!("{host}:{port} did not answer.\n"),
+                    );
+                }
+            };
+        tokio::spawn(async move {
+            if let Ok(upgraded) = upgrade.await {
+                let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(upgraded), &mut upstream).await;
+            }
+        });
+        Response::new(empty())
+    }
+
+    /// `None` while the browser's CA cannot be read, which leaves the
+    /// domain to a plain tunnel: the browser still works, without the
+    /// interception, and the log says why once.
+    fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
+        let mut leaves = self
+            .leaves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if leaves.is_none() {
+            match Authority::load(&self.parts.ca_dir) {
+                Ok(authority) => {
+                    *leaves = Some(Leaves {
+                        authority,
+                        issued: HashMap::new(),
+                    });
+                }
+                Err(err) => {
+                    if !self.unreadable_ca_said.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(%err, %host, "the browser's CA cannot be read, so nothing is intercepted; `jiyu browser` makes it");
+                    }
+                    return None;
+                }
+            }
+        }
+        let leaves = leaves.as_mut()?;
+        if let Some(leaf) = leaves.issued.get(host)
+            && leaf.still_good()
+        {
+            return Some(leaf.key.clone());
+        }
+        let leaf = match leaves.authority.issue(host) {
+            Ok(leaf) => leaf,
+            Err(err) => {
+                tracing::warn!(%err, %host, "issuing a certificate for an intercepted domain failed");
+                return None;
+            }
+        };
+        if leaves.issued.len() >= LEAF_LIMIT {
+            leaves.issued.clear();
+        }
+        let key = leaf.key.clone();
+        leaves.issued.insert(host.to_owned(), leaf);
+        Some(key)
+    }
+
+    /// Once per domain and daemon: a request that went through interception
+    /// differs from what production sees, and the log is where that is
+    /// always to be found (requirements: 設定と可視化).
+    fn announce(&self, host: &str) {
+        let mut announced = self
+            .announced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if announced.insert(host.to_owned()) {
+            tracing::info!(%host, "intercepting this domain in the browser `jiyu browser` started, as an approved project config declares");
+        }
+    }
+
+    async fn intercept(
+        self: Arc<Self>,
+        io: TokioIo<hyper::upgrade::Upgraded>,
+        host: String,
+        port: u16,
+        leaf: Arc<CertifiedKey>,
+    ) {
+        let acceptor = TlsAcceptor::from(server_config(leaf));
+        let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(io)).await {
+            Ok(Ok(tls)) => tls,
+            Ok(Err(err)) => return tracing::debug!(%err, %host, "the browser's TLS handshake failed"),
+            Err(_) => return tracing::debug!(%host, "the browser's TLS handshake timed out"),
+        };
+        let upstream: Arc<Upstream> = Arc::new(tokio::sync::Mutex::new(None));
+        let service = service_fn(move |req| {
+            let state = self.clone();
+            let host = host.clone();
+            let upstream = upstream.clone();
+            async move { Ok::<_, Infallible>(state.carry(req, &host, port, &upstream).await) }
+        });
+        if let Err(err) = http1::Builder::new()
+            .serve_connection(TokioIo::new(tls), service)
+            .with_upgrades()
+            .await
+        {
+            tracing::debug!(%err, "an intercepted connection ended with an error");
+        }
+    }
+
+    async fn carry(
+        &self,
+        mut req: Request<Incoming>,
+        host: &str,
+        port: u16,
+        upstream: &Upstream,
+    ) -> Response<Body> {
+        let started = Instant::now();
+        let asked = format!("{} {}", req.method(), req.uri().path());
+        let upgrade = wants_upgrade(req.headers());
+        let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
+        let (mut parts, body) = req.into_parts();
+        let browser_origin = parts.headers.get(header::ORIGIN).cloned();
+        let rewrote = !upgrade && self.present_unified_origin(host, parts.uri.path(), &mut parts.headers);
+        strip_hop_by_hop(&mut parts.headers, upgrade);
+        let path = parts
+            .uri
+            .path_and_query()
+            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+        parts.uri = Uri::try_from(path).unwrap_or_else(|_| Uri::from_static("/"));
+        parts.version = Version::HTTP_11;
+        let request = Request::from_parts(parts, body.boxed());
+
+        let mut res = match self.send(upstream, host, port, request).await {
+            Ok(res) => res,
+            Err(err) => {
+                tracing::info!(%host, ms = %Millis(started.elapsed()), %err, "{asked} -> 502 from jiyu");
+                return text(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("jiyu could not carry this to {host}: {err}\n"),
+                );
+            }
+        };
+        if self.proxy.log_requests.load(Ordering::Relaxed) {
+            tracing::info!(%host, ms = %Millis(started.elapsed()), "{asked} -> {} from {host}", res.status().as_u16());
+        }
+        if res.status() == StatusCode::SWITCHING_PROTOCOLS
+            && let Some(client_upgrade) = client_upgrade
+        {
+            let upstream_upgrade = hyper::upgrade::on(&mut res);
+            tokio::spawn(async move {
+                if let Ok((client, upstream)) = tokio::try_join!(client_upgrade, upstream_upgrade) {
+                    let _ =
+                        tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(upstream))
+                            .await;
+                }
+            });
+            let (parts, _) = res.into_parts();
+            return Response::from_parts(parts, empty());
+        }
+        strip_hop_by_hop(res.headers_mut(), false);
+        if rewrote && let Some(origin) = &browser_origin {
+            reflect_origin(res.headers_mut(), origin);
+        }
+        res.map(BodyExt::boxed)
+    }
+
+    /// A page jiyu serves calling the API's own domain: the API is shown
+    /// the unified origin of the page's project when it takes the domain
+    /// route (ADR 0008, ADR 0035), or else the origin a rewrite pins for
+    /// this API, as it is on the route through the dev server. Whether it
+    /// changed anything.
+    fn present_unified_origin(&self, host: &str, path: &str, headers: &mut HeaderMap) -> bool {
+        let read = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (origin, referer) = (read(header::ORIGIN), read(header::REFERER));
+        let Some(provenance) = decide::provenance(origin.as_deref(), referer.as_deref()) else {
+            return false;
+        };
+        // Only for a page jiyu itself serves: another site's request to the
+        // API must not be shown the origin the API trusts.
+        if !self.proxy.serves(provenance) {
+            return false;
+        }
+        let Some(page) = decide::origin_host(provenance) else {
+            return false;
+        };
+        let unified = self
+            .proxy
+            .unified
+            .load()
+            .get(&page)
+            .filter(|unified| unified.route == Route::Domain)
+            .and_then(UnifiedOrigin::origin)
+            .map(str::to_owned);
+        let presented = if let Some(unified) = unified {
+            jiyu_core::unified::present(&unified, origin.as_deref(), referer.as_deref())
+        } else {
+            let rewrite = self.proxy.rewrites.load().for_host(&page).cloned().or_else(|| {
+                let api = jiyu_core::cors::api_of(&page, host, path);
+                self.proxy.approved.load().rewrite_for(&page, &api).cloned()
+            });
+            let Some(rewrite) = rewrite else {
+                return false;
+            };
+            decide::present(&rewrite, origin.as_deref(), referer.as_deref())
+        };
+        let Some(presented) = presented else {
+            return false;
+        };
+        let record = presented.apply(|which, value| {
+            let name = match which {
+                decide::Header::Origin => header::ORIGIN,
+                decide::Header::Referer => header::REFERER,
+            };
+            if let Ok(value) = HeaderValue::from_str(value) {
+                headers.insert(name, value);
+            }
+        });
+        self.proxy.note_rewrite(host, &record);
+        true
+    }
+
+    async fn send(
+        &self,
+        upstream: &Upstream,
+        host: &str,
+        port: u16,
+        request: Request<Body>,
+    ) -> Result<Response<Incoming>, String> {
+        let mut sender = upstream.lock().await;
+        if sender.as_ref().is_none_or(SendRequest::is_closed) {
+            *sender = Some(self.open(host, port).await?);
+        }
+        let sender = sender.as_mut().expect("opened above");
+        sender.ready().await.map_err(|err| err.to_string())?;
+        sender.send_request(request).await.map_err(|err| err.to_string())
+    }
+
+    async fn open(&self, host: &str, port: u16) -> Result<SendRequest<Body>, String> {
+        let config = self
+            .upstream_tls
+            .get_or_try_init(|| async {
+                let roots = self.parts.upstream_roots.clone();
+                let pem = tokio::task::spawn_blocking(move || roots())
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
+                client_config(&pem)
+            })
+            .await?
+            .clone();
+        let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await {
+            Ok(Ok(tcp)) => tcp,
+            Ok(Err(err)) => return Err(err.to_string()),
+            Err(_) => return Err("it did not answer".to_owned()),
+        };
+        let name = ServerName::try_from(host.to_owned()).map_err(|err| err.to_string())?;
+        let tls = TlsConnector::from(config)
+            .connect(name, tcp)
+            .await
+            .map_err(|err| err.to_string())?;
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .map_err(|err| err.to_string())?;
+        tokio::spawn(async move {
+            if let Err(err) = conn.with_upgrades().await {
+                tracing::debug!(%err, "a connection to an intercepted domain ended with an error");
+            }
+        });
+        Ok(sender)
+    }
+}
+
+/// The host and port of a `CONNECT`, with an IPv6 literal unbracketed.
+fn target_of(uri: &Uri) -> Option<(String, u16)> {
+    let authority = uri.authority()?;
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    Some((host, authority.port_u16()?))
+}
+
+/// HTTP/1.1 only, so that each request arrives on a connection of its own
+/// domain and goes out on one.
+fn server_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(leaf)));
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(config)
+}
+
+fn client_config(pem: &str) -> Result<Arc<ClientConfig>, String> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
+        let _ = roots.add(cert);
+    }
+    if roots.is_empty() {
+        return Err("there are no CAs to check it against".to_owned());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connect_names_its_host_and_port() {
+        let uri = |text: &str| Uri::try_from(text).unwrap();
+        assert_eq!(
+            target_of(&uri("API.Example.com.:443")),
+            Some(("api.example.com".to_owned(), 443))
+        );
+        assert_eq!(target_of(&uri("[::1]:8443")), Some(("::1".to_owned(), 8443)));
+        assert_eq!(target_of(&uri("/path")), None);
+    }
+}
