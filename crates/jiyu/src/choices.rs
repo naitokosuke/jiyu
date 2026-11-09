@@ -1,4 +1,4 @@
-//! What the user turned down in `jiyu init`, and the history of each
+//! What the user turned down in `jiyu init` or `jiyu untrust`, and the history of each
 //! degradable item, kept in the data directory.
 
 use std::collections::{BTreeMap, BTreeSet};
