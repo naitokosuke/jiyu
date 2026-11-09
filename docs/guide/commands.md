@@ -105,6 +105,40 @@ jiyu が手元の環境に加えたものをすべて元に戻す
 案内ページはブラウザで URL を開いた人しか見ないため、ここでは差分そのものを出す
 jiyu はプロジェクトのファイルを書き換えないので、この項目だけは `--fix` で直せない
 
+### jiyu port [--take &lt;port&gt;]
+
+統一 Origin のために確保するポートを一行ずつ示し、それぞれを誰が使っているかを並べる（[予約ポート](cors-and-auth.md#予約ポート)）
+各行の下には、そのプロジェクトで稼働中の URL、すなわち Origin の差し替えが効く URL が並ぶ
+URL はいま効いている TLD のもので、次の例は既定の `.localhost` である（[ADR 0032](../adr/0032-switching-the-tld.md)）
+
+```text
+$ jiyu port
+port 3000  shop  held by jiyu
+    https://main.shop.localhost
+    https://fix-cart.shop.localhost
+port 4000  docs  used by node (pid 4121), not by jiyu  → run `jiyu port --take 4000`
+```
+
+`--take` は、ほかのプロセスが使っているポートを jiyu の予約として取り戻す
+使っているプロセスの PID とプロセス名、それが jiyu の URL を持つ開発サーバーならその URL を示し、止めてよいかを尋ねる
+既定の答えは「止めない」で、端末から答えられないときも止めない
+
+```text
+$ jiyu port --take 4000
+Port 4000 is used by node (pid 4121). It is the dev server of https://main.docs.localhost.
+Taking the port asks it to stop, and whatever talks to it on that port is cut off.
+Stop node (pid 4121) and take port 4000? [y/N]
+```
+
+止めると答えると、jiyu はそのプロセスに終了を求め（SIGTERM、Ctrl+C で止めたときと同じ後始末の機会がある）、待ち受けをやめたところでポートを確保する
+強制終了はしないため、5 秒たっても待ち受けをやめなければ、確保せずにそのことを示す
+尋ねている間に別のプロセスがそのポートを使い始めた場合は、何も止めずに終える（[ADR 0033](../adr/0033-taking-a-reserved-port.md)）
+
+止めた開発サーバーは止まったままなので、要るならもう一度起動する
+Vite のように使用中のポートを避ける開発サーバーは別のポートで起動し、URL は前と同じになる
+すでに誰も使っていないポートは、尋ねずにその場で確保する
+ほかの利用者のプロセスは止められないため、管理者がそれを調べるコマンドを示して終える
+
 ### jiyu logs [-f] [-n &lt;行数&gt;]
 
 デーモンが書いたものを表示する
@@ -232,7 +266,7 @@ SSR 用の環境変数と、プロキシの除外リスト（`NO_PROXY`、`no_pr
 以下は[要件](../requirements.md#cli)にあるが、まだ打っても動かない
 打つと `error: unrecognized subcommand` になる
 
-このうち `jiyu cors`、`jiyu port`、`jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
+このうち `jiyu cors` と `jiyu browser` は拡張機能に属し、コア機能を先に完成させる方針のもとで後回しにしてある（[機能の段階](../requirements.md#機能の段階)）
 残りは、どの段階に置くかをまだ決めていない
 
 ### jiyu setup
@@ -252,11 +286,6 @@ Homebrew で導入した場合は更新せず、`brew upgrade` を案内する
 
 直近の CORS の診断の結果を表示する
 API 側が許可する Origin の候補から一つを選ぶと、それをプロジェクト設定へ保存する
-
-### jiyu port [--take &lt;port&gt;]
-
-予約ポートの使用状況と、統一 Origin の適用対象を表示する
-`--take` を付けると、使用元の PID とプロセス名を示して確認を求めたうえで、そのポートを予約として取得する
 
 ### jiyu browser [&lt;url&gt;]
 

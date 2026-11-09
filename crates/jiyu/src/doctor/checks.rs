@@ -553,6 +553,12 @@ fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                      (sudo lsof -nP -iTCP:{} -sTCP:LISTEN)",
                     reserved.port, reserved.port
                 ),
+                (jiyu_api::Standing::Free, _) => format!(
+                    "port {} was taken when jiyu started and is free now, so `{}` presents an \
+                     origin nothing answers; jiyu does not take it by itself, and \
+                     `jiyu port --take {}` holds it",
+                    reserved.port, reserved.project, reserved.port
+                ),
                 (jiyu_api::Standing::Lost { to }, _) => format!(
                     "port {} is declared by `{}` and by `{to}`, and `{to}` has it; give `{}` a \
                      number of its own in `projects.{}.rewrite`",

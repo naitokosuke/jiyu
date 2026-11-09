@@ -100,6 +100,9 @@ pub enum Standing {
     /// `None` where it belongs to another user, whose sockets macOS says
     /// nothing about without privilege.
     Taken { by: Option<Holder> },
+    /// Was taken, and nothing listens on it now. jiyu still does not hold
+    /// it by itself: `jiyu port --take` does.
+    Free,
     /// Another project declared the same number and holds it.
     Lost { to: String },
 }
