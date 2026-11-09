@@ -459,26 +459,35 @@ mod macos {
                 break;
             };
             lineage.pids.push(current_u32);
-            match arguments(current) {
-                Arguments::Read { argv, marked } => {
-                    if step == 0 {
-                        lineage.marked = marked;
-                    }
-                    if !argv.is_empty() {
-                        lineage.commands.push(argv);
-                        lineage.command_pids.push(current_u32);
-                    }
-                }
-                Arguments::Renamed { title } => {
-                    if step == 0 {
-                        lineage.renamed = Some(title);
-                    }
-                }
-                Arguments::Unknown => {}
-            }
+            record(&mut lineage, step, current_u32, arguments(current));
             next = (info.pbi_ppid > 1).then(|| i32::try_from(info.pbi_ppid).unwrap_or(0));
         }
         lineage
+    }
+
+    fn record(lineage: &mut Lineage, step: usize, pid: u32, arguments: Arguments) {
+        match arguments {
+            Arguments::Read { argv, marked } => {
+                if step == 0 {
+                    lineage.marked = marked;
+                }
+                if !argv.is_empty() {
+                    lineage.commands.push(argv);
+                    lineage.command_pids.push(pid);
+                }
+            }
+            // An ancestor's title is matched as its command line: npm
+            // writes `npm run dev` there, and Puma's title matches nothing.
+            Arguments::Renamed { title } if step > 0 => {
+                let words: Vec<String> = title.split_whitespace().map(str::to_owned).collect();
+                if !words.is_empty() {
+                    lineage.commands.push(words);
+                    lineage.command_pids.push(pid);
+                }
+            }
+            Arguments::Renamed { title } => lineage.renamed = Some(title),
+            Arguments::Unknown => {}
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -682,6 +691,38 @@ mod macos {
             );
         }
 
+        /// Taken from `npm run dev` on this Mac, under the Vite it started:
+        /// npm writes the command it was given over its command line, and
+        /// for an ancestor that title is the only thing left to match a
+        /// registered command against (#270). The process itself is still
+        /// taken for one that says nothing but its title.
+        #[test]
+        fn an_ancestor_that_wrote_a_title_over_its_command_line_is_read_by_the_title() {
+            let vite = answer(
+                3,
+                "/nix/store/x-nodejs-slim-26.13.0/bin/node",
+                &["node", "/src/shop/node_modules/vite/bin/vite.js", "dev"],
+                0,
+            );
+            let npm = answer(
+                4,
+                "/nix/store/x-nodejs-slim-26.13.0/bin/node",
+                &["npm run dev", "", "", ""],
+                0,
+            );
+            let mut lineage = Lineage::default();
+            record(&mut lineage, 0, 20, parse_proc_args(&vite));
+            record(&mut lineage, 1, 10, parse_proc_args(&npm));
+            assert_eq!(lineage.commands[1], ["npm", "run", "dev"]);
+            assert_eq!(lineage.command_pids, [20, 10]);
+            assert_eq!(lineage.renamed, None);
+
+            let mut alone = Lineage::default();
+            record(&mut alone, 0, 10, parse_proc_args(&npm));
+            assert!(alone.commands.is_empty());
+            assert_eq!(alone.renamed.as_deref(), Some("npm run dev"));
+        }
+
         /// The region ends part-way through the arguments, with no NUL
         /// after the last of them, so the loop runs out rather than
         /// meeting an empty word. What was read is a title, not a command
@@ -805,7 +846,8 @@ pub fn started_at(pid: u32) -> Option<u64> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     /// The process itself first, then its ancestors. A process that does
-    /// not say what it ran is left out.
+    /// not say what it ran is left out, except an ancestor that wrote a
+    /// title over its command line, which is there as its title's words.
     pub commands: Vec<Vec<String>>,
     /// The pid each of `commands` was read from, in the same order, so that
     /// the ancestor a registered command matched can be asked where it
