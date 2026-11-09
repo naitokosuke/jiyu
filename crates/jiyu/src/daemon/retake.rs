@@ -114,7 +114,7 @@ fn standard_addrs() -> [SocketAddr; 4] {
 /// on 443 fails with `EACCES` whether or not anything holds it, and listing
 /// the listeners shows only this user's own processes, so a port held by
 /// another user would read as free (see `crate::doctor::ports`).
-async fn nothing_listens(addrs: &[SocketAddr]) -> bool {
+pub(super) async fn nothing_listens(addrs: &[SocketAddr]) -> bool {
     for addr in addrs {
         match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
             Ok(Ok(_)) => {

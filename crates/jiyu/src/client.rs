@@ -34,6 +34,10 @@ pub async fn reserve(socket: &Path, asked: &jiyu_api::Reserve) -> anyhow::Result
     post_json(socket, jiyu_api::RESERVE_PATH, asked).await
 }
 
+pub async fn take(socket: &Path, take: &jiyu_api::Take) -> anyhow::Result<jiyu_api::Taking> {
+    post_json(socket, jiyu_api::TAKE_PATH, take).await
+}
+
 /// Tells the daemon what the user accepted or turned down, so that it stops
 /// announcing a part they turned down without waiting for a restart.
 pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyhow::Result<()> {

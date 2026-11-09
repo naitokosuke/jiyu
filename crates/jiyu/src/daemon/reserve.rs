@@ -6,28 +6,156 @@
 //! loopbacks are taken, because a browser that resolved `localhost` the
 //! other way would otherwise reach the dev server after all.
 //!
-//! Taken once, at the daemon's start, and held until it stops — as the
-//! fallback ports are (`crate::config`). A declaration added to the config
-//! later is taken at the next start.
+//! Taken at the daemon's start, and held until it stops — as the fallback
+//! ports are (`crate::config`). A declaration added to the config later is
+//! taken at the next start. A port something else was listening on is left
+//! to it until the user runs `jiyu port --take` ([`Reservations::take`]).
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
+use jiyu_api::Taking;
 use jiyu_core::reserve::{Declaration, declared};
 use jiyu_core::view::{Holder, ReservedPort, Standing};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
-/// Takes every port the config declares, and says what became of each.
-///
-/// The ports it ends up holding come back as well, because that is what
-/// detection has to know: a listener on one of them gets no URL, and
-/// nothing but a port actually held may take a URL away (`jiyu_core::judge`).
-pub async fn take(
-    config: &crate::config::Config,
-    routes: &jiyu_proxy::SharedRoutes,
-) -> (Vec<ReservedPort>, BTreeMap<u16, String>) {
+/// How long a process asked to stop has to let go of the port. A dev server
+/// that is still listening after this is left running, not killed: the user
+/// agreed to ask it to stop, and nothing more.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The declared ports and what became of each, shared by the control API,
+/// which shows and changes them, and the detector, which gives no URL on a
+/// port jiyu holds.
+#[derive(Clone)]
+pub struct Reservations {
+    rows: watch::Sender<Vec<ReservedPort>>,
+    routes: jiyu_proxy::SharedRoutes,
+}
+
+impl Default for Reservations {
+    fn default() -> Self {
+        Self::new(
+            Vec::new(),
+            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+        )
+    }
+}
+
+impl Reservations {
+    pub fn new(rows: Vec<ReservedPort>, routes: jiyu_proxy::SharedRoutes) -> Self {
+        Self {
+            rows: watch::Sender::new(rows),
+            routes,
+        }
+    }
+
+    pub fn rows(&self) -> Vec<ReservedPort> {
+        self.rows.borrow().clone()
+    }
+
+    /// The rows with whoever has each port jiyu does not hold looked up
+    /// again, as `jiyu port`, `jiyu ls` and `jiyu doctor` ask: the process
+    /// recorded at the start may have exited or been replaced since. Read
+    /// on request, which is not a poll (requirements: UI の分離), and only
+    /// read: a port found free is still not taken without `--take`.
+    pub async fn now(&self) -> Vec<ReservedPort> {
+        let mut rows = self.rows();
+        for row in &mut rows {
+            if !matches!(row.standing, Standing::Taken { .. }) {
+                continue;
+            }
+            row.standing = match holder(row.port) {
+                Some(by) => Standing::Taken { by: Some(by) },
+                // A process of another user is not listed, but it answers.
+                None if super::retake::nothing_listens(&loopbacks(row.port)).await => Standing::Free,
+                None => Standing::Taken { by: None },
+            };
+        }
+        rows
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Vec<ReservedPort>> {
+        self.rows.subscribe()
+    }
+
+    /// `jiyu port --take`: holds a declared port that jiyu does not.
+    ///
+    /// A port nothing listens on is taken at once, since no one's traffic
+    /// goes with it. One a process listens on is taken only when `stop`
+    /// names that process: the user was shown its pid and name and agreed
+    /// to stop it (requirements: 予約ポート). It is sent SIGTERM, as a dev
+    /// server stopped with Ctrl+C would be, and never SIGKILL.
+    pub async fn take(&self, port: u16, stop: Option<u32>) -> Taking {
+        let Some(row) = self
+            .rows()
+            .iter()
+            .find(|row| row.port == port && !matches!(row.standing, Standing::Lost { .. }))
+            .cloned()
+        else {
+            return Taking::Undeclared;
+        };
+        if row.standing == Standing::Held {
+            return Taking::Held;
+        }
+        if let Some(pid) = stop
+            && listens(port, pid)
+        {
+            tracing::info!(port, pid, project = %row.project, "stopping the holder of a reserved port, as the user agreed");
+            if let Err(err) = jiyu_platform::service::terminate(pid) {
+                tracing::warn!(port, pid, %err, "the holder of a reserved port could not be asked to stop");
+            }
+            let deadline = tokio::time::Instant::now() + STOP_WAIT;
+            while listens(port, pid) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let (standing, taking) = match claim(port).await {
+            Ok(listeners) => {
+                self.serve(listeners, port, &row.project);
+                (Standing::Held, Taking::Held)
+            }
+            Err(by) => (Standing::Taken { by: by.clone() }, Taking::InUse { by }),
+        };
+        self.rows.send_modify(|rows| {
+            for kept in rows.iter_mut() {
+                if kept.port == port && kept.project == row.project {
+                    kept.standing = standing.clone();
+                }
+            }
+        });
+        taking
+    }
+
+    fn serve(&self, listeners: Vec<TcpListener>, port: u16, project: &str) {
+        for listener in listeners {
+            tokio::spawn(jiyu_proxy::serve_reserved(
+                listener,
+                self.routes.clone(),
+                port,
+                project.to_owned(),
+            ));
+        }
+        tracing::info!(port, %project, "holding the port of this project's unified origin");
+    }
+}
+
+/// The ports jiyu answers on, with the project each is held for. A listener
+/// on one of them gets no URL, and nothing but a port actually held may
+/// take a URL away (`jiyu_core::judge`).
+pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
+    rows.iter()
+        .filter(|row| row.standing == Standing::Held)
+        .map(|row| (row.port, row.project.clone()))
+        .collect()
+}
+
+/// Takes every port the config declares that nothing listens on.
+pub async fn take(config: &crate::config::Config, routes: &jiyu_proxy::SharedRoutes) -> Reservations {
+    let reservations = Reservations::new(Vec::new(), routes.clone());
     let mut rows = Vec::new();
-    let mut held = BTreeMap::new();
     for Declaration {
         port,
         project,
@@ -48,26 +176,15 @@ pub async fn take(
             });
             continue;
         }
-        let standing = match bind(port).await {
+        let standing = match claim(port).await {
             Ok(listeners) => {
-                for listener in listeners {
-                    tokio::spawn(jiyu_proxy::serve_reserved(
-                        listener,
-                        routes.clone(),
-                        port,
-                        project.clone(),
-                    ));
-                }
-                tracing::info!(port, %project, "holding the port of this project's unified origin");
-                held.insert(port, project.clone());
+                reservations.serve(listeners, port, &project);
                 Standing::Held
             }
-            Err(err) => {
-                let by = holder(port);
+            Err(by) => {
                 tracing::warn!(
                     port,
                     %project,
-                    %err,
                     pid = by.as_ref().map(|h| h.pid),
                     "the port of this project's unified origin is taken; jiyu is not taking it"
                 );
@@ -80,7 +197,22 @@ pub async fn take(
             standing,
         });
     }
-    (rows, held)
+    reservations.rows.send_replace(rows);
+    reservations
+}
+
+/// Binds the port unless a process is listening on it, and says who is.
+///
+/// Looked for before binding, not only when the bind fails: macOS lets
+/// jiyu's loopback bind sit beside a dev server listening on every
+/// interface (Node sets `SO_REUSEADDR`), and then every loopback connection
+/// meant for that server would reach jiyu instead — taking its traffic
+/// without the user's word (ADR 0008).
+async fn claim(port: u16) -> Result<Vec<TcpListener>, Option<Holder>> {
+    if let Some(by) = holder(port) {
+        return Err(Some(by));
+    }
+    bind(port).await.map_err(|_| holder(port))
 }
 
 /// Both loopbacks or neither: a reservation on one of them leaves the
@@ -89,29 +221,42 @@ pub async fn take(
 /// which releases it.
 async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
-    for addr in [
-        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
-    ] {
+    for addr in loopbacks(port) {
         listeners.push(TcpListener::bind(addr).await?);
     }
     Ok(listeners)
+}
+
+fn loopbacks(port: u16) -> [SocketAddr; 2] {
+    [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ]
 }
 
 /// Who has it instead. `None` for a process of another user, whose
 /// sockets macOS says nothing about without privilege, which is why the
 /// report says "could not see" rather than "nobody".
 fn holder(port: u16) -> Option<Holder> {
+    listening(port).next().map(|socket| Holder {
+        pid: socket.pid,
+        process_name: crate::doctor::ports::program(&socket),
+    })
+}
+
+/// Whether `pid` is among the processes on the port, which may be several:
+/// a server that reloads by forking shares its socket with its workers.
+fn listens(port: u16, pid: u32) -> bool {
+    listening(port).any(|socket| socket.pid == pid)
+}
+
+fn listening(port: u16) -> impl Iterator<Item = jiyu_platform::listen::ListeningSocket> {
     jiyu_platform::listen::listening_tcp()
         .unwrap_or_default()
         .into_iter()
-        .find(|socket| {
+        .filter(move |socket| {
             socket.addr.port() == port
                 && (socket.addr.ip().is_loopback() || socket.addr.ip().is_unspecified())
-        })
-        .map(|socket| Holder {
-            pid: socket.pid,
-            process_name: crate::doctor::ports::program(&socket),
         })
 }
 
@@ -148,5 +293,165 @@ mod tests {
         // reservation that does not exist holds it.
         let err = bind(port).await.expect_err("one loopback is not enough");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_on_every_interface_keeps_its_port() {
+        let dev_server = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        let port = dev_server.local_addr().unwrap().port();
+
+        let by = claim(port)
+            .await
+            .expect_err("binding loopback beside it would take its loopback traffic");
+        assert_eq!(by.map(|by| by.pid), Some(std::process::id()));
+    }
+
+    const HOLD_ENV: &str = "JIYU_TEST_HOLD_PORT";
+
+    /// Not a test: the process `take` is asked to stop, started by the
+    /// tests below from this same binary.
+    #[test]
+    #[allow(clippy::print_stdout, reason = "the port goes to the test that started it")]
+    fn helper_holding_a_port() {
+        use std::io::Write;
+        if std::env::var_os(HOLD_ENV).is_none() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        println!("{}", listener.local_addr().unwrap().port());
+        std::io::stdout().flush().unwrap();
+        let started_by = std::os::unix::process::parent_id();
+        while std::os::unix::process::parent_id() == started_by {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    struct Holding {
+        child: std::process::Child,
+        port: u16,
+    }
+
+    impl Holding {
+        fn start() -> Self {
+            use std::io::BufRead;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "daemon::reserve::tests::helper_holding_a_port",
+                    "--nocapture",
+                ])
+                .env(HOLD_ENV, "1")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            let port = lines
+                .find_map(|line| line.ok()?.trim().parse().ok())
+                .expect("the helper prints its port");
+            Self { child, port }
+        }
+    }
+
+    impl Drop for Holding {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn declared(port: u16) -> Reservations {
+        Reservations::new(
+            vec![ReservedPort {
+                port,
+                project: "shop".into(),
+                standing: Standing::Taken { by: None },
+            }],
+            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_holder_is_named_and_stopped_only_once_the_user_agreed() {
+        let holding = Holding::start();
+        let reservations = declared(holding.port);
+        let mut bystander = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .unwrap();
+
+        let asked = reservations.take(holding.port, None).await;
+        let Taking::InUse { by: Some(by) } = asked else {
+            panic!("the holder is named first: {asked:?}");
+        };
+        assert_eq!(by.pid, holding.child.id());
+
+        let wrong = reservations.take(holding.port, Some(bystander.id())).await;
+        assert_eq!(
+            wrong,
+            Taking::InUse { by: Some(by) },
+            "the holder is not the one agreed to"
+        );
+        assert!(
+            bystander.try_wait().unwrap().is_none(),
+            "a process the user did not agree to stop is never signalled"
+        );
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+    }
+
+    #[tokio::test]
+    async fn the_agreed_holder_is_stopped_and_a_port_still_in_use_is_not_taken() {
+        const SIGTERM: i32 = 15;
+        let mut holding = Holding::start();
+        // The other loopback, bound while the helper still has its own, so
+        // the port is never one somebody released (docs/design/README.md,
+        // テストの決定性).
+        let _six = TcpListener::bind((Ipv6Addr::LOCALHOST, holding.port))
+            .await
+            .unwrap();
+        let reservations = declared(holding.port);
+
+        let taking = reservations.take(holding.port, Some(holding.child.id())).await;
+        let status = holding.child.wait().unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(SIGTERM),
+            "the holder the user agreed to is asked to stop, and not killed"
+        );
+        let Taking::InUse { by: Some(by) } = taking else {
+            panic!("something else still listens, so the port is left to it: {taking:?}");
+        };
+        assert_eq!(by.pid, std::process::id());
+        assert_eq!(
+            reservations.rows()[0].standing,
+            Standing::Taken { by: Some(by) },
+            "`jiyu port` shows who has it now"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_declared_port_is_taken_and_a_held_one_stays_held() {
+        let reservations = Reservations::new(
+            vec![
+                ReservedPort {
+                    port: 3000,
+                    project: "admin".into(),
+                    standing: Standing::Held,
+                },
+                ReservedPort {
+                    port: 3000,
+                    project: "shop".into(),
+                    standing: Standing::Lost { to: "admin".into() },
+                },
+            ],
+            jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+        );
+        assert_eq!(reservations.take(3000, None).await, Taking::Held);
+        assert_eq!(reservations.take(3001, None).await, Taking::Undeclared);
+        assert_eq!(
+            held(&reservations.rows()),
+            BTreeMap::from([(3000, "admin".to_owned())])
+        );
     }
 }

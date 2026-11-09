@@ -1,0 +1,296 @@
+//! `jiyu port [--take <port>]`: the ports held for unified origins, and
+//! taking one back from the process that has it (requirements: 予約ポート).
+//!
+//! Taking a port from a process cuts off whatever is talking to it, so the
+//! process is named and the user asked first, with no as the answer when
+//! nobody is at the terminal to give one.
+#![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
+
+use std::fmt::Write;
+use std::process::ExitCode;
+
+use jiyu_api::{Holder, ReservedPort, Servers, Standing, Take, Taking};
+
+use crate::init::Asker;
+use crate::{client, silence};
+
+pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    let servers = client::servers(&socket).await.map_err(silence::explained)?;
+    let Some(port) = take else {
+        print!("{}", list(&servers));
+        return Ok(ExitCode::SUCCESS);
+    };
+    let mut asked = None;
+    let mut taking = client::take(&socket, &Take { port, stop: None }).await?;
+    if let Taking::InUse { by: Some(by) } = &taking {
+        println!("{}", before_asking(&servers, port, by));
+        let question = format!("Stop {} (pid {}) and take port {port}?", by.process_name, by.pid);
+        if !Asker::new(false).explicit_yes(&question)? {
+            println!("Port {port} is left to {} (pid {}).", by.process_name, by.pid);
+            return Ok(ExitCode::FAILURE);
+        }
+        asked = Some(by.clone());
+        taking = client::take(
+            &socket,
+            &Take {
+                port,
+                stop: Some(by.pid),
+            },
+        )
+        .await?;
+    }
+    let (ok, said) = outcome(port, &taking, asked.as_ref());
+    println!("{said}");
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// One line per declared port, then the URLs whose origin it stands for:
+/// those are the worktrees the rewrite applies to.
+pub fn list(servers: &Servers) -> String {
+    if servers.reserved.is_empty() {
+        return "No project's unified origin names a port. One is held once \
+                `[projects.<name>.rewrite] origin` names one, like \"http://localhost:3000\".\n"
+            .to_owned();
+    }
+    let mut out = String::new();
+    for row in &servers.reserved {
+        let _ = writeln!(
+            out,
+            "port {}  {}  {}",
+            row.port,
+            row.project,
+            standing(servers, row)
+        );
+        for server in &servers.running {
+            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            if jiyu_core::rewrite::project_of(host) == Some(row.project.as_str()) {
+                let _ = writeln!(out, "    {}", server.url);
+            }
+        }
+    }
+    out
+}
+
+fn standing(servers: &Servers, row: &ReservedPort) -> String {
+    match &row.standing {
+        Standing::Held => match crate::cli::coresident(servers, row.port) {
+            None => "held by jiyu".to_owned(),
+            Some(other) => format!(
+                "held by jiyu; {} (pid {}) listens on every interface beside it, and nothing reaches it",
+                other.process_name, other.pid
+            ),
+        },
+        Standing::Taken { by: Some(by) } => format!(
+            "used by {} (pid {}), not by jiyu  → run `jiyu port --take {}`",
+            by.process_name, by.pid, row.port
+        ),
+        Standing::Taken { by: None } => "used by a process of another user, not by jiyu".to_owned(),
+        Standing::Free => format!(
+            "free, and not held by jiyu  → run `jiyu port --take {}`",
+            row.port
+        ),
+        Standing::Lost { to } => format!("declared by `{to}` too, which holds it"),
+    }
+}
+
+/// What the user is about to cut off, said before they are asked.
+fn before_asking(servers: &Servers, port: u16, by: &Holder) -> String {
+    let mut said = format!("Port {port} is used by {} (pid {}).", by.process_name, by.pid);
+    if let Some(server) = servers
+        .running
+        .iter()
+        .find(|server| server.pids.contains(&by.pid) || server.pid == by.pid)
+    {
+        let _ = write!(said, " It is the dev server of {}.", server.url);
+    }
+    said.push_str("\nTaking the port asks it to stop, and whatever talks to it on that port is cut off.");
+    said
+}
+
+fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String) {
+    match (taking, asked) {
+        (Taking::Held, None) => (true, format!("jiyu holds port {port} now.")),
+        (Taking::Held, Some(stopped)) => (
+            true,
+            format!(
+                "{} (pid {}) stopped, and jiyu holds port {port} now. \
+                 Start that dev server again if you need it; it keeps its URL.",
+                stopped.process_name, stopped.pid
+            ),
+        ),
+        (Taking::InUse { by: Some(by) }, Some(stopped)) if by.pid == stopped.pid => (
+            false,
+            format!(
+                "{} (pid {}) was asked to stop and is still listening, so port {port} is left to it. \
+                 Stop it, then run `jiyu port --take {port}` again.",
+                by.process_name, by.pid
+            ),
+        ),
+        (Taking::InUse { by: Some(by) }, _) => (
+            false,
+            format!(
+                "Port {port} is used by {} (pid {}), so jiyu did not take it. \
+                 Run `jiyu port --take {port}` again to be asked about it.",
+                by.process_name, by.pid
+            ),
+        ),
+        (Taking::InUse { by: None }, _) => (
+            false,
+            format!(
+                "Port {port} is used by a process of another user, which jiyu cannot stop. \
+                 `sudo lsof -nP -iTCP:{port} -sTCP:LISTEN` shows whose."
+            ),
+        ),
+        (Taking::Undeclared, _) => (
+            false,
+            format!("No project's unified origin names port {port}; `jiyu port` lists the ones that do."),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiyu_api::{ExcludedServer, Place, RunningServer};
+
+    fn node() -> Holder {
+        Holder {
+            pid: 4121,
+            process_name: "node".into(),
+        }
+    }
+
+    fn running(url: &str, pid: u32, port: u16) -> RunningServer {
+        RunningServer {
+            url: url.into(),
+            collides_with: None,
+            branch_now: None,
+            rejected: None,
+            refused_upgrade: None,
+            place: Place {
+                worktree: None,
+                repo: None,
+                branch: None,
+                dir: "/src".into(),
+            },
+            pid,
+            pids: vec![pid],
+            port,
+            process_name: "node".into(),
+        }
+    }
+
+    fn row(port: u16, project: &str, standing: Standing) -> ReservedPort {
+        ReservedPort {
+            port,
+            project: project.into(),
+            standing,
+        }
+    }
+
+    #[test]
+    fn every_declared_port_says_who_has_it_and_which_urls_it_stands_for() {
+        let servers = Servers {
+            reserved: vec![
+                row(3000, "shop", Standing::Held),
+                row(4000, "docs", Standing::Taken { by: Some(node()) }),
+                row(3000, "admin", Standing::Lost { to: "shop".into() }),
+            ],
+            running: vec![
+                running("https://main.shop.localhost", 10, 5173),
+                running("https://fix-cart.shop.localhost", 11, 5174),
+                running("https://main.blog.localhost", 12, 5175),
+            ],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 3000  shop  held by jiyu\n    https://main.shop.localhost\n    https://fix-cart.shop.localhost\n\
+             port 4000  docs  used by node (pid 4121), not by jiyu  → run `jiyu port --take 4000`\n\
+             port 3000  admin  declared by `shop` too, which holds it\n"
+        );
+    }
+
+    #[test]
+    fn a_server_beside_a_held_port_is_named() {
+        let servers = Servers {
+            reserved: vec![row(3000, "shop", Standing::Held)],
+            excluded: vec![ExcludedServer {
+                pid: 77,
+                port: 3000,
+                process_name: "node".into(),
+                reason: String::new(),
+            }],
+            ..Servers::default()
+        };
+        assert!(list(&servers).contains("node (pid 77) listens on every interface"));
+    }
+
+    #[test]
+    fn the_urls_follow_the_tld_in_effect() {
+        let servers = Servers {
+            reserved: vec![row(3000, "shop", Standing::Held)],
+            running: vec![running("https://main.shop.test", 10, 5173)],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 3000  shop  held by jiyu\n    https://main.shop.test\n"
+        );
+    }
+
+    #[test]
+    fn a_port_that_came_free_says_how_to_hold_it() {
+        let servers = Servers {
+            reserved: vec![row(4000, "docs", Standing::Free)],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 4000  docs  free, and not held by jiyu  → run `jiyu port --take 4000`\n"
+        );
+        assert!(
+            crate::cli::ls(&servers, false).contains("jiyu port --take 4000"),
+            "`jiyu ls` says it too"
+        );
+    }
+
+    #[test]
+    fn nothing_declared_says_how_to_declare_one() {
+        assert!(list(&Servers::default()).contains("[projects.<name>.rewrite] origin"));
+    }
+
+    #[test]
+    fn the_question_names_the_url_that_goes_with_the_process() {
+        let servers = Servers {
+            running: vec![running("https://main.docs.localhost", 4121, 4000)],
+            ..Servers::default()
+        };
+        let said = before_asking(&servers, 4000, &node());
+        assert!(
+            said.starts_with("Port 4000 is used by node (pid 4121)."),
+            "{said}"
+        );
+        assert!(said.contains("https://main.docs.localhost"), "{said}");
+        assert!(said.contains("cut off"), "{said}");
+    }
+
+    #[test]
+    fn only_a_held_port_is_a_success() {
+        assert!(outcome(4000, &Taking::Held, None).0);
+        assert!(outcome(4000, &Taking::Held, Some(&node())).0);
+        let (ok, said) = outcome(4000, &Taking::InUse { by: Some(node()) }, Some(&node()));
+        assert!(!ok);
+        assert!(said.contains("still listening"), "{said}");
+        let other = Holder {
+            pid: 9,
+            process_name: "ruby".into(),
+        };
+        let (ok, said) = outcome(4000, &Taking::InUse { by: Some(other) }, Some(&node()));
+        assert!(!ok);
+        assert!(said.contains("ruby (pid 9), so jiyu did not take it"), "{said}");
+        assert!(!outcome(4000, &Taking::InUse { by: None }, None).0);
+        assert!(!outcome(4000, &Taking::Undeclared, None).0);
+    }
+}
