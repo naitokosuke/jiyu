@@ -230,8 +230,8 @@ fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
-fn held() -> Arc<std::collections::BTreeMap<u16, String>> {
-    Arc::new(std::collections::BTreeMap::new())
+fn held() -> detector::Reserved {
+    jiyu::daemon::reserve::Reservations::default().subscribe()
 }
 
 fn no_ties() -> tokio::sync::watch::Receiver<Arc<jiyu::registered::Ports>> {

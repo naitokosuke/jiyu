@@ -16,8 +16,8 @@ fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
 }
 
-fn held() -> std::sync::Arc<std::collections::BTreeMap<u16, String>> {
-    std::sync::Arc::new(std::collections::BTreeMap::new())
+fn held() -> jiyu::daemon::detector::Reserved {
+    jiyu::daemon::reserve::Reservations::default().subscribe()
 }
 
 fn no_ties() -> tokio::sync::watch::Receiver<std::sync::Arc<jiyu::registered::Ports>> {
@@ -66,7 +66,13 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
     pids.sort_unstable();
     pids.dedup();
     let infos = processes.inspect(&pids).into_iter().collect();
-    let (candidates, _excluded) = candidate::sort(&sockets, &infos, own_pid, own_uid, &held());
+    let (candidates, _excluded) = candidate::sort(
+        &sockets,
+        &infos,
+        own_pid,
+        own_uid,
+        &std::collections::BTreeMap::new(),
+    );
     (started.elapsed(), candidates.len())
 }
 
@@ -309,7 +315,7 @@ fn where_a_round_spends_its_time() {
         inspecting += started.elapsed();
 
         let started = Instant::now();
-        let _ = candidate::sort(&sockets, &infos, 0, own_uid, &held());
+        let _ = candidate::sort(&sockets, &infos, 0, own_uid, &std::collections::BTreeMap::new());
         sorting += started.elapsed();
     }
     println!(

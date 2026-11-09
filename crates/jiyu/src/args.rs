@@ -68,6 +68,12 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Show the ports held for unified origins and what uses them
+    Port {
+        /// Take this port from the process listening on it, after asking
+        #[arg(long, value_name = "PORT")]
+        take: Option<u16>,
+    },
     /// Show what the daemon wrote
     Logs {
         /// Keep showing what it writes next

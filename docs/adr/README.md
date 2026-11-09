@@ -43,3 +43,4 @@
 - [Docker が公開したポートは、全体の設定ではなく、ポートの結び付けで対象にする](0030-docker-ports-by-tie.md)
 - [承認の記録を、Worktree が共有する Git ディレクトリと内容のハッシュで引き、端末の前の利用者だけが承認する](0031-approval-record.md)
 - [TLD の差し替えを、その TLD を証明できる CA ができたときに効かせる](0032-switching-the-tld.md)
+- [予約ポートの取得は、同意した使用元に終了を求め、空いてから確保する](0033-taking-a-reserved-port.md)

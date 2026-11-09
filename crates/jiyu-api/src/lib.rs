@@ -13,6 +13,28 @@ pub const RESERVE_PATH: &str = "/v1/reserve";
 pub const APPROVALS_PATH: &str = "/v1/approvals";
 pub const LOG_PATH: &str = "/v1/log";
 pub const LOG_FOLLOW_PATH: &str = "/v1/log/follow";
+pub const TAKE_PATH: &str = "/v1/reserved/take";
+
+/// `jiyu port --take`. `stop` is the process the user agreed to stop, and
+/// only that one: if another has the port by the time this arrives, the
+/// daemon stops nothing and says who.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Take {
+    pub port: u16,
+    pub stop: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Taking {
+    /// jiyu holds the port now.
+    Held,
+    /// Something still listens on it, and jiyu did not take it. `None` for a
+    /// process of another user.
+    InUse { by: Option<Holder> },
+    /// No project's unified origin names this port.
+    Undeclared,
+}
 
 /// On the API rather than read off disk so that a UI on another machine
 /// can be swapped in (requirements: UI の分離; #202).

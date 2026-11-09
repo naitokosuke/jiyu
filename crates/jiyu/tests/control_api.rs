@@ -662,7 +662,7 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
         &path,
         Api {
             own: jiyu::daemon::Own {
-                reserved: Vec::new(),
+                reserved: jiyu::daemon::reserve::Reservations::default(),
                 log: Some(log.clone()),
                 ports_explanation: None,
             },
@@ -740,7 +740,7 @@ async fn the_missing_ports_row_carries_why_when_asked() {
         Api {
             servers,
             own: jiyu::daemon::Own {
-                reserved: Vec::new(),
+                reserved: jiyu::daemon::reserve::Reservations::default(),
                 log: None,
                 ports_explanation: Some(why),
             },
@@ -885,6 +885,70 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
         jiyu::approval::approved(&handles.approvals.borrow(), &root).map(|file| file.text),
         Some("[services]\nweb = 3000\napi = 3001\n".to_owned())
     );
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn taking_a_port_no_project_declares_takes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let taking = client::take(
+        &path,
+        &jiyu_api::Take {
+            port: 3000,
+            stop: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(taking, jiyu_api::Taking::Undeclared);
+
+    daemon.stop().await;
+}
+
+/// The holder recorded at the daemon's start may have exited since, and
+/// another process may have the port now: the answer names the one that
+/// has it when asked (requirements: 予約ポート).
+#[tokio::test]
+async fn a_taken_port_names_whoever_has_it_when_asked() {
+    let now = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = now.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let recorded = jiyu_api::ReservedPort {
+        port,
+        project: "shop".into(),
+        standing: jiyu_api::Standing::Taken {
+            by: Some(jiyu_api::Holder {
+                pid: u32::MAX,
+                process_name: "gone".into(),
+            }),
+        },
+    };
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            own: jiyu::daemon::Own {
+                reserved: jiyu::daemon::reserve::Reservations::new(
+                    vec![recorded],
+                    jiyu_proxy::routes::shared(jiyu_proxy::Routes::default()),
+                ),
+                log: None,
+                ports_explanation: None,
+            },
+            ..Api::empty()
+        },
+    )
+    .await;
+
+    let servers = client::servers(&path).await.unwrap();
+    let jiyu_api::Standing::Taken { by: Some(by) } = &servers.reserved[0].standing else {
+        panic!("someone listens on it: {:?}", servers.reserved);
+    };
+    assert_eq!(by.pid, std::process::id(), "not the holder that exited");
 
     daemon.stop().await;
 }
