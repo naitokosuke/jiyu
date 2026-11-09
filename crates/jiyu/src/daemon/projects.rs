@@ -25,7 +25,7 @@ pub fn approved_by_host(servers: &Servers, approvals: &Approvals) -> ApprovedByH
         let root = server.place.worktree.as_deref().unwrap_or(&server.place.dir);
         let approved = by_root.entry(root).or_insert_with(|| {
             let file = crate::approval::approved(approvals, Path::new(root))?;
-            Some(crate::config::project_settings(&file.path, &file.text).approved())
+            Some(crate::config::ProjectConfig::of(&file).approved())
         });
         if let Some(approved) = approved {
             let host = server.url.strip_prefix("https://").unwrap_or(&server.url);

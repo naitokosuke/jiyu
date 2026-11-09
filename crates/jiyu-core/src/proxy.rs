@@ -86,7 +86,15 @@ pub struct Presented {
 pub enum Outcome {
     NotSent,
     Kept(String),
-    Changed { sent: String, presented: String },
+    Changed {
+        sent: String,
+        presented: String,
+    },
+    /// Presented where the browser sent nothing, which only a unified
+    /// origin does ([`crate::unified`]).
+    Added {
+        presented: String,
+    },
 }
 
 impl Outcome {
@@ -103,7 +111,7 @@ impl Outcome {
 
     pub fn presented(&self) -> Option<&str> {
         match self {
-            Outcome::Changed { presented, .. } => Some(presented),
+            Outcome::Changed { presented, .. } | Outcome::Added { presented } => Some(presented),
             Outcome::NotSent | Outcome::Kept(_) => None,
         }
     }
@@ -151,11 +159,15 @@ pub fn present(
         origin: Outcome::of(rewrite.origin.as_deref(), sent_origin),
         referer: Outcome::of(rewrite.referer.as_deref(), sent_referer),
     };
-    let changes_something = record.changes().next().is_some();
-    changes_something.then_some(Presented { record })
+    Presented::of(record)
 }
 
 impl Presented {
+    pub(crate) fn of(record: Record) -> Option<Self> {
+        let changes_something = record.changes().next().is_some();
+        changes_something.then_some(Presented { record })
+    }
+
     pub fn apply(self, mut set: impl FnMut(Header, &str)) -> Record {
         for (header, value) in self.record.changes() {
             set(header, value);

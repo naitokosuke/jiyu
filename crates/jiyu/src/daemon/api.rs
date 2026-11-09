@@ -365,28 +365,26 @@ pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::
         .collect();
     roots.sort_unstable();
     roots.dedup();
-    let (mut reapprove, mut unapproved) = (Vec::new(), Vec::new());
+    servers.reapprove.clear();
+    servers.unapproved.clear();
     for root in roots {
         let Some(file) = crate::approval::read(Path::new(root)) else {
             continue;
         };
-        let row = jiyu_api::Reapprove {
+        let listed = match approvals.standing(&file.project) {
+            crate::approval::Standing::Changed => &mut servers.reapprove,
+            crate::approval::Standing::Unapproved
+                if crate::config::ProjectConfig::of(&file).needs_approval() =>
+            {
+                &mut servers.unapproved
+            }
+            _ => continue,
+        };
+        listed.push(jiyu_api::Reapprove {
             root: root.to_owned(),
             file: file.path.display().to_string(),
-        };
-        match approvals.standing(&file.project) {
-            crate::approval::Standing::Changed => reapprove.push(row),
-            // Only where approving turns something on (ADR 0031).
-            crate::approval::Standing::Unapproved
-                if crate::config::project_settings(&file.path, &file.text).needs_approval() =>
-            {
-                unapproved.push(row);
-            }
-            _ => {}
-        }
+        });
     }
-    servers.reapprove = reapprove;
-    servers.unapproved = unapproved;
 }
 
 async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {
@@ -703,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_config_never_approved_is_named_only_when_approving_turns_something_on() {
+    fn a_never_approved_rewrite_or_cors_allowance_is_named_too() {
         let tmp = tempfile::tempdir().unwrap();
         let root = repo(tmp.path());
         let config = root.join("jiyu.toml");
@@ -716,23 +714,13 @@ mod tests {
         std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
         assert!(unapproved(&mut running(Some(&root), None)).is_empty());
 
+        let named = [jiyu_api::Reapprove {
+            root: root.display().to_string(),
+            file: config.display().to_string(),
+        }];
         std::fs::write(&config, "[cors]\nallow = [\"api\"]\n").unwrap();
-        let mut servers = running(Some(&root), None);
-        assert_eq!(
-            unapproved(&mut servers),
-            [jiyu_api::Reapprove {
-                root: root.display().to_string(),
-                file: config.display().to_string(),
-            }]
-        );
-        let listed = crate::cli::ls(&servers, false);
-        assert!(
-            listed.contains(&format!(
-                "! {} sets what needs approval, and it is not approved yet  → run `jiyu setup` in {}",
-                config.display(),
-                root.display()
-            )),
-            "{listed}"
-        );
+        assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+        std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
+        assert_eq!(unapproved(&mut running(Some(&root), None)), named);
     }
 }

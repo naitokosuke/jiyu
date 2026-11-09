@@ -16,6 +16,7 @@
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`network`] shares the URLs on the local network when asked to
 //! - [`projects`] hands the proxy what approved project configs set
+//! - [`unified`] tells the proxy which names convert to a unified origin
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -43,6 +44,7 @@ pub mod retake;
 pub mod rotate;
 pub mod starts;
 pub mod state;
+pub mod unified;
 pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
@@ -154,6 +156,7 @@ pub async fn run() -> anyhow::Result<u8> {
     apply_settings(&proxy, &proxy_settings(&config.get()));
     tokio::spawn(follow_settings(proxy.clone(), config.clone()));
     tokio::spawn(projects::follow(proxy.clone(), view.clone(), approvals.clone()));
+    tokio::spawn(unified::follow(proxy.clone(), view.clone(), approvals.clone()));
     let standard = serve_http(&tx, &proxy, &ports, started_at_login).await;
     if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld).await {
         tokio::spawn(health::check_trust(
@@ -191,7 +194,12 @@ pub async fn run() -> anyhow::Result<u8> {
         ));
     }
 
-    let reserved = reserve::take(&config.get(), &routes).await;
+    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &routes).await;
+    tokio::spawn(reserve::follow(
+        reserved.clone(),
+        config.clone(),
+        approvals.clone(),
+    ));
 
     tokio::spawn(detector::run(
         tx.clone(),

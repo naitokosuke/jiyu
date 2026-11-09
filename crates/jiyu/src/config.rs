@@ -153,6 +153,9 @@ pub struct ProjectConfig {
     /// Needs no approval (ADR 0016): it can only take a URL away from the
     /// project's own servers.
     pub ignore: Ignore,
+    /// Needs approval: it changes what the browser's requests show an API.
+    /// Read only from [`crate::approval::approved`].
+    pub unified_origin: jiyu_core::unified::UnifiedOrigin,
     /// Needs approval (ADR 0038): the `Origin` and `Referer` an API is
     /// shown, by the API as `jiyu cors` names it.
     pub rewrite: std::collections::BTreeMap<String, jiyu_core::rewrite::Rewrite>,
@@ -168,7 +171,13 @@ pub struct Cors {
 }
 
 impl ProjectConfig {
-    /// What it sets that needs approval, for the proxy to use once it is.
+    /// The approved content of a project's config, as settings.
+    pub fn of(file: &crate::approval::ProjectFile) -> Self {
+        parse(&file.path, &file.text).unwrap_or_default()
+    }
+
+    /// What it sets for the rewrites and the CORS allowance, for the proxy
+    /// to use once it is approved (ADR 0038).
     pub fn approved(&self) -> jiyu_core::rewrite::Approved {
         jiyu_core::rewrite::Approved {
             rewrites: self.rewrite.clone(),
@@ -176,8 +185,9 @@ impl ProjectConfig {
         }
     }
 
+    /// Whether approving the config would turn something on.
     pub fn needs_approval(&self) -> bool {
-        !self.approved().is_empty()
+        self.unified_origin.origin.is_some() || !self.approved().is_empty()
     }
 }
 

@@ -178,7 +178,9 @@ proptest! {
                         Some(sent) => match outcome {
                             Outcome::Kept(kept) => prop_assert_eq!(kept, sent),
                             Outcome::Changed { sent: was, .. } => prop_assert_eq!(was, sent),
-                            Outcome::NotSent => prop_assert!(false, "a header that was sent is recorded as not sent"),
+                            Outcome::NotSent | Outcome::Added { .. } => {
+                                prop_assert!(false, "a header that was sent is recorded as not sent");
+                            }
                         },
                     }
                 }
