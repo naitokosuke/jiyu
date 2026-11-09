@@ -126,9 +126,9 @@ impl std::fmt::Display for UnknownKey {
 
 /// Only the one whose spelling the documents already fix is here: `tld` is
 /// the key ADR 0002 promised. For the rest of the unbuilt settings — not
-/// registering with the trust store, publishing on the network, Docker's
-/// ports — no key name has been decided, and guessing one here would put a
-/// name in the user's mouth that nothing else in jiyu uses.
+/// registering with the trust store, publishing on the network — no key
+/// name has been decided, and guessing one here would put a name in the
+/// user's mouth that nothing else in jiyu uses.
 const NOT_BUILT: [(&str, &str); 1] = [(
     "tld",
     "every name still ends in `.localhost`, which the CA's name constraints, \
