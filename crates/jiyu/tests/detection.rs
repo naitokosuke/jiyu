@@ -711,9 +711,9 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// A server `jiyu run` started, which would otherwise get a URL, kept from
-/// one by an ignore list; what comes back is the reason `jiyu ls --all`
-/// gives.
+/// A server a registered command started, which would otherwise get a URL,
+/// kept from one by an ignore list; what comes back is the reason
+/// `jiyu ls --all` gives.
 async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(repo_name(stem));
@@ -722,9 +722,12 @@ async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: 
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let config_dir = tmp.path().join("config");
     std::fs::create_dir(&config_dir).unwrap();
-    if let Some(text) = global {
-        std::fs::write(config_dir.join("config.toml"), text).unwrap();
-    }
+    let mut text = format!(
+        "dev_commands = [\"{} --exact helper_http_server\"]\n",
+        std::env::current_exe().unwrap().display()
+    );
+    text.push_str(global.unwrap_or_default());
+    std::fs::write(config_dir.join("config.toml"), text).unwrap();
     if let Some(text) = project {
         std::fs::write(root.join("jiyu.toml"), text).unwrap();
     }
@@ -733,7 +736,7 @@ async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: 
     let mut view = handles.view.clone();
     let config = Arc::new(jiyu::config::Live::new(config_dir));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
-    let server = spawn_server_marked(&root, true);
+    let server = spawn_server(&root);
     let pid = server.id();
 
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
