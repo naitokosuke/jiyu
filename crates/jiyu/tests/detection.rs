@@ -711,26 +711,32 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// A registered server, which would otherwise get a URL, kept from one by an
-/// ignore list; what comes back is the reason `jiyu ls --all` gives.
+/// A registered server, which would otherwise get a URL, kept from one by
+/// an ignore list; what comes back is the reason `jiyu ls --all` gives.
 async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(repo_name(stem));
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    let config = registering_the_helper(tmp.path());
-    if let Some(text) = global {
-        let path = tmp.path().join("config/config.toml");
-        let registered = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, format!("{registered}{text}")).unwrap();
-    }
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "dev_commands = [\"{} --exact helper_http_server\"]\n{}",
+            std::env::current_exe().unwrap().display(),
+            global.unwrap_or_default()
+        ),
+    )
+    .unwrap();
     if let Some(text) = project {
         std::fs::write(root.join("jiyu.toml"), text).unwrap();
     }
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
+    let config = Arc::new(jiyu::config::Live::new(config_dir));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
     let server = spawn_server(&root);
     let pid = server.id();
