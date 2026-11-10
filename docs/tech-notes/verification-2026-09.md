@@ -135,6 +135,11 @@ framework の中の `.app` は除外しないようにした
 `/etc/resolver` は存在せず、`/etc/hosts` にも該当の記述はない状態で、`dscacheutil` と Node.js の `dns.lookup` が `shop.localhost`、`fix-cart.shop.localhost`、`api.main.shop.localhost`、`a.b.c.d.localhost` をいずれも `::1` と `127.0.0.1` に解決した
 `dscacheutil` は `::1` を先に返し、Node.js の `dns.lookup` は `127.0.0.1` を先に返したことがあり、順序は呼び出し方によって異なった
 
+2026-11-10 に macOS 27.2 で、利用者が `jiyu hosts add` を実行した
+jiyu は `*.localhost` がすでにループバックへ解決されることを示し、管理者の認可を求めず、`/etc/hosts` に何も書かなかった
+ほかの経路で名前が解決できる環境では何も登録しないという決定（[jiyu hosts add / remove](../requirements.md#jiyu-hosts-add--remove)）のとおりである
+実際の `/etc/hosts` に書いて解決するところまでは、解決しないマシンでの確認として残る
+
 ## launchd のソケット渡しでの標準ポート（macOS 27）
 
 `tools/probes/launchd-socket.sh` を利用者が自分の端末で実行した
