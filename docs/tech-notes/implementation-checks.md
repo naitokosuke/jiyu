@@ -75,7 +75,10 @@ jiyu は同居を実行時に検知して扱うため、結果によって振る
 
 ## 置き換え型の CA 環境変数を使うランタイム
 
-Python（`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE`）と Ruby を、実装時の結合テストで確かめる
+確認済み（[実機検証の記録](verification-2026-09.md#ssr-ランタイムの-ca-環境変数)）
+`jiyu run` の連結バンドルを `SSL_CERT_FILE` に渡した Python は、jiyu の URL と公開サイトの両方を取得できた
+そのため効く場合の決定を採り、`jiyu doctor` は `python3` に実際に問い合わせて示す
+macOS 付属の Ruby は、信頼ストアに登録した Root CA をキーチェーンから参照するため、変数なしでも取得できた
 
 - 効く場合は、対応ランタイムとして `jiyu doctor` に示す
 - 効かない場合は、信頼ストアへの登録を併用する経路（pip 24.2 以降の truststore など）を `jiyu doctor` に示す（[ADR 0009](../adr/0009-ssr-ca-env.md)）
