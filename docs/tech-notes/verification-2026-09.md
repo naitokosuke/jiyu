@@ -152,6 +152,28 @@ macOS 同梱の curl で次を確かめた
 - `https://nothing.localhost/` は `-6` と `-4` のどちらでも `404`（割り当てのない名前）を返し、証明書の検証も通った
   System キーチェーンに登録した jiyu の Root を、macOS の curl も信頼している
 
+## 拡張機能を本物のブラウザで（2026-11-10）
+
+macOS 27.2（ビルド 26B123）と Google Chrome 157.0.8103.51 で、利用者が自分の端末で `cargo xtask probe` を実行した
+承認の質問には利用者が答え、ほかの操作は probe と `jiyu browser` が行った
+
+二つの Worktree（`main-2.jiyu-probe.localhost` と `fix-3.jiyu-probe.localhost`）のどちらでも、次がすべて成り立った
+
+- `[forward]` で jiyu が転送した `/api` への要求に、API は `Origin: http://localhost:3000` と、前を統一 Origin に替えた `Referer` を受け取った
+- API が `Domain=localhost` で付けたクッキーは、その Worktree の名前のクッキーとして保たれ、その Worktree からの要求にだけ戻った
+- 専用のブラウザから `https://httpbin.org/anything` を呼ぶと、jiyu がインターセプトして `Origin: http://localhost:3000` で届け、ページは応答を読めた
+- 二つの Worktree がほぼ同時にログインを始め、認証サービスが統一 Origin へ返した応答は、`state` によってそれぞれ始めた Worktree へ戻った
+- 実行の前後で、キーチェーンの証明書は一枚も増えなかった
+
+インターセプト用の証明書を Chrome が警告なしに受け入れたため、起動時の引数で鍵を指定する方式（[ADR 0039](../adr/0039-chromium-profile-for-interception.md)）は実機の Chrome で働く
+ふだんのブラウザで開いたページから httpbin.org への要求は jiyu を通らず、インターセプトは専用のブラウザの中に限られた
+
+途中で見つけた穴は、どれも probe の側にあり、jiyu の振る舞いは設計どおりだった
+
+- PATH に無い jiyu を見つけられず、二つの開発サーバーが同じポートを選んで片方が起動しなかった（#280）
+- 偽の認証サービスが、ログインでない要求もログインとして数えた（#282）
+- probe が消した Worktree を jiyu が忘れ、次の実行で新しい URL としてふだんのブラウザに開き、そこでもページのスクリプトが走った（#284）
+
 ## 検証できなかったもの
 
 次の事項はここでは確かめられなかった
