@@ -86,8 +86,14 @@ fn run() -> Result<bool, String> {
     let events = dir.join("events.log");
     std::fs::create_dir_all(&main).map_err(|e| format!("cannot create {}: {e}", main.display()))?;
 
-    let api = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    let auth = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    // Ports that stay the same from run to run keep the jiyu.toml the same,
+    // so an approval made once stands for the next run.
+    let api = (8800..8900)
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+        .ok_or("no free port between 8800 and 8899")?;
+    let auth = (8800..8900)
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+        .ok_or("no free port between 8800 and 8899")?;
     let api_port = api.local_addr().map_err(|e| e.to_string())?.port();
     let auth_port = auth.local_addr().map_err(|e| e.to_string())?.port();
     repository(&main, &fix, api_port)?;
@@ -335,17 +341,50 @@ fn report(seen: &[HashMap<String, String>]) -> bool {
             &format!("this worktree's callback got state {state}"),
         );
     }
-    let provider = seen
-        .iter()
-        .filter(|e| e.get("event").is_some_and(|v| v == "authorize"))
-        .count();
+    let (logins, lost) = logins(seen);
     println!();
     passed &= line(
-        provider == WORKTREES.len(),
-        "The provider was asked once per worktree",
-        &format!("the provider was asked {provider} times"),
+        !logins.is_empty() && lost.is_empty(),
+        &format!(
+            "Each of the {} logins the provider answered came back to the worktree that started it",
+            logins.len()
+        ),
+        &format!("these logins did not come back to the worktree that started them: {lost:?}"),
     );
+    for stray in of(seen, "stray").filter_map(|e| e.get("line")) {
+        println!("  · The provider also got a request that is no login: {stray}");
+    }
     passed
+}
+
+fn of<'a>(
+    seen: &'a [HashMap<String, String>],
+    event: &'static str,
+) -> impl Iterator<Item = &'a HashMap<String, String>> {
+    seen.iter()
+        .filter(move |e| e.get("event").is_some_and(|v| v == event))
+}
+
+/// The states of the logins the provider answered, and those of them that
+/// did not come back to the worktree that started them. A worktree's
+/// login carries its name before the `-`.
+fn logins(seen: &[HashMap<String, String>]) -> (Vec<&str>, Vec<&str>) {
+    let logins: Vec<&str> = of(seen, "authorize")
+        .filter_map(|e| e.get("state"))
+        .map(String::as_str)
+        .collect();
+    let lost = logins
+        .iter()
+        .copied()
+        .filter(|state| {
+            let started_by = state.split('-').next().unwrap_or_default();
+            !of(seen, "callback").any(|e| {
+                e.get("state").is_some_and(|s| s == state)
+                    && e.get("worktree").is_some_and(|w| w == started_by)
+            })
+        })
+        .collect();
+    (logins, lost)
 }
 
 fn line(ok: bool, pass: &str, fail: &str) -> bool {
@@ -472,6 +511,11 @@ fn api_answer(request: &Request, events: &Path) -> Response {
 }
 
 fn auth_answer(request: &Request, events: &Path) -> Response {
+    if request.path() != "/authorize" {
+        let first = format!("{} {}", request.method, request.target);
+        record(events, &[("event", "stray"), ("line", &first)]);
+        return Response::status("404 Not Found", Vec::new());
+    }
     let redirect = request.param("redirect_uri").unwrap_or_default();
     let state = request.param("state").unwrap_or_default();
     record(
@@ -680,6 +724,24 @@ mod tests {
     fn decodes_the_callback_the_dev_server_sends() {
         assert_eq!(decode(CALLBACK_ENCODED), format!("{UNIFIED}/callback"));
         assert_eq!(decode("a+b%2"), "a b%2");
+    }
+
+    #[test]
+    fn a_login_counts_as_back_only_at_the_worktree_that_started_it() {
+        let event = |fields: &[(&str, &str)]| -> HashMap<String, String> {
+            fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let seen = vec![
+            event(&[("event", "authorize"), ("state", "main-1")]),
+            event(&[("event", "authorize"), ("state", "fix-2")]),
+            event(&[("event", "stray"), ("line", "GET /favicon.ico")]),
+            event(&[("event", "callback"), ("worktree", "main"), ("state", "main-1")]),
+            event(&[("event", "callback"), ("worktree", "main"), ("state", "fix-2")]),
+        ];
+        assert_eq!(logins(&seen), (vec!["main-1", "fix-2"], vec!["fix-2"]));
     }
 
     #[test]
