@@ -66,9 +66,9 @@ pub(crate) fn dev(args: &[String]) -> ExitCode {
 }
 
 fn run() -> Result<bool, String> {
-    let jiyu = Command::new("jiyu").arg("--version").output();
-    if !jiyu.is_ok_and(|out| out.status.success()) {
-        return Err("`jiyu` is not on PATH; install it first".into());
+    let installed = jiyu().arg("--version").output();
+    if !installed.is_ok_and(|out| out.status.success()) {
+        return Err("no jiyu to run: put it on PATH, or name it with JIYU=/path/to/jiyu".into());
     }
     if TcpListener::bind("127.0.0.1:3000").is_err() {
         println!(
@@ -77,7 +77,10 @@ fn run() -> Result<bool, String> {
     }
     let keychains = certificates();
 
-    let dir = std::env::temp_dir().join(format!("jiyu-probe-{}", std::process::id()));
+    // The same place every run, so the worktrees keep their URLs; a run cut
+    // short leaves it behind for the next to clear.
+    let dir = std::env::temp_dir().join("jiyu-probe");
+    let _ = std::fs::remove_dir_all(&dir);
     let main = dir.join("jiyu-probe");
     let fix = dir.join("jiyu-probe-fix");
     let events = dir.join("events.log");
@@ -99,9 +102,15 @@ fn run() -> Result<bool, String> {
 
     let mut servers = Vec::new();
     let mut urls = Vec::new();
+    let mut opened = false;
     let outcome = (|| {
+        // Each starts looking past the port the one before took: that one
+        // may not have bound it yet, so it still looks free.
+        let mut from = 8700;
         for (worktree, place) in WORKTREES.iter().zip([&main, &fix]) {
-            servers.push(start_dev(place, worktree, &events, auth_port)?);
+            let (server, port) = start_dev(place, worktree, &events, auth_port, from)?;
+            servers.push(server);
+            from = port + 1;
         }
         println!("Waiting for jiyu to give both worktrees a URL…");
         for place in [&main, &fix] {
@@ -113,7 +122,7 @@ fn run() -> Result<bool, String> {
 
         println!();
         println!("jiyu now asks you to approve the probe's jiyu.toml. Answer y to run the checks.");
-        let approved = Command::new("jiyu").arg("setup").current_dir(&main).status();
+        let approved = jiyu().arg("setup").current_dir(&main).status();
         if !approved.is_ok_and(|status| status.success()) {
             return Err("not approved, so there is nothing to check".to_owned());
         }
@@ -123,10 +132,11 @@ fn run() -> Result<bool, String> {
         println!();
         println!("Opening both worktrees in `jiyu browser`. The pages log in by themselves; leave them be.");
         for url in &urls {
-            let opened = Command::new("jiyu").args(["browser", url]).status();
-            if !opened.is_ok_and(|status| status.success()) {
+            let launched = jiyu().args(["browser", url]).status();
+            if !launched.is_ok_and(|status| status.success()) {
                 return Err(format!("`jiyu browser {url}` failed"));
             }
+            opened = true;
             // The second launch hands its URL to the first, which has to
             // hold the profile by then.
             thread::sleep(Duration::from_secs(3));
@@ -152,11 +162,20 @@ fn run() -> Result<bool, String> {
     });
     let _ = std::fs::remove_dir_all(&dir);
     println!();
-    println!("Removed the probe's repository. The dedicated browser stays open; close it when done.");
+    println!("Removed the probe's repository.");
+    if opened {
+        println!("The dedicated browser stays open; close it when done.");
+    }
     println!(
         "Its two URLs stay in `jiyu ls --all` as stopped, and its approval stays on record; neither does anything."
     );
     result
+}
+
+/// The jiyu that `JIYU` names, or the one on PATH. A binary built from a
+/// checkout is often on neither path a shell looks in.
+fn jiyu() -> Command {
+    Command::new(std::env::var_os("JIYU").unwrap_or_else(|| "jiyu".into()))
 }
 
 fn repository(main: &Path, fix: &Path, api_port: u16) -> Result<(), String> {
@@ -204,12 +223,18 @@ fn repository(main: &Path, fix: &Path, api_port: u16) -> Result<(), String> {
     git(&["worktree", "add", "-b", "fix", &fix.display().to_string()])
 }
 
-fn start_dev(place: &Path, worktree: &str, events: &Path, auth_port: u16) -> Result<Child, String> {
-    let port = (8700..8800)
+fn start_dev(
+    place: &Path,
+    worktree: &str,
+    events: &Path,
+    auth_port: u16,
+    from: u16,
+) -> Result<(Child, u16), String> {
+    let port = (from..8800)
         .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .ok_or("no free port between 8700 and 8799")?;
+        .ok_or("no free port below 8800")?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    Command::new("jiyu")
+    jiyu()
         .arg("run")
         .arg("--")
         .arg(me)
@@ -224,13 +249,14 @@ fn start_dev(place: &Path, worktree: &str, events: &Path, auth_port: u16) -> Res
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+        .map(|server| (server, port))
         .map_err(|e| format!("cannot start the dev server: {e}"))
 }
 
 fn url_of(place: &Path) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_mins(1);
     while Instant::now() < deadline {
-        if let Ok(out) = Command::new("jiyu").arg("url").current_dir(place).output()
+        if let Ok(out) = jiyu().arg("url").current_dir(place).output()
             && out.status.success()
         {
             let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
