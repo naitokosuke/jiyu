@@ -119,6 +119,7 @@ fn run() -> Result<bool, String> {
             from = port + 1;
         }
         println!("Waiting for jiyu to give both worktrees a URL…");
+        println!("jiyu may also open them in your everyday browser, where the pages do nothing.");
         for place in [&main, &fix] {
             urls.push(url_of(place)?);
         }
@@ -138,7 +139,7 @@ fn run() -> Result<bool, String> {
         println!();
         println!("Opening both worktrees in `jiyu browser`. The pages log in by themselves; leave them be.");
         for url in &urls {
-            let launched = jiyu().args(["browser", url]).status();
+            let launched = jiyu().args(["browser", &format!("{url}/?run")]).status();
             if !launched.is_ok_and(|status| status.success()) {
                 return Err(format!("`jiyu browser {url}` failed"));
             }
@@ -453,6 +454,12 @@ fn page(worktree: &str) -> String {
 <p id=s>Calling the API…</p>
 <script>
 (async () => {{
+  // jiyu opens a new URL in the everyday browser too; only the page the
+  // probe opened in `jiyu browser` runs the checks.
+  if (new URLSearchParams(location.search).get('run') === null) {{
+    document.getElementById('s').textContent = 'cargo xtask probe runs this page in jiyu browser; nothing happens here.';
+    return;
+  }}
   await fetch('/api/session?worktree={worktree}', {{method: 'POST'}}).catch(() => {{}});
   await fetch('/api/me?worktree={worktree}').catch(() => {{}});
   let seen;
