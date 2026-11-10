@@ -127,6 +127,9 @@ fn run() -> Result<bool, String> {
             if !opened.is_ok_and(|status| status.success()) {
                 return Err(format!("`jiyu browser {url}` failed"));
             }
+            // The second launch hands its URL to the first, which has to
+            // hold the profile by then.
+            thread::sleep(Duration::from_secs(3));
         }
         wait_for_logins(&events);
         Ok(())
