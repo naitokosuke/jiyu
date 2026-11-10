@@ -157,4 +157,6 @@ macOS 同梱の curl で次を確かめた
 次の事項はここでは確かめられなかった
 いずれも結果ごとの決定を[実装時に確認する事項](implementation-checks.md)に定めてある
 
-- macOS 15 の `/etc/resolver/localhost`、Linux の Avahi、Python の CA 環境変数（該当する環境がない、または実行が許可されなかった）
+- macOS 15 の `/etc/resolver/localhost` と Linux の Avahi（該当する環境がない）
+
+Python の CA 環境変数は、この時点では実行が許可されず、実装後に確かめた（[SSR ランタイムの CA 環境変数](#ssr-ランタイムの-ca-環境変数)）
