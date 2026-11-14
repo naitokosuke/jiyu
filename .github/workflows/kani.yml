@@ -70,7 +70,7 @@ jobs:
               --harness table::verification::reserve_keeps_the_invariant
     name: prove (${{ matrix.group }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
       # Kani brings its own Rust; rust-toolchain.toml does not apply here.
       - uses: model-checking/kani-github-action@v1.1
         with:
