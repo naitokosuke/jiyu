@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub use jiyu_core::ports::{Entry, Ports};
+pub use jiyu_core::ports::Ports;
 
 use crate::store::{read_json_or_default, write_json};
 
@@ -18,7 +18,7 @@ pub fn load() -> Ports {
     }
 }
 
-pub fn load_from(path: &Path) -> Ports {
+fn load_from(path: &Path) -> Ports {
     read_json_or_default(path)
 }
 
@@ -29,6 +29,6 @@ pub fn save(ports: &Ports) -> anyhow::Result<()> {
 
 /// In the data directory, not the settings: which port is used in which
 /// directory belongs to this machine, not to settings carried between them.
-pub fn path() -> anyhow::Result<PathBuf> {
+fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("registered-ports.json"))
 }

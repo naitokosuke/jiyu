@@ -176,6 +176,23 @@ pub fn root_path(dir: &Path) -> PathBuf {
     dir.join(ROOT_FILE)
 }
 
+/// Takes the CA out of `dir`. A file already gone is not an error, so a
+/// removal cut short can be run again; the one that failed is named.
+pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
+    for file in [
+        ROOT_FILE,
+        INTERMEDIATE_FILE,
+        INTERMEDIATE_KEY_FILE,
+        PERMITTED_FILE,
+    ] {
+        match fs::remove_file(dir.join(file)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err((file, err)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub struct Authority {
     issuer: Issuer<'static, KeyPair>,
     intermediate: CertificateDer<'static>,

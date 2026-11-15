@@ -101,13 +101,7 @@ async fn ties() -> crate::registered::Ports {
     };
     match ports {
         Some(ports) => crate::registered::Ports {
-            ports: ports
-                .into_iter()
-                .map(|tied| crate::registered::Entry {
-                    port: tied.port,
-                    dir: tied.dir,
-                })
-                .collect(),
+            ports: ports.into_iter().map(Into::into).collect(),
         },
         None => crate::registered::load(),
     }
@@ -121,26 +115,9 @@ async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_ap
         return Ok(ports);
     }
     let mut ports = crate::registered::load();
-    match change {
-        jiyu_api::PortChange::Tie { port, dir } => {
-            ports.add(port, dir);
-        }
-        jiyu_api::PortChange::Untie { port } => {
-            ports.remove(port);
-        }
-        jiyu_api::PortChange::UntieAll { dir } => {
-            ports.remove_all_in(&dir);
-        }
-    }
+    ports.apply(change);
     crate::registered::save(&ports)?;
-    Ok(ports
-        .ports
-        .iter()
-        .map(|entry| jiyu_api::TiedPort {
-            port: entry.port,
-            dir: entry.dir.clone(),
-        })
-        .collect())
+    Ok(jiyu_core::state::tied(&ports))
 }
 
 fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
@@ -485,7 +462,7 @@ fn opening(choice: UrlChoice) -> Opening {
 }
 
 fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::{IsTerminal, Write};
     for (i, url) in urls.iter().enumerate() {
         eprintln!("  {}. {url}", i + 1);
     }
@@ -495,14 +472,20 @@ fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
     }
     eprint!("Open which? [1-{}] ", urls.len());
     std::io::stderr().flush()?;
+    Ok(read_pick(urls)?.cloned())
+}
+
+/// The item of a list numbered from 1 that the line typed next names;
+/// anything else names none.
+pub(crate) fn read_pick<T>(items: &[T]) -> anyhow::Result<Option<&T>> {
+    use std::io::BufRead;
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
     Ok(answer
         .trim()
         .parse::<usize>()
         .ok()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|i| urls.get(i).cloned()))
+        .and_then(|n| items.get(n.checked_sub(1)?)))
 }
 
 pub async fn watch() -> anyhow::Result<ExitCode> {
