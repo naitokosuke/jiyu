@@ -32,9 +32,12 @@ concurrency:
 # `jiyu-core` exposes and `crates/jiyu` exercises reads as unchecked when
 # it is checked. It costs a run of the whole suite per mutant — 21 minutes
 # against 4 on the pull request that measured both — so the weekly run
-# pays for it and a pull request gets the cheap answer, with the survivors
-# it over-reports. `--timeout` goes with it: the one cargo-mutants sets
-# from its own baseline is too short for that suite.
+# pays for it on every mutant. A pull request asks jiyu-core's own tests
+# first and pays for the whole suite only on the mutants they did not
+# catch (`--iterate`), which failed a third of pull requests on code the
+# suite checks while they were the whole answer (#304). `--timeout` goes
+# with it: the one cargo-mutants sets from its own baseline is too short
+# for that suite.
 jobs:
   mutants:
     runs-on: ubuntu-latest
@@ -62,11 +65,20 @@ jobs:
         if: steps.changed.outputs.skip != 'true'
         with:
           tool: cargo-mutants
+      # cargo-mutants exits 2 when a mutant was missed and 3 when one timed
+      # out; only those go on to the whole suite, and any other failure is
+      # the job's.
       - name: Mutants in the diff
         if: github.event_name == 'pull_request'
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
-          cargo mutants -p jiyu-core --in-diff pr.diff -j 2
+          status=0
+          cargo mutants -p jiyu-core --in-diff pr.diff -j 2 || status=$?
+          case "$status" in
+            0) ;;
+            2|3) cargo mutants -p jiyu-core --in-diff pr.diff --iterate --test-workspace=true --timeout 120 -j 2 ;;
+            *) exit "$status" ;;
+          esac
       - name: Mutants in the whole crate
         if: github.event_name != 'pull_request' && steps.changed.outputs.skip != 'true'
         run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2

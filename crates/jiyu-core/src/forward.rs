@@ -182,6 +182,20 @@ mod tests {
         assert_eq!(origin("http://localhost:8080?x"), "http://localhost:8080");
     }
 
+    #[test]
+    fn an_origin_is_the_url_up_to_its_path() {
+        assert_eq!(
+            origin("https://main.shop.localhost/cart?x=1"),
+            "https://main.shop.localhost"
+        );
+        assert_eq!(origin("http://localhost:1111"), "http://localhost:1111");
+        assert_eq!(origin("http://localhost:1111/"), "http://localhost:1111");
+        // `Origin: null`, and anything else a browser may send that is not
+        // a URL, is carried as it is rather than turned into an empty one.
+        assert_eq!(origin("null"), "null");
+        assert_eq!(origin(""), "");
+    }
+
     fn segment() -> impl Strategy<Value = String> {
         "[a-z0-9_.-]{1,8}"
     }
