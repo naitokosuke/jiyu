@@ -20,77 +20,91 @@ const RECLAIM_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Writes the table whenever the core publishes new records. The watch
 /// channel keeps only the latest records, so a burst of changes is written once.
-pub async fn save_on_change(store: Store, mut records: watch::Receiver<Vec<Record>>) {
-    while records.changed().await.is_ok() {
-        let latest = records.borrow_and_update().clone();
-        let store = store.clone();
-        match tokio::task::spawn_blocking(move || store.save(latest)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::error!(%err, "saving the assignments failed"),
-            Err(err) => tracing::error!(%err, "saving the assignments panicked"),
-        }
-    }
+pub async fn save_on_change(store: Store, records: watch::Receiver<Vec<Record>>) {
+    save_each(
+        records,
+        move |latest| store.save(latest),
+        "saving the assignments failed",
+        "saving the assignments panicked",
+    )
+    .await;
 }
 
 /// Keeps the ports tied by hand on disk (ADR 0024).
 ///
 /// The core owns them, so this is the only writer: two `jiyu register`
 /// commands at once each ask the core, and the core answers one at a time.
-pub async fn save_ports_on_change(mut ports: watch::Receiver<std::sync::Arc<crate::registered::Ports>>) {
-    while ports.changed().await.is_ok() {
-        let latest = crate::registered::Ports::clone(&ports.borrow_and_update());
-        if let Err(err) = tokio::task::spawn_blocking(move || crate::registered::save(&latest)).await {
-            tracing::error!(%err, "saving the tied ports panicked");
-        }
-    }
+pub async fn save_ports_on_change(ports: watch::Receiver<std::sync::Arc<crate::registered::Ports>>) {
+    save_each(
+        ports,
+        |latest| crate::registered::save(&latest),
+        "saving the tied ports failed",
+        "saving the tied ports panicked",
+    )
+    .await;
 }
 
 pub async fn save_approvals_on_change(
-    mut approvals: watch::Receiver<std::sync::Arc<crate::approval::Approvals>>,
+    approvals: watch::Receiver<std::sync::Arc<crate::approval::Approvals>>,
 ) {
-    while approvals.changed().await.is_ok() {
-        let latest = crate::approval::Approvals::clone(&approvals.borrow_and_update());
-        match tokio::task::spawn_blocking(move || crate::approval::save(&latest)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "saving the approvals failed"),
-            Err(err) => tracing::error!(%err, "saving the approvals panicked"),
-        }
-    }
+    save_each(
+        approvals,
+        |latest| crate::approval::save(&latest),
+        "saving the approvals failed",
+        "saving the approvals panicked",
+    )
+    .await;
 }
 
-pub async fn save_choices_on_change(mut choices: watch::Receiver<std::collections::BTreeSet<Item>>) {
-    while choices.changed().await.is_ok() {
-        let latest = choices.borrow_and_update().clone();
-        if let Err(err) = tokio::task::spawn_blocking(move || crate::choices::save(&latest)).await {
-            tracing::error!(%err, "saving the choices panicked");
-        }
-    }
+pub async fn save_choices_on_change(choices: watch::Receiver<std::collections::BTreeSet<Item>>) {
+    save_each(
+        choices,
+        |latest| crate::choices::save(&latest),
+        "saving the choices failed",
+        "saving the choices panicked",
+    )
+    .await;
 }
 
-pub async fn save_history_on_change(mut history: watch::Receiver<BTreeMap<Item, History>>) {
-    while history.changed().await.is_ok() {
-        let latest = history.borrow_and_update().clone();
-        match tokio::task::spawn_blocking(move || crate::choices::save_history(&latest)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::error!(%err, "saving the health history failed"),
-            Err(err) => tracing::error!(%err, "saving the health history panicked"),
-        }
-    }
+pub async fn save_history_on_change(history: watch::Receiver<BTreeMap<Item, History>>) {
+    save_each(
+        history,
+        |latest| crate::choices::save_history(&latest),
+        "saving the health history failed",
+        "saving the health history panicked",
+    )
+    .await;
 }
 
 /// Keeps the list of repositories with a URL, which the shell hook reads to
 /// decide where the replacing CA variables apply (ADR 0009).
 pub async fn write_repos_on_change(files: crate::ssr::Files, mut records: watch::Receiver<Vec<Record>>) {
-    loop {
-        let latest = records.borrow_and_update().clone();
-        let files = files.clone();
-        match tokio::task::spawn_blocking(move || files.write_repos(&latest)).await {
+    records.mark_changed();
+    save_each(
+        records,
+        move |latest| files.write_repos(&latest),
+        "writing the repository list failed",
+        "writing the repository list panicked",
+    )
+    .await;
+}
+
+async fn save_each<T, E>(
+    mut latest: watch::Receiver<T>,
+    save: impl Fn(T) -> Result<(), E> + Clone + Send + 'static,
+    failed: &'static str,
+    panicked: &'static str,
+) where
+    T: Clone + Send + Sync + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    while latest.changed().await.is_ok() {
+        let value = latest.borrow_and_update().clone();
+        let save = save.clone();
+        match tokio::task::spawn_blocking(move || save(value)).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "writing the repository list failed"),
-            Err(err) => tracing::error!(%err, "writing the repository list panicked"),
-        }
-        if records.changed().await.is_err() {
-            return;
+            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "{failed}"),
+            Err(err) => tracing::error!(%err, "{panicked}"),
         }
     }
 }

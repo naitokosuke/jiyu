@@ -381,7 +381,7 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
     std::fs::create_dir_all(plist.parent().expect("the plist has a directory"))?;
     let state = jiyu_platform::paths::state_dir()?;
     std::fs::create_dir_all(&state)?;
-    let log = state.join("daemon.log");
+    let log = crate::logs::path()?;
 
     if service::is_loaded() {
         stop_agent()?;
@@ -520,7 +520,7 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let log = jiyu_platform::paths::state_dir()?.join("daemon.log");
+    let log = crate::logs::path()?;
     anyhow::bail!("the jiyu daemon did not start; see {}", log.display())
 }
 

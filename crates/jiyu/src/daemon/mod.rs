@@ -75,7 +75,7 @@ pub async fn run() -> anyhow::Result<u8> {
     // one. The ones still listening are how their dev servers are recognised
     // rather than named again (#135); the ones that ended while no daemon
     // was watching are nothing to this one, so they go.
-    table.forget_ended(|process| jiyu_platform::listen::started_at(process.pid) == Some(process.started_at));
+    table.forget_ended(state::alive);
     let choices = crate::choices::Choices::load()?;
     // Read once: every name, certificate and DNS answer of this daemon
     // ends in it, and another one comes with a restart (ADR 0032).

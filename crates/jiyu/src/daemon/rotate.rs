@@ -72,7 +72,7 @@ fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
 /// over the file that launchd does not take, so the loss is bounded here
 /// rather than removed.
 fn rotate(path: &Path) -> std::io::Result<()> {
-    let previous = crate::logs::previous_path(path);
+    let previous = crate::daemon::logfile::previous_path(path);
     let mut current = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
     let mut kept = std::fs::File::create(&previous)?;
     std::io::copy(&mut current, &mut kept)?;
@@ -97,12 +97,12 @@ mod tests {
     }
 
     fn previous_len(path: &Path) -> Option<u64> {
-        let meta = std::fs::metadata(crate::logs::previous_path(path));
+        let meta = std::fs::metadata(crate::daemon::logfile::previous_path(path));
         meta.ok().map(|it| it.len())
     }
 
     fn previous(path: &Path) -> String {
-        std::fs::read_to_string(crate::logs::previous_path(path)).unwrap()
+        std::fs::read_to_string(crate::daemon::logfile::previous_path(path)).unwrap()
     }
 
     #[test]

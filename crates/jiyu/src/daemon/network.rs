@@ -77,12 +77,7 @@ pub async fn run(parts: Parts) {
     let mut serving: Option<Serving> = None;
     let mut reported: Option<Check> = None;
     let mut published_routes = routes.subscribe();
-    let mut tick = tokio::time::interval(
-        Item::Network
-            .watch()
-            .interval()
-            .expect("the shared names are looked at on a timer"),
-    );
+    let mut tick = tokio::time::interval(super::health::every(Item::Network));
     loop {
         tokio::select! {
             _ = tick.tick() => {}

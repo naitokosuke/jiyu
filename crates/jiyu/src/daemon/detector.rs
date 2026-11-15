@@ -71,6 +71,9 @@ struct Listing {
     starts: BTreeMap<u32, Option<u64>>,
     seen_pids: Option<BTreeSet<u32>>,
     young: HashMap<u32, u32>,
+    processes: Processes,
+    decided: HashMap<ServerId, (Option<u64>, Decision)>,
+    known_processes: BTreeMap<u32, listen::ProcessInfo>,
 }
 
 impl Listing {
@@ -147,9 +150,6 @@ pub async fn run(
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
-    let mut processes = Some(Processes::new());
-    let mut decided = Some(HashMap::new());
-    let mut known_processes = Some(BTreeMap::new());
     let mut listing = Some(Listing {
         sockets: Vec::new(),
         summary: None,
@@ -163,6 +163,9 @@ pub async fn run(
         starts: BTreeMap::new(),
         seen_pids: None,
         young: HashMap::new(),
+        processes: Processes::new(),
+        decided: HashMap::new(),
+        known_processes: BTreeMap::new(),
     });
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();
@@ -194,27 +197,17 @@ pub async fn run(
 
         let now = Instant::now();
         if now >= next_scan {
-            let mut owned = processes.take().expect("processes are returned after each scan");
-            let mut known = decided.take().expect("decisions are returned after each scan");
-            let mut infos = known_processes
-                .take()
-                .expect("process info is returned after each scan");
             let mut seen = listing
                 .take()
                 .expect("the listeners are returned after each scan");
             let settings = config.get();
             let started = Instant::now();
-            let (owned, known, infos, mut seen, scanned) = tokio::task::spawn_blocking(move || {
-                let result = scan(
-                    &mut owned, own_pid, own_uid, &settings, &mut known, &mut infos, &mut seen,
-                );
-                (owned, known, infos, seen, result)
+            let (mut seen, scanned) = tokio::task::spawn_blocking(move || {
+                let result = scan(own_pid, own_uid, &settings, &mut seen);
+                (seen, result)
             })
             .await
             .expect("the scan does not panic");
-            processes = Some(owned);
-            decided = Some(known);
-            known_processes = Some(infos);
             for id in std::mem::take(&mut seen.reconsider) {
                 settler.forget(id);
                 retries.remove(&id);
@@ -291,18 +284,18 @@ struct Decision {
 type Scanned = HashMap<ServerId, (Candidate, Decision)>;
 
 fn scan(
-    processes: &mut Processes,
     own_pid: u32,
     own_uid: u32,
     settings: &crate::config::Config,
-    decided: &mut HashMap<ServerId, (Option<u64>, Decision)>,
-    known: &mut BTreeMap<u32, listen::ProcessInfo>,
     listing: &mut Listing,
 ) -> Result<Option<Scanned>, listen::ListError> {
     counts::SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if !listing.worth_listing(own_pid) {
         return Ok(None);
     }
+    let processes = &mut listing.processes;
+    let decided = &mut listing.decided;
+    let known = &mut listing.known_processes;
     counts::LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut sockets = listen::listening_tcp()?;
     sockets.sort_unstable_by_key(|s| (s.pid, s.addr));
