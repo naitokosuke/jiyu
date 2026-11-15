@@ -1,5 +1,9 @@
 //! OS-specific boundaries and their macOS and Linux implementations.
 
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+
 pub mod browser;
 pub mod bundle;
 pub mod desktop;
@@ -35,6 +39,38 @@ pub(crate) fn unescape_xml(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
+}
+
+pub(crate) const TEE: &str = "/usr/bin/tee";
+
+pub(crate) fn sudo_tee(path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/sudo");
+    command.arg(TEE).arg(path);
+    command
+}
+
+/// Hands `input` to `command` on its standard input and waits for it.
+/// Standard output goes nowhere: `tee` would only echo the input back.
+/// Standard error is the caller's to decide, because `sudo` asks for the
+/// password there.
+pub(crate) fn feed(command: &mut Command, input: &[u8]) -> io::Result<ExitStatus> {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    // The pipe closes at the end of this statement, before the wait, or a
+    // child that reads to the end of its input would never get there.
+    child
+        .stdin
+        .take()
+        .expect("the child was given a pipe for its standard input")
+        .write_all(input)?;
+    child.wait()
+}
+
+#[cfg(test)]
+pub(crate) fn args(command: &Command) -> Vec<String> {
+    command
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[cfg(test)]
