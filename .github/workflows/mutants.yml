@@ -42,7 +42,7 @@ jobs:
     # crate takes longer than an hour.
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
         with:
           fetch-depth: 0
       - name: Whether jiyu-core changed this week
@@ -54,11 +54,11 @@ jobs:
           else
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         if: steps.changed.outputs.skip != 'true'
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.90.3
         if: steps.changed.outputs.skip != 'true'
         with:
           tool: cargo-mutants
@@ -70,7 +70,7 @@ jobs:
       - name: Mutants in the whole crate
         if: github.event_name != 'pull_request' && steps.changed.outputs.skip != 'true'
         run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4.6.2
         if: always() && steps.changed.outputs.skip != 'true'
         with:
           name: mutants.out
