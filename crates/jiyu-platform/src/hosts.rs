@@ -10,9 +10,10 @@
 //! nothing.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use crate::TEE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostsError {
@@ -31,8 +32,6 @@ pub enum HostsError {
 pub const PATH: &str = "/etc/hosts";
 
 pub const MARK: &str = "# added by jiyu hosts add";
-
-const TEE: &str = "/usr/bin/tee";
 
 /// Both loopbacks, because the proxy listens on both and which one a
 /// client asks for first depends on how it asks (ADR 0003).
@@ -117,18 +116,8 @@ impl HostsFile {
         if !self.as_root {
             return std::fs::write(&self.path, text).map_err(|err| HostsError::Write(self.path.clone(), err));
         }
-        let mut child = write_command(&self.path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
+        let status = crate::feed(&mut write_command(&self.path), text.as_bytes())
             .map_err(|err| HostsError::Spawn(TEE, err))?;
-        child
-            .stdin
-            .take()
-            .expect("tee was given a pipe for its standard input")
-            .write_all(text.as_bytes())
-            .map_err(|err| HostsError::Spawn(TEE, err))?;
-        let status = child.wait().map_err(|err| HostsError::Spawn(TEE, err))?;
         if status.success() {
             Ok(())
         } else {
@@ -163,9 +152,7 @@ fn registered(text: &str) -> BTreeSet<String> {
 }
 
 fn write_command(path: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
-    command.arg(TEE).arg(path);
-    command
+    crate::sudo_tee(path)
 }
 
 #[cfg(test)]

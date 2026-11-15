@@ -310,13 +310,7 @@ fn find_command(common_name: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn args(command: &Command) -> Vec<String> {
-        command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    }
+    use crate::args;
 
     #[test]
     fn takes_the_trust_setting_out_before_the_certificate() {
