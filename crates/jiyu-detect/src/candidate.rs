@@ -55,6 +55,12 @@ pub fn sort(
             pid: socket.pid,
             port: socket.addr.port(),
         };
+        // The daemon's listener on a port it holds is the reservation itself,
+        // which `jiyu port` shows. Listed as a server, it would read as one
+        // sitting beside the reservation (#292).
+        if id.pid == own_pid && held.contains_key(&id.port) {
+            continue;
+        }
         let Some(info) = processes.get(&socket.pid) else {
             continue;
         };
@@ -171,6 +177,24 @@ mod tests {
             excluded.as_slice(),
             [(_, Exclusion::OnReservedPort { project })] if project == "shop"
         ));
+    }
+
+    #[test]
+    fn the_daemons_own_listener_on_a_held_port_is_not_a_server_beside_it() {
+        let sockets = [
+            socket(DAEMON, "jiyu", "127.0.0.1:3000"),
+            socket(DAEMON, "jiyu", "[::1]:3000"),
+            socket(DAEMON, "jiyu", "127.0.0.1:443"),
+        ];
+        let held = BTreeMap::from([(3000, "shop".to_owned())]);
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[DAEMON]), DAEMON, ME, &held);
+        assert!(candidates.is_empty());
+        let ports: Vec<_> = excluded.iter().map(|(c, _)| c.id.port).collect();
+        assert_eq!(
+            ports,
+            [443],
+            "the reservation is not listed; the daemon's other ports still are"
+        );
     }
 
     #[test]
