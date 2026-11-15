@@ -80,11 +80,7 @@ async fn stream<T: DeserializeOwned>(
     path: &str,
     mut on_item: impl FnMut(T) -> bool,
 ) -> anyhow::Result<()> {
-    let answer = request(socket, path).await?;
-    if !answer.status().is_success() {
-        bail!("the jiyu daemon answered {} to {path}", answer.status());
-    }
-    let mut body = answer.into_body();
+    let mut body = request(socket, path).await?.into_body();
     let mut pending = String::new();
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame?.into_data() else { continue };

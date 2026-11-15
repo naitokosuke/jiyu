@@ -23,7 +23,7 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let ask = Asker::new(assume_yes);
     println!("jiyu uninstall takes back what jiyu init set up. Each step asks first.\n");
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let home = crate::home()?;
 
     agent_step(&ask, &home).await?;
     ca_step(&ask)?;

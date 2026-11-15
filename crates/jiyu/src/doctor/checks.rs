@@ -29,7 +29,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
 
     let socket = jiyu_platform::paths::control_socket()?;
     let daemon = client::status(&socket).await.ok();
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let home = crate::home()?;
     let agent_installed = service::plist_path(&home).exists();
     let agent_loaded = service::is_loaded();
 
@@ -89,22 +89,12 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         .as_ref()
         .map(|servers| servers.health_of(Item::StandardPorts).cloned());
     findings.push(match ports {
-        Some(None) => Finding {
-            title: "Standard ports",
-            state: State::Unknown,
-            detail: "unknown: the running daemon is older than this jiyu".to_owned(),
-            fix: Some(Fix::RestartDaemon),
-        },
+        Some(None) => older_daemon("Standard ports"),
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
             ports_finding(status, state)
         }
-        None => Finding {
-            title: "Standard ports",
-            state: State::Unknown,
-            detail: "unknown while the daemon is not running".to_owned(),
-            fix: None,
-        },
+        None => no_daemon("Standard ports"),
     });
 
     let ca_dir = ca::dir()?;
@@ -185,11 +175,7 @@ pub fn interception_finding(
         fix,
     };
     let Some(row) = row else {
-        return finding(
-            State::Unknown,
-            "unknown: the running daemon is older than this jiyu".to_owned(),
-            Some(Fix::RestartDaemon),
-        );
+        return older_daemon("Interception");
     };
     if row.ok {
         return finding(
@@ -244,18 +230,10 @@ pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Findin
         );
     }
     let Some(servers) = servers else {
-        return finding(
-            State::Unknown,
-            "unknown while the daemon is not running".to_owned(),
-            None,
-        );
+        return no_daemon("Local network");
     };
     let Some(row) = servers.health_of(Item::Network) else {
-        return finding(
-            State::Unknown,
-            "unknown: the running daemon is older than this jiyu".to_owned(),
-            Some(Fix::RestartDaemon),
-        );
+        return older_daemon("Local network");
     };
     if row.declined {
         return finding(
@@ -279,6 +257,26 @@ pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Findin
         }
     }
     finding(State::Ok, detail, None)
+}
+
+/// A daemon from before the check answers without the row it reads, and a
+/// restart puts this jiyu's daemon in its place.
+fn older_daemon(title: &'static str) -> Finding {
+    Finding {
+        title,
+        state: State::Unknown,
+        detail: "unknown: the running daemon is older than this jiyu".to_owned(),
+        fix: Some(Fix::RestartDaemon),
+    }
+}
+
+fn no_daemon(title: &'static str) -> Finding {
+    Finding {
+        title,
+        state: State::Unknown,
+        detail: "unknown while the daemon is not running".to_owned(),
+        fix: None,
+    }
 }
 
 fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {

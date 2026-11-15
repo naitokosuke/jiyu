@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::view::PortChange;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ports {
@@ -56,6 +58,20 @@ impl Ports {
             .partition(|entry| entry.dir == dir);
         self.ports = kept;
         gone
+    }
+
+    pub fn apply(&mut self, change: PortChange) {
+        match change {
+            PortChange::Tie { port, dir } => {
+                self.add(port, dir);
+            }
+            PortChange::Untie { port } => {
+                self.remove(port);
+            }
+            PortChange::UntieAll { dir } => {
+                self.remove_all_in(&dir);
+            }
+        }
     }
 }
 

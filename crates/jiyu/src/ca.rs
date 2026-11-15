@@ -41,14 +41,7 @@ pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
         trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
             .map_err(|err| anyhow::anyhow!("removing the old CA failed: {err}"))?;
     }
-    for file in ["root.pem", "intermediate.pem", "intermediate.key", "permitted"] {
-        match std::fs::remove_file(dir.join(file)) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                return Err(anyhow::anyhow!("removing the old {file}: {err}"));
-            }
-            _ => {}
-        }
-    }
+    jiyu_pki::ca::remove(dir).map_err(|(file, err)| anyhow::anyhow!("removing the old {file}: {err}"))?;
     ensure(dir, tld)
 }
 
