@@ -48,7 +48,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         Choices::set(&[Item::Trust], declined)?;
     }
 
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let home = crate::home()?;
 
     // Before the daemon is registered below, because the daemon reads the
     // resolver file when it starts (`crate::daemon::dns`).
@@ -426,7 +426,7 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
 /// a reason to try again; nothing here is a person, and a daemon that keeps
 /// dying has to stay stopped (`jiyu::daemon::starts`).
 pub async fn reload() -> anyhow::Result<ExitCode> {
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let home = crate::home()?;
     if !service::plist_path(&home).exists() {
         anyhow::bail!("jiyu is not set up to start at login; there is no LaunchAgent to load again");
     }
@@ -446,7 +446,7 @@ pub async fn reload() -> anyhow::Result<ExitCode> {
 }
 
 pub async fn start() -> anyhow::Result<ExitCode> {
-    let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+    let home = crate::home()?;
     let plist = service::plist_path(&home);
     if !plist.exists() {
         eprintln!("jiyu is not set up to start at login yet. Run `jiyu init`.");

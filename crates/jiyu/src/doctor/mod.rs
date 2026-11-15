@@ -134,8 +134,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         }
         Fix::Agent if !agent_done.get() => {
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
-            let home =
-                std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+            let home = crate::home()?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
             if opened == Ports::None {
                 println!(
@@ -148,8 +147,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         Fix::Agent => {}
         Fix::ShellHook => {
             crate::choices::record(&[Item::ShellHook], false).await?;
-            let home =
-                std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))?;
+            let home = crate::home()?;
             let missing: Vec<_> = ssr::shells_in_use(&home)
                 .into_iter()
                 .filter(|s| !ssr::is_installed(&home, *s))

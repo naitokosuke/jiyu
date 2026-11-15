@@ -176,7 +176,7 @@ impl State {
         let mut effects = Effects::default();
         match msg {
             Msg::Ports { change } => {
-                apply(&mut self.ports, change);
+                self.ports.apply(change);
                 effects.answer = Some(Answer::Ports(tied(&self.ports)));
                 effects.ports_changed = true;
             }
@@ -496,20 +496,6 @@ impl State {
     }
 }
 
-fn apply(ports: &mut Ports, change: PortChange) {
-    match change {
-        PortChange::Tie { port, dir } => {
-            ports.add(port, dir);
-        }
-        PortChange::Untie { port } => {
-            ports.remove(port);
-        }
-        PortChange::UntieAll { dir } => {
-            ports.remove_all_in(&dir);
-        }
-    }
-}
-
 pub fn tied(ports: &Ports) -> Vec<TiedPort> {
     ports
         .ports
@@ -519,6 +505,15 @@ pub fn tied(ports: &Ports) -> Vec<TiedPort> {
             dir: entry.dir.clone(),
         })
         .collect()
+}
+
+impl From<TiedPort> for crate::ports::Entry {
+    fn from(tied: TiedPort) -> Self {
+        Self {
+            port: tied.port,
+            dir: tied.dir,
+        }
+    }
 }
 
 pub fn url(tld: Tld, name: &Name) -> String {

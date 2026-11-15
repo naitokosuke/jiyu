@@ -3,7 +3,7 @@
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
-use std::io::{BufRead, IsTerminal};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -33,14 +33,7 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     }
     print!("Which? [1-{}, Enter for none] ", choices.len());
     std::io::Write::flush(&mut std::io::stdout())?;
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer)?;
-    let Some(&(refusal, origin)) = answer
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| choices.get(n.checked_sub(1)?))
-    else {
+    let Some(&(refusal, origin)) = crate::commands::read_pick(&choices)? else {
         println!("- Nothing saved.");
         return Ok(ExitCode::SUCCESS);
     };
