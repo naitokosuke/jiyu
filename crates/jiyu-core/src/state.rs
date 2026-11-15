@@ -218,12 +218,7 @@ impl State {
                 // Neither the held row nor a swept one is on disk, so the
                 // file changes only where making room took a kept name.
                 effects.persist = !reserved.reclaimed.is_empty();
-                for record in reserved.reclaimed {
-                    tracing::info!(url = %url_of(tld, &record), "reclaimed a stopped URL over the limit");
-                    effects.events.push(Event::Reclaimed {
-                        url: url_of(tld, &record),
-                    });
-                }
+                announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
                 effects.answer = Some(Answer::Reserved(Some(crate::view::Reserved {
                     host: reserved.name.host(tld.as_str()),
                     url,
@@ -303,12 +298,7 @@ impl State {
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
-                for record in &reclaimed {
-                    tracing::info!(url = %url_of(tld, record), "reclaimed a URL whose worktree, branch, or directory is gone");
-                    effects.events.push(Event::Reclaimed {
-                        url: url_of(tld, record),
-                    });
-                }
+                announce_reclaimed(tld, &reclaimed, Reclaimed::PlaceGone, &mut effects);
                 effects.persist = !reclaimed.is_empty();
             }
         }
@@ -353,12 +343,7 @@ impl State {
         } else {
             tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
         }
-        for record in assigned.reclaimed {
-            tracing::info!(url = %url_of(tld, &record), "reclaimed a stopped URL over the limit");
-            effects.events.push(Event::Reclaimed {
-                url: url_of(tld, &record),
-            });
-        }
+        announce_reclaimed(tld, &assigned.reclaimed, Reclaimed::OverTheLimit, effects);
         effects.events.push(Event::Assigned {
             url,
             first: assigned.first,
@@ -542,6 +527,27 @@ pub fn url(tld: Tld, name: &Name) -> String {
 
 fn url_of(tld: Tld, record: &Record) -> String {
     url(tld, &record.entry.name)
+}
+
+/// Why the names were taken back, for the log. tracing takes only a
+/// literal message, so the caller picks one rather than passing text.
+#[derive(Clone, Copy)]
+enum Reclaimed {
+    OverTheLimit,
+    PlaceGone,
+}
+
+fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mut Effects) {
+    for record in records {
+        let url = url_of(tld, record);
+        match why {
+            Reclaimed::OverTheLimit => tracing::info!(%url, "reclaimed a stopped URL over the limit"),
+            Reclaimed::PlaceGone => {
+                tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
+            }
+        }
+        effects.events.push(Event::Reclaimed { url });
+    }
 }
 
 /// Git the repository is read back from its last label, which is the
