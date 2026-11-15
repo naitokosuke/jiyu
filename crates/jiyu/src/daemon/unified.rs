@@ -61,7 +61,7 @@ pub fn by_host(servers: &Servers, approvals: &Approvals) -> HashMap<String, Unif
     let mut by_root: HashMap<&str, Option<UnifiedOrigin>> = HashMap::new();
     let mut by_host = HashMap::new();
     for server in &servers.running {
-        let root = root_of(server);
+        let root = server.place.root();
         let unified = by_root.entry(root).or_insert_with(|| {
             let file = crate::approval::approved(approvals, Path::new(root))?;
             let unified = crate::config::ProjectConfig::of(&file).unified_origin;
@@ -74,15 +74,11 @@ pub fn by_host(servers: &Servers, approvals: &Approvals) -> HashMap<String, Unif
     by_host
 }
 
-fn root_of(server: &jiyu_api::RunningServer) -> &str {
-    server.place.worktree.as_deref().unwrap_or(&server.place.dir)
-}
-
 fn roots(servers: &Servers) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = servers
         .running
         .iter()
-        .map(|s| PathBuf::from(root_of(s)))
+        .map(|s| PathBuf::from(s.place.root()))
         .collect();
     roots.sort_unstable();
     roots.dedup();

@@ -133,7 +133,7 @@ fn roots(servers: &Servers) -> BTreeSet<&Path> {
     let stopped = servers.stopped.iter().map(|name| &name.place);
     running
         .chain(stopped)
-        .map(|place| Path::new(place.worktree.as_deref().unwrap_or(&place.dir)))
+        .map(|place| Path::new(place.root()))
         .collect()
 }
 

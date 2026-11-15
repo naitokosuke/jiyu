@@ -204,9 +204,8 @@ async fn ports_explanation(api: &Api) -> Option<String> {
     let missing = api
         .servers
         .borrow()
-        .health
-        .iter()
-        .any(|row| row.item == Item::StandardPorts.name() && !row.ok);
+        .health_of(Item::StandardPorts)
+        .is_some_and(|row| !row.ok);
     if !missing {
         return None;
     }
@@ -366,11 +365,7 @@ pub fn note_branch_switches(servers: &mut Servers) {
 /// to a project's file is nothing the daemon sees happen, and a pull that
 /// changes it starts and stops nothing.
 pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::Approvals) {
-    let mut roots: Vec<&str> = servers
-        .running
-        .iter()
-        .map(|server| server.place.worktree.as_deref().unwrap_or(&server.place.dir))
-        .collect();
+    let mut roots: Vec<&str> = servers.running.iter().map(|server| server.place.root()).collect();
     roots.sort_unstable();
     roots.dedup();
     servers.reapprove.clear();

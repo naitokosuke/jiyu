@@ -90,16 +90,8 @@ fn read_by(refusal: &CorsRefusal) -> String {
 
 /// The worktree whose config the request to `host` is read from.
 fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
-    let url = format!("https://{host}");
-    let server = servers.running.iter().find(|server| server.url == url)?;
-    Some(
-        server
-            .place
-            .worktree
-            .as_deref()
-            .unwrap_or(&server.place.dir)
-            .into(),
-    )
+    let server = servers.running.iter().find(|server| server.host() == host)?;
+    Some(server.place.root().into())
 }
 
 pub struct Saved {

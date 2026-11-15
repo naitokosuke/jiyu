@@ -70,6 +70,13 @@ pub struct Servers {
     pub network: Option<Network>,
 }
 
+impl Servers {
+    /// The health row for `item`, if the daemon reports one.
+    pub fn health_of(&self, item: crate::health::Item) -> Option<&HealthStatus> {
+        self.health.iter().find(|h| h.item == item.name())
+    }
+}
+
 /// Where the shared names point, so that every UI can say the URLs are
 /// shared and what changed under them (requirements: 同一ネットワークへの公開).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +152,14 @@ pub struct Place {
     pub dir: String,
 }
 
+impl Place {
+    /// The directory the project's files are read from: the worktree, or
+    /// the directory the server runs in outside one.
+    pub fn root(&self) -> &str {
+        self.worktree.as_deref().unwrap_or(&self.dir)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BranchNow {
@@ -209,11 +224,25 @@ pub struct RunningServer {
     pub process_name: String,
 }
 
+impl RunningServer {
+    /// The name in `url`, without its scheme.
+    pub fn host(&self) -> &str {
+        self.url.strip_prefix("https://").unwrap_or(&self.url)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoppedName {
     pub url: String,
     pub place: Place,
     pub last_used: u64,
+}
+
+impl StoppedName {
+    /// The name in `url`, without its scheme.
+    pub fn host(&self) -> &str {
+        self.url.strip_prefix("https://").unwrap_or(&self.url)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

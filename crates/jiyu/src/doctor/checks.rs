@@ -85,13 +85,9 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         Some(_) => client::servers(&socket).await.ok(),
         None => None,
     };
-    let ports = servers.as_ref().map(|servers| {
-        servers
-            .health
-            .iter()
-            .find(|h| h.item == Item::StandardPorts.name())
-            .cloned()
-    });
+    let ports = servers
+        .as_ref()
+        .map(|servers| servers.health_of(Item::StandardPorts).cloned());
     findings.push(match ports {
         Some(None) => Finding {
             title: "Standard ports",
@@ -160,10 +156,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let lan = crate::config::load(&config_dir).is_ok_and(|config| config.lan);
     findings.push(network_finding(lan, servers.as_ref()));
     if let Some(servers) = &servers {
-        let row = servers
-            .health
-            .iter()
-            .find(|h| h.item == Item::Interception.name());
+        let row = servers.health_of(Item::Interception);
         let now = match row {
             Some(row) if !row.ok => {
                 let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, crate::browser::PORT));
@@ -257,7 +250,7 @@ pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Findin
             None,
         );
     };
-    let Some(row) = servers.health.iter().find(|h| h.item == Item::Network.name()) else {
+    let Some(row) = servers.health_of(Item::Network) else {
         return finding(
             State::Unknown,
             "unknown: the running daemon is older than this jiyu".to_owned(),

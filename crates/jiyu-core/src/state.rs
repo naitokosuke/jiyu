@@ -1238,9 +1238,8 @@ mod tests {
         let row = |state: &State| {
             state
                 .view()
-                .health
-                .into_iter()
-                .find(|row| row.item == Item::Notifications.name())
+                .health_of(Item::Notifications)
+                .cloned()
                 .expect("the item was checked, so it is in the table")
         };
         assert!(!row(&state).declined);
