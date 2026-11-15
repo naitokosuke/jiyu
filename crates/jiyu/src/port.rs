@@ -63,7 +63,7 @@ pub fn list(servers: &Servers) -> String {
             standing(servers, row)
         );
         for server in &servers.running {
-            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            let host = server.host();
             if jiyu_core::rewrite::project_of(host) == Some(row.project.as_str()) {
                 let _ = writeln!(out, "    {}", server.url);
             }

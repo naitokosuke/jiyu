@@ -192,9 +192,8 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
 /// one is at the head of the list with its cause instead.
 pub fn sharing(servers: &Servers) -> Option<&jiyu_api::Network> {
     let failing = servers
-        .health
-        .iter()
-        .any(|row| row.item == Item::Network.name() && !row.ok && !row.declined);
+        .health_of(Item::Network)
+        .is_some_and(|row| !row.ok && !row.declined);
     servers.network.as_ref().filter(|_| !failing)
 }
 

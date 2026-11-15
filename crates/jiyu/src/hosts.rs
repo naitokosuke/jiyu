@@ -85,13 +85,12 @@ pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
 /// Stopped names too: `jiyu open` hands them out, and the guide page that
 /// answers on them is reached by name like any other.
 pub(crate) fn assigned(servers: &jiyu_api::Servers) -> BTreeSet<String> {
-    let urls = servers
+    let hosts = servers
         .running
         .iter()
-        .map(|server| &server.url)
-        .chain(servers.stopped.iter().map(|stopped| &stopped.url));
-    urls.map(|url| url.strip_prefix("https://").unwrap_or(url).to_owned())
-        .collect()
+        .map(jiyu_api::RunningServer::host)
+        .chain(servers.stopped.iter().map(jiyu_api::StoppedName::host));
+    hosts.map(str::to_owned).collect()
 }
 
 fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyhow::Result<()> {
