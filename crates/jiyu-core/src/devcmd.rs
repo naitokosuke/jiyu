@@ -62,10 +62,7 @@ impl DevCommands {
         Self {
             commands: presets
                 .chain(registered.iter().cloned())
-                .filter_map(|text| {
-                    let words = normalize(&split(&text));
-                    (!words.is_empty()).then_some(Command { text, words })
-                })
+                .filter_map(Command::parse)
                 .collect(),
         }
     }
@@ -73,13 +70,8 @@ impl DevCommands {
     #[must_use]
     pub fn with(&self, more: &[String]) -> Self {
         let mut all = self.clone();
-        all.commands.extend(more.iter().filter_map(|text| {
-            let words = normalize(&split(text));
-            (!words.is_empty()).then(|| Command {
-                text: text.clone(),
-                words,
-            })
-        }));
+        all.commands
+            .extend(more.iter().cloned().filter_map(Command::parse));
         all
     }
 
@@ -103,6 +95,11 @@ impl DevCommands {
 }
 
 impl Command {
+    fn parse(text: String) -> Option<Self> {
+        let words = normalize(&split(&text));
+        (!words.is_empty()).then_some(Self { text, words })
+    }
+
     fn matches(&self, argv: &[String]) -> bool {
         argv.starts_with(&self.words)
             && (!ONLY_OPTIONS_FOLLOW.iter().any(|only| self.words == [*only])
