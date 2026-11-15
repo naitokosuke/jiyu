@@ -18,7 +18,7 @@
 )]
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const LAST_LINES: usize = 200;
@@ -71,12 +71,6 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
 /// control API; the CLI only names it.
 pub fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::state_dir()?.join("daemon.log"))
-}
-
-/// The one previous log, which the daemon's rotation leaves beside the
-/// current one ([`crate::daemon::rotate`]).
-pub fn previous_path(current: &Path) -> PathBuf {
-    crate::daemon::logfile::previous_path(current)
 }
 
 /// What to say when the log could not give as many lines as were asked for

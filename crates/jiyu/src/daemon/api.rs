@@ -176,7 +176,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
             servers.reserved = api.own.reserved.now().await;
             json(&servers)
         }
-        (&Method::GET, PORTS_PATH) => json(&super::state::tied(&api.ports.borrow())),
+        (&Method::GET, PORTS_PATH) => json(&jiyu_core::state::tied(&api.ports.borrow())),
         (&Method::GET, EVENTS_PATH) => events(api),
         (&Method::GET, LOG_PATH) => log(api, req.uri().query()).await,
         (&Method::GET, LOG_FOLLOW_PATH) => follow_log(api),
@@ -397,20 +397,13 @@ async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(core) = &api.core else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let (reply, answered) = tokio::sync::oneshot::channel();
-    let ask = super::state::Incoming::Ask {
-        msg: super::state::Msg::Approve {
-            project: change.project,
-            rewritten_from: change.rewritten_from,
-        },
-        reply,
+    let msg = super::state::Msg::Approve {
+        project: change.project,
+        rewritten_from: change.rewritten_from,
     };
-    if core.send(ask).await.is_err() {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    match answered.await {
-        Ok(super::state::Answer::Approval(standing)) => json(&standing),
-        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+    match ask(core, msg).await {
+        Some(super::state::Answer::Approval(standing)) => json(&standing),
+        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
@@ -421,17 +414,9 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(core) = &api.core else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let (reply, answered) = tokio::sync::oneshot::channel();
-    let ask = super::state::Incoming::Ask {
-        msg: super::state::Msg::Ports { change },
-        reply,
-    };
-    if core.send(ask).await.is_err() {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    match answered.await {
-        Ok(super::state::Answer::Ports(ports)) => json(&ports),
-        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
+    match ask(core, super::state::Msg::Ports { change }).await {
+        Some(super::state::Answer::Ports(ports)) => json(&ports),
+        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
@@ -457,23 +442,26 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Ok(placement) = tokio::task::spawn_blocking(move || jiyu_detect::git::place(&dir)).await else {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let (reply, answered) = tokio::sync::oneshot::channel();
-    let ask = super::state::Incoming::Ask {
-        msg: super::state::Msg::Reserve {
-            mark: process,
-            command,
-            placement: Box::new(placement),
-        },
-        reply,
+    let msg = super::state::Msg::Reserve {
+        mark: process,
+        command,
+        placement: Box::new(placement),
     };
-    if core.send(ask).await.is_err() {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    match ask(core, msg).await {
+        Some(super::state::Answer::Reserved(Some(reserved))) => json(&reserved),
+        Some(super::state::Answer::Reserved(None)) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
-    match answered.await {
-        Ok(super::state::Answer::Reserved(Some(reserved))) => json(&reserved),
-        Ok(super::state::Answer::Reserved(None)) => empty(StatusCode::INSUFFICIENT_STORAGE),
-        Ok(_) | Err(_) => empty(StatusCode::SERVICE_UNAVAILABLE),
-    }
+}
+
+/// `None` when the core has stopped and cannot answer.
+async fn ask(
+    core: &mpsc::Sender<super::state::Incoming>,
+    msg: super::state::Msg,
+) -> Option<super::state::Answer> {
+    let (reply, answered) = tokio::sync::oneshot::channel();
+    core.send(super::state::Incoming::Ask { msg, reply }).await.ok()?;
+    answered.await.ok()
 }
 
 /// Records what the user accepted or turned down, so that the running

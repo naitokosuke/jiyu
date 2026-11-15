@@ -38,12 +38,7 @@ pub struct Parts {
 /// each check of the row (ADR 0042). Ends once the port is taken, or with
 /// the core.
 pub async fn run(mut parts: Parts) {
-    let mut tick = tokio::time::interval(
-        Item::Interception
-            .watch()
-            .interval()
-            .expect("the port is tried on a timer"),
-    );
+    let mut tick = tokio::time::interval(super::health::every(Item::Interception));
     let mut reported: Option<Check> = None;
     let listener = loop {
         tick.tick().await;

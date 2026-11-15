@@ -11,7 +11,6 @@
 //! later.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use jiyu_core::approval::{Approvals, Project, Standing};
 
@@ -81,7 +80,11 @@ pub async fn approve_at(
         return Ok(standing);
     }
     let mut approvals = load_from(record);
-    if approvals.apply(change.project.clone(), change.rewritten_from.as_deref(), now()) {
+    if approvals.apply(
+        change.project.clone(),
+        change.rewritten_from.as_deref(),
+        crate::daemon::starts::now(),
+    ) {
         write_json(record, &approvals)?;
     }
     Ok(approvals.standing(&change.project))
@@ -119,12 +122,6 @@ pub fn save(approvals: &Approvals) -> anyhow::Result<()> {
 /// repository (ADR 0016).
 pub fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("approvals.json"))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use super::{notifier, state};
 /// The interval a row is asked at, as the table itself says it
 /// (`Item::watch`): the cadence is part of the row, not of whichever
 /// watcher happens to implement it.
-fn every(item: Item) -> Duration {
+pub(super) fn every(item: Item) -> Duration {
     item.watch()
         .interval()
         .unwrap_or_else(|| panic!("{} is reported on the event, not asked", item.name()))

@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use jiyu_api::{Event, Servers};
 use jiyu_core::approval::Approvals;
@@ -138,7 +137,7 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
         };
         let health_changed = matches!(msg, Msg::Health { .. });
         let approving = matches!(msg, Msg::Approve { .. });
-        let effects = state.step(msg, now());
+        let effects = state.step(msg, super::starts::now());
         if let (Some(reply), Some(answer)) = (reply, effects.answer) {
             let _ = reply.send(answer);
         }
@@ -182,22 +181,12 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
     }
 }
 
-pub(crate) fn tied(ports: &Ports) -> Vec<jiyu_api::TiedPort> {
-    jiyu_core::state::tied(ports)
-}
-
 /// Whether the process a name is being held for is still the one wearing
 /// that pid. The microsecond it started is what makes the pair name one
 /// process and no other, exactly as it does for the marks themselves
 /// (ADR 0025).
-fn alive(process: Process) -> bool {
+pub(super) fn alive(process: Process) -> bool {
     jiyu_platform::listen::started_at(process.pid) == Some(process.started_at)
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
