@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
-use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderName};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
@@ -34,7 +34,8 @@ use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::forward::{
-    Body, Millis, Proxy, accept, empty, reflect_origin, strip_hop_by_hop, text, wants_upgrade,
+    Body, Millis, Proxy, accept, empty, header_text, path_and_query, reflect_origin, server_config, splice,
+    strip_hop_by_hop, text, wants_upgrade,
 };
 
 /// An API on the internet is further away than a dev server on loopback.
@@ -217,7 +218,7 @@ impl State {
         port: u16,
         leaf: Arc<CertifiedKey>,
     ) {
-        let acceptor = TlsAcceptor::from(server_config(leaf));
+        let acceptor = TlsAcceptor::from(leaf_config(leaf));
         let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(io)).await {
             Ok(Ok(tls)) => tls,
             Ok(Err(err)) => return tracing::debug!(%err, %host, "the browser's TLS handshake failed"),
@@ -258,11 +259,7 @@ impl State {
         let browser_origin = parts.headers.get(header::ORIGIN).cloned();
         let rewrote = !upgrade && self.present_unified_origin(host, parts.uri.path(), &mut parts.headers);
         strip_hop_by_hop(&mut parts.headers, upgrade);
-        let path = parts
-            .uri
-            .path_and_query()
-            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
-        parts.uri = Uri::try_from(path).unwrap_or_else(|_| Uri::from_static("/"));
+        parts.uri = Uri::try_from(path_and_query(&parts.uri)).unwrap_or_else(|_| Uri::from_static("/"));
         parts.version = Version::HTTP_11;
         let request = Request::from_parts(parts, body.boxed());
 
@@ -282,16 +279,7 @@ impl State {
         if res.status() == StatusCode::SWITCHING_PROTOCOLS
             && let Some(client_upgrade) = client_upgrade
         {
-            let upstream_upgrade = hyper::upgrade::on(&mut res);
-            tokio::spawn(async move {
-                if let Ok((client, upstream)) = tokio::try_join!(client_upgrade, upstream_upgrade) {
-                    let _ =
-                        tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(upstream))
-                            .await;
-                }
-            });
-            let (parts, _) = res.into_parts();
-            return Response::from_parts(parts, empty());
+            return splice(client_upgrade, res, drop);
         }
         strip_hop_by_hop(res.headers_mut(), false);
         if rewrote && let Some(origin) = &browser_origin {
@@ -311,7 +299,7 @@ impl State {
     /// this API, as it is on the route through the dev server. Whether it
     /// changed anything.
     fn present_unified_origin(&self, host: &str, path: &str, headers: &mut HeaderMap) -> bool {
-        let read = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let read = |name: HeaderName| header_text(headers, name).map(str::to_owned);
         let (origin, referer) = (read(header::ORIGIN), read(header::REFERER));
         let Some(provenance) = decide::provenance(origin.as_deref(), referer.as_deref()) else {
             return false;
@@ -347,16 +335,7 @@ impl State {
         let Some(presented) = presented else {
             return false;
         };
-        let record = presented.apply(|which, value| {
-            let name = match which {
-                decide::Header::Origin => header::ORIGIN,
-                decide::Header::Referer => header::REFERER,
-            };
-            if let Ok(value) = HeaderValue::from_str(value) {
-                headers.insert(name, value);
-            }
-        });
-        self.proxy.note_rewrite(host, &record);
+        self.proxy.present(host, headers, presented);
         true
     }
 
@@ -379,14 +358,7 @@ impl State {
     async fn open(&self, host: &str, port: u16) -> Result<SendRequest<Body>, String> {
         let config = self
             .upstream_tls
-            .get_or_try_init(|| async {
-                let roots = self.parts.upstream_roots.clone();
-                let pem = tokio::task::spawn_blocking(move || roots())
-                    .await
-                    .map_err(|err| err.to_string())?
-                    .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
-                client_config(&pem)
-            })
+            .get_or_try_init(|| client_config(self.parts.upstream_roots.clone()))
             .await?
             .clone();
         let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await {
@@ -425,18 +397,20 @@ fn target_of(uri: &Uri) -> Option<(String, u16)> {
 
 /// HTTP/1.1 only, so that each request arrives on a connection of its own
 /// domain and goes out on one.
-fn server_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(leaf)));
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Arc::new(config)
+fn leaf_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
+    server_config(
+        Arc::new(rustls::sign::SingleCertAndKey::from(leaf)),
+        &[b"http/1.1"],
+    )
 }
 
-pub(crate) fn client_config(pem: &str) -> Result<Arc<ClientConfig>, String> {
+/// Read off the runtime's threads: the OS is asked about each CA, which
+/// can take a while.
+pub(crate) async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
+    let pem = tokio::task::spawn_blocking(move || roots())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
         let _ = roots.add(cert);

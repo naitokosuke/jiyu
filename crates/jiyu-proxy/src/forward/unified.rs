@@ -8,10 +8,9 @@ use std::time::Instant;
 use hyper::Response;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use jiyu_core::login::{self, Delivery, Logins};
-use jiyu_core::proxy as decide;
 use jiyu_core::unified::{self, UnifiedOrigin};
 
-use super::{Proxy, reflect_origin};
+use super::{Proxy, header_text, reflect_origin};
 
 impl Proxy {
     /// The origin of the page a request to `host` is for, when the
@@ -44,7 +43,7 @@ impl Proxy {
         let Some(origin) = by_host.get(host).and_then(UnifiedOrigin::origin) else {
             return;
         };
-        let Some(location) = res.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
+        let Some(location) = header_text(res.headers(), header::LOCATION) else {
             return;
         };
         if let Some(state) = login::login_started(location, origin) {
@@ -97,7 +96,7 @@ impl Proxy {
         if !config.applies(parts.uri.path()) {
             return None;
         }
-        let text = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+        let text = |name: &str| header_text(&parts.headers, name);
         let (sent_origin, sent_referer) = (text(header::ORIGIN.as_str()), text(header::REFERER.as_str()));
         if !unified::from_a_page_jiyu_serves(sent_origin, sent_referer, text("sec-fetch-site"), |from| {
             self.serves(from)
@@ -106,16 +105,7 @@ impl Proxy {
         }
         let browser_origin = parts.headers.get(header::ORIGIN).cloned();
         if let Some(presented) = unified::present(origin, sent_origin, sent_referer) {
-            let record = presented.apply(|which, value| {
-                let name = match which {
-                    decide::Header::Origin => header::ORIGIN,
-                    decide::Header::Referer => header::REFERER,
-                };
-                if let Ok(value) = HeaderValue::from_str(value) {
-                    parts.headers.insert(name, value);
-                }
-            });
-            self.note_rewrite(host, &record);
+            self.present(host, &mut parts.headers, presented);
         }
         Some(Converted { browser_origin })
     }

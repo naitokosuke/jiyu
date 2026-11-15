@@ -9,12 +9,12 @@ use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::body::{Bytes, Frame};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
 
-use crate::forward::Body;
+use crate::forward::{Body, full, header_text};
 use crate::routes::SharedRoutes;
 
 /// Path prefix jiyu answers on every name. Apps rarely use paths starting
@@ -36,8 +36,10 @@ pub enum Situation {
 /// Whether the request is a page navigation, the only kind that gets the
 /// guide page (`jiyu_core::proxy::is_navigation`).
 pub fn is_navigation(headers: &HeaderMap) -> bool {
-    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    jiyu_core::proxy::is_navigation(text("sec-fetch-mode"), text(header::ACCEPT.as_str()))
+    jiyu_core::proxy::is_navigation(
+        header_text(headers, "sec-fetch-mode"),
+        header_text(headers, header::ACCEPT),
+    )
 }
 
 /// Whether a request to the reserved path came from another site. The page
@@ -236,12 +238,6 @@ pub fn text(status: StatusCode, body: &str) -> Response<Body> {
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     res
-}
-
-fn full(body: String) -> Body {
-    Full::new(Bytes::from(body))
-        .map_err(|never| match never {})
-        .boxed()
 }
 
 fn escape(text: &str) -> String {

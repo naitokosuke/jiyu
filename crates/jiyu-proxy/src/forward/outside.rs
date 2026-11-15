@@ -16,7 +16,7 @@ use hyper_util::rt::TokioExecutor;
 use jiyu_core::forward::Forward;
 use tokio::sync::OnceCell;
 
-use super::{Body, Proxy, text};
+use super::{Body, Proxy, path_and_query, text};
 use crate::intercept::{self, Roots};
 
 pub(super) type OutsideClient = Client<HttpsConnector<HttpConnector>, Body>;
@@ -42,11 +42,7 @@ impl Outside {
         self.client
             .get_or_try_init(|| async {
                 let roots = self.roots.clone().ok_or("there are no CAs to check it against")?;
-                let pem = tokio::task::spawn_blocking(move || roots())
-                    .await
-                    .map_err(|err| err.to_string())?
-                    .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
-                Ok(client(intercept::client_config(&pem)?))
+                Ok(client(intercept::client_config(roots).await?))
             })
             .await
     }
@@ -79,10 +75,7 @@ pub(super) enum Way<'a> {
 
 impl Proxy {
     pub(super) async fn way(&self, host: &str, uri: &Uri) -> Way<'_> {
-        let asked = uri
-            .path_and_query()
-            .map_or("/", hyper::http::uri::PathAndQuery::as_str);
-        let url = match self.approved.load().forward(host, asked) {
+        let url = match self.approved.load().forward(host, path_and_query(uri)) {
             None => return Way::DevServer,
             Some(Forward::To(url)) => url,
             Some(Forward::NotAUrl(upstream)) => return Way::Answer(not_a_url(host, upstream)),
