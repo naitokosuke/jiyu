@@ -12,6 +12,8 @@ use jiyu_core::cors::{self, Exchange, Verdict};
 pub use jiyu_core::cors::{Reason, Refusal};
 use tokio::sync::mpsc;
 
+use crate::forward::header_text;
+
 /// What the request said, read before it is handed on.
 pub struct Asked {
     origin: String,
@@ -58,21 +60,18 @@ impl Asked {
             page_host: jiyu_core::proxy::origin_host(origin)?,
             method: req.method().clone(),
             path: req.uri().path().to_owned(),
-            mode: text(headers, "sec-fetch-mode").map(str::to_owned),
+            mode: header_text(headers, "sec-fetch-mode").map(str::to_owned),
             preflight: (req.method() == Method::OPTIONS)
-                .then(|| text(headers, header::ACCESS_CONTROL_REQUEST_METHOD))
+                .then(|| header_text(headers, header::ACCESS_CONTROL_REQUEST_METHOD))
                 .flatten()
                 .map(|method| {
-                    let asked = text(headers, header::ACCESS_CONTROL_REQUEST_HEADERS).map(str::to_owned);
+                    let asked =
+                        header_text(headers, header::ACCESS_CONTROL_REQUEST_HEADERS).map(str::to_owned);
                     (method.to_owned(), asked)
                 }),
             credentials: headers.contains_key(header::COOKIE),
         })
     }
-}
-
-fn text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
-    headers.get(name).and_then(|v| v.to_str().ok())
 }
 
 /// How many project and API pairs are kept at once.
@@ -115,8 +114,8 @@ impl Refusals {
             preflight: asked.preflight.is_some(),
             credentials: asked.credentials,
             status: status.as_u16(),
-            allow_origin: text(answer, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-            allow_credentials: text(answer, header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
+            allow_origin: header_text(answer, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            allow_credentials: header_text(answer, header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
         };
         let Some(project) = jiyu_core::rewrite::project_of(&asked.page_host) else {
             return;
