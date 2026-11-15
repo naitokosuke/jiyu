@@ -35,19 +35,10 @@ pub fn copy(text: &str) -> io::Result<()> {
 }
 
 fn pipe_into(program: &str, args: &[&str], text: &str) -> io::Result<()> {
-    use std::io::Write;
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(text.as_bytes())?;
-    let status = child.wait()?;
+    let status = crate::feed(
+        Command::new(program).args(args).stderr(Stdio::null()),
+        text.as_bytes(),
+    )?;
     if status.success() {
         Ok(())
     } else {

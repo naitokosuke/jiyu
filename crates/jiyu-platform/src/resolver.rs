@@ -11,9 +11,10 @@
 //! needs nothing, and the daemon reads it at every start to decide whether
 //! to answer at all.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use crate::TEE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolverError {
@@ -30,7 +31,6 @@ pub enum ResolverError {
 pub const DIR: &str = "/etc/resolver";
 
 const MKDIR: &str = "/bin/mkdir";
-const TEE: &str = "/usr/bin/tee";
 const RM: &str = "/bin/rm";
 
 const NAMESERVER: &str = "127.0.0.1";
@@ -129,18 +129,8 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
     }
     // `tee` writes the file and echoes it; only the writing is wanted, and
     // `jiyu init` has its own thing to say about what it just did.
-    let mut child = write_command(domain)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
+    let status = crate::feed(&mut write_command(domain), contents(domain, port).as_bytes())
         .map_err(|err| ResolverError::Spawn(TEE, err))?;
-    child
-        .stdin
-        .take()
-        .expect("tee was given a pipe for its standard input")
-        .write_all(contents(domain, port).as_bytes())
-        .map_err(|err| ResolverError::Spawn(TEE, err))?;
-    let status = child.wait().map_err(|err| ResolverError::Spawn(TEE, err))?;
     if status.success() {
         Ok(())
     } else {
@@ -178,9 +168,7 @@ fn mkdir_command() -> Command {
 }
 
 fn write_command(domain: &str) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
-    command.arg(TEE).arg(path(domain));
-    command
+    crate::sudo_tee(&path(domain))
 }
 
 fn remove_command(domain: &str) -> Command {
@@ -192,13 +180,7 @@ fn remove_command(domain: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn args(command: &Command) -> Vec<String> {
-        command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    }
+    use crate::args;
 
     #[test]
     fn names_one_loopback_server_and_its_port() {
