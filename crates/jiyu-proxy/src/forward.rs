@@ -236,6 +236,15 @@ impl Proxy {
             .note(host, turned, self.routes.load().running_hosts());
     }
 
+    /// The guide page in place of an answer that is a host check's
+    /// rejection.
+    fn turned_away(&self, host: &str, status: StatusCode, body: &[u8], pid: u32) -> Option<Response<Body>> {
+        let rejection = compat::detect(status.as_u16(), body)?;
+        tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
+        self.mark_rejected(host, rejection, pid);
+        Some(guide::rejected(host, rejection))
+    }
+
     fn mark_accepted(&self, host: &str) {
         self.rejections.forget(host);
     }
@@ -403,11 +412,7 @@ impl Template {
             .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
         append_forwarded_for(&mut parts.headers, conn.peer);
         parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
-        let path = parts
-            .uri
-            .path_and_query()
-            .map_or("/", hyper::http::uri::PathAndQuery::as_str)
-            .to_owned();
+        let path = path_and_query(&parts.uri).to_owned();
         Self {
             method: parts.method,
             path,
@@ -440,13 +445,17 @@ impl Template {
 /// on a separate HTTP/1.1 connection and one upgrade path is enough
 /// (docs/design/README.md).
 pub fn tls_config(resolver: Arc<dyn ResolvesServerCert>) -> Arc<ServerConfig> {
+    server_config(resolver, &[b"h2", b"http/1.1"])
+}
+
+pub(crate) fn server_config(resolver: Arc<dyn ResolvesServerCert>, alpn: &[&[u8]]) -> Arc<ServerConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("ring supports the default protocol versions")
         .with_no_client_auth()
         .with_cert_resolver(resolver);
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
     Arc::new(config)
 }
 
@@ -478,21 +487,7 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
-    loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
-        tokio::spawn(async move {
-            let service =
-                service_fn(
-                    |req: Request<Incoming>| async move { Ok::<_, Infallible>(redirect_to_https(&req)) },
-                );
-            let builder = auto::Builder::new(TokioExecutor::new());
-            if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
-                tracing::debug!(%err, %peer, "connection ended with an error");
-            }
-        });
-    }
+    answer_each(listener, redirect_to_https).await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -501,25 +496,30 @@ pub async fn serve_redirect(listener: TcpListener) {
 /// forwarded from here: the number is held so that no dev server has it,
 /// and the page is what makes that visible to whoever opens it.
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
+    answer_each(listener, move |req| {
+        match proxy.deliver(port, path_and_query(req.uri())) {
+            jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
+            jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
+            jiyu_core::login::Delivery::Guide => {
+                guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
+            }
+        }
+    })
+    .await;
+}
+
+async fn answer_each<F>(listener: TcpListener, answer: F)
+where
+    F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
+{
     loop {
         let Some((stream, peer)) = accept(&listener).await else {
             continue;
         };
-        let proxy = proxy.clone();
-        let project = project.clone();
+        let answer = answer.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
-                let path = req
-                    .uri()
-                    .path_and_query()
-                    .map_or("/", hyper::http::uri::PathAndQuery::as_str);
-                let res = match proxy.deliver(port, path) {
-                    jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
-                    jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
-                    jiyu_core::login::Delivery::Guide => {
-                        guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
-                    }
-                };
+                let res = answer(&req);
                 async move { Ok::<_, Infallible>(res) }
             });
             let builder = auto::Builder::new(TokioExecutor::new());
@@ -553,10 +553,7 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     let Some(host) = request_host(req) else {
         return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
     };
-    let path = req
-        .uri()
-        .path_and_query()
-        .map_or("/", hyper::http::uri::PathAndQuery::as_str);
+    let path = path_and_query(req.uri());
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
         return text(
             StatusCode::BAD_REQUEST,
@@ -734,7 +731,7 @@ async fn forward(
         .then(|| {
             let provenance = decide::provenance(
                 browser_origin.as_ref().and_then(|v| v.to_str().ok()),
-                req.headers().get(header::REFERER).and_then(|v| v.to_str().ok()),
+                header_text(req.headers(), header::REFERER),
             )?;
             // Only for a page jiyu itself serves. Any site on the web can
             // reach these names — they resolve to loopback and their
@@ -764,19 +761,13 @@ async fn forward(
     if converted.is_none()
         && let Some(rewrite) = &rewrite
     {
-        let text = |name: HeaderName| parts.headers.get(name).and_then(|v| v.to_str().ok());
-        let presented = decide::present(rewrite, text(header::ORIGIN), text(header::REFERER));
+        let presented = decide::present(
+            rewrite,
+            header_text(&parts.headers, header::ORIGIN),
+            header_text(&parts.headers, header::REFERER),
+        );
         if let Some(presented) = presented {
-            let record = presented.apply(|which, value| {
-                let name = match which {
-                    decide::Header::Origin => header::ORIGIN,
-                    decide::Header::Referer => header::REFERER,
-                };
-                if let Ok(value) = HeaderValue::from_str(value) {
-                    parts.headers.insert(name, value);
-                }
-            });
-            proxy.note_rewrite(host, &record);
+            proxy.present(host, &mut parts.headers, presented);
         }
     }
     let mut template = Template::new(parts, upgrade, &conn, hops);
@@ -874,19 +865,9 @@ async fn forward(
     if res.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(client_upgrade) = client_upgrade
     {
-        let upstream_upgrade = hyper::upgrade::on(&mut res);
-        tokio::spawn(async move {
-            match tokio::try_join!(client_upgrade, upstream_upgrade) {
-                Ok((client, upstream)) => {
-                    let mut client = TokioIo::new(client);
-                    let mut upstream = TokioIo::new(upstream);
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-                }
-                Err(err) => tracing::debug!(%err, "upgrading the connection failed"),
-            }
+        return splice(client_upgrade, res, |err| {
+            tracing::debug!(%err, "upgrading the connection failed");
         });
-        let (parts, _) = res.into_parts();
-        return Response::from_parts(parts, empty());
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
@@ -940,27 +921,22 @@ async fn forward(
             // answers with is its technical error page, and that came to
             // 74,501 bytes for the smallest project there is.
             Ok(Read::Streaming { prefix, body }) => {
-                if let Some(rejection) = compat::detect(parts.status.as_u16(), &prefix) {
-                    tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
-                    proxy.mark_rejected(host, rejection, pid);
-                    return guide::rejected(host, rejection);
-                }
-                return Response::from_parts(parts, body);
+                return proxy
+                    .turned_away(host, parts.status, &prefix, pid)
+                    .unwrap_or_else(|| Response::from_parts(parts, body));
             }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
                 return proxy.unavailable(host, Situation::NotAnswering, navigation);
             }
         };
-        if let Some(rejection) = compat::detect(parts.status.as_u16(), &bytes) {
-            tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
-            proxy.mark_rejected(host, rejection, pid);
-            return guide::rejected(host, rejection);
+        if let Some(page) = proxy.turned_away(host, parts.status, &bytes, pid) {
+            return page;
         }
         // A 403 or 400 the app answered itself, which means the request
         // reached the app rather than the host check in front of it.
         proxy.mark_accepted(host);
-        return Response::from_parts(parts, Full::new(bytes).map_err(|never| match never {}).boxed());
+        return Response::from_parts(parts, full(bytes));
     }
     res.map(BodyExt::boxed)
 }
@@ -1121,7 +1097,20 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
 }
 
 impl Proxy {
-    pub(crate) fn note_rewrite(&self, host: &str, record: &decide::Record) {
+    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) {
+        let record = presented.apply(|which, value| {
+            let name = match which {
+                decide::Header::Origin => header::ORIGIN,
+                decide::Header::Referer => header::REFERER,
+            };
+            if let Ok(value) = HeaderValue::from_str(value) {
+                headers.insert(name, value);
+            }
+        });
+        self.note_rewrite(host, &record);
+    }
+
+    fn note_rewrite(&self, host: &str, record: &decide::Record) {
         let origin = Shown(&record.origin);
         let referer = Shown(&record.referer);
         if !self.log_rewrites.load(Ordering::Relaxed) && !self.first_of_its_shape(host, record) {
@@ -1158,11 +1147,12 @@ impl Proxy {
     }
 
     fn first_of_its_shape(&self, host: &str, record: &decide::Record) -> bool {
+        let origin = |url: &str| jiyu_core::forward::origin(url).to_owned();
         let origins = |outcome: &decide::Outcome| match outcome {
             decide::Outcome::NotSent => None,
-            decide::Outcome::Kept(sent) => Some((origin_of(sent), origin_of(sent))),
-            decide::Outcome::Changed { sent, presented } => Some((origin_of(sent), origin_of(presented))),
-            decide::Outcome::Added { presented } => Some((String::new(), origin_of(presented))),
+            decide::Outcome::Kept(sent) => Some((origin(sent), origin(sent))),
+            decide::Outcome::Changed { sent, presented } => Some((origin(sent), origin(presented))),
+            decide::Outcome::Added { presented } => Some((String::new(), origin(presented))),
         };
         let shape = Shape {
             host: host.to_owned(),
@@ -1189,16 +1179,6 @@ struct Shape {
     host: String,
     origin: Option<(String, String)>,
     referer: Option<(String, String)>,
-}
-
-fn origin_of(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.split('/').next().unwrap_or(rest);
-            format!("{scheme}://{authority}")
-        }
-        None => url.to_owned(),
-    }
 }
 
 struct Shown<'a>(&'a decide::Outcome);
@@ -1237,9 +1217,7 @@ pub(crate) fn reflect_origin(headers: &mut HeaderMap, origin: &HeaderValue) {
 }
 
 fn hops(headers: &HeaderMap) -> u32 {
-    headers
-        .get(HOPS_HEADER)
-        .and_then(|v| v.to_str().ok())
+    header_text(headers, HOPS_HEADER)
         .and_then(|v| v.parse().ok())
         .unwrap_or(0)
 }
@@ -1277,7 +1255,7 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     let ip = peer.ip().to_string();
-    let value = match headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+    let value = match header_text(headers, "x-forwarded-for") {
         Some(prior) => format!("{prior}, {ip}"),
         None => ip,
     };
@@ -1291,7 +1269,42 @@ pub(crate) fn text(status: StatusCode, body: &str) -> Response<Body> {
 }
 
 pub(crate) fn empty() -> Body {
-    Full::new(Bytes::new()).map_err(|never| match never {}).boxed()
+    full(Bytes::new())
+}
+
+pub(crate) fn full(body: impl Into<Bytes>) -> Body {
+    Full::new(body.into()).map_err(|never| match never {}).boxed()
+}
+
+pub(crate) fn header_text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+pub(crate) fn path_and_query(uri: &Uri) -> &str {
+    uri.path_and_query()
+        .map_or("/", hyper::http::uri::PathAndQuery::as_str)
+}
+
+/// Joins the browser's connection to the upstream's once both are
+/// upgraded, and hands the browser the `101`.
+pub(crate) fn splice(
+    client: hyper::upgrade::OnUpgrade,
+    mut res: Response<Incoming>,
+    failed: impl FnOnce(hyper::Error) + Send + 'static,
+) -> Response<Body> {
+    let upstream = hyper::upgrade::on(&mut res);
+    tokio::spawn(async move {
+        match tokio::try_join!(client, upstream) {
+            Ok((client, upstream)) => {
+                let mut client = TokioIo::new(client);
+                let mut upstream = TokioIo::new(upstream);
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+            Err(err) => failed(err),
+        }
+    });
+    let (parts, _) = res.into_parts();
+    Response::from_parts(parts, empty())
 }
 
 #[cfg(test)]
@@ -1396,20 +1409,6 @@ mod tests {
         strip_hop_by_hop(&mut headers, true);
         assert_eq!(headers[header::UPGRADE], "websocket");
         assert_eq!(headers[header::CONNECTION], "upgrade");
-    }
-
-    #[test]
-    fn an_origin_is_the_url_up_to_its_path() {
-        assert_eq!(
-            origin_of("https://main.shop.localhost/cart?x=1"),
-            "https://main.shop.localhost"
-        );
-        assert_eq!(origin_of("http://localhost:1111"), "http://localhost:1111");
-        assert_eq!(origin_of("http://localhost:1111/"), "http://localhost:1111");
-        // `Origin: null`, and anything else a browser may send that is not
-        // a URL, is carried as it is rather than turned into an empty one.
-        assert_eq!(origin_of("null"), "null");
-        assert_eq!(origin_of(""), "");
     }
 
     #[test]
