@@ -41,9 +41,9 @@ concurrency:
 jobs:
   mutants:
     runs-on: ubuntu-latest
-    # A mutant now costs a run of the whole workspace's tests, so the whole
-    # crate takes longer than an hour.
-    timeout-minutes: 180
+    # A mutant costs a run of the whole workspace's tests: the 695 of
+    # 2026-11-16 did not fit in three hours (#313).
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4.4.0
         with:
@@ -67,7 +67,12 @@ jobs:
           tool: cargo-mutants
       # cargo-mutants exits 2 when a mutant was missed and 3 when one timed
       # out; only those go on to the whole suite, and any other failure is
-      # the job's.
+      # the job's. Against the whole suite, a timeout is a catch, not a
+      # miss: the tests never pass with that mutant (trim_hyphens's `-=`
+      # made `/=` loops forever; docs/tech-notes/verification-tools-2026-09.md),
+      # and 120 s is a hundred times the suite's own time. cargo-mutants
+      # still exits 3 for it, and does so even when other mutants were
+      # missed, so the misses are read from mutants.out instead (#313).
       - name: Mutants in the diff
         if: github.event_name == 'pull_request'
         run: |
@@ -76,12 +81,17 @@ jobs:
           cargo mutants -p jiyu-core --in-diff pr.diff -j 2 || status=$?
           case "$status" in
             0) ;;
-            2|3) cargo mutants -p jiyu-core --in-diff pr.diff --iterate --test-workspace=true --timeout 120 -j 2 ;;
+            2|3)
+              cargo mutants -p jiyu-core --in-diff pr.diff --iterate --test-workspace=true --timeout 120 -j 2 || [ "$?" -eq 3 ]
+              [ ! -s mutants.out/missed.txt ]
+              ;;
             *) exit "$status" ;;
           esac
       - name: Mutants in the whole crate
         if: github.event_name != 'pull_request' && steps.changed.outputs.skip != 'true'
-        run: cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2
+        run: |
+          cargo mutants -p jiyu-core --test-workspace=true --timeout 120 -j 2 || [ "$?" -eq 3 ]
+          [ ! -s mutants.out/missed.txt ]
       - uses: actions/upload-artifact@v4.6.2
         if: always() && steps.changed.outputs.skip != 'true'
         with:
