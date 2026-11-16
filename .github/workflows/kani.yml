@@ -71,8 +71,22 @@ jobs:
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v4.4.0
-      # Kani brings its own Rust; rust-toolchain.toml does not apply here.
-      - uses: model-checking/kani-github-action@v1.1
+      # The Rust in rust-toolchain.toml builds cargo-kani; Kani then brings
+      # its own Rust for the proofs. Nothing here is worth caching: the
+      # install is not in the target directory, and the proofs are rebuilt
+      # from scratch each run anyway.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
-          command: cargo-kani
-          args: -p jiyu-core ${{ matrix.harnesses }}
+          rustflags: ""
+          cache: false
+      # The same two commands as flake.nix's dev shell. Kani's own action
+      # (model-checking/kani-github-action) ran them too, but it installs
+      # Rust through dtolnay/rust-toolchain@stable, a branch its maintainer
+      # regenerates on every Rust release, and actions.lock pins that
+      # transitive ref to a commit that then no longer exists; the weekly
+      # run of 2026-11-16 was refused for it (#311).
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+      - run: cargo kani -p jiyu-core ${{ matrix.harnesses }}
