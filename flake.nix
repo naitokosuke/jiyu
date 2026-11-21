@@ -32,7 +32,7 @@
     in
     {
       devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
+        default = pkgs.mkShell ({
           packages = [
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             pkgs.cargo-deny
@@ -58,7 +58,21 @@
             export CARGO_HOME="$PWD/.cargo-home"
             export KANI_HOME="$PWD/.kani-home"
           '';
-        };
+        }
+        # On macOS the shell's C compiler links Rust's libiconv from the nix
+        # store by its absolute path, and nothing roots that path for a
+        # binary copied out of target/: it stops starting at the next
+        # garbage collection. Linking with the system compiler, against the
+        # system SDK, gives /usr/lib/libiconv.2.dylib instead. The shell's
+        # DEVELOPER_DIR and SDKROOT would send /usr/bin/cc back to the nix
+        # toolchain and SDK, so they are dropped for the link alone.
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_LINKER" =
+            pkgs.writeShellScript "system-cc" ''
+              unset DEVELOPER_DIR SDKROOT
+              exec /usr/bin/cc "$@"
+            '';
+        });
 
         # Miri interprets the tests and catches the undefined behaviour a
         # native run can let pass (docs/design/README.md, 検証の方針):
