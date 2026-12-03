@@ -58,9 +58,18 @@ async fn https_proxy_to(dev: SocketAddr) -> Setup {
 }
 
 async fn connect(setup: &Setup, sni: &str, alpn: &[u8]) -> std::io::Result<TlsStream<TcpStream>> {
+    connect_with(setup, sni, alpn, rustls::crypto::aws_lc_rs::default_provider()).await
+}
+
+async fn connect_with(
+    setup: &Setup,
+    sni: &str,
+    alpn: &[u8],
+    provider: rustls::crypto::CryptoProvider,
+) -> std::io::Result<TlsStream<TcpStream>> {
     let mut roots = RootCertStore::empty();
     roots.add(setup.root.clone()).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider);
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -79,6 +88,27 @@ async fn send_h1(tls: TlsStream<TcpStream>, req: Request<Empty<Bytes>>) -> Respo
         .unwrap();
     tokio::spawn(conn.with_upgrades());
     sender.send_request(req).await.unwrap()
+}
+
+/// What a recording of the LAN traffic could be decrypted with later is the
+/// key exchange, so a browser that offers the hybrid post-quantum one gets
+/// it (ADR 0044).
+#[tokio::test]
+async fn a_client_that_offers_the_post_quantum_exchange_gets_it() {
+    use rustls::NamedGroup;
+
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(group, NamedGroup::X25519MLKEM768);
+
+    let classical = rustls::crypto::CryptoProvider {
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    };
+    let tls = connect_with(&setup, HOST_NAME, b"h2", classical).await.unwrap();
+    let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(group, NamedGroup::X25519, "a client without it still connects");
 }
 
 #[tokio::test]

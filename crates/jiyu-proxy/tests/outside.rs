@@ -70,7 +70,7 @@ type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 /// answers with what it was shown, and counts the requests that reached it.
 async fn api(tls: &Tls) -> (SocketAddr, Arc<AtomicUsize>) {
     let config =
-        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

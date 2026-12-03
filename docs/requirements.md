@@ -363,7 +363,7 @@ CI（GitHub Actions）が走らせるのは `ubuntu-latest` の 2 ジョブで�
 もう一つは `jiyu-platform` を `aarch64-apple-darwin` 向けに型検査するだけで、何も実行しない
 `#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、Secure Enclave、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定）はここでコンパイルされる
 Mac のランナーを借りずに済むのは、このクレートの依存が最後まで Rust だからである
-ワークスペースの残りは `ring` に届き、`ring` は対象向けに C をビルドするため Apple SDK を要するが、Linux のランナーはこれを持たない
+ワークスペースの残りは `aws-lc-rs` に届き、`aws-lc-rs` は対象向けに C をビルドするため Apple SDK を要するが、Linux のランナーはこれを持たない
 
 したがって `crates/jiyu` にある macOS の分岐と、macOS で走るテストは、いまも Mac の `cargo xtask ci` が最初にコンパイルする
 macOS のランナーを置かないのは費用のためで、非公開リポジトリでは Linux の 10 倍で課金され、このリポジトリが CI を走らせる回数では含まれる分を超える
@@ -480,7 +480,9 @@ CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の答�
   Secure Enclave のあるマシンでは鍵をその中で作り、ファイルには Secure Enclave が包んだ形だけを置く（[ADR](adr/0043-ca-key-in-secure-enclave.md)）
 - Root CA が証明できる範囲を、jiyu が割り当てる名前（既定の TLD、差し替えた TLD）とループバックのアドレスに限る（[ADR](adr/0015-ca-name-constraints.md)）
 - 同一ネットワークへの公開用の名前は、この端末の信頼ストアに入れない専用の CA で証明し、その範囲を `.local` の名前に限る（[ADR](adr/0034-network-ca.md)）
-- 割り当てた名前それぞれに、ブラウザが受理する証明書を提供する（[ADR](adr/0004-certificate-issuance.md)）- Root CA を OS とブラウザの信頼ストアへ登録し、失敗した場合は手で登録する手順を示す（[ADR](adr/0005-trust-store-registration.md)）
+- 割り当てた名前それぞれに、ブラウザが受理する証明書を提供する（[ADR](adr/0004-certificate-issuance.md)）
+- TLS の鍵交換は、ハイブリッドの耐量子方式 X25519MLKEM768 を第一候補とし、送らない相手とは古典的な方式で交換する（[ADR](adr/0044-post-quantum-key-exchange.md)）
+- Root CA を OS とブラウザの信頼ストアへ登録し、失敗した場合は手で登録する手順を示す（[ADR](adr/0005-trust-store-registration.md)）
 - デーモンは起動のたびに、すべての登録先で信頼状態を確かめる
   認可を要さない登録先は、信頼が外れていればその場で登録し直す
   認可を要する登録先は、デーモンからは登録し直さず、`jiyu doctor --fix` へ誘導する

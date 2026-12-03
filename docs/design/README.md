@@ -557,11 +557,11 @@ CLI は、`main` が引数を解釈して `commands` の関数へ渡す形にし
 - CLI：clap
 - ログ：tracing
 
-暗号の実装は ring に揃える
+暗号の実装は aws-lc-rs に揃える（[ADR 0044](../adr/0044-post-quantum-key-exchange.md)）
 rustls 0.23 の既定の暗号実装は aws-lc-rs で、rcgen の既定は ring である
 既定のまま依存すると二つの実装が同時に入り、rustls はプロセス全体の実装を一つに決められずに異常終了する
-そこで、暗号の実装を選ぶ crate はすべて既定の機能を切って ring を選び、起動時に ring を明示的に登録する
-ring は C とアセンブリを含むが、Cargo だけでビルドでき、実行時の外部依存を持たない
+そこで、暗号の実装を選ぶ crate はすべて既定の機能を切って aws-lc-rs を選び、使う場所で aws-lc-rs の provider を明示的に渡す
+aws-lc-rs は C とアセンブリを含むが、Cargo と C コンパイラだけでビルドでき、実行時の外部依存を持たない
 [ADR 0001](../adr/0001-pure-rust-single-binary.md) の「純 Rust」は、この意味（実行時の外部依存を持たない）で満たす
 
 ## 検証の方針

@@ -60,7 +60,7 @@ jobs:
     # Still Linux, because a macOS runner is billed at ten times the rate on
     # a private repository, and this project pushes too often to pay that.
     # Only jiyu-platform can come along: the rest of the workspace reaches
-    # ring, which builds C for the target and so wants an Apple SDK that a
+    # aws-lc-rs, which builds C for the target and so wants an Apple SDK that a
     # Linux runner has not got. The macOS arms in crates/jiyu, and every
     # test, are therefore still first built on a Mac by `cargo xtask ci`.
     runs-on: ubuntu-latest
