@@ -392,6 +392,12 @@ proptest! {
                 registry.running().all(|(_, running)| registry.table().get(&running.key).is_some()),
                 "every running server has its row"
             );
+            prop_assert!(
+                registry.running().all(|(_, one)| registry
+                    .running()
+                    .all(|(_, other)| one.key == other.key || one.name != other.name)),
+                "two dev servers on two rows never answer on one name"
+            );
         }
     }
 }
