@@ -44,7 +44,7 @@ CBMC は C の実行時ライブラリの前処理に `gcc` という名前の�
 
 ### CI
 
-`.github/workflows/kani.yml` が、`jiyu-core` に触れる変更と日次で `cargo kani -p jiyu-core` を回す
+`.github/workflows/kani.yml` が、harness を持つ `label.rs` と `table.rs` に触れる PR と週 1 回の定期実行で `cargo kani -p jiyu-core` を回す
 Linux の runner には gcc があるため、開発シェルの細工は要らない
 初回の実行は、Kani の導入を含めて 3 分 36 秒だった
 
@@ -70,7 +70,8 @@ harness は `cargo kani` だけが compile し、`cargo test` はそれを見な
 時間切れの 1 つは `trim_hyphens` の `len -= 1` を `len /= 1` に変えたもので、無限ループになる
 テストは止まらず、cargo-mutants の時間切れが捕まえた
 
-`.github/workflows/mutants.yml` が、PR では `--in-diff` で差分に触れる変異だけを、日次で crate 全体を回す
+`.github/workflows/mutants.yml` が、PR では `--in-diff` で差分に触れる変異だけを `jiyu-core` 自身のテストで試し、見逃した変異をワークスペース全体のテストで試し直す
+crate 全体は週 1 回の定期実行で、その週に `jiyu-core` が変わったときだけ回す
 
 ## 名前表の証明と性質テスト
 
