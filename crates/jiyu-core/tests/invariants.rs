@@ -2,9 +2,11 @@
 //! test (docs/design/README.md, 検証の方針).
 //!
 //! The ones that hold are properties over generated input. The ones that do
-//! not are `#[ignore]`d tests that fail, each with its counterexample; run
-//! them with `cargo test -p jiyu-core --test invariants -- --ignored`. They
-//! are left unfixed here on purpose, and each says what fixing it means.
+//! not are `counterexample_*` tests: each asserts what the code does today
+//! on its counterexample, says what fixing it means, and fails once it is
+//! fixed, which is the moment to turn it into the property it names. They
+//! are not `#[ignore]`d, because `cargo xtask measure` runs every ignored
+//! test as a measurement.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -116,10 +118,9 @@ fn full_label_ending_in_2() -> Name {
 /// one-to-one in the suffix for `Name` (for example, by never leaving a cut
 /// label ending in `-<digits>`), or having `unique` try more than `N`.
 #[test]
-#[ignore = "counterexample: Name::host is not one-to-one in the suffix"]
-fn a_base_never_makes_one_name_from_two_suffixes() {
+fn counterexample_two_suffixes_of_one_base_make_one_name() {
     let base = full_label_ending_in_2();
-    assert_ne!(
+    assert_eq!(
         Base::host(&base, 1),
         Base::host(&base, 2),
         "suffix 1 and suffix 2"
@@ -132,8 +133,7 @@ fn a_base_never_makes_one_name_from_two_suffixes() {
 /// naming it. In the daemon's 500-row table the same takes 499 rows of that
 /// one base, which is the bound `unique` was written against.
 #[test]
-#[ignore = "counterexample: Table::unique panics when two suffixes make one name"]
-fn a_table_with_a_free_row_always_finds_a_name() {
+fn counterexample_a_table_with_a_free_row_finds_no_name() {
     let base = full_label_ending_in_2();
     let key = |dir: &str| Key {
         place: Place {
@@ -146,7 +146,10 @@ fn a_table_with_a_free_row_always_finds_a_name() {
     let mut table: Table<Place, Name, String, 2> = Table::new();
     table.assign(key("/one"), &base, None, 1).expect("room");
     let second = std::panic::catch_unwind(move || table.assign(key("/two"), &base, None, 2).map(|a| a.name));
-    assert!(second.is_ok(), "the second row was given no name");
+    assert!(
+        second.is_err(),
+        "the second row was given a name: fixed, so assert it is"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -184,14 +187,16 @@ fn record(dir: &str, name: &Name) -> Record {
 /// merged by a dotfiles tool leaves them. Fixing it means `from_records`
 /// dropping (or renaming) a record that repeats a key or a name.
 #[test]
-#[ignore = "counterexample: from_records accepts records that break the invariant"]
-fn a_table_read_back_keeps_the_invariant() {
+fn counterexample_a_table_read_back_can_break_the_invariant() {
     let name = Origin::Plain {
         dir: "shop".to_owned(),
     }
     .base_name();
     let table: Table = Table::from_records([record("/src/shop", &name), record("/work/shop", &name)]);
-    assert!(table.invariant(), "two rows answer on {name:?}");
+    assert!(
+        !table.invariant(),
+        "two rows under {name:?} were refused: fixed, so assert it is"
+    );
 }
 
 /// `Name::with_suffix` indexes the first label, so a name has one. Every
@@ -201,12 +206,11 @@ fn a_table_read_back_keeps_the_invariant() {
 /// Counterexample: `"name": []` in a record. Fixing it means `Name`'s
 /// `Deserialize` refusing an empty list (and labels that are not labels).
 #[test]
-#[ignore = "counterexample: a Name read from a file can have no label"]
-fn a_name_read_from_a_file_has_a_label() {
+fn counterexample_a_name_read_from_a_file_can_have_no_label() {
     let name: Name = serde_json::from_str("[]").expect("the file's form");
     assert!(
-        !name.labels().is_empty(),
-        "{name:?} has no label to put a suffix on"
+        name.labels().is_empty(),
+        "an empty name was refused: fixed, so assert it is"
     );
 }
 
@@ -382,8 +386,7 @@ proptest! {
 /// `make_room` passing over the rows the registry has promised, as
 /// `Registry::reclaim` already does.
 #[test]
-#[ignore = "counterexample: making room takes the row promised to a run"]
-fn a_promised_row_outlives_a_full_table() {
+fn counterexample_a_full_table_takes_the_row_promised_to_a_run() {
     fn started(registry: &mut Registry, i: usize, now: &mut u64) {
         *now += 1;
         let pid = u32::try_from(i).expect("a pid") + 10_000;
@@ -413,8 +416,8 @@ fn a_promised_row_outlives_a_full_table() {
     now += 1;
     let run = up(&mut registry, 20_002, 5173, Some(mark(1)), "/src/shop", now);
     assert!(
-        promised && other != told && run == told,
-        "the run was told {told:?}; another server got {other:?}, and the run got {run:?}"
+        !promised && other == told && run != told,
+        "fixed, so assert it is: the run was told {told:?}; another server got {other:?}, and the run got {run:?}"
     );
 }
 
