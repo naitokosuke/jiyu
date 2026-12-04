@@ -16,19 +16,15 @@ use std::process::{Command, ExitCode};
 const BASE: &str = "origin/main";
 
 pub(crate) fn run(cargo: &str) -> ExitCode {
-    let diff = match Command::new("git").args(["diff", &format!("{BASE}...")]).output() {
-        Ok(out) if out.status.success() => out.stdout,
-        Ok(out) => {
-            eprintln!(
-                "✗ mutants: git diff {BASE}... failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-            return ExitCode::FAILURE;
-        }
-        Err(err) => {
-            eprintln!("✗ mutants: git could not run: {err}");
-            return ExitCode::FAILURE;
-        }
+    // From where the branch left the base to the working tree, edits not
+    // yet committed included: cargo-mutants refuses a diff that does not
+    // match the files it finds, and this is run before the commit too.
+    let Some(fork) = git(&["merge-base", BASE, "HEAD"]) else {
+        return ExitCode::FAILURE;
+    };
+    let fork = String::from_utf8_lossy(&fork).trim().to_owned();
+    let Some(diff) = git(&["diff", &fork]) else {
+        return ExitCode::FAILURE;
     };
     // The workflow runs only for these paths, and its mutants are
     // jiyu-core's, so a diff without them has nothing to test.
@@ -91,6 +87,24 @@ pub(crate) fn run(cargo: &str) -> ExitCode {
     eprintln!("✗ mutants: the tests did not notice these, and the pull request's job will fail on them:");
     eprint!("{missed}");
     ExitCode::FAILURE
+}
+
+fn git(args: &[&str]) -> Option<Vec<u8>> {
+    match Command::new("git").args(args).output() {
+        Ok(out) if out.status.success() => Some(out.stdout),
+        Ok(out) => {
+            eprintln!(
+                "✗ mutants: git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            None
+        }
+        Err(err) => {
+            eprintln!("✗ mutants: git could not run: {err}");
+            None
+        }
+    }
 }
 
 fn status(cargo: &str, args: &[&str]) -> Option<i32> {
