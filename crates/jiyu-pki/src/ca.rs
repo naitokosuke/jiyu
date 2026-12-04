@@ -21,6 +21,9 @@ use time::{Duration, OffsetDateTime};
 const ROOT_FILE: &str = "root.pem";
 const INTERMEDIATE_FILE: &str = "intermediate.pem";
 const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
+/// The intermediate's key as the Secure Enclave wrapped it (ADR 0043), in
+/// place of [`INTERMEDIATE_KEY_FILE`] on a Mac that has one.
+const INTERMEDIATE_ENCLAVE_FILE: &str = "intermediate.enclave";
 /// What the CA was made to vouch for, so that a CA made by an older jiyu —
 /// which vouched for more — can be told apart from one made by this jiyu.
 const PERMITTED_FILE: &str = "permitted";
@@ -51,7 +54,9 @@ pub enum CaError {
 
 /// Only the root certificate, the intermediate certificate, and the
 /// intermediate's key are written. The root's key never leaves this
-/// function, so nothing can later sign an unconstrained intermediate.
+/// function, so nothing can later sign an unconstrained intermediate. The
+/// intermediate's key is made in the Secure Enclave where there is one, and
+/// what is written is then a blob only this Mac's enclave can use.
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
     make(dir, ROOT_NAME, name_constraints(tlds), &permitted_list(tlds))
 }
@@ -97,7 +102,7 @@ fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &s
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
     let root = root_params.self_signed(&root_key)?;
 
-    let intermediate_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let intermediate_key = CaKey::generate()?;
     let intermediate_params = ca_params(INTERMEDIATE_NAME, 0, constraints, now);
     let intermediate =
         intermediate_params.signed_by(&intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
@@ -105,11 +110,14 @@ fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &s
 
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    write(
-        &dir.join(INTERMEDIATE_KEY_FILE),
-        intermediate_key.serialize_pem().as_bytes(),
-        0o600,
-    )?;
+    match &intermediate_key {
+        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob(), 0o600)?,
+        CaKey::File(key) => write(
+            &dir.join(INTERMEDIATE_KEY_FILE),
+            key.serialize_pem().as_bytes(),
+            0o600,
+        )?,
+    }
     write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes(), 0o644)?;
     write(&dir.join(PERMITTED_FILE), permitted.as_bytes(), 0o644)?;
     // Written last: its presence means the CA is complete.
@@ -183,6 +191,7 @@ pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
         ROOT_FILE,
         INTERMEDIATE_FILE,
         INTERMEDIATE_KEY_FILE,
+        INTERMEDIATE_ENCLAVE_FILE,
         PERMITTED_FILE,
     ] {
         match fs::remove_file(dir.join(file)) {
@@ -193,8 +202,75 @@ pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
     Ok(())
 }
 
+/// Whether the intermediate's key in `dir` is held by the Secure Enclave,
+/// rather than written in a file any process of this user can read.
+pub fn key_in_enclave(dir: &Path) -> bool {
+    dir.join(INTERMEDIATE_ENCLAVE_FILE).is_file()
+}
+
+/// The key that signs leaves. The enclave is preferred; a file is what is
+/// left where there is none: Linux, an Intel Mac without a T2 chip, or a
+/// session the enclave will not answer (ADR 0043).
+enum CaKey {
+    Enclave(jiyu_platform::enclave::Key),
+    File(Box<KeyPair>),
+}
+
+impl CaKey {
+    fn generate() -> Result<Self, CaError> {
+        match jiyu_platform::enclave::generate() {
+            Ok(key) => return Ok(Self::Enclave(key)),
+            Err(err) => tracing::warn!(%err, "the CA's key is kept in a file instead of the Secure Enclave"),
+        }
+        Ok(Self::File(Box::new(KeyPair::generate_for(
+            &PKCS_ECDSA_P256_SHA256,
+        )?)))
+    }
+
+    fn load(dir: &Path) -> Result<Self, CaError> {
+        let invalid = |reason: String| CaError::Invalid {
+            dir: dir.to_owned(),
+            reason,
+        };
+        let enclave = dir.join(INTERMEDIATE_ENCLAVE_FILE);
+        if enclave.is_file() {
+            let key =
+                jiyu_platform::enclave::load(&fs::read(enclave)?).map_err(|e| invalid(e.to_string()))?;
+            return Ok(Self::Enclave(key));
+        }
+        let pem = fs::read_to_string(dir.join(INTERMEDIATE_KEY_FILE))?;
+        let key = KeyPair::from_pem(&pem).map_err(|e| invalid(e.to_string()))?;
+        Ok(Self::File(Box::new(key)))
+    }
+}
+
+impl rcgen::PublicKeyData for CaKey {
+    fn der_bytes(&self) -> &[u8] {
+        match self {
+            Self::Enclave(key) => key.public_key(),
+            Self::File(key) => key.der_bytes(),
+        }
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &PKCS_ECDSA_P256_SHA256
+    }
+}
+
+impl rcgen::SigningKey for CaKey {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        match self {
+            Self::Enclave(key) => key.sign(message).map_err(|err| {
+                tracing::error!(%err, "the Secure Enclave did not sign");
+                rcgen::Error::RemoteKeyError
+            }),
+            Self::File(key) => key.sign(message),
+        }
+    }
+}
+
 pub struct Authority {
-    issuer: Issuer<'static, KeyPair>,
+    issuer: Issuer<'static, CaKey>,
     intermediate: CertificateDer<'static>,
     root: CertificateDer<'static>,
     /// The intermediate's `SubjectPublicKeyInfo`, which every chain this
@@ -211,8 +287,7 @@ impl Authority {
             dir: dir.to_owned(),
             reason,
         };
-        let key_pem = fs::read_to_string(dir.join(INTERMEDIATE_KEY_FILE))?;
-        let key = KeyPair::from_pem(&key_pem).map_err(|e| invalid(e.to_string()))?;
+        let key = CaKey::load(dir)?;
         let spki = key.subject_public_key_info();
         let intermediate =
             CertificateDer::from_pem_file(dir.join(INTERMEDIATE_FILE)).map_err(|e| invalid(e.to_string()))?;
@@ -321,9 +396,10 @@ fn ca_params(
 /// `local` was permitted here so that turning on sharing over the local
 /// network (ADR 0012) would not need a new CA. That paid for one step with
 /// the whole Bonjour namespace: every NAS, printer, and colleague's machine
-/// on whatever network the user joins. Whoever can read the intermediate
-/// key, which is any process of this user, could then be a silent man in
-/// the middle for all of them (ADR 0015). The shared names have a CA of
+/// on whatever network the user joins. Whoever can sign with the
+/// intermediate key, which is any process of this user while it runs here,
+/// even with the key in the Secure Enclave (ADR 0043), could then be a
+/// silent man in the middle for all of them (ADR 0015). The shared names have a CA of
 /// their own instead ([`generate_network`]), which this machine never trusts.
 fn name_constraints(tlds: &[&str]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = tlds
@@ -531,22 +607,57 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();
-        assert_eq!(
-            files,
-            [
-                INTERMEDIATE_KEY_FILE,
-                INTERMEDIATE_FILE,
-                PERMITTED_FILE,
-                ROOT_FILE
-            ]
-        );
+        let key_file = if key_in_enclave(dir.path()) {
+            INTERMEDIATE_ENCLAVE_FILE
+        } else {
+            INTERMEDIATE_KEY_FILE
+        };
+        let mut expected = [key_file, INTERMEDIATE_FILE, PERMITTED_FILE, ROOT_FILE];
+        expected.sort_unstable();
+        assert_eq!(files, expected);
 
         let mode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(INTERMEDIATE_KEY_FILE), 0o600);
+        assert_eq!(mode(key_file), 0o600);
         assert_eq!(
             fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[test]
+    fn the_key_goes_to_the_enclave_where_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+        let has_enclave = jiyu_platform::enclave::generate().is_ok();
+        assert_eq!(key_in_enclave(dir.path()), has_enclave);
+        assert_eq!(dir.path().join(INTERMEDIATE_KEY_FILE).exists(), !has_enclave);
+    }
+
+    #[test]
+    fn a_ca_whose_key_is_in_a_file_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let root = ca_params(
+            ROOT_NAME,
+            1,
+            name_constraints(&["localhost"]),
+            OffsetDateTime::now_utc(),
+        )
+        .self_signed(&key)
+        .unwrap();
+        // A CA whose root and intermediate share a key is enough to load.
+        write(
+            &dir.path().join(INTERMEDIATE_KEY_FILE),
+            key.serialize_pem().as_bytes(),
+            0o600,
+        )
+        .unwrap();
+        write(&dir.path().join(INTERMEDIATE_FILE), root.pem().as_bytes(), 0o644).unwrap();
+        write(&dir.path().join(ROOT_FILE), root.pem().as_bytes(), 0o644).unwrap();
+        assert!(!key_in_enclave(dir.path()));
+        let ca = Authority::load(dir.path()).unwrap();
+        assert_eq!(ca.spki, key.subject_public_key_info());
+        ca.issue("main.shop.localhost").unwrap();
     }
 
     #[test]

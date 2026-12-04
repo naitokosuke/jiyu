@@ -2,9 +2,10 @@
 //!
 //! rustls asks for the certificate synchronously in the middle of the
 //! handshake, so this is a shared object guarded by a lock rather than a
-//! task that answers messages (docs/design/README.md). Issuing takes well
-//! under a millisecond, so issuing under the lock also makes concurrent
-//! handshakes for one name share a single issuance.
+//! task that answers messages (docs/design/README.md). Issuing takes a few
+//! milliseconds when the Secure Enclave signs (ADR 0043), and well under one
+//! otherwise, so issuing under the lock also makes concurrent handshakes for
+//! one name share a single issuance.
 //!
 //! The authority sits under that lock too, rather than beside it. The CA
 //! can be made again while the daemon runs — `jiyu trust --renew` does

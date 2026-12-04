@@ -300,6 +300,7 @@ slim のように固定の間隔で読み込み直すと、その間隔の分だ
 `jiyu init`（CLI）が、名前制約つきの Root CA と中間 CA を rcgen で作り、Root CA の鍵を破棄する（[ADR 0015](../adr/0015-ca-name-constraints.md)）
 デーモンは中間 CA の鍵を読み込んで持つ
 鍵は ECDSA P-256、署名は SHA-256 とする
+中間 CA の鍵は Secure Enclave の中で作り、ファイルには包まれた形だけを置く。Secure Enclave がなければファイルに置く（[ADR 0043](../adr/0043-ca-key-in-secure-enclave.md)）
 
 同一ネットワークへの公開用の名前は、同じ形で作る別の CA（範囲は `local` だけ）で証明する
 この CA は公開を初めて有効にしたときにデーモンが作り、信頼ストアには登録しない（[ADR 0034](../adr/0034-network-ca.md)）

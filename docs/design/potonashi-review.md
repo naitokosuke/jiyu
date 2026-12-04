@@ -85,4 +85,4 @@ jiyu は [ADR 0013](../adr/0013-browser-scoped-proxy-intercept.md) で、`jiyu b
 
 CA の秘密鍵の保護（利用者から読めない場所への移動、Secure Enclave）は、potonashi が別プロセスの署名役で解いている
 jiyu は常駐に sudo を使わないので、同じ形は取れない
-鍵をキーチェーンに預ける経路を含めて、独立した課題として扱う
+jiyu は中間 CA の鍵を Secure Enclave の中で作る形で扱った（[ADR 0043](../adr/0043-ca-key-in-secure-enclave.md)）

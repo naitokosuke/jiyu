@@ -51,4 +51,5 @@
 - [専用のブラウザを Chromium 系に限り、起動時の引数だけでプロキシとインターセプト用の CA を与える](0039-chromium-profile-for-interception.md)
 - [承認済みのプロジェクト設定が挙げたパスへの要求を、開発サーバーの代わりに jiyu が設定の URL へ転送する](0041-path-forward.md)
 - [インターセプトの待ち受けを縮退の表に載せ、空けば尋ねずに取り直す](0042-interception-port-as-a-degradation.md)
+- [中間 CA の鍵を Secure Enclave の中で作り、包まれた形だけを保存する](0043-ca-key-in-secure-enclave.md)
 - [並行する手順を、小さな範囲のすべての順序で確かめる](0044-exploring-interleavings.md)
