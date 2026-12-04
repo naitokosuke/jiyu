@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use jiyu_core::table::{Record, Table};
@@ -123,17 +124,32 @@ impl Store {
 /// Replaces the file at `path` with `value` as JSON, so that a crash or a
 /// power loss leaves either the old or the new contents, never a partial
 /// file. The directory is made private to the owner.
+///
+/// The daemon and the CLI both write these files, and so do several
+/// threads of the daemon. Each write gets a temporary file of its own:
+/// with one shared name, a second writer truncated the file the first was
+/// about to rename, which published half of it, and the first rename left
+/// the second with nothing to rename (ADR 0044).
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+
     let dir = path.parent().expect("a data file has a parent directory");
     fs::create_dir_all(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
 
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut out = File::create(&tmp)?;
-    out.write_all(&bytes)?;
-    out.sync_all()?;
-    fs::rename(&tmp, path)?;
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let written = File::create_new(&tmp)
+        .and_then(|mut out| {
+            out.write_all(&bytes)?;
+            out.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
     File::open(dir)?.sync_all()
 }
 
@@ -173,6 +189,31 @@ mod tests {
             .assign(key, &Origin::Plain { dir: "site".into() }.base_name(), None, 7)
             .unwrap();
         table
+    }
+
+    #[test]
+    fn writers_at_once_each_publish_a_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu/ports.json");
+        std::thread::scope(|scope| {
+            for writer in 0..8u32 {
+                let path = &path;
+                scope.spawn(move || {
+                    let value: Vec<u32> = vec![writer; 20_000];
+                    for _ in 0..20 {
+                        write_json(path, &value).expect("every write lands");
+                        let read: Vec<u32> = serde_json::from_slice(&std::fs::read(path).unwrap())
+                            .expect("what is there is one whole write");
+                        assert_eq!(read.len(), 20_000);
+                    }
+                });
+            }
+        });
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["ports.json"], "no temporary file is left behind");
     }
 
     #[test]
