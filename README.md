@@ -41,6 +41,7 @@ Neither exists yet, so today you build it from the source with the Rust pinned i
 
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
+`cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, squash merges included, with their branches; it leaves locked ones, ones with changes, and detached ones alone
 The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
 GitHub Actions runs them on Linux, and type-checks `jiyu-platform` for Apple Silicon so that a macOS-only compile error fails there rather than on the next person's Mac
 It still runs nothing on macOS, so run `cargo xtask ci` on a Mac before pushing changes that touch macOS
