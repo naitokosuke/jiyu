@@ -286,6 +286,25 @@ async fn refuses_to_start_while_another_daemon_answers() {
     daemon.stop().await;
 }
 
+/// Two daemons that both found a stale socket both went on to remove it
+/// and bind. The order that lost one: the first bound, then the second
+/// removed the socket the first had just made. Taken here a step at a
+/// time, because the real window is a few microseconds wide.
+#[tokio::test]
+async fn a_second_daemon_stops_even_where_the_first_ones_socket_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let first = ControlServer::bind(&path).await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let err = ControlServer::bind(&path)
+        .await
+        .err()
+        .expect("the first daemon still owns the path");
+    assert!(err.to_string().contains("already running"), "{err}");
+    drop(first);
+}
+
 #[tokio::test]
 async fn serves_the_latest_view_of_servers() {
     let dir = tempfile::tempdir().unwrap();
