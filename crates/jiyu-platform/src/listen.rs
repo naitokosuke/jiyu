@@ -1138,7 +1138,23 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let lineage = Processes::new().lineage(child.id());
+        // `spawn` returns once the exec has closed the child's descriptors,
+        // which on Linux is before the new image's arguments and environment
+        // can be read: until then the child reads as this test binary with
+        // no arguments and no marker.
+        let mut processes = Processes::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lineage = loop {
+            let lineage = processes.lineage(child.id());
+            let execed = lineage
+                .commands
+                .first()
+                .is_some_and(|command| command.iter().any(|word| word == "--exact"));
+            if execed || std::time::Instant::now() > deadline {
+                break lineage;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(lineage.marked, "{:?}", lineage.commands.first());
