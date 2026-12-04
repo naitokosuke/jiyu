@@ -1,0 +1,48 @@
+name: Release
+
+# Builds the binary install.sh downloads, on a pushed tag `v<version>`
+# whose version is the workspace's. Nothing else starts it, so the macOS
+# runner below is billed per release and not per push.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    # A macOS runner, billed at ten times the Linux rate on a private
+    # repository, because the binary has to be built for macOS and cannot
+    # be cross-built from Linux: aws-lc-rs builds C for the target and wants
+    # an Apple SDK (#182). Apple Silicon only, the one architecture jiyu has
+    # been checked on (docs/requirements.md, 互換性).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          rustflags: ""
+          target: aarch64-apple-darwin
+          cache: false
+      - name: The tag names the workspace's version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "jiyu") | .version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
+            exit 1
+          fi
+      - run: cargo build --release --locked -p jiyu --target aarch64-apple-darwin
+      - name: Package
+        run: |
+          mkdir dist
+          archive=jiyu-aarch64-apple-darwin.tar.gz
+          tar -C target/aarch64-apple-darwin/release -czf "dist/$archive" jiyu
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

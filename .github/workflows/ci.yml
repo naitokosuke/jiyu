@@ -32,6 +32,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo xtask ci
+      # The runner has shellcheck; on a Mac, `nix shell nixpkgs#shellcheck`.
+      - run: shellcheck install.sh
 
   measure:
     # The measurements behind the requirements' numbers (docs/design/

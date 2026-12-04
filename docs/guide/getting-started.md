@@ -15,9 +15,20 @@ Linux ではデーモンは起動して開発サーバーも見つかるが、�
 jiyu は単一のバイナリで、Homebrew かインストールスクリプトで導入する
 ほかに事前に入れておくものはない
 
-ただしリリースはまだ無く、formula もインストールスクリプトも用意していない
+インストールスクリプトは、GitHub のリリースから Apple Silicon 向けのバイナリを取り、`~/.local/bin` に置く
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
+```
+
+置く場所は `JIYU_INSTALL_DIR` で、版は `JIYU_VERSION`（`v0.1.0` など）で変えられる
+シェルの設定ファイルは変えず、置いた場所が `PATH` に無ければそう伝える
+リポジトリが private の間はこの URL が答えないので、clone した中で `sh install.sh` を実行する
+そのときバイナリは GitHub CLI（`gh`）で取る
+
+ただしリリースはまだ一つも無く、Homebrew の formula も用意していない
 今は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドしたものを使う
-この節の残りと「更新する」は、リリースを用意したあとの姿を述べている
+Intel の Mac 向けのバイナリは配らないため、Intel の Mac でもソースからビルドする
 
 ## jiyu init を実行する
 
@@ -94,7 +105,7 @@ brew upgrade jiyu
 そのときは `jiyu daemon stop && jiyu daemon start` で手動で入れ替えられる
 
 インストールスクリプトで導入した場合に更新する `jiyu self-update` は、まだ実装していない（[コマンド一覧](commands.md#まだ実装していないコマンド)）
-いまは新しいバイナリを同じ場所へ置けばよく、あとは Homebrew の場合と同じである
+いまはインストールスクリプトをもう一度実行して新しいバイナリを同じ場所へ置けばよく、あとは Homebrew の場合と同じである
 
 jiyu が外部のサーバーと通信するのは `jiyu self-update` を実行したときだけになる予定で、いまは通信しない
 利用状況の送信や、更新の自動確認はしない
