@@ -29,6 +29,19 @@
             }
           )
         );
+      # The checkout every worktree of this repository belongs to, from
+      # git's common directory, so that worktrees share one cargo home and
+      # one Kani home instead of each downloading the registry and Kani
+      # again (#306). Outside git, or with a common directory not named
+      # `.git`, the shell's own directory, as before.
+      checkoutRoot = ''
+        jiyu_common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+        case "$jiyu_common" in
+          */.git) jiyu_root="''${jiyu_common%/.git}" ;;
+          *) jiyu_root="$PWD" ;;
+        esac
+        unset jiyu_common
+      '';
     in
     {
       devShells = forAllSystems (pkgs: {
@@ -54,9 +67,10 @@
           # fetches Kani's own Rust and CBMC into $KANI_HOME, which this
           # keeps inside the checkout beside it. Then `cargo kani -p
           # jiyu-core` runs the proofs (docs/design/README.md, 検証の方針).
-          shellHook = ''
-            export CARGO_HOME="$PWD/.cargo-home"
-            export KANI_HOME="$PWD/.kani-home"
+          shellHook = checkoutRoot + ''
+            export CARGO_HOME="$jiyu_root/.cargo-home"
+            export KANI_HOME="$jiyu_root/.kani-home"
+            unset jiyu_root
           '';
         }
         # On macOS the shell's C compiler links Rust's libiconv from the nix
@@ -86,8 +100,9 @@
               toolchain: toolchain.minimal.override { extensions = [ "miri" "rust-src" ]; }
             ))
           ];
-          shellHook = ''
-            export CARGO_HOME="$PWD/.cargo-home"
+          shellHook = checkoutRoot + ''
+            export CARGO_HOME="$jiyu_root/.cargo-home"
+            unset jiyu_root
           '';
         };
       });
