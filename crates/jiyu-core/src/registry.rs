@@ -279,9 +279,17 @@ impl Registry {
         self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
+    /// A row promised to a run is in use like a running one: a run started
+    /// in a moved worktree is promised the row its old place left behind,
+    /// and that place is the one that is gone (ADR 0044).
     pub fn reclaim(&mut self, mut gone: impl FnMut(&Key) -> bool) -> Vec<Record> {
-        let running: Vec<Key> = self.running.values().map(|r| r.key.clone()).collect();
-        self.table.reclaim(|key| !running.contains(key) && gone(key))
+        let in_use: Vec<Key> = self
+            .running
+            .values()
+            .map(|r| r.key.clone())
+            .chain(self.reserved.values().map(|held| held.key.clone()))
+            .collect();
+        self.table.reclaim(|key| !in_use.contains(key) && gone(key))
     }
 
     fn free_row_here(&self, key: &Key, base: &Name) -> Option<Key> {
@@ -1248,6 +1256,36 @@ mod tests {
             .unwrap();
         assert_eq!(told.name, bare.name);
         assert_eq!(registry.table().len(), 1, "the row was borrowed, not made beside");
+    }
+
+    #[test]
+    fn a_row_a_move_left_behind_stays_while_it_is_promised_to_a_run() {
+        let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
+        let bare = up(&mut registry, id(1, 5173), "/src/shop", 1);
+        registry.down(id(1, 5173), 2);
+        let run = process(3, 30);
+        registry
+            .reserve(run, "pnpm dev".to_owned(), moved("/work/shop"), 3)
+            .unwrap();
+
+        // The sweep of deleted places comes round before the run listens.
+        let old = |key: &Key| key.place.worktree.as_deref() == Some(Path::new("/src/shop"));
+        assert!(registry.reclaim(old).is_empty());
+
+        let up = registry
+            .up(
+                id(4, 5174),
+                under(run, process(4, 40)),
+                moved("/work/shop"),
+                upstream(5174),
+                "node".into(),
+                4,
+            )
+            .unwrap();
+        assert_eq!(
+            up.assigned.name, bare.name,
+            "the run answers on the URL it was told"
+        );
     }
 
     #[test]
