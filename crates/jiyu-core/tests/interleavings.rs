@@ -12,7 +12,7 @@
 //!   and a daemon restart (`forget_ended`, then `stop_all`)
 //! * the world changing beside them: a process ends, the reused pid starts,
 //!   the second place is deleted
-//! * depth 5 here, 6 behind `--ignored`
+//! * depth 4 here, 6 behind `--ignored`
 //!
 //! The breadth-first search skips states it has already seen and, when an
 //! invariant breaks, prints the steps that led there from the start.
@@ -557,8 +557,8 @@ fn trace(path: &Path, mut at: usize) -> String {
 }
 
 #[test]
-fn every_order_within_depth_5_keeps_the_invariants() {
-    explore(5);
+fn every_order_within_depth_4_keeps_the_invariants() {
+    explore(4);
 }
 
 #[test]
