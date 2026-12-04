@@ -354,7 +354,9 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
                     _ => println!("  No answer yet; macOS keeps the prompt until you answer it."),
                 }
             } else {
-                Choices::set(&[Item::Notifications], true)?;
+                // The daemon is running by now and owns the file: written
+                // here, the answer would be lost at its next save.
+                crate::choices::record(&[Item::Notifications], true).await?;
                 println!("- Skipped. `jiyu ls` and `jiyu watch` still show new URLs.");
             }
         }
