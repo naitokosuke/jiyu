@@ -7,6 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 pub mod browser;
 pub mod bundle;
 pub mod desktop;
+pub mod enclave;
 pub mod hosts;
 pub mod launchd;
 pub mod listen;

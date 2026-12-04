@@ -609,6 +609,7 @@ name = "jiyu-pki"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "jiyu-platform",
  "rcgen",
  "ring",
  "rustls",

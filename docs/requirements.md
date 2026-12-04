@@ -361,7 +361,7 @@ CI（GitHub Actions）が走らせるのは `ubuntu-latest` の 2 ジョブで�
 ここで確かめられるのは OS に依らない側、すなわち名前の決め方、URL の表、プロキシ、制御 API、設定、CA の生成と、Linux でも動く検知である
 
 もう一つは `jiyu-platform` を `aarch64-apple-darwin` 向けに型検査するだけで、何も実行しない
-`#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定）はここでコンパイルされる
+`#[cfg(target_os = "macos")]` の側（launchd、キーチェーン、Secure Enclave、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定）はここでコンパイルされる
 Mac のランナーを借りずに済むのは、このクレートの依存が最後まで Rust だからである
 ワークスペースの残りは `ring` に届き、`ring` は対象向けに C をビルドするため Apple SDK を要するが、Linux のランナーはこれを持たない
 
@@ -477,10 +477,10 @@ CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の答�
 
 - `jiyu init` で、そのマシン固有の Root CA を生成する
 - 署名に使う秘密鍵は所有者だけが読める権限で保持し、外部へ出さない
+  Secure Enclave のあるマシンでは鍵をその中で作り、ファイルには Secure Enclave が包んだ形だけを置く（[ADR](adr/0043-ca-key-in-secure-enclave.md)）
 - Root CA が証明できる範囲を、jiyu が割り当てる名前（既定の TLD、差し替えた TLD）とループバックのアドレスに限る（[ADR](adr/0015-ca-name-constraints.md)）
 - 同一ネットワークへの公開用の名前は、この端末の信頼ストアに入れない専用の CA で証明し、その範囲を `.local` の名前に限る（[ADR](adr/0034-network-ca.md)）
-- 割り当てた名前それぞれに、ブラウザが受理する証明書を提供する（[ADR](adr/0004-certificate-issuance.md)）
-- Root CA を OS とブラウザの信頼ストアへ登録し、失敗した場合は手で登録する手順を示す（[ADR](adr/0005-trust-store-registration.md)）
+- 割り当てた名前それぞれに、ブラウザが受理する証明書を提供する（[ADR](adr/0004-certificate-issuance.md)）- Root CA を OS とブラウザの信頼ストアへ登録し、失敗した場合は手で登録する手順を示す（[ADR](adr/0005-trust-store-registration.md)）
 - デーモンは起動のたびに、すべての登録先で信頼状態を確かめる
   認可を要さない登録先は、信頼が外れていればその場で登録し直す
   認可を要する登録先は、デーモンからは登録し直さず、`jiyu doctor --fix` へ誘導する
@@ -987,6 +987,8 @@ jiyu が手元の環境に加えたものをすべて元に戻す
 
 - 信頼された Root CA の秘密鍵が漏れると、証明できる範囲の名前について通信を偽装されうる
   範囲を jiyu の名前とループバックのアドレスに限ることで被害を抑えるが、ゼロにはできない（ADR 0015）
+- 署名に使う鍵を Secure Enclave に置いても、このマシンで同じ利用者として動くプロセスは、動いている間それで署名させられる
+  持ち出しは防ぐが、その場での署名は防げない（ADR 0043）
 - 同一ネットワークへの公開用の CA の秘密鍵が漏れると、その CA を導入した端末に対して `.local` の名前を偽装されうる
   この端末の信頼ストアには入れず、導入する端末を利用者が選ぶことで範囲を抑える（ADR 0034）
 - CORS の診断は推定にとどまり、ブラウザの最終判定や jiyu を経由しないリクエスト（インターセプトしていない外部 API のドメインへのものを含む）は観測できない（ADR 0037、ADR 0039）
