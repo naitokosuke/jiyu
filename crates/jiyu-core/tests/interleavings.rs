@@ -8,8 +8,9 @@
 //! * two ports
 //! * three processes, the third wearing the first one's pid after it ended
 //! * two `jiyu run` marks, one command
-//! * messages: `Up` with and without a mark, `Down`, `Reserve`, `Reclaim`,
-//!   and a daemon restart (`forget_ended`, then `stop_all`)
+//! * messages: `Up` with and without a mark, `Down`, `Excluded`, `Reserve`,
+//!   `Reclaim`, `Health` for ports 80 and 443 failing and recovering, and a
+//!   daemon restart (`forget_ended`, then `stop_all`)
 //! * the world changing beside them: a process ends, the reused pid starts,
 //!   the second place is deleted
 //! * depth 4 here, 6 behind `--ignored`
@@ -25,12 +26,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use jiyu_core::approval::Approvals;
-use jiyu_core::health::Health;
+use jiyu_core::health::{Check, Health, Item};
 use jiyu_core::name::Origin;
 use jiyu_core::ports::Ports;
 use jiyu_core::registry::{Presence, Registry};
 use jiyu_core::server::{Placement, Scheme, ServerId, Upstream};
-use jiyu_core::state::{Answer, Msg, Seen, State};
+use jiyu_core::state::{Answer, Msg, NO_STANDARD_PORTS, Seen, State};
 use jiyu_core::table::{Entry, Key, Place, Process, Slot, Table};
 
 const WORKTREES: [&str; 2] = ["/src/shop", "/work/shop"];
@@ -78,7 +79,11 @@ struct World {
     /// Where each process and mark runs, fixed the first time it is used.
     place_of: [Option<usize>; 5],
     gone: bool,
-    /// (process, port, mark): what the detector has reported listening.
+    /// Whether ports 80 and 443 are someone else's, which the health check
+    /// tells the core.
+    ports_lost: bool,
+    /// (process, port, mark): what the detector has reported listening,
+    /// excluded listeners among them.
     listening: Vec<(usize, usize, Option<usize>)>,
     /// The host each run was told it would answer on.
     told: [Option<String>; 2],
@@ -100,7 +105,14 @@ enum Action {
         mark: usize,
         place: usize,
     },
+    /// Judged not to be a dev server (a database, a non-HTTP service).
+    Exclude {
+        process: usize,
+        port: usize,
+    },
     Reclaim,
+    LosePorts,
+    RegainPorts,
     Restart,
     End {
         process: usize,
@@ -146,6 +158,7 @@ impl World {
             marks: [Life::Alive; 2],
             place_of: [None; 5],
             gone: false,
+            ports_lost: false,
             listening: Vec::new(),
             told: [None, None],
         }
@@ -172,6 +185,11 @@ impl World {
             for port in 0..2 {
                 if self.listening.iter().any(|l| (l.0, l.1) == (process, port)) {
                     continue;
+                }
+                // An excluded server gets no name, so one of them, on one
+                // port, is as good as any: more would only cost time.
+                if (process, port) == (2, 1) {
+                    actions.push(Action::Exclude { process, port });
                 }
                 for place in self.places(process) {
                     actions.push(Action::Up {
@@ -210,6 +228,11 @@ impl World {
         if !gone_keys(self, state).is_empty() {
             actions.push(Action::Reclaim);
         }
+        actions.push(if self.ports_lost {
+            Action::RegainPorts
+        } else {
+            Action::LosePorts
+        });
         actions.push(Action::Restart);
         for process in 0..3 {
             if self.processes[process] == Life::Alive {
@@ -290,27 +313,11 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                 pid: PROCESSES[process].pid,
                 port: PORTS[port],
             };
-            let own_row = Key {
-                place: Place {
-                    worktree: Some(PathBuf::from(WORKTREES[place])),
-                    branch: Some("main".into()),
-                    dir: PathBuf::from(WORKTREES[place]),
-                },
-                slot: Slot::Port(PORTS[port]),
-            };
-            // Nor when the server of the promised row's own port came back
-            // on it first: the row is that server's then (#322).
-            let promised = mark.filter(|&m| {
-                let registry = state.registry();
-                registry.promised().any(|(held, key)| {
-                    held == MARKS[m] && registry.running().all(|(_, running)| &running.key != key)
-                }) && registry.table().get(&own_row).is_none()
-                    && state
-                        .registry()
-                        .table()
-                        .held_by(PROCESSES[process], PORTS[port])
-                        .is_none()
-            });
+            // Without ports 80 and 443 a URL reaches nothing, so none is
+            // given (ADR 0006): the server waits for the ports instead, and
+            // what it is told is checked when they come back.
+            let withheld = state.health().is_ok(Item::StandardPorts) == Some(false);
+            let promised = mark.filter(|&m| !withheld && takes_promise(state, m, process, port, place));
             let seen = Seen {
                 placement: placement(place),
                 upstream: Upstream {
@@ -335,6 +342,11 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                 world.place_of[3 + m] = Some(place);
             }
             world.listening.push((process, port, mark));
+            if withheld && state.registry().running().any(|(running, _)| *running == id) {
+                return Err(format!(
+                    "{id:?} was given a URL while jiyu has no ports 80 and 443"
+                ));
+            }
             // ADR 0017: the name a run was told is the name its server
             // answers on, unless the port already had a row of its own.
             if let Some(m) = promised {
@@ -374,9 +386,88 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                 world.told[mark] = Some(reserved.host);
             }
         }
+        Action::Exclude { process, port } => {
+            let id = ServerId {
+                pid: PROCESSES[process].pid,
+                port: PORTS[port],
+            };
+            step(
+                state,
+                Msg::Excluded {
+                    id,
+                    process_name: "postgres".into(),
+                    reason: "known non-HTTP service".into(),
+                },
+                now,
+            )?;
+            world.listening.push((process, port, None));
+        }
         Action::Reclaim => {
             let keys = gone_keys(world, state);
             step(state, Msg::Reclaim { keys }, now)?;
+        }
+        Action::LosePorts | Action::RegainPorts => {
+            let lost = matches!(action, Action::LosePorts);
+            // The runs whose servers waited for the ports while their
+            // promise stood untaken: one of those servers is to answer on
+            // the name the run was told, as it would have on listening. Not
+            // when another waiting server on the same port and place comes
+            // first and makes the port's own row, which the run's server
+            // then joins, as it would had the ports never gone (#322).
+            let waited: Vec<usize> = (0..2)
+                .filter(|&m| {
+                    !lost
+                        && world.listening.iter().any(|&(process, port, mark)| {
+                            let place = world.place_of[process];
+                            let shared = world.listening.iter().any(|&(other, at, _)| {
+                                other != process && at == port && world.place_of[other] == place
+                            });
+                            mark == Some(m)
+                                && !shared
+                                && place.is_some_and(|place| takes_promise(state, m, process, port, place))
+                        })
+                })
+                .collect();
+            let check = if lost {
+                Check::Failing {
+                    cause: "another process has port 443".into(),
+                }
+            } else {
+                Check::Ok
+            };
+            step(
+                state,
+                Msg::Health {
+                    item: Item::StandardPorts,
+                    check,
+                },
+                now,
+            )?;
+            world.ports_lost = lost;
+            for m in waited {
+                let hosts: Vec<String> = world
+                    .listening
+                    .iter()
+                    .filter(|l| l.2 == Some(m))
+                    .filter_map(|&(process, port, _)| {
+                        let id = ServerId {
+                            pid: PROCESSES[process].pid,
+                            port: PORTS[port],
+                        };
+                        state
+                            .registry()
+                            .running()
+                            .find(|(running, _)| **running == id)
+                            .map(|(_, running)| running.name.host("localhost"))
+                    })
+                    .collect();
+                if !hosts.iter().any(|host| Some(host) == world.told[m].as_ref()) {
+                    return Err(format!(
+                        "the run was told {:?} but once the ports came back its servers answer on {hosts:?}",
+                        world.told[m]
+                    ));
+                }
+            }
         }
         Action::Restart => {
             let mut table = state.registry().table().clone();
@@ -449,9 +540,42 @@ fn check(state: &State, world: &World) -> Result<(), String> {
             ));
         }
     }
-    catch_unwind(AssertUnwindSafe(|| state.view()))
-        .map(drop)
-        .map_err(|panic| format!("the view panicked: {}", said(&*panic)))
+    let view = catch_unwind(AssertUnwindSafe(|| state.view()))
+        .map_err(|panic| format!("the view panicked: {}", said(&*panic)))?;
+    // Once the ports are back, every server that waited for them has its
+    // URL: none is left listed as waiting.
+    let ports_fine = state.health().is_ok(Item::StandardPorts) != Some(false);
+    if ports_fine && let Some(waiting) = view.excluded.iter().find(|e| e.reason == NO_STANDARD_PORTS) {
+        return Err(format!(
+            "pid {} on port {} still waits for ports jiyu has",
+            waiting.pid, waiting.port
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a server of run `m` listening now takes the row the run was
+/// promised: the promise stands and no server runs on it yet. Not when the
+/// port already has a row of its own at that place, or one held for this
+/// process: the row is that server's then (#322).
+fn takes_promise(state: &State, m: usize, process: usize, port: usize, place: usize) -> bool {
+    let registry = state.registry();
+    let own_row = Key {
+        place: Place {
+            worktree: Some(PathBuf::from(WORKTREES[place])),
+            branch: Some("main".into()),
+            dir: PathBuf::from(WORKTREES[place]),
+        },
+        slot: Slot::Port(PORTS[port]),
+    };
+    registry
+        .promised()
+        .any(|(held, key)| held == MARKS[m] && registry.running().all(|(_, running)| &running.key != key))
+        && registry.table().get(&own_row).is_none()
+        && registry
+            .table()
+            .held_by(PROCESSES[process], PORTS[port])
+            .is_none()
 }
 
 /// What tells two states apart: the rows, what runs on them, what is
@@ -469,6 +593,13 @@ fn fingerprint(state: &State, world: &World) -> u64 {
     for promised in registry.promised() {
         let _ = write!(text, "{promised:?}");
     }
+    // Waiting for the ports and excluded, which live outside the registry.
+    let _ = write!(
+        text,
+        "{:?}{:?}",
+        state.health().is_ok(Item::StandardPorts),
+        state.view().excluded
+    );
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     world.hash(&mut hasher);
@@ -562,7 +693,7 @@ fn every_order_within_depth_4_keeps_the_invariants() {
 }
 
 #[test]
-#[ignore = "about 20 seconds in a release build: run with --ignored"]
+#[ignore = "about 40 seconds in a release build: run with --ignored"]
 fn every_order_within_depth_6_keeps_the_invariants() {
     explore(6);
 }
