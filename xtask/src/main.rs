@@ -13,6 +13,7 @@
 
 mod mutants;
 mod probe;
+mod prune;
 
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -106,9 +107,10 @@ fn main() -> ExitCode {
             mutants::run(&cargo)
         }
         Some("probe") => probe::probe(),
+        Some("prune-worktrees") => prune::run(),
         Some("probe-dev") => probe::dev(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask <ci | measure | mutants | probe>");
+            eprintln!("usage: cargo xtask <ci | measure | mutants | probe | prune-worktrees>");
             eprintln!();
             eprintln!(
                 "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
@@ -122,6 +124,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "  probe      check the extension features through `jiyu browser` (asks you to approve)"
             );
+            eprintln!("  prune-worktrees  remove the worktrees whose branches have merged into origin/main");
             ExitCode::FAILURE
         }
     }
