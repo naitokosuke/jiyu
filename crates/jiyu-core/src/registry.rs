@@ -62,7 +62,7 @@ pub enum Presence {
 
 pub type Ask = fn(&Key, &Entry) -> Presence;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Registry {
     table: Table,
     running: BTreeMap<ServerId, Running>,
@@ -91,6 +91,11 @@ impl Registry {
 
     pub fn running(&self) -> impl Iterator<Item = (&ServerId, &Running)> {
         self.running.iter()
+    }
+
+    /// The rows held for runs that have not listened yet, by their marks.
+    pub fn promised(&self) -> impl Iterator<Item = (Process, &Key)> {
+        self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
     }
 
     pub fn up(

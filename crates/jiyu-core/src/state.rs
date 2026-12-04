@@ -99,7 +99,7 @@ pub struct Effects {
 pub const NO_STANDARD_PORTS: &str =
     "jiyu does not have ports 80 and 443, so a URL for it would reach nothing";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Seen {
     pub placement: Placement,
     pub upstream: Upstream,
@@ -114,6 +114,8 @@ pub struct Announcement {
     pub host: String,
     pub upstream: Upstream,
 }
+
+#[derive(Clone)]
 pub struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String)>,
