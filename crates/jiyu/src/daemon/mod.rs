@@ -68,6 +68,12 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
+    // Before any file is read. A CLI that finds no socket writes the file
+    // itself, and a daemon that had already read it would write its own
+    // copy over that at its next save. Bound here, the socket takes the
+    // CLI's request and holds it until `serve` answers it (ADR 0044).
+    let path = jiyu_platform::paths::control_socket()?;
+    let server = ControlServer::bind(&path).await?;
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
@@ -223,8 +229,6 @@ pub async fn run() -> anyhow::Result<u8> {
         reserved.subscribe(),
     ));
 
-    let path = jiyu_platform::paths::control_socket()?;
-    let server = ControlServer::bind(&path).await?;
     tracing::info!(socket = %path.display(), "control API listening");
     server
         .serve(
