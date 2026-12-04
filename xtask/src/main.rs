@@ -11,6 +11,7 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
+mod mutants;
 mod probe;
 mod prune;
 
@@ -96,17 +97,29 @@ fn main() -> ExitCode {
     match task.as_deref() {
         Some("ci") => run("ci", CI),
         Some("measure") => run("measure", MEASURE),
+        Some("mutants") => {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            if !has_subcommand(&cargo, "mutants") {
+                eprintln!("✗ mutants needs `cargo mutants`; install it with:");
+                eprintln!("    cargo install --locked cargo-mutants (or: nix develop, which has it)");
+                return ExitCode::FAILURE;
+            }
+            mutants::run(&cargo)
+        }
         Some("probe") => probe::probe(),
         Some("prune-worktrees") => prune::run(),
         Some("probe-dev") => probe::dev(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask <ci | measure | probe | prune-worktrees>");
+            eprintln!("usage: cargo xtask <ci | measure | mutants | probe | prune-worktrees>");
             eprintln!();
             eprintln!(
                 "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
             );
             eprintln!(
                 "  measure    run the measurements behind the requirements' numbers, in a release build"
+            );
+            eprintln!(
+                "  mutants    run the pull request's mutation testing on what changed against origin/main"
             );
             eprintln!(
                 "  probe      check the extension features through `jiyu browser` (asks you to approve)"
