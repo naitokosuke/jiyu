@@ -93,7 +93,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
             println!("Dev servers already running got these URLs:");
-            print!("{}", cli::ls(&servers, false));
+            print!("{}", cli::urls(&servers));
         }
         _ => {}
     }
