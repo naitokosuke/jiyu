@@ -321,13 +321,30 @@ TLD を置き換えており（[ADR](adr/0002-default-tld-localhost.md)）、jiy
 単一の実行可能バイナリとし、外部依存の事前インストールを要さない（[ADR](adr/0001-pure-rust-single-binary.md)）
 一部の機能が外部コマンドを要する場合、その不在は機能の縮退にとどめる
 
-導入経路は Homebrew とインストールスクリプトの二つとする
-Homebrew で導入した場合は `brew upgrade` で、インストールスクリプトで導入した場合は `jiyu self-update` で更新する
+導入経路は Homebrew とインストールスクリプトの二つとし、インストールスクリプトを先に用意する（[#210](https://github.com/naitokosuke/jiyu/issues/210)）
+どちらも同じリリースの binary を要し、インストールスクリプトはそれだけで足りるが、Homebrew はさらに tap を要するためである
 
-どちらもまだ用意しておらず、どの段階に置くかも決めていない
-formula もインストールスクリプトもリリースのワークフローもこのリポジトリに無く、配る binary は一つも存在しない
-現在 jiyu を手に入れる方法は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドすることだけである
-どの環境向けの binary があるかという問いに[互換性](#互換性)が答えを持たないのは、このためである
+インストールスクリプトはリポジトリの直下の `install.sh` である
+GitHub のリリースから Apple Silicon 向けの binary を取り、SHA-256 を照合して、既定では `~/.local/bin` に置く
+シェルの設定ファイルは変えず、置いた場所が `PATH` に無ければそう伝えるだけにする
+更新は、同じスクリプトをもう一度実行することで行う
+`jiyu self-update` はまだ無い
+
+`curl` で取った binary には macOS の隔離の属性が付かず、Gatekeeper の確認を受けない
+このため、インストールスクリプトの経路は Developer ID の署名と公証を待たずに使える
+ブラウザで取った binary には隔離の属性が付き、署名と公証が無ければ開発元を確認できないというダイアログが出る
+署名と公証をするかどうかは、まだ決めていない
+
+リリースは、Cargo.toml の版と同じ `v<版>` のタグを push すると、`.github/workflows/release.yml` が作る
+binary は macOS のランナーで作る
+`ring` と `aws-lc-rs` が対象の環境向けに C をビルドするため、Linux からのクロスビルドはできない（[#182](https://github.com/naitokosuke/jiyu/issues/182)）
+macOS のランナーは private のリポジトリで Linux の約 10 倍の料金がかかるが、push ごとではなくリリースごとにしか動かない
+
+リポジトリが private の間は、リリースの URL が誰にも答えず、インストールスクリプトは GitHub CLI（`gh`）でリポジトリに入れる人のためにだけ binary を取る
+誰でも導入できるようになるのは、リポジトリを public にしたときである
+リリースはまだ一つも作っておらず、現在 jiyu を手に入れる方法は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドすることだけである
+
+Homebrew の formula はまだ用意していない
 
 ### 動作環境
 
@@ -704,8 +721,9 @@ jiyu を試すための `playground` は Intel の Mac では動かない
 開発サーバーを起動する Vite+ を入れる nix-vite-plus が `aarch64-darwin`、`aarch64-linux`、`x86_64-linux` にしか対応しないためで、`playground/README.md` に記してある
 これは jiyu 本体の制約ではない
 
-どの環境向けの binary を配るかは、まだ答えを持たない
-配る binary がまだ一つも無いためである（[配布形式](#配布形式)）
+配る binary は Apple Silicon 向けだけとする（[配布形式](#配布形式)）
+Intel の Mac 向けの binary を配ることは、誰も確かめていない主張をすることになるためである
+Intel の Mac では、インストールスクリプトがそう伝えて止まり、ソースからのビルドを求める
 
 #### Linux
 
@@ -716,7 +734,7 @@ Linux はビルドとテストの対象であり、jiyu が URL を割り当て�
 Rust は `rust-toolchain.toml` で 1.98.1 に固定する
 `nix develop`、rustup、GitHub Actions のいずれもこのファイルを読むため、同じ lint がどこでも同じように働く
 
-配る binary が無い現在、jiyu を手に入れるには自分でビルドすることになるため、この版はそのまま利用者に要る版である（[配布形式](#配布形式)）
+リリースがまだ無い現在、jiyu を手に入れるには自分でビルドすることになるため、この版はそのまま利用者に要る版である（[配布形式](#配布形式)）
 `cargo xtask ci` が使う cargo-deny は、開発用のシェルが入れる
 
 `playground` は別の flake を持ち、Vite+ を nix-vite-plus から、ほかのランタイム（Node.js、pnpm、Bun、Go、Ruby、PHP、Elixir、Python）を nixpkgs-unstable から取る
