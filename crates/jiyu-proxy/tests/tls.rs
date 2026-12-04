@@ -92,7 +92,7 @@ async fn send_h1(tls: TlsStream<TcpStream>, req: Request<Empty<Bytes>>) -> Respo
 
 /// What a recording of the LAN traffic could be decrypted with later is the
 /// key exchange, so a browser that offers the hybrid post-quantum one gets
-/// it (ADR 0044).
+/// it (ADR 0045).
 #[tokio::test]
 async fn a_client_that_offers_the_post_quantum_exchange_gets_it() {
     use rustls::NamedGroup;

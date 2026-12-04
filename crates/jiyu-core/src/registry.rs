@@ -131,7 +131,13 @@ impl Registry {
         };
         let joined = self.holders(&key).next().is_some();
         let held = run.and_then(|mark| self.reserved.remove(&mark));
-        let promised = held.as_ref().filter(|_| self.table.get(&key).is_none());
+        // A row borrowed for the run is the row of a port, and the server of
+        // that port may have come back on it before the run listened: then
+        // the row is that server's, and moving it here would leave it
+        // running on a row that is gone, under the name this one answers on.
+        let promised = held
+            .as_ref()
+            .filter(|held| self.table.get(&key).is_none() && self.holders(&held.key).next().is_none());
         if self.table.get(&key).is_none()
             && let Some(old) = promised
                 .map(|held| held.key.clone())
@@ -1018,6 +1024,32 @@ mod tests {
 
         let promised = up_under(&mut registry, id(5, 8001), mark, "/src/shop", 5);
         assert_eq!(promised.assigned.name, kept.name);
+    }
+
+    #[test]
+    fn a_borrowed_row_a_server_outside_the_run_came_back_on_stays_with_that_server() {
+        let mut registry = Registry::new(Table::new());
+        let first = process(1, 10);
+        reserve(&mut registry, first, "pnpm dev", "/src/shop", 1);
+        let vite = up_under(&mut registry, id(2, 5174), first, "/src/shop", 2).assigned;
+        registry.down(id(2, 5174), 3);
+
+        let again = process(3, 30);
+        let told = reserve(&mut registry, again, "pnpm dev", "/src/shop", 4);
+        assert_eq!(told.name, vite.name, "the run borrows the stopped row");
+
+        // Started by hand before the run listens, on the port the row is for.
+        let by_hand = up(&mut registry, id(4, 5174), "/src/shop", 5);
+        assert_eq!(by_hand.name, vite.name, "the port's own row wins");
+        let run = up_under(&mut registry, id(5, 5175), again, "/src/shop", 6).assigned;
+
+        assert_ne!(run.name, by_hand.name, "one name, one dev server");
+        for (id, running) in registry.running() {
+            assert!(
+                registry.table().get(&running.key).is_some(),
+                "{id:?} runs on a row that is not in the table"
+            );
+        }
     }
 
     #[test]

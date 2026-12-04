@@ -481,7 +481,7 @@ CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の答�
 - Root CA が証明できる範囲を、jiyu が割り当てる名前（既定の TLD、差し替えた TLD）とループバックのアドレスに限る（[ADR](adr/0015-ca-name-constraints.md)）
 - 同一ネットワークへの公開用の名前は、この端末の信頼ストアに入れない専用の CA で証明し、その範囲を `.local` の名前に限る（[ADR](adr/0034-network-ca.md)）
 - 割り当てた名前それぞれに、ブラウザが受理する証明書を提供する（[ADR](adr/0004-certificate-issuance.md)）
-- TLS の鍵交換は、ハイブリッドの耐量子方式 X25519MLKEM768 を第一候補とし、送らない相手とは古典的な方式で交換する（[ADR](adr/0044-post-quantum-key-exchange.md)）
+- TLS の鍵交換は、ハイブリッドの耐量子方式 X25519MLKEM768 を第一候補とし、送らない相手とは古典的な方式で交換する（[ADR](adr/0045-post-quantum-key-exchange.md)）
 - Root CA を OS とブラウザの信頼ストアへ登録し、失敗した場合は手で登録する手順を示す（[ADR](adr/0005-trust-store-registration.md)）
 - デーモンは起動のたびに、すべての登録先で信頼状態を確かめる
   認可を要さない登録先は、信頼が外れていればその場で登録し直す
