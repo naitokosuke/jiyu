@@ -11,6 +11,17 @@ pub fn ls(servers: &Servers, all: bool) -> String {
     ls_numbered(servers, all, None)
 }
 
+/// The running servers' URLs alone, for the end of `jiyu init`: it has
+/// already said how each of its steps went, and the daemon's table can still
+/// hold what it saw before them (#330).
+pub fn urls(servers: &Servers) -> String {
+    let mut out = String::new();
+    for server in &servers.running {
+        let _ = writeln!(out, "{}  {}", server.url, describe(&server.place));
+    }
+    out
+}
+
 /// Whoever else is listening on a held number. macOS lets a later
 /// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
 /// by default, so `vite --host` believes it has the port while every
@@ -759,6 +770,18 @@ mod tests {
         let out = ls(&servers, false);
         assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
         assert!(!out.contains("start at login"));
+    }
+
+    #[test]
+    fn urls_leaves_the_problems_to_ls() {
+        let servers = Servers {
+            health: vec![broken(Item::Notifications, false)],
+            ..monorepo()
+        };
+        let out = urls(&servers);
+        assert!(out.starts_with("https://main.shop.localhost  shop  main\n"));
+        assert!(out.contains("https://api.main.shop.localhost  "));
+        assert!(!out.contains('!'));
     }
 
     fn broken(item: Item, declined: bool) -> jiyu_api::HealthStatus {
