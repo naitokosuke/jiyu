@@ -308,11 +308,7 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
             ssr::Installed::Added(path) => println!("  added a line to {}", path.display()),
             ssr::Installed::Managed { path, target, line } => {
                 all_added = false;
-                let home_manager = match shell {
-                    ssr::Shell::Zsh => "programs.zsh.envExtra",
-                    ssr::Shell::Bash => "programs.bash.bashrcExtra",
-                    ssr::Shell::Fish => "xdg.configFile.\"fish/conf.d/jiyu.fish\".text",
-                };
+                let home_manager = shell.home_manager_option();
                 println!(
                     "! {} lives in {}, so another tool manages it.\n  \
                      Add this line to its source (with home-manager, to {home_manager}):\n    {line}",

@@ -309,6 +309,11 @@ pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
     Ok(Removed::Removed(path))
 }
 
+/// Where `shell`'s startup file really lives, when another tool manages it.
+pub fn managed(home: &Path, shell: Shell) -> Option<PathBuf> {
+    managed_link(&startup_file(home, shell), home)
+}
+
 /// Where `path` really lives when it, or a directory between it and `home`,
 /// is a symlink: GNU Stow links whole directories such as `~/.config/fish`
 /// into a dotfiles repository, and home-manager links single files.

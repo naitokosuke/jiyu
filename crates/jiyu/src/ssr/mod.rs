@@ -20,7 +20,7 @@ pub mod proxy;
 pub mod runtimes;
 
 pub use hook::{
-    Installed, Removed, install, is_installed, shells_in_use, startup_file, startup_line, uninstall,
+    Installed, Removed, install, is_installed, managed, shells_in_use, startup_file, startup_line, uninstall,
 };
 pub use runtimes::{Runtime, runtimes};
 
@@ -74,6 +74,16 @@ impl Shell {
 
     pub fn from_name(name: &str) -> Option<Shell> {
         Shell::ALL.into_iter().find(|s| name.ends_with(s.name()))
+    }
+
+    /// Where home-manager takes the hook line, for when it owns the
+    /// startup file and jiyu cannot add the line itself.
+    pub fn home_manager_option(self) -> &'static str {
+        match self {
+            Shell::Zsh => "programs.zsh.envExtra",
+            Shell::Bash => "programs.bash.bashrcExtra",
+            Shell::Fish => "xdg.configFile.\"fish/conf.d/jiyu.fish\".text",
+        }
     }
 }
 
