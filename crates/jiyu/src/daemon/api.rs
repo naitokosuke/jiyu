@@ -85,6 +85,12 @@ impl Api {
 pub struct ControlServer {
     listener: UnixListener,
     path: PathBuf,
+    /// Held until the socket is removed, so that one daemon at a time owns
+    /// the path. Asking the socket alone was three steps — connect, remove,
+    /// bind — and two daemons that both found a stale socket could both
+    /// take them: the second removed the first one's new socket, and the
+    /// first went on running where no CLI could reach it (ADR 0044).
+    _lock: fs::File,
 }
 
 impl ControlServer {
@@ -95,6 +101,20 @@ impl ControlServer {
             .context("the control socket path has no parent directory")?;
         prepare_private_dir(dir)?;
 
+        let lock_path = path.with_extension("lock");
+        let lock =
+            fs::File::create(&lock_path).with_context(|| format!("opening {}", lock_path.display()))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                bail!("another jiyu daemon is already running on {}", path.display());
+            }
+            Err(fs::TryLockError::Error(err)) => {
+                return Err(err).with_context(|| format!("locking {}", lock_path.display()));
+            }
+        }
+
+        // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
                 bail!("another jiyu daemon is already running on {}", path.display());
@@ -108,6 +128,7 @@ impl ControlServer {
         Ok(Self {
             listener,
             path: path.to_owned(),
+            _lock: lock,
         })
     }
 
