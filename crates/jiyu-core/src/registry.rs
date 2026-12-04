@@ -1264,6 +1264,18 @@ mod tests {
     }
 
     #[test]
+    fn a_promise_is_listed_until_its_run_listens() {
+        let mut registry = Registry::new(Table::new());
+        let run = process(1, 10);
+        reserve(&mut registry, run, "pnpm dev", "/src/shop", 1);
+        let promised: Vec<_> = registry.promised().map(|(mark, _)| mark).collect();
+        assert_eq!(promised, [run]);
+
+        up_under(&mut registry, id(2, 5173), run, "/src/shop", 2);
+        assert_eq!(registry.promised().count(), 0, "the run's server has the row now");
+    }
+
+    #[test]
     fn a_row_a_move_left_behind_stays_while_it_is_promised_to_a_run() {
         let mut registry = Registry::asking(Table::new(), the_old_place_is_gone);
         let bare = up(&mut registry, id(1, 5173), "/src/shop", 1);
