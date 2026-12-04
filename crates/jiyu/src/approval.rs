@@ -56,7 +56,7 @@ pub fn approved(approvals: &Approvals, root: &Path) -> Option<ProjectFile> {
 fn digest(bytes: &[u8]) -> String {
     use std::fmt::Write;
 
-    ring::digest::digest(&ring::digest::SHA256, bytes)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
         .as_ref()
         .iter()
         .fold(String::new(), |mut hex, byte| {

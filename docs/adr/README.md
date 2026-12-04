@@ -53,3 +53,4 @@
 - [インターセプトの待ち受けを縮退の表に載せ、空けば尋ねずに取り直す](0042-interception-port-as-a-degradation.md)
 - [中間 CA の鍵を Secure Enclave の中で作り、包まれた形だけを保存する](0043-ca-key-in-secure-enclave.md)
 - [並行する手順を、小さな範囲のすべての順序で確かめる](0044-exploring-interleavings.md)
+- [TLS の鍵交換に X25519MLKEM768 を最初に選び、暗号の実装を aws-lc-rs に揃える](0045-post-quantum-key-exchange.md)

@@ -313,7 +313,7 @@ impl Authority {
     /// Chromium's `--ignore-certificate-errors-spki-list` takes.
     pub fn pin(&self) -> String {
         use base64::Engine as _;
-        let digest = ring::digest::digest(&ring::digest::SHA256, &self.spki);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &self.spki);
         base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
     }
 
@@ -346,7 +346,7 @@ impl Authority {
         let leaf = params.signed_by(&key, &self.issuer)?;
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let signing_key =
-            rustls::crypto::ring::sign::any_ecdsa_type(&key_der).map_err(|e| CaError::Invalid {
+            rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&key_der).map_err(|e| CaError::Invalid {
                 dir: PathBuf::new(),
                 reason: e.to_string(),
             })?;
@@ -448,7 +448,7 @@ mod tests {
     fn verify(authority: &Authority, cert: &CertifiedKey, name: &str) -> Result<(), rustls::Error> {
         let mut roots = RootCertStore::empty();
         roots.add(authority.root().clone()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .unwrap();
@@ -532,7 +532,7 @@ mod tests {
             verify(&ca, &leaf, name).unwrap();
         }
 
-        let digest = ring::digest::digest(&ring::digest::SHA256, &ca.spki);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &ca.spki);
         assert_eq!(
             base64::engine::general_purpose::STANDARD
                 .decode(ca.pin())
