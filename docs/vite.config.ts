@@ -28,7 +28,23 @@ export default defineConfig({
         siteName,
         siteUrl,
         ogImage: defaultOgImage(siteUrl),
-        theme: paper,
+        // paper's serif stack has no Japanese face, so the body fell back to a Mincho;
+        // BIZ UDPGothic is Morisawa's Universal Design gothic, drawn for reading
+        theme: [
+          paper,
+          {
+            fonts: {
+              sans: {
+                family: "BIZ UDPGothic",
+                path: "@fontsource/biz-udpgothic",
+                weights: [400, 700],
+                subsets: ["japanese"],
+                selfHost: true,
+                fallbacks: ['"Hiragino Sans"', '"Yu Gothic"', "sans-serif"],
+              },
+            },
+          },
+        ],
       },
     }),
     ogImages({ outDir, siteUrl, siteName }),
