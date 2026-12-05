@@ -268,10 +268,6 @@ pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>>
 
 const WEB_SERVICE: &str = "web";
 
-pub fn project_dev_commands(root: &Path) -> Vec<String> {
-    project_config(root).dev_commands
-}
-
 pub fn project_config(root: &Path) -> ProjectConfig {
     let Located { path: Some(path), .. } = project_file(root) else {
         return ProjectConfig::default();
@@ -604,9 +600,9 @@ mod tests {
         assert_eq!(commands.find(&[vec!["cargo".to_owned(), "run".to_owned()]]), None);
 
         let dir = tempfile::tempdir().unwrap();
-        assert!(project_dev_commands(dir.path()).is_empty());
+        assert!(project_config(dir.path()).dev_commands.is_empty());
         std::fs::write(dir.path().join("jiyu.toml"), "dev_commands = [\"make serve\"]\n").unwrap();
-        assert_eq!(project_dev_commands(dir.path()), ["make serve"]);
+        assert_eq!(project_config(dir.path()).dev_commands, ["make serve"]);
     }
 
     #[test]
@@ -705,7 +701,7 @@ mod tests {
             "dev_commands = [\"./bin/server\"]\n[unified_origin]\nvalue = \"http://localhost:3000\"\n",
         )
         .unwrap();
-        assert_eq!(project_dev_commands(dir.path()), ["./bin/server"]);
+        assert_eq!(project_config(dir.path()).dev_commands, ["./bin/server"]);
     }
 
     #[test]

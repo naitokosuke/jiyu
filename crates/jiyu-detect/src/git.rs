@@ -208,13 +208,6 @@ fn main_worktree_name(common_dir: &Path) -> String {
     name.strip_suffix(".git").map(str::to_owned).unwrap_or(name)
 }
 
-/// This only looks at directories and ref files and does not open the
-/// repository, because it runs for every kept name. It answers `true` only
-/// when the deletion is certain; anything it cannot read counts as present.
-pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> bool {
-    presence_of(worktree, branch, dir, None) == Presence::Gone
-}
-
 /// A directory that is not there was either deleted or unmounted with the
 /// file system it was on. The row remembers which file system that was
 /// (`Entry::device`); the nearest ancestor that does exist says which one
@@ -222,6 +215,10 @@ pub fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> boo
 /// unplugged external drive, a network volume that dropped and a
 /// container's bind mount that is not there right now all read as out of
 /// reach, and their rows are left alone until they come back.
+///
+/// This only looks at directories and ref files and does not open the
+/// repository, because it runs for every kept name. It answers `Gone` only
+/// when the deletion is certain; anything it cannot read counts as present.
 pub fn presence(key: &Key, entry: &Entry) -> Presence {
     let place = &key.place;
     presence_of(
@@ -308,6 +305,10 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    fn is_gone(worktree: Option<&Path>, branch: Option<&str>, dir: &Path) -> bool {
+        presence_of(worktree, branch, dir, None) == Presence::Gone
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
