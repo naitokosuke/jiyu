@@ -29,19 +29,14 @@ export default defineConfig({
         siteUrl,
         ogImage: defaultOgImage(siteUrl),
         // paper's serif stack has no Japanese face, so the body fell back to a Mincho;
-        // BIZ UDPGothic is Morisawa's Universal Design gothic, drawn for reading
+        // so name the gothics the OS already has. A plain stack downloads nothing, so a
+        // reload does not swap fonts. BIZ UDPGothic (Morisawa's Universal Design gothic)
+        // ships with Windows; macOS falls to Hiragino Sans
         theme: [
           paper,
           {
             fonts: {
-              sans: {
-                family: "BIZ UDPGothic",
-                path: "@fontsource/biz-udpgothic",
-                weights: [400, 700],
-                subsets: ["japanese"],
-                selfHost: true,
-                fallbacks: ['"Hiragino Sans"', '"Yu Gothic"', "sans-serif"],
-              },
+              sans: '"BIZ UDPGothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", YuGothic, Meiryo, "Noto Sans JP", "Noto Sans CJK JP", sans-serif',
             },
           },
         ],
