@@ -1,12 +1,18 @@
 import { defineConfig } from "vite-plus";
 import { oxContent } from "@ox-content/vite-plugin";
 import { paper } from "@ox-content/theme-paper";
+import { defaultOgImage, ogImages } from "./og/plugin.ts";
+
+const outDir = "dist/docs";
+const siteName = "jiyu";
+// The jiyu-docs project on Void Cloud, as void project list shows it
+const siteUrl = "https://jiyu-docs.void.app";
 
 export default defineConfig({
   plugins: [
     oxContent({
       srcDir: ".",
-      outDir: "dist/docs",
+      outDir,
       highlight: true,
       docs: {
         enabled: false,
@@ -19,10 +25,13 @@ export default defineConfig({
         check: false,
       },
       ssg: {
-        siteName: "jiyu",
+        siteName,
+        siteUrl,
+        ogImage: defaultOgImage(siteUrl),
         theme: paper,
       },
     }),
+    ogImages({ outDir, siteUrl, siteName }),
   ],
   run: {
     tasks: {
