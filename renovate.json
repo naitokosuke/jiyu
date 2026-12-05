@@ -1,13 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "schedule:weekly", ":automergeStableNonMajor"],
+  "extends": ["config:recommended", ":automergeStableNonMajor"],
   "timezone": "Asia/Tokyo",
+  "schedule": ["* 0-3 * * 6"],
   "minimumReleaseAge": "3 days",
   "nix": {
     "enabled": true
   },
   "lockFileMaintenance": {
-    "enabled": true
+    "enabled": true,
+    "schedule": ["* 0-3 * * 6"]
   },
   "packageRules": [
     {
