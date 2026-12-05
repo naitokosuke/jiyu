@@ -829,7 +829,7 @@ Linux はビルドとテストの対象であり、jiyu が URL を割り当て�
 
 #### 道具立て
 
-Rust は、`rust-toolchain.toml` で 1.98.1 に固定します。
+Rust は、`rust-toolchain.toml` で 1.100.1 に固定します。
 `nix develop`、rustup、GitHub Actions のいずれもこのファイルを読むため、同じ lint がどこでも同じように働きます。
 
 リリースがまだ無い現在、jiyu を入手するには自分でビルドする必要があります ([配布形式](#配布形式))。

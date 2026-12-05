@@ -23,12 +23,12 @@ jobs:
     # `nix develop -c cargo xtask ci`, which uses the same pinned Rust.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       # Installs the Rust in rust-toolchain.toml, and caches the build.
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.3
+      - uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-deny
       - run: cargo xtask ci
@@ -43,7 +43,7 @@ jobs:
     # a minute once built.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           rustflags: ""
@@ -67,7 +67,7 @@ jobs:
     # test, are therefore still first built on a Mac by `cargo xtask ci`.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           rustflags: ""
@@ -82,7 +82,7 @@ jobs:
     # needs no C toolchain, because the DNS-SD replies are macOS code.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           toolchain: nightly
