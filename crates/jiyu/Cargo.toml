@@ -30,7 +30,7 @@ tokio = { workspace = true, features = ["process", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-toml = "0.9"
+toml = "1"
 
 [dev-dependencies]
 proptest.workspace = true

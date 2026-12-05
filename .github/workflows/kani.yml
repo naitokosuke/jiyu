@@ -70,7 +70,7 @@ jobs:
               --harness table::verification::reserve_keeps_the_invariant
     name: prove (${{ matrix.group }})
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
       # The Rust in rust-toolchain.toml builds cargo-kani; Kani then brings
       # its own Rust for the proofs. Nothing here is worth caching: the
       # install is not in the target directory, and the proofs are rebuilt

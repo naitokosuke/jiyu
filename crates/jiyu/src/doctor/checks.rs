@@ -844,8 +844,7 @@ fn megabytes(bytes: u64) -> u64 {
 pub fn resolves(tld: &str) -> bool {
     let resolved: Vec<_> = (format!("jiyu-doctor.{tld}"), 443)
         .to_socket_addrs()
-        .map(std::iter::Iterator::collect)
-        .unwrap_or_default();
+        .map_or_default(std::iter::Iterator::collect);
     !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback())
 }
 

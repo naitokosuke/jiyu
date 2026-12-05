@@ -27,9 +27,7 @@ pub(crate) fn run() -> ExitCode {
     let Some(listing) = git(&["worktree", "list", "--porcelain"]) else {
         return ExitCode::FAILURE;
     };
-    let here = git(&["rev-parse", "--show-toplevel"])
-        .map(|top| PathBuf::from(top.trim()))
-        .unwrap_or_default();
+    let here = git(&["rev-parse", "--show-toplevel"]).map_or_default(|top| PathBuf::from(top.trim()));
     let mut removed = 0;
     let mut failed = false;
     // The first entry is the main checkout, which is never removed.

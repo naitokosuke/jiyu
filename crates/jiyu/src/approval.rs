@@ -106,7 +106,7 @@ pub async fn current() -> Approvals {
 /// A missing or unreadable file means nothing is approved, which asks the
 /// user again rather than trusting a record that cannot be read.
 pub fn load() -> Approvals {
-    path().map(|path| load_from(&path)).unwrap_or_default()
+    path().map_or_default(|path| load_from(&path))
 }
 
 pub fn load_from(path: &Path) -> Approvals {

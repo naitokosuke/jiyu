@@ -176,8 +176,8 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             restart_daemon("the daemon uses the new TLD once it starts").await?;
         }
         Fix::RestartDaemon => {
-            crate::init::stop()?;
-            crate::init::start().await?;
+            let _ = crate::init::stop()?;
+            let _ = crate::init::start().await?;
         }
         Fix::LocalNetwork => {
             println!(
@@ -201,8 +201,8 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
 
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
     if jiyu_platform::service::is_loaded() {
-        crate::init::stop()?;
-        crate::init::start().await?;
+        let _ = crate::init::stop()?;
+        let _ = crate::init::start().await?;
     } else {
         println!("  {otherwise}; `jiyu daemon start` starts it.");
     }

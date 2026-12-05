@@ -442,7 +442,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     /// The same, handing each reclaimed row to `sink` as it goes, so that
     /// a proof can count them without a heap allocation of a symbolic size.
     fn reclaim_into(&mut self, mut gone: impl FnMut(&Key<P>) -> bool, mut sink: impl FnMut(Record<P, B, C>)) {
-        for row in self.rows.iter_mut() {
+        for row in &mut self.rows {
             if row.as_ref().is_some_and(|record| gone(&record.key))
                 && let Some(record) = row.take()
             {

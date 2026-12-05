@@ -331,7 +331,7 @@ proptest! {
                     live.entry(id).or_insert(Live {
                         process,
                         placement: (worktree, branch, subdir),
-                        name: up.assigned.name.clone(),
+                        name: up.assigned.name,
                     });
                 }
                 RegistryOp::Down(pid, port) => {

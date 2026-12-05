@@ -205,7 +205,7 @@ async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Respons
         (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
         (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
         (&Method::GET, APPROVALS_PATH) => json(&**api.approvals.borrow()),
-        (&Method::GET, CORS_PATH) => json(&api.own.cors.as_ref().map(|seen| seen.now()).unwrap_or_default()),
+        (&Method::GET, CORS_PATH) => json(&api.own.cors.as_ref().map_or_default(|seen| seen.now())),
         (&Method::POST, APPROVALS_PATH) => approve(api, req).await,
         (&Method::POST, TAKE_PATH) => match read_json::<jiyu_api::Take>(req).await {
             Some(take) => json(&api.own.reserved.take(take.port, take.stop).await),

@@ -36,7 +36,7 @@ fn path() -> anyhow::Result<PathBuf> {
 }
 
 fn load() -> Refusal {
-    path().map(|path| read_json_or_default(&path)).unwrap_or_default()
+    path().map_or_default(|path| read_json_or_default(&path))
 }
 
 pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {

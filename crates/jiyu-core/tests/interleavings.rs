@@ -234,13 +234,13 @@ impl World {
             Action::LosePorts
         });
         actions.push(Action::Restart);
-        for process in 0..3 {
-            if self.processes[process] == Life::Alive {
+        for (process, life) in self.processes.iter().enumerate() {
+            if *life == Life::Alive {
                 actions.push(Action::End { process });
             }
         }
-        for mark in 0..2 {
-            if self.marks[mark] == Life::Alive {
+        for (mark, life) in self.marks.iter().enumerate() {
+            if *life == Life::Alive {
                 actions.push(Action::EndMark { mark });
             }
         }
