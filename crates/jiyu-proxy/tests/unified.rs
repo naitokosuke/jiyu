@@ -47,8 +47,7 @@ async fn answer(req: Request<Incoming>) -> Result<Response<TestBody>, Infallible
     let header = |name: &str| {
         req.headers()
             .get(name)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|v| v.to_str().unwrap().to_owned())
     };
     let body = format!(
         "origin={} referer={} path={}",

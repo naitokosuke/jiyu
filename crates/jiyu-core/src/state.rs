@@ -1347,8 +1347,7 @@ mod properties {
                     .table()
                     .kept_records()
                     .get(nth)
-                    .map(|record| vec![record.key.clone()])
-                    .unwrap_or_default(),
+                    .map_or_default(|record| vec![record.key.clone()]),
             },
             Op::StandardPorts { ok } => standard_ports(if ok {
                 Check::Ok
@@ -1432,7 +1431,7 @@ mod properties {
                             record.key,
                         );
                     }
-                    by_name.insert(host, record.key.clone());
+                    by_name.insert(host, record.key);
                 }
             }
         }

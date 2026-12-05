@@ -107,8 +107,7 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
     let header = |name: &str| {
         req.headers()
             .get(name)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|v| v.to_str().unwrap().to_owned())
     };
     let body = format!(
         "host={} path={} origin={} referer={} xff={}",

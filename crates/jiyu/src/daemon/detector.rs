@@ -494,8 +494,7 @@ fn registration(
     let project = placement
         .as_ref()
         .and_then(|place| place.worktree.as_deref())
-        .map(crate::config::project_config)
-        .unwrap_or_default();
+        .map_or_default(crate::config::project_config);
     let lineage = processes.lineage(candidate.id.pid);
     // The marker `jiyu run` sets travels in the environment; the mark it
     // leaves beside it is for the servers that lose their environment, and

@@ -16,8 +16,7 @@ pub fn configured() -> Tld {
     crate::config::dir()
         .ok()
         .and_then(|dir| crate::config::load(&dir).ok())
-        .map(|config| config.tld)
-        .unwrap_or_default()
+        .map_or_default(|config| config.tld)
 }
 
 pub fn current() -> Tld {

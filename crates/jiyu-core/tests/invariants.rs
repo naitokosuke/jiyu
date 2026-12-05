@@ -467,7 +467,7 @@ proptest! {
         if let Some(Forward::To(url)) = forward::target(&forwards, &asked) {
             let named = forwards.values().find(|upstream| url.starts_with(upstream.trim_end_matches('/')));
             prop_assert!(named.is_some(), "{} is under no upstream", url);
-            let upstream = named.map(String::as_str).unwrap_or_default();
+            let upstream = named.map_or_default(String::as_str);
             prop_assert_eq!(forward::origin(&url), forward::origin(upstream), "{} for {:?}", url, asked);
         }
     }

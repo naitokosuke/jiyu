@@ -89,8 +89,7 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
     let header = |name: &str| {
         req.headers()
             .get(name)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|v| v.to_str().unwrap().to_owned())
     };
     match req.uri().path() {
         "/echo" => {

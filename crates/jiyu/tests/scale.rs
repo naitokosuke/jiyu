@@ -479,9 +479,8 @@ impl Floor {
 }
 
 async fn floor(own_pid: u32) -> Floor {
-    let listeners: Vec<u32> = listen::listening_tcp()
-        .map(|sockets| sockets.iter().map(|s| s.pid).collect())
-        .unwrap_or_default();
+    let listeners: Vec<u32> =
+        listen::listening_tcp().map_or_default(|sockets| sockets.iter().map(|s| s.pid).collect());
     let at_first: std::collections::BTreeSet<u32> = listen::processes_of_this_user()
         .unwrap_or_default()
         .into_iter()
