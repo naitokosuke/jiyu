@@ -534,7 +534,7 @@ const VERIFIED: &[(&str, &[&str])] = &[
         &["rust", "go", "ruby", "python"],
     ),
     (
-        "止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し",
+        "開発サーバーを止めてから起動し直したときの案内ページと、起動を検知した時点での自動の読み込み直し",
         &[],
     ),
 ];
@@ -562,9 +562,15 @@ fn the_verified_frameworks_are_the_playground() {
     let guide = read(FRAMEWORKS_GUIDE);
     let listed: Vec<String> = section(&guide, 2, "検証済みのもの")
         .lines()
-        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.strip_prefix("* "))
         .map(|item| {
-            let end = item.find(['（', '：']).unwrap_or(item.len());
+            // An item is a sentence that names what was verified first: "Nuxt (4.5.2) では、…",
+            // "Rust、Go、Ruby、Python の標準的な HTTP サーバーでは、…", "…の読み込み直しも確認しました。"
+            let end = [" (", "では", "は、", "も確認"]
+                .iter()
+                .filter_map(|mark| item.find(mark))
+                .min()
+                .unwrap_or(item.len());
             item[..end].trim().to_owned()
         })
         .collect();
@@ -617,10 +623,10 @@ fn machines(text: &str) -> BTreeSet<Machine> {
             .chars()
             .take_while(|c| c.is_ascii_digit() || *c == '.')
             .collect();
-        let Some(rest) = rest[version.len()..].strip_prefix("（ビルド ") else {
+        let Some(rest) = rest[version.len()..].strip_prefix(" (ビルド ") else {
             continue;
         };
-        let build: String = rest.chars().take_while(|c| *c != '）').collect();
+        let build: String = rest.chars().take_while(|c| *c != ')').collect();
         if !version.is_empty() && !build.is_empty() {
             out.insert(Machine {
                 macos: version,
@@ -700,13 +706,13 @@ fn the_verified_machines_are_the_records() {
     let mut mismatches = Vec::new();
     for m in claimed_machines.difference(&recorded_machines) {
         mismatches.push(format!(
-            "{REQUIREMENTS} says macOS {}（ビルド {}）was verified, and no record was written on it",
+            "{REQUIREMENTS} says macOS {} (ビルド {}) was verified, and no record was written on it",
             m.macos, m.build
         ));
     }
     for m in recorded_machines.difference(&claimed_machines) {
         mismatches.push(format!(
-            "a record was written on macOS {}（ビルド {}）, and {REQUIREMENTS} does not count it",
+            "a record was written on macOS {} (ビルド {}), and {REQUIREMENTS} does not count it",
             m.macos, m.build
         ));
     }
@@ -733,7 +739,7 @@ fn the_verified_machines_are_the_records() {
 
 #[test]
 fn a_machine_is_read_from_its_build() {
-    let found = machines("macOS 26.5.2 と 27.0 で確かめ、macOS 27.0（ビルド 26A428）の 1 台で通した");
+    let found = machines("macOS 26.5.2 と 27.0 で確かめ、macOS 27.0 (ビルド 26A428) の 1 台で通した");
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
         [Machine {
