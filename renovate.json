@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "schedule:weekly", ":automergeStableNonMajor"],
+  "timezone": "Asia/Tokyo",
+  "minimumReleaseAge": "3 days",
+  "nix": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "The sample apps follow their frameworks; one PR is enough",
+      "groupName": "playground",
+      "matchFileNames": ["playground/**"]
+    },
+    {
+      "groupName": "GitHub Actions",
+      "matchManagers": ["github-actions"]
+    }
+  ]
+}
