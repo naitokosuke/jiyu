@@ -1,12 +1,18 @@
 # デスクトップ通知
 
-macOS は UNUserNotificationCenter が app bundle 必須で、署名なし CLI デーモンから自アプリ名義の通知は出せない
-現実解は osascript による簡易通知（送信元は Script Editor に帰属）、terminal-notifier や alerter の同梱、最小 app bundle の生成のいずれかである
-Linux は notify-rust（D-Bus）で問題なく動く
+macOS の UNUserNotificationCenter は app bundle を必須とするため、署名の無い CLI デーモンは自アプリ名義の通知を出せません。
+現実的な手段は、次の 3 つのいずれかです。
 
-- https://developer.apple.com/forums/thread/724249
-- https://github.com/hoodie/notify-rust
+* osascript による簡易通知 (送信元は Script Editor に帰属します)
+* terminal-notifier や alerter の同梱
+* 最小の app bundle の生成
 
-2026-09-19 に macOS 27 で、ad hoc 署名した最小の app bundle の実行ファイルを直接起動すると、UNUserNotificationCenter を得て通知の許可状態を取得できることを確認した（[実機検証の記録](verification-2026-09.md)）
-bundle に入れない実行ファイルは例外で異常終了した
-jiyu はこの結果に基づき、`jiyu init` で最小の app bundle を生成し、デーモンをその実行ファイルとして動かす（[ADR 0019](../adr/0019-macos-app-bundle.md)）
+Linux では、notify-rust (D-Bus) で問題なく通知できます。
+
+* https://developer.apple.com/forums/thread/724249
+* https://github.com/hoodie/notify-rust
+
+2026-09-19 に macOS 27 で、最小の app bundle による方法を検証しました ([実機検証の記録](verification-2026-09.md))。
+ad hoc 署名した app bundle の実行ファイルを直接起動すると、UNUserNotificationCenter を取得し、通知の許可状態を取得できました。
+bundle に入れない実行ファイルは、例外で異常終了しました。
+jiyu はこの結果に基づき、`jiyu init` で最小の app bundle を生成し、デーモンをその実行ファイルとして動かします ([ADR 0019](../adr/0019-macos-app-bundle.md))。

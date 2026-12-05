@@ -2,55 +2,67 @@
 
 ## 直接競合
 
-Vercel Labs の portless は 2026-02 公開で既に大きな支持を集め、linked worktree のブランチ名をサブドメインに前置して URL を割り当てる
-方式は「portless 経由でコマンドを起動し PORT を注入する」ラッパー型で、走行中サーバーの自動検知はしない
-Coasts は worktree ごとに Docker でフル環境を複製する重量級で、ポート中心の設計である
-worktrunk など worktree 管理ツールはハッシュポート生成のみで URL の割り当てやプロキシを持たない
+直接の競合には、portless、Coasts、worktree 管理ツール (worktrunk など) があります。
 
-- https://github.com/vercel-labs/portless
-- https://github.com/coast-guard/coasts
+Vercel Labs の portless は 2026-02 に公開され、既に大きな支持を集めています。
+portless は、linked worktree のブランチ名をサブドメインの前に置いて URL を割り当てます。
+方式は、portless 経由でコマンドを起動して PORT を注入するラッパー型で、走行中のサーバーを自動では検知しません。
+
+Coasts は、worktree ごとに Docker でフル環境を複製する重量級のツールで、ポートを中心に設計されています。
+worktrunk などの worktree 管理ツールはハッシュによるポートの生成だけを行い、URL の割り当てやプロキシの機能を持ちません。
+
+* https://github.com/vercel-labs/portless
+* https://github.com/coast-guard/coasts
 
 ## 参照すべき先行例
 
-OrbStack はコンテナに限るが、ポートの自動検知、ドメインの自動付与、自動の HTTPS を最も完成させており、初回接続時のプローブでポートを検出する方式が参考になる
-localias はリポジトリルートの設定探索と mDNS LAN 共有、必要なときだけ sudo という設計が近い
-mitmproxy は明示プロキシと CONNECT 傍受、mitm.it での CA 配布 UX の先行例になる
+OrbStack は対象がコンテナに限られますが、ポートの自動検知、ドメインの自動付与、自動の HTTPS を最も完成させています。
+特に、初回の接続時にプローブでポートを検出する方式が参考になります。
+localias は、リポジトリルートからの設定の探索、mDNS による LAN 共有、必要なときだけ sudo を使う設計が jiyu に近いツールです。
+mitmproxy は、明示プロキシ、CONNECT の傍受、mitm.it での CA 配布の UX について先行例になります。
 
 ## 縮退モードの比較
 
-信頼ストアへの登録が拒否された場合と失敗した場合の挙動を 2026-08-29 に sptth、portless、slim、Caddy で比較調査した
-設計された縮退モードを持つのは Caddy のみである
+2026-08-29 に、信頼ストアへの登録が拒否された場合と失敗した場合の挙動を、sptth、portless、slim、Caddy で比較調査しました。
+設計された縮退モードを持つのは Caddy だけです。
 
-sptth は登録失敗で起動自体が失敗し、slim は初回起動が失敗し、portless は trust のコードパスが exit 1 する
-slim は失敗後の再実行で信頼状態を再検証しないため、未信頼 CA のまま成功表示で動き続ける
-portless は 2026-09-16 時点のソース（05d8a9a）で、プロキシを起動するコマンドのたびに `security verify-cert` などで信頼状態を検証し、未信頼なら登録を試みる
-拒否の記録はなく、拒否した利用者にも毎回試みる
-slim では「✓ 表示なのに信頼されておらず、doctor が検出しても修復コマンドがない」という報告が open のまま残る
+sptth は、登録に失敗すると起動自体が失敗します。
+slim は初回の起動が失敗し、portless は trust のコードパスが exit 1 します。
+slim は失敗後の再実行で信頼状態を再検証しないため、未信頼の CA のまま成功を表示して動き続けます。
+slim には「✓ 表示なのに信頼されておらず、doctor が検出しても修復コマンドがない」という報告が open のまま残っています。
 
-Caddy は登録失敗をエラーログにとどめて稼働を継続し、`skip_install_trust` での明示スキップと `caddy trust` / `caddy untrust` での再試行と撤去を備え、設定ロードのたびに信頼状態を検証して未信頼のときだけ再登録する
-登録対象は OS ストアに加え NSS（Firefox）と Java キーストアに及ぶ
-この方式を要件（縮退時の稼働継続、明示スキップ設定、`jiyu trust` / `untrust`、冪等な信頼検証、未信頼状態の常時表示）として取り込んだ
+portless は 2026-09-16 時点のソース (05d8a9a) で、プロキシを起動するコマンドのたびに `security verify-cert` などで信頼状態を検証し、未信頼なら登録を試みます。
+拒否は記録されないため、拒否した利用者にも毎回登録を試みます。
 
-sptth、portless、slim は Linux の NSS（Firefox と Chromium）登録を持たず、Caddy だけが `certutil` 経由で試みる
-jiyu の `certutil` 対応はこの先行例に倣う
+Caddy は、登録の失敗をエラーログに残すだけで稼働を続けます。
+`skip_install_trust` で明示的にスキップでき、`caddy trust` / `caddy untrust` で再試行と撤去ができます。
+設定をロードするたびに信頼状態を検証し、未信頼のときだけ再登録します。
+登録の対象は、OS のストアに加えて NSS (Firefox) と Java のキーストアにも及びます。
+jiyu はこの方式を、縮退時の稼働継続、明示的なスキップの設定、`jiyu trust` / `untrust`、冪等な信頼の検証、未信頼状態の常時表示という要件として取り込みました。
 
-- https://github.com/Jxck/sptth
-- https://github.com/nilbuild/slim/issues/24
-- https://github.com/vercel-labs/portless/issues/336
-- https://github.com/vercel-labs/portless/blob/main/packages/portless/src/certs.ts
-- https://raw.githubusercontent.com/caddyserver/caddy/master/modules/caddypki/pki.go
-- https://github.com/caddyserver/caddy/issues/4248
+sptth、portless、slim は Linux の NSS (Firefox と Chromium) への登録を持たず、Caddy だけが `certutil` 経由で登録を試みます。
+jiyu の `certutil` 対応は、この先行例に倣います。
 
-確度は Caddy と sptth が確認できた（ソースコードと issue の一次情報）
-portless と slim の「未信頼のまま動き続ける」挙動はコードパスからの推定で、実行検証はしていない
+* https://github.com/Jxck/sptth
+* https://github.com/nilbuild/slim/issues/24
+* https://github.com/vercel-labs/portless/issues/336
+* https://github.com/vercel-labs/portless/blob/main/packages/portless/src/certs.ts
+* https://raw.githubusercontent.com/caddyserver/caddy/master/modules/caddypki/pki.go
+* https://github.com/caddyserver/caddy/issues/4248
+
+Caddy と sptth の挙動は「確認できた」(ソースコードと issue の一次情報) です。
+portless と slim が未信頼のまま動き続ける挙動はコードパスからの推定で、実行しての検証はしていません。
 
 ## 故障史からの教訓
 
-puma-dev は macOS 15 で DNS が止まり、Sierra で証明書信頼が外れた
-localias は Sequoia の multicast 許可変更で mDNS 対応を迫られた
-portless はブランチ名を未サニタイズで `/etc/hosts` へ渡してコマンドインジェクションを招き、弱い署名の証明書を発行した時期があった
-同種ツールは Vite の `allowedHosts` によるプロキシ経由アクセス拒否をほぼ全員が踏んでいる
-これらを要件（`jiyu doctor` と `jiyu doctor --fix` による修復、ブランチ名サニタイズ、SHA-256 以上、フレームワーク互換）に反映した
+同種のツールは、OS の変更やフレームワークの制約で繰り返し故障してきました。
 
-- https://github.com/puma/puma-dev/issues/345
-- https://github.com/peterldowns/localias
+* puma-dev は、macOS 15 で DNS が止まり、Sierra で証明書の信頼が外れました。
+* localias は、Sequoia の multicast の許可の変更で、mDNS への対応を迫られました。
+* portless には、ブランチ名をサニタイズせずに `/etc/hosts` へ渡してコマンドインジェクションを招いた時期と、弱い署名の証明書を発行した時期がありました。
+* 同種のツールのほぼすべてが、Vite の `allowedHosts` によってプロキシ経由のアクセスを拒否される問題を踏んでいます。
+
+jiyu はこれらを、`jiyu doctor` と `jiyu doctor --fix` による修復、ブランチ名のサニタイズ、SHA-256 以上の署名、フレームワークとの互換という要件に反映しました。
+
+* https://github.com/puma/puma-dev/issues/345
+* https://github.com/peterldowns/localias

@@ -2,32 +2,40 @@
 
 ## macOS
 
-Apple は pf（Packet Filter）を製品で使わないよう TN3165 で明言しており、pf 前提の転送は避ける
-Mojave 以降、`0.0.0.0` へのワイルドカード bind は 1024 未満でも root 不要になった
-127.0.0.1 など特定アドレスへの bind は依然 root を要するため、非 root の直接 bind は全インターフェース公開とセットになる
-loopback 限定の待ち受けが要る場合も、launchd のソケット渡しで launchd 側に bind させれば sudo なしで済むとされる
-puma-dev は LaunchAgent と launchd のソケット渡し（launch_activate_socket）で、sudo なしに 80 / 443 を取得して永続化している
+Apple は TN3165 で pf (Packet Filter) を製品で使用しないよう明言しているため、pf を前提とする転送は避けます。
 
-- https://developer.apple.com/documentation/technotes/tn3165-packet-filter-is-not-api
-- https://github.com/puma/puma-dev/blob/master/dev/launch/launch_darwin.go
-- https://zameermanji.com/blog/2024/1/5/binding-to-privileged-ports-without-root-on-macos/
+Mojave 以降、`0.0.0.0` へのワイルドカード bind は、1024 未満のポートでも root が不要になりました。
+127.0.0.1 などの特定アドレスへの bind には、依然として root が必要です。
+そのため、root を使わずに直接 bind すると、全インターフェースへの公開が避けられません。
 
-pf 非推奨と puma-dev の方式は確認できた
-bind の挙動はローカル実機（macOS 26、非 root）で実測し、0.0.0.0:81 / 443 は成功、127.0.0.1:81 / 443 は Permission denied だった（Apple 公式リリースノートでの明文化は未発見）
-特定アドレスを launchd 経由で bind できるかは上記ブログの記述にとどまり、実測は未実施
+loopback に限定して待ち受けたい場合も、launchd のソケット渡しで launchd に bind させれば、sudo 無しで済むとされています。
+puma-dev は、LaunchAgent と launchd のソケット渡し (launch_activate_socket) により、sudo 無しで 80 / 443 を取得して永続化しています。
+
+* https://developer.apple.com/documentation/technotes/tn3165-packet-filter-is-not-api
+* https://github.com/puma/puma-dev/blob/master/dev/launch/launch_darwin.go
+* https://zameermanji.com/blog/2024/1/5/binding-to-privileged-ports-without-root-on-macos/
+
+pf が非推奨である点と puma-dev の方式は「確認できた」です。
+bind の挙動は、ローカル実機 (macOS 26、非 root) で実測しました。
+0.0.0.0:81 / 443 は成功し、127.0.0.1:81 / 443 は Permission denied でした。
+この挙動を明文化した Apple 公式のリリースノートは見つかっていません。
+特定アドレスを launchd 経由で bind できるかは上記のブログが記述しているだけで、実測はしていません。
 
 ## Linux
 
-setcap は付与時に root が要り、capability がファイルの拡張属性に保存されるためバイナリを置換するたびに消える
-sysctl `ip_unprivileged_port_start` はシステム全体に穴を開ける
-nftables redirect はルール設置時に root、localhost 宛には OUTPUT チェーンの別ルールが要る
-systemd socket activation は system 側ユニット（設置時に一度だけ root、更新耐性あり）で取れるが、`systemctl --user` では特権ポートを bind できない
+Linux で特権ポートを取得する方法は 4 つあり、いずれにも制約があります。
 
-- https://docs.kernel.org/networking/ip-sysctl.html
-- https://man7.org/linux/man-pages/man7/capabilities.7.html
-- https://man7.org/linux/man-pages/man8/setcap.8.html
-- https://wiki.nftables.org/wiki-nftables/index.php/Performing_Network_Address_Translation_(NAT)
-- https://github.com/containers/podman/discussions/20786
+* setcap は、付与時に root が必要です。capability はファイルの拡張属性に保存されるため、バイナリを置き換えるたびに消えます。
+* sysctl の `ip_unprivileged_port_start` は、システム全体に穴を開けます。
+* nftables の redirect は、ルールの設置時に root が必要です。localhost 宛の通信には、OUTPUT チェーンに別のルールが必要です。
+* systemd の socket activation は、system 側のユニットであれば取得できます。設置時に一度だけ root が必要で、更新にも耐えます。`systemctl --user` では特権ポートを bind できません。
 
-確度は確認できた
-system socket unit を第一候補、setcap を第二候補とする
+jiyu は、system 側の socket unit を第一候補、setcap を第二候補とします。
+
+* https://docs.kernel.org/networking/ip-sysctl.html
+* https://man7.org/linux/man-pages/man7/capabilities.7.html
+* https://man7.org/linux/man-pages/man8/setcap.8.html
+* https://wiki.nftables.org/wiki-nftables/index.php/Performing_Network_Address_Translation_(NAT)
+* https://github.com/containers/podman/discussions/20786
+
+確度は「確認できた」です。
