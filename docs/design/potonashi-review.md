@@ -88,7 +88,8 @@ jiyu は [ADR 0013](../adr/0013-browser-scoped-proxy-intercept.md) で、`jiyu b
 
 ## あとで
 
-配布 (`jiyu self-update` による自己入れ替え、インストーラ、署名、SBOM) は、[実装の順番](README.md#実装の順番) の配布と撤去の段階で行います。
+配布 (`jiyu self-update` による自己入れ替え、インストーラ、署名、SBOM) のうち、インストールスクリプトとタグで動くリリースのワークフローは実装しました。
+`jiyu self-update`、署名、SBOM は残っています ([要件定義書](../requirements.md#配布形式))。
 
 CA の秘密鍵の保護 (利用者から読めない場所への移動、Secure Enclave) を、potonashi は別プロセスの署名役で解決しています。
 jiyu は常駐に sudo を使わないため、同じ形を取ることはできません。
