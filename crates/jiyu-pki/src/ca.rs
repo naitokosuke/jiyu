@@ -202,12 +202,6 @@ pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
     Ok(())
 }
 
-/// Whether the intermediate's key in `dir` is held by the Secure Enclave,
-/// rather than written in a file any process of this user can read.
-pub fn key_in_enclave(dir: &Path) -> bool {
-    dir.join(INTERMEDIATE_ENCLAVE_FILE).is_file()
-}
-
 /// The key that signs leaves. The enclave is preferred; a file is what is
 /// left where there is none: Linux, an Intel Mac without a T2 chip, or a
 /// session the enclave will not answer (ADR 0043).
@@ -439,6 +433,11 @@ mod tests {
     use rustls::pki_types::{ServerName, UnixTime};
 
     use super::*;
+
+    /// Whether the intermediate's key in `dir` is held by the Secure Enclave.
+    fn key_in_enclave(dir: &Path) -> bool {
+        dir.join(INTERMEDIATE_ENCLAVE_FILE).is_file()
+    }
 
     fn authority(dir: &tempfile::TempDir) -> Authority {
         generate(dir.path(), &["localhost"]).unwrap();
