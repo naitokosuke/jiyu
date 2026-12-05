@@ -873,10 +873,17 @@ impl Default for Processes {
     }
 }
 
+/// A process table with nothing read into it yet. `sysinfo` fails this only
+/// on a platform it does not support, and macOS and Linux, the only ones jiyu
+/// builds for, are not that.
+fn empty_system() -> System {
+    System::new().expect("sysinfo supports macOS and Linux")
+}
+
 impl Processes {
     pub fn new() -> Self {
         Self {
-            system: System::new(),
+            system: empty_system(),
         }
     }
 
@@ -892,7 +899,7 @@ impl Processes {
         // about, and a pid comes round again: the daemon would then name a
         // dev server after another process's directory
         // (docs/design/README.md, 観測の写真).
-        let mut system = System::new();
+        let mut system = empty_system();
         system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
         pids.iter()
             .filter_map(|pid| {
