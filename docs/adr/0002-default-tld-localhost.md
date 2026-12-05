@@ -6,28 +6,32 @@
 
 ## 文脈
 
-割り当てる URL の TLD を選ぶ
-候補は `.localhost`、`.test`、`.local`、実在 TLD である
+割り当てる URL の TLD を選択する必要があります。
+候補は `.localhost`、`.test`、`.local`、実在 TLD です。
 
 ## 決定
 
-既定を `.localhost` とする
-差し替えるオプションは用意するが、既定は変えない
+既定の TLD を `.localhost` とします。
+差し替えるオプションは用意しますが、既定は変えません。
 
 ## 根拠
 
-RFC 6761 がサブドメイン込みの loopback 解決を規定しており、Chrome と Firefox は任意の深さの `*.localhost` をハードコードで解決し、HTTP でも secure context として扱う
+RFC 6761 は、サブドメインを含めた loopback への解決を規定しています。
+Chrome と Firefox は任意の深さの `*.localhost` をハードコードで解決し、HTTP でも secure context として扱います。
 
-`.test` はブラウザ内蔵解決の対象外で、すべてのクライアントに DNS 設定が要り、secure context にもならない
-`.local` は mDNS の予約と衝突する
-実在 TLD は使わない
-ローカル開発プロキシの hotel は、既定にしていた `.dev` が Google の gTLD になり、Chrome の名前衝突エラーで既存 URL が壊れた
+ほかの候補には、それぞれ次の問題があります。
+`.test` はブラウザ内蔵の解決の対象外で、すべてのクライアントに DNS の設定が必要になり、secure context にもなりません。
+`.local` は mDNS の予約と衝突します。
+実在 TLD は使用しません。
+ローカル開発プロキシの hotel では、既定にしていた `.dev` が Google の gTLD になり、Chrome の名前衝突エラーで既存の URL が壊れました。
 
 ## 帰結
 
-同一ネットワークへの公開では `<branch>-<repo>.local` のような名前を mDNS のホスト名として広告するが、これは割り当てる URL の TLD とは別の用途である（[ADR 0012](0012-lan-mdns.md)）
+同一ネットワークへの公開では、`<branch>-<repo>.local` のような名前を mDNS のホスト名として広告します ([ADR 0012](0012-lan-mdns.md))。
+これは割り当てる URL の TLD とは別の用途です。
 
-差し替えるオプションはグローバル設定の `tld` として実装し、受け付ける値と差し替えが効く時点は [ADR 0032](0032-switching-the-tld.md) で決めた
+差し替えるオプションは、グローバル設定の `tld` として実装しました。
+受け付ける値と差し替えが効く時点は、[ADR 0032](0032-switching-the-tld.md) で決めています。
 
 ## 参照
 

@@ -2,85 +2,107 @@
 
 ## 非特権での列挙
 
-macOS は sysctl の `net.inet.tcp.pcblist_n` 経由で全 LISTEN ソケットと PID を非 root で取れる（netstat がこの方式）
-ただし fd や CWD の詳細は libproc 経由で自ユーザーのプロセスに限られる
-Linux は `/proc/net/tcp` で全ポート、uid、inode が見えるが、inode から PID を引く fd スキャンは自ユーザーに限られ、他ユーザーはポートのみ可視で PID 不明になる
-ローカル実機（macOS 26）で非 root の `netstat -anv -p tcp` が全 LISTEN に PID 列を表示し、`lsof` は自ユーザー分のみ返すことを確認した
+macOS では、sysctl の `net.inet.tcp.pcblist_n` を通して、すべての LISTEN ソケットと PID を root 無しで取得できます。
+netstat もこの方式を使用しています。
+ただし、fd や CWD の詳細を libproc 経由で取得できるのは、自ユーザーのプロセスに限られます。
+ローカル実機 (macOS 26) で、非 root の `netstat -anv -p tcp` がすべての LISTEN に PID 列を表示し、`lsof` は自ユーザーの分だけを返すことを確認しました。
 
-- https://github.com/darlinghq/darling-network_cmds/blob/master/netstat.tproj/inet.c
-- https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html
+Linux では、`/proc/net/tcp` ですべてのポート、uid、inode を参照できます。
+inode から PID を引く fd のスキャンは、自ユーザーのプロセスに限られます。
+そのため他のユーザーのソケットは、ポートだけが見え、PID は分かりません。
 
-確度は確認できた
-「自ユーザー所有プロセスのみ対象」という方針は非特権制約と一致する
+* https://github.com/darlinghq/darling-network_cmds/blob/master/netstat.tproj/inet.c
+* https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html
+
+確度は「確認できた」です。
+「自ユーザーが所有するプロセスだけを対象にする」という方針は、この非特権の制約と一致します。
 
 ## PID から CWD
 
-macOS は `proc_pidinfo(PROC_PIDVNODEPATHINFO)`、Linux は `/proc/<pid>/cwd` の readlink で取る
-いずれも自ユーザーのプロセスに限られる
-libproc crate の `pidcwd` は macOS ビルドでは未実装エラーを返す実装のため、自前 FFI か sysinfo の `Process::cwd()` を使う
+PID から CWD を取得するには、macOS では `proc_pidinfo(PROC_PIDVNODEPATHINFO)` を、Linux では `/proc/<pid>/cwd` の readlink を使用します。
+いずれも自ユーザーのプロセスに限られます。
+libproc crate の `pidcwd` は macOS のビルドでは未実装のエラーを返すため、自前の FFI か sysinfo の `Process::cwd()` を使用します。
 
-- https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h
-- https://github.com/andrewdavidmackenzie/libproc-rs/blob/master/src/libproc/proc_pid.rs
-- https://docs.rs/sysinfo/latest/sysinfo/struct.Process.html
+* https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h
+* https://github.com/andrewdavidmackenzie/libproc-rs/blob/master/src/libproc/proc_pid.rs
+* https://docs.rs/sysinfo/latest/sysinfo/struct.Process.html
 
-確度は確認できた（libproc の未実装はソースの cfg 分岐、取得経路はローカル実機）
+確度は「確認できた」です。
+libproc の未実装はソースの cfg の分岐で、取得の経路はローカル実機で確認しました。
 
 ## crate 選定
 
-列挙と PID とプロセス名の取得には listeners（0.6.1、2026-08 更新）が目的に合う
-netstat2 はプロセス名を返さず、sysinfo はソケット非対応だが CWD 取得に使える
-Git 情報は gix（gitoxide）が `main_repo()` や `common_dir()` を備え、linked worktree から main リポジトリを取れる
-純 Rust 単一バイナリ方針では gix が git2（libgit2 バインディング）より適する
+ソケットの列挙と、PID とプロセス名の取得には、listeners (0.6.1、2026-08 更新) が目的に合います。
+netstat2 はプロセス名を返しません。
+sysinfo はソケットに対応していませんが、CWD の取得に使用できます。
 
-- https://github.com/GyulyVGC/listeners
-- https://docs.rs/netstat2/latest/netstat2/
-- https://docs.rs/gix/latest/gix/struct.Repository.html
+Git の情報は、gix (gitoxide) で取得します。
+gix は `main_repo()` や `common_dir()` を備えており、linked worktree から main リポジトリを取得できます。
+純粋な Rust の単一バイナリという方針には、git2 (libgit2 のバインディング) より gix が適しています。
 
-crate の存在と API は確認できた
-選定判断は推測（要件適合からの評価）
+* https://github.com/GyulyVGC/listeners
+* https://docs.rs/netstat2/latest/netstat2/
+* https://docs.rs/gix/latest/gix/struct.Repository.html
+
+crate の存在と API は「確認できた」です。
+選定の判断は、要件への適合から評価した「推測」です。
 
 ## HTTP 判定
 
-生 TCP 接続だけでは HTTP と判別できない
-接続後に相手が先に喋る server-first のプロトコル（SSH、MySQL、SMTP など）は受動観測で除外でき、沈黙するもの（PostgreSQL、Redis、HTTP 自身）はプローブが要る
-Redis は HTTP らしき入力に `Possible SECURITY ATTACK detected` を記録して切断し、PostgreSQL も不正パケットをログに残す
-このためプロセス名と既知ポートの denylist で先に除外し、受動バナー待ち、最後に沈黙したものだけへ HTTP プローブという三段構えが副作用最小になる
+TCP で接続しただけでは、相手が HTTP サーバーかを判別できません。
+接続後に相手が先に送信する server-first のプロトコル (SSH、MySQL、SMTP など) は、受動的な観測で除外できます。
+沈黙するプロトコル (PostgreSQL、Redis、HTTP 自身) を判別するには、プローブが必要です。
 
-- https://nmap.org/book/vscan-technique.html
-- https://github.com/redis/redis/issues/3807
+ただし、プローブには副作用があります。
+Redis は HTTP らしき入力に `Possible SECURITY ATTACK detected` を記録して切断し、PostgreSQL も不正なパケットをログに残します。
+そのため、次の三段構えにすると副作用が最小になります。
 
-プロトコル挙動は確認できた
-三段構えは提案（推測）
+* プロセス名と既知のポートの denylist で、先に除外します。
+* 受動的にバナーを待ちます。
+* 最後に、沈黙したものだけに HTTP のプローブを送ります。
+
+プロトコルの挙動は「確認できた」です。
+三段構えは提案で、「推測」です。
+
+* https://nmap.org/book/vscan-technique.html
+* https://github.com/redis/redis/issues/3807
 
 ## Docker とポーリング
 
-Docker Desktop（macOS）の公開ポートはホスト側で `com.docker.backend`（ユーザー所有、非 root）が LISTEN する
-検知対象に入るが CWD がプロジェクトと無関係なため URL の割り当てには使えない
-コンテナ対応付けには Docker Engine API の併用が要る
-非特権でのイベント駆動検知は macOS（EndpointSecurity は要エンタイトルメント）も Linux（eBPF は要 CAP_BPF、sock_diag に通知機構なし）も使えず、ポーリング一択になる
-VS Code の自動フォワードは「スキャン所要時間の移動平均 × 20、下限 2 秒」の適応間隔を使う（`calculateDelay`）
+Docker Desktop (macOS) の公開ポートは、ホスト側で `com.docker.backend` (ユーザー所有、非 root) が LISTEN します。
+このポートは検知の対象に入りますが、CWD がプロジェクトと無関係なため、URL の割り当てには使用できません。
+コンテナと対応付けるには、Docker Engine API を併用する必要があります。
 
-- https://docs.docker.com/desktop/setup/install/mac-permission-requirements/
-- https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/node/extHostTunnelService.ts
-- https://developer.apple.com/documentation/endpointsecurity
-- https://man7.org/linux/man-pages/man7/capabilities.7.html
-- https://man7.org/linux/man-pages/man7/sock_diag.7.html
+非特権のままイベント駆動で検知する手段は、macOS にも Linux にもありません。
+macOS の EndpointSecurity はエンタイトルメントが必要です。
+Linux の eBPF は CAP_BPF が必要で、sock_diag には通知の機構がありません。
+そのため、検知はポーリング一択になります。
+VS Code の自動フォワードは、「スキャンの所要時間の移動平均 × 20、下限 2 秒」という適応的な間隔を使用しています (`calculateDelay`)。
 
-確度は確認できた
+* https://docs.docker.com/desktop/setup/install/mac-permission-requirements/
+* https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/node/extHostTunnelService.ts
+* https://developer.apple.com/documentation/endpointsecurity
+* https://man7.org/linux/man-pages/man7/capabilities.7.html
+* https://man7.org/linux/man-pages/man7/sock_diag.7.html
+
+確度は「確認できた」です。
 
 ## 予約ポートの bind 挙動
 
-ループバック（127.0.0.1 と ::1）を予約したうえで、後発プロセスが同じポートを取れるかをローカル実機（macOS 26.5.2）で実測した
+ループバック (127.0.0.1 と ::1) のポートを予約したうえで、後発のプロセスが同じポートを取得できるかを、ローカル実機 (macOS 26.5.2) で実測しました。
 
-`SO_REUSEADDR` を設定した後発プロセスは、`0.0.0.0` と v6only の `::` に限って bind に成功し、予約と同居する
-dual-stack の `::` と 127.0.0.1 への bind は EADDRINUSE で失敗する
-`SO_REUSEADDR` を設定しない場合は、いずれの宛先も EADDRINUSE で失敗する
-予約側の `SO_REUSEADDR` の有無は結果を変えなかった
-同居が成立した場合でも、127.0.0.1 および ::1 宛の接続はより限定的な bind を持つ予約側のリスナーが受け取ることを、接続と `select` で確認した
-逆順（後発が `0.0.0.0` を先に取り、あとから 127.0.0.1 を予約）も成功する
+`SO_REUSEADDR` を設定した後発のプロセスは、`0.0.0.0` と v6only の `::` に限って bind に成功し、予約と同居します。
+dual-stack の `::` と 127.0.0.1 への bind は、EADDRINUSE で失敗します。
+`SO_REUSEADDR` を設定しない場合は、いずれの宛先も EADDRINUSE で失敗します。
+予約側の `SO_REUSEADDR` の有無は、結果を変えませんでした。
+逆の順序 (後発が `0.0.0.0` を先に取得し、あとから 127.0.0.1 を予約) も成功します。
 
-Node.js は `net.Server` で既定的に `SO_REUSEADDR` を設定するため、`vite --host` のような全インターフェース公開の起動がこの同居に該当する
-このとき開発サーバーは bind に成功したと認識するので、空きポートへの退避が起こらない
+同居が成立した場合でも、127.0.0.1 と ::1 宛の接続は、より限定的な bind を持つ予約側のリスナーが受け取ります。
+この点は、実際に接続して `select` で確認しました。
 
-確度は確認できた（ローカル実機、macOS のみ）
-Linux は BSD と挙動が異なりうるが、jiyu は同居を実行時に検知して扱うため、結果によって振る舞いは変わらない（[ADR 0008](../adr/0008-unified-origin.md)）
+Node.js の `net.Server` は既定で `SO_REUSEADDR` を設定するため、`vite --host` のように全インターフェースに公開する起動がこの同居に該当します。
+このとき開発サーバーは bind に成功したと認識するため、空いているポートへの退避が起こりません。
+
+確度は「確認できた」(ローカル実機、macOS のみ) です。
+Linux は BSD と挙動が異なる可能性があります。
+ただし jiyu は同居を実行時に検知して扱うため、その結果によって jiyu の振る舞いは変わりません ([ADR 0008](../adr/0008-unified-origin.md))。
