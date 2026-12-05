@@ -80,6 +80,14 @@ const style = html`<style>
     -webkit-line-clamp: 3;
     overflow: hidden;
   }
+  /* A full-width opening bracket draws in the right half of its square; pull it back by the
+     empty half, as the font's halt feature would, which the Google Fonts subsets lack */
+  .open {
+    margin-inline-start: -0.5em;
+  }
+  .pad {
+    margin-inline-end: 0.5em;
+  }
   .home h1 {
     font-size: 148px;
     line-height: 1.1;
@@ -114,10 +122,22 @@ const style = html`<style>
     text-shadow: ${relief};
   }
   .sample b {
-    font-weight: 500;
+    font-weight: 400;
     color: ${primary};
   }
 </style>`;
+
+// The character before the bracket gives the half back, so only a bracket that starts a line
+// moves: if the line breaks there, the margin is left at the end of the line above
+function title(text: string) {
+  return text
+    .split(/(.?[（「『【〔［｛〈《])/u)
+    .map((part, i) =>
+      i % 2
+        ? html`<span class="pad">${part.slice(0, -1)}</span><span class="open">${part.slice(-1)}</span>`
+        : part,
+    );
+}
 
 function render(card: Card) {
   if (card.tagline !== undefined) {
@@ -138,7 +158,7 @@ function render(card: Card) {
     <div class="sheet">
       <div class="section">${card.section}</div>
       <div class="body">
-        <h1 style="font-size: ${titleSize(card.title)}px">${card.title}</h1>
+        <h1 style="font-size: ${titleSize(card.title)}px">${title(card.title)}</h1>
       </div>
       <div class="foot">
         <span class="brand">jiyu</span>
