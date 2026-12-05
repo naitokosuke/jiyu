@@ -2,8 +2,8 @@
 
 Stable, named HTTPS URLs for every dev server you run, across all your Git Worktrees, without changing how you start them
 
-jiyu is in the design phase
-The documents below describe what it will do; there is no release yet
+jiyu runs on macOS today
+There is no release yet, so you build it from the source ([Setup](#setup))
 
 ## What it does
 
@@ -59,7 +59,7 @@ The documents are written in Japanese
 - [Why jiyu](docs/why-jiyu.md)
 - [User guide](docs/guide/README.md)
 - [Requirements](docs/requirements.md)
-- [Design outline](docs/design/README.md)
+- [Design](docs/design/README.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Tech notes](docs/tech-notes/README.md)
 

@@ -44,7 +44,7 @@ URL は、開いたままのタブやブックマーク、`JIYU_URL` を読ん�
 
 ### 名前表の概念
 
-割り当ては、[設計の外枠](../design/README.md#名前表) の名前表が持ち、次の概念の上に成り立ちます。
+割り当ては、[設計](../design/README.md#名前表) の名前表が持ち、次の概念の上に成り立ちます。
 
 | 概念 | 意味 |
 | --- | --- |
@@ -86,7 +86,7 @@ URL は、開いたままのタブやブックマーク、`JIYU_URL` を読ん�
 ### 不変条件
 
 名前表は、どの操作の後にも次の性質を満たします。
-性質は [設計の外枠](../design/README.md#検証の方針) の方法で、Kani の有界の証明と性質のテストで確かめます。
+性質は [設計](../design/README.md#検証の方針) の方法で、Kani の有界の証明と性質のテストで確かめます。
 
 * 一名一行
   * 同じ名前を 2 つの行が持つことはありません。
@@ -173,4 +173,4 @@ Worktree のディレクトリ名からリポジトリ名を取ると、同じ�
 
 ## 参照
 
-[設計の外枠](../design/README.md#名前表)、[検証の道具の試行](../tech-notes/verification-tools-2026-09.md)、[ポート検知とプロセス特定](../tech-notes/port-detection.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0025](0025-run-marks-outside-the-process.md)
+[設計](../design/README.md#名前表)、[検証の道具の試行](../tech-notes/verification-tools-2026-09.md)、[ポート検知とプロセス特定](../tech-notes/port-detection.md)、[ADR 0023](0023-registered-dev-commands.md)、[ADR 0025](0025-run-marks-outside-the-process.md)
