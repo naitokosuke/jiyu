@@ -150,7 +150,9 @@ pub async fn run() -> anyhow::Result<u8> {
     );
 
     let proxy = Arc::new(
-        jiyu_proxy::Proxy::new(routes.clone()).trusting(Arc::new(jiyu_platform::trust::system_certificates)),
+        jiyu_proxy::Proxy::new(routes.clone())
+            .trusting(Arc::new(jiyu_platform::trust::system_certificates))
+            .checking_owners(owner_check()),
     );
     let (notify_urls, urls) = mpsc::unbounded_channel();
     let (tell_refusals, refusals) = mpsc::channel(16);
@@ -531,4 +533,9 @@ fn apply_settings(proxy: &jiyu_proxy::Proxy, settings: &ProxySettings) {
     proxy.set_rewrites(settings.rewrites.clone());
     proxy.set_log_rewrites(settings.log_rewrites);
     proxy.set_log_requests(settings.log_requests);
+}
+
+pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
+    let owners = jiyu_platform::listen::PeerOwners::default();
+    Arc::new(move |local, peer| owners.owner(local, peer).is_some())
 }
