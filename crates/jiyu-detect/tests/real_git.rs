@@ -650,6 +650,136 @@ fn a_worktree_whose_main_checkout_was_moved_or_deleted_is_no_repository() {
     }
 }
 
+fn reftable_repo(sb: &Sandbox, rel: &str) -> Option<PathBuf> {
+    let probe = sb.path("probe");
+    fs::create_dir_all(&probe).unwrap();
+    if !sb
+        .run(&probe, &["init", "-q", "--ref-format=reftable"])
+        .status
+        .success()
+    {
+        eprintln!("skipped: this git cannot make reftable repositories (needs 2.45 or later)");
+        return None;
+    }
+    let repo = sb.repo_with(rel, &["--ref-format=reftable"]);
+    assert!(repo.join(".git/reftable").is_dir());
+    assert_eq!(
+        fs::read_to_string(repo.join(".git/HEAD")).unwrap().trim(),
+        "ref: refs/heads/.invalid",
+        "the HEAD file is only a stub"
+    );
+    Some(repo)
+}
+
+#[test]
+fn a_reftable_repository_and_its_linked_worktrees_are_named_by_their_branches() {
+    let Some(sb) = Sandbox::new() else { return };
+    let Some(shop) = reftable_repo(&sb, "src/shop") else {
+        return;
+    };
+    let fix = sb.worktree_add(&shop, "src/shop---fix-cart", &["-b", "fix/cart"]);
+    let hero = sb.worktree_add(&shop, "src/shop---feat-hero", &["-b", "feat/hero"]);
+
+    for (dir, branch, label) in [
+        (&shop, "main", "main.shop.localhost"),
+        (&fix, "fix/cart", "fix-cart.shop.localhost"),
+        (&hero, "feat/hero", "feat-hero.shop.localhost"),
+    ] {
+        let placement = place(dir);
+        assert_placed(
+            &placement,
+            &Expected {
+                repo: "shop",
+                branch: Some(branch),
+                worktree: dir,
+                host: label,
+            },
+        );
+        sb.agrees_with_git(&placement);
+    }
+
+    let in_api = place(&fix.join("apps/api"));
+    assert_eq!(host(&in_api), "api.fix-cart.shop.localhost");
+    sb.agrees_with_git(&in_api);
+}
+
+#[test]
+fn a_reftable_head_is_read_again_after_a_checkout_and_when_detached() {
+    let Some(sb) = Sandbox::new() else { return };
+    let Some(shop) = reftable_repo(&sb, "src/shop") else {
+        return;
+    };
+    let review = sb.worktree_add(&shop, "src/shop---review", &["--detach", "HEAD"]);
+    for branch in ["feat/one", "feat/two"] {
+        sb.git(
+            &shop,
+            &[
+                "-c",
+                "reftable.autoCompaction=false",
+                "checkout",
+                "-q",
+                "-b",
+                branch,
+            ],
+        );
+    }
+    let tables = fs::read_to_string(shop.join(".git/reftable/tables.list")).unwrap();
+    assert!(
+        tables.lines().count() > 1,
+        "HEAD is in the newest of several tables"
+    );
+
+    let main = place(&shop);
+    assert_placed(
+        &main,
+        &Expected {
+            repo: "shop",
+            branch: Some("feat/two"),
+            worktree: &shop,
+            host: "feat-two.shop.localhost",
+        },
+    );
+    sb.agrees_with_git(&main);
+
+    let detached = place(&review);
+    assert_placed(
+        &detached,
+        &Expected {
+            repo: "shop",
+            branch: None,
+            worktree: &review,
+            host: "shop-review.shop.localhost",
+        },
+    );
+    sb.agrees_with_git(&detached);
+
+    sb.git(&shop, &["checkout", "-q", "--detach"]);
+    let main = place(&shop);
+    assert_eq!(main.branch, None);
+    assert_eq!(host(&main), "shop.shop.localhost");
+    sb.agrees_with_git(&main);
+}
+
+#[test]
+fn a_reftable_that_cannot_be_read_gives_a_plain_placement_not_a_wrong_name() {
+    let Some(sb) = Sandbox::new() else { return };
+    let Some(shop) = reftable_repo(&sb, "src/shop") else {
+        return;
+    };
+    let fix = sb.worktree_add(&shop, "src/shop---fix-cart", &["-b", "fix/cart"]);
+    let git_dir = PathBuf::from(sb.git(&fix, &["rev-parse", "--absolute-git-dir"]));
+    fs::write(git_dir.join("reftable/tables.list"), "missing.ref\n").unwrap();
+    for table in fs::read_dir(shop.join(".git/reftable")).unwrap() {
+        let table = table.unwrap().path();
+        if table.extension().is_some_and(|ext| ext == "ref") {
+            fs::write(&table, b"REFT garbage").unwrap();
+        }
+    }
+
+    assert_plain(&place(&shop), "shop.localhost");
+    assert_plain(&place(&fix), "shop-fix-cart.localhost");
+}
+
 #[test]
 fn a_reftable_repository_and_its_linked_worktree_are_found() {
     let Some(sb) = Sandbox::new() else { return };
