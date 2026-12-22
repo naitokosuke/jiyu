@@ -32,7 +32,10 @@ pub(crate) async fn dev_server(bind: &str) -> SocketAddr {
 /// The same dev server, counting the connections it accepted, which tells
 /// whether the proxy opens one per request or keeps them.
 pub(crate) async fn dev_server_counting(bind: &str) -> (SocketAddr, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind(bind).await.unwrap();
+    dev_server_on(TcpListener::bind(bind).await.unwrap())
+}
+
+pub(crate) fn dev_server_on(listener: TcpListener) -> (SocketAddr, Arc<AtomicUsize>) {
     let addr = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicUsize::new(0));
     let counter = accepted.clone();
@@ -233,6 +236,29 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
         }
         _ => Ok(Response::new(Empty::new().boxed())),
     }
+}
+
+pub(crate) type Chunks = tokio::sync::mpsc::Sender<Result<Frame<Bytes>, Infallible>>;
+
+pub(crate) async fn streaming_dev_server() -> (SocketAddr, Chunks) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let body = std::sync::Mutex::new(Some(rx));
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = service_fn(move |_req: Request<Incoming>| {
+            let rx = body.lock().unwrap().take().expect("the stream is asked for once");
+            let mut res = Response::new(ChannelBody(rx));
+            res.headers_mut()
+                .insert("content-type", "text/event-stream".parse().unwrap());
+            async move { Ok::<_, Infallible>(res) }
+        });
+        let _ = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await;
+    });
+    (addr, tx)
 }
 
 struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, Infallible>>);
