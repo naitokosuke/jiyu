@@ -712,6 +712,7 @@ dependencies = [
  "jiyu-platform",
  "rcgen",
  "rustls",
+ "rustls-webpki",
  "tempfile",
  "thiserror",
  "time",

@@ -129,9 +129,7 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
 /// Made here, without privileges, the first time it is needed; the daemon
 /// reads it at the first domain it intercepts.
 fn pin(dir: &Path) -> anyhow::Result<String> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate_browser(dir)?;
-    }
+    jiyu_pki::ca::generate_browser(dir)?;
     Ok(jiyu_pki::Authority::load(dir)?.pin())
 }
 
