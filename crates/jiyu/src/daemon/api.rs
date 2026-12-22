@@ -154,11 +154,15 @@ impl ControlServer {
             // permissions already keep others out, and this holds even if
             // they are loosened.
             let peer = stream.peer_cred().ok().map(|cred| cred.uid());
+            if !peer_allowed(peer, jiyu_platform::current_uid()) {
+                tracing::warn!(?peer, "refused a control connection from another user");
+                continue;
+            }
             let api = api.clone();
             tokio::spawn(async move {
                 let service = service_fn(move |req| {
                     let api = api.clone();
-                    async move { Ok::<_, Infallible>(answer(&api, peer, req).await) }
+                    async move { Ok::<_, Infallible>(answer(&api, req).await) }
                 });
                 if let Err(err) = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -175,10 +179,11 @@ impl ControlServer {
     }
 }
 
-async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Response<Body> {
-    if peer != Some(jiyu_platform::current_uid()) {
-        return empty(StatusCode::FORBIDDEN);
-    }
+fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
+    peer == Some(own)
+}
+
+async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
     match (req.method(), req.uri().path()) {
         (&Method::GET, STATUS_PATH) => json(&Status {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -747,6 +752,15 @@ mod tests {
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
         std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+    }
+
+    #[test]
+    fn only_the_daemons_own_user_may_connect() {
+        let own = jiyu_platform::current_uid();
+        assert!(peer_allowed(Some(own), own));
+        assert!(!peer_allowed(Some(own.wrapping_add(1)), own));
+        assert!(!peer_allowed(Some(0), 501));
+        assert!(!peer_allowed(None, own));
     }
 
     #[tokio::test]
