@@ -83,16 +83,17 @@ pub fn explained(err: anyhow::Error) -> anyhow::Error {
 /// The cause is passed in so that the tests can see which errors ask for one
 /// at all, without reading the machine they run on.
 fn explained_by(err: anyhow::Error, cause: impl FnOnce() -> Cause) -> anyhow::Error {
-    let unanswered =
-        |link: &(dyn std::error::Error + 'static)| link.downcast_ref::<crate::client::NoAnswer>().is_some();
-    if err.chain().any(unanswered) {
-        // Above the socket path rather than in place of it: the path is what
-        // there is to go on for what none of the four states covers — a
-        // socket that exists and refuses, or one over the 103 bytes
-        // `sun_path` holds (`jiyu_platform::paths`).
-        return err.context(cause().say());
+    let socket = err
+        .chain()
+        .find_map(|link| link.downcast_ref::<crate::client::NoAnswer>())
+        .map(|no_answer| no_answer.socket().display().to_string());
+    match socket {
+        Some(socket) => {
+            let cause = cause().say();
+            err.context(format!("No jiyu daemon answers at {socket}. {cause}"))
+        }
+        None => err,
     }
-    err
 }
 
 /// Which of the states the machine is in, from the answers to the three
@@ -171,20 +172,20 @@ mod tests {
     }
 
     #[test]
-    fn the_cause_is_said_above_the_socket_that_did_not_answer() {
+    fn the_socket_and_the_cause_are_said_in_one_message() {
         let socket = std::path::Path::new("/Users/a/.local/state/jiyu/run/jiyu.sock");
         let no_answer =
             crate::client::NoAnswer::new(socket, std::io::Error::from(std::io::ErrorKind::NotFound));
-        let said = format!(
-            "{:?}",
-            explained_by(anyhow::Error::new(no_answer), || Cause::NeverInstalled)
-        );
+        let err = explained_by(anyhow::Error::new(no_answer), || Cause::NeverInstalled);
+        let said = crate::report::said(&err);
+        let path = said.find("run/jiyu.sock").expect("the socket is named");
         let cause = said.find("not set up to start the daemon").expect("the cause");
-        let path = said.find("run/jiyu.sock").expect("the socket is kept");
-        assert!(cause < path, "the answer comes before the path: {said}");
+        assert!(path < cause, "{said}");
+        assert!(said.ends_with("`jiyu doctor --fix` sets it up."), "{said}");
+        assert!(!said.contains("entity not found"), "{said}");
         assert!(
-            said.contains("entity not found"),
-            "and the OS's own words: {said}"
+            format!("{err:?}").contains("entity not found"),
+            "the OS's own words stay in the chain for JIYU_DEBUG"
         );
     }
 
