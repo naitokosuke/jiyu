@@ -192,7 +192,7 @@ const URL_AMBIGUOUS: u8 = 5;
 pub async fn url(all: bool, wait: Option<u64>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait.unwrap_or(0));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait.unwrap_or(0).min(86_400));
     loop {
         let servers = match client::servers(&socket).await {
             Ok(servers) => servers,
