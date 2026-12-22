@@ -1083,7 +1083,11 @@ mod tests {
 
         remove(dir.path()).unwrap();
         assert!(!exists(dir.path()));
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, [LOCK_FILE]);
 
         remove(dir.path()).unwrap();
     }
@@ -1101,8 +1105,7 @@ mod tests {
 
     #[test]
     fn a_damaged_key_makes_the_ca_unusable_rather_than_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
         fs::write(dir.path().join(INTERMEDIATE_KEY_FILE), "not a key").unwrap();
 
         let err = Authority::load(dir.path()).err().unwrap();
@@ -1115,8 +1118,8 @@ mod tests {
 
     #[test]
     fn a_damaged_enclave_key_makes_the_ca_unusable() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
+        fs::remove_file(dir.path().join(INTERMEDIATE_KEY_FILE)).unwrap();
         fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), "not a wrapped key").unwrap();
 
         assert!(matches!(
@@ -1127,8 +1130,8 @@ mod tests {
 
     #[test]
     fn a_ca_with_its_key_file_gone_says_what_could_not_be_read() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
+        fs::remove_file(dir.path().join(INTERMEDIATE_KEY_FILE)).unwrap();
 
         let err = Authority::load(dir.path()).err().unwrap();
         assert!(
