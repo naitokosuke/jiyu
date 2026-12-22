@@ -947,3 +947,208 @@ mod tests {
         N.fetch_add(10, Ordering::Relaxed)
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const UNIT_NAMES: [&str; 4] = ["B", "KB", "MB", "GB"];
+
+    fn quoted(text: &str) -> String {
+        serde_json::to_string(text).unwrap()
+    }
+
+    fn toml_value() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<bool>().prop_map(|b| b.to_string()),
+            any::<i64>().prop_map(|n| n.to_string()),
+            "\\PC{0,12}".prop_map(|s| quoted(&s)),
+            prop::collection::vec("\\PC{0,8}", 0..3).prop_map(|items| format!(
+                "[{}]",
+                items.iter().map(|s| quoted(s)).collect::<Vec<_>>().join(", ")
+            )),
+            ("[a-z_]{1,8}", "\\PC{0,8}").prop_map(|(key, value)| format!("{{ {key} = {} }}", quoted(&value))),
+        ]
+    }
+
+    fn toml_file(
+        tables: &'static [&'static str],
+        keys: &'static [&'static str],
+    ) -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            (
+                prop::sample::select(tables),
+                prop::sample::select(keys),
+                toml_value(),
+            ),
+            0..6,
+        )
+        .prop_map(|lines| {
+            lines
+                .iter()
+                .flat_map(|(table, key, value)| [*table, "\n", *key, " = ", value.as_str(), "\n"])
+                .collect()
+        })
+    }
+
+    fn config_file() -> impl Strategy<Value = String> {
+        toml_file(
+            &[
+                "",
+                "[logs]",
+                "[ports]",
+                "[ignore]",
+                "[projects.shop]",
+                "[projects.shop.rewrite]",
+            ],
+            &[
+                "tld",
+                "open_in_browser",
+                "trust",
+                "lan",
+                "dev_commands",
+                "disabled_presets",
+                "max_size",
+                "requests",
+                "ports",
+                "processes",
+                "origin",
+                "rewrite",
+                "unheard_of",
+            ],
+        )
+    }
+
+    fn project_file() -> impl Strategy<Value = String> {
+        toml_file(
+            &[
+                "",
+                "[services]",
+                "[rewrite.api]",
+                "[cors]",
+                "[forward]",
+                "[unified_origin]",
+            ],
+            &[
+                "dev_commands",
+                "web",
+                "origin",
+                "referer",
+                "allow",
+                "intercept",
+                "\"/api\"",
+                "paths",
+                "unheard_of",
+            ],
+        )
+    }
+
+    fn same_rest(before: &ProjectConfig, after: &ProjectConfig, api: &str) -> bool {
+        let others = |config: &ProjectConfig| {
+            config
+                .rewrite
+                .iter()
+                .filter(|(name, _)| *name != api)
+                .map(|(name, rewrite)| (name.clone(), rewrite.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mine = |config: &ProjectConfig| {
+            config
+                .rewrite
+                .get(api)
+                .map_or_default(|rewrite| (rewrite.referer.clone(), rewrite.unknown.clone()))
+        };
+        before.dev_commands == after.dev_commands
+            && before.services == after.services
+            && before.ignore == after.ignore
+            && before.unified_origin == after.unified_origin
+            && before.cors.allow == after.cors.allow
+            && before.intercept == after.intercept
+            && before.forward == after.forward
+            && others(before) == others(after)
+            && mine(before) == mine(after)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_size_is_read_as_its_count_of_its_unit_whatever_the_spacing_and_case(
+            count in any::<u64>(),
+            unit in 0..UNIT_NAMES.len(),
+            lower in any::<bool>(),
+            space in " {0,2}",
+            pad in " {0,2}",
+        ) {
+            let (_, bytes) = UNITS[UNITS.len() - 1 - unit];
+            let name = if lower { UNIT_NAMES[unit].to_ascii_lowercase() } else { UNIT_NAMES[unit].to_owned() };
+            let read = format!("{pad}{count}{space}{name}{pad}").parse::<Size>();
+            match count.checked_mul(bytes).filter(|bytes| *bytes != 0) {
+                Some(bytes) => prop_assert_eq!(read.map(Size::bytes), Ok(bytes)),
+                None => prop_assert!(read.is_err()),
+            }
+        }
+
+        #[test]
+        fn any_written_size_is_read_as_more_than_nothing_or_refused(text in "\\PC{0,16}") {
+            if let Ok(size) = text.parse::<Size>() {
+                prop_assert!(size.bytes() > 0);
+            }
+        }
+
+        #[test]
+        fn a_size_is_written_as_a_size_that_reads_back_the_same(bytes in 1u64..) {
+            let written = serde_json::to_value(Size(bytes)).unwrap();
+            prop_assert_eq!(written.as_str().unwrap().parse::<Size>(), Ok(Size(bytes)));
+        }
+
+        #[test]
+        fn any_global_config_is_read_or_refused_without_panicking(text in config_file()) {
+            if let Ok(config) = parse::<Config>(Path::new("config.toml"), &text) {
+                let _ = config.unknown_keys();
+                let _ = config.commands();
+                let _ = config.rewrites();
+            }
+            let _ = parse::<Config>(Path::new("config.json"), &text);
+        }
+
+        #[test]
+        fn any_project_config_is_read_or_defaulted_without_panicking(text in project_file()) {
+            let project = project_settings(Path::new("jiyu.toml"), &text);
+            let _ = project.needs_approval();
+            let _ = project_settings(Path::new("jiyu.json"), &text);
+        }
+
+        #[test]
+        fn an_origin_written_into_a_project_config_keeps_the_rest_of_it(
+            text in project_file(),
+            api in prop_oneof![Just("api".to_owned()), "(\\PC|\\n|\\\\){0,10}"],
+            origin in "(\\PC|\\n|\\\\){0,24}",
+        ) {
+            let toml = Path::new("jiyu.toml");
+            let Ok(before) = parse::<ProjectConfig>(toml, &text) else {
+                return Ok(());
+            };
+            if let Some(written) = with_origin(toml, &text, &api, &origin) {
+                let after: ProjectConfig = parse(toml, &written).unwrap();
+                prop_assert!(same_rest(&before, &after, &api), "{text:?} became {written:?}");
+            }
+        }
+
+        #[test]
+        fn an_origin_is_always_written_into_a_project_config_that_has_no_rewrite(
+            api in "\\PC{0,10}",
+            origin in "\\PC{0,24}",
+            json in any::<bool>(),
+        ) {
+            let path = Path::new(if json { "jiyu.json" } else { "jiyu.toml" });
+            let text = if json { "{\"services\": {\"web\": 5173}}" } else { "[services]\nweb = 5173\n" };
+            let written = with_origin(path, text, &api, &origin);
+            prop_assert!(written.is_some(), "{api:?} {origin:?}");
+            let read = project_settings(path, &written.unwrap());
+            prop_assert_eq!(read.services.get("web"), Some(&5173));
+        }
+    }
+}

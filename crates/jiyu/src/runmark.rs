@@ -215,3 +215,27 @@ mod tests {
         assert!(!marks.dir().join(stale.file_name()).exists(), "swept away");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_mark_is_read_back_from_its_file_name(pid in any::<u32>(), started_at in any::<u64>()) {
+            let mark = Mark { pid, started_at };
+            prop_assert_eq!(Mark::parse(&mark.file_name()), Some(mark));
+        }
+
+        #[test]
+        fn any_file_name_read_as_a_mark_is_that_marks_own(name in "\\PC{0,30}|[0-9]{1,10}-[0-9]{1,20}") {
+            if let Some(mark) = Mark::parse(&name) {
+                prop_assert_eq!(Mark::parse(&mark.file_name()), Some(mark));
+            }
+        }
+    }
+}

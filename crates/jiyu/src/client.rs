@@ -221,3 +221,49 @@ mod tests {
         assert!(parse_sse_block::<Event>(":\n\n").is_empty());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn event() -> impl Strategy<Value = Event> {
+        prop_oneof![
+            ("\\PC{0,20}", any::<bool>()).prop_map(|(url, first)| Event::Assigned { url, first }),
+            "\\PC{0,20}".prop_map(|url| Event::Stopped { url }),
+            "\\PC{0,20}".prop_map(|url| Event::Reclaimed { url }),
+            ("\\PC{0,10}", "\\PC{0,20}").prop_map(|(item, cause)| Event::Problem { item, cause }),
+            "\\PC{0,10}".prop_map(|item| Event::Recovered { item }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn every_event_sent_is_read_and_comments_between_them_are_skipped(
+            events in prop::collection::vec((event(), proptest::option::of(": [ -~]{0,10}"), any::<bool>()), 0..5),
+        ) {
+            let mut block = String::new();
+            for (event, comment, spaced) in &events {
+                if let Some(comment) = comment {
+                    block.push_str(comment);
+                    block.push('\n');
+                }
+                block.push_str(if *spaced { "data: " } else { "data:" });
+                block.push_str(&serde_json::to_string(event).unwrap());
+                block.push('\n');
+            }
+            block.push('\n');
+            let sent: Vec<Event> = events.into_iter().map(|(event, _, _)| event).collect();
+            prop_assert_eq!(parse_sse_block::<Event>(&block), sent);
+        }
+
+        #[test]
+        fn any_block_is_read_without_panicking(block in "(\\PC|\\n){0,80}") {
+            let _ = parse_sse_block::<Event>(&block);
+            let _ = parse_sse_block::<String>(&block);
+        }
+    }
+}

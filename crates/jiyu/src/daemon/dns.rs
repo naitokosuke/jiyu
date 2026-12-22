@@ -384,3 +384,80 @@ mod tests {
         assert!(jiyu_platform::resolver::contents("localhost", PORT).contains(&PORT.to_string()));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const ASKED_HEADER: [u8; HEADER] = [0xab, 0xcd, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+
+    fn label() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(any::<u8>(), 1..=63)
+    }
+
+    fn question(labels: &[Vec<u8>], kind: u16, class: u16) -> Vec<u8> {
+        let mut out = ASKED_HEADER.to_vec();
+        for label in labels {
+            out.push(u8::try_from(label.len()).unwrap());
+            out.extend_from_slice(label);
+        }
+        out.push(0);
+        out.extend_from_slice(&kind.to_be_bytes());
+        out.extend_from_slice(&class.to_be_bytes());
+        out
+    }
+
+    fn rcode(reply: &[u8]) -> u16 {
+        u16::from_be_bytes([reply[2], reply[3]]) & 0xF
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+        #[test]
+        fn any_datagram_is_dropped_or_answered_as_a_reply_to_it(
+            datagram in prop_oneof![
+                prop::collection::vec(any::<u8>(), 0..64),
+                prop::collection::vec(any::<u8>(), 0..64).prop_map(|tail| [&ASKED_HEADER[..], &tail].concat()),
+            ],
+        ) {
+            if let Some(reply) = answer(&datagram, "localhost") {
+                prop_assert!(reply.len() >= HEADER);
+                prop_assert_eq!(&reply[..2], &datagram[..2]);
+                prop_assert!(reply[2] & 0x80 != 0);
+                prop_assert_eq!(reply[3] & 0x80, 0);
+            }
+        }
+
+        #[test]
+        fn a_question_is_answered_for_the_tld_alone_whatever_its_case(
+            labels in prop::collection::vec(label(), 0..4),
+            tld in prop_oneof![Just("localhost"), Just("test"), Just("internal")],
+            upper in any::<bool>(),
+            asked in prop_oneof![Just("localhost"), Just("test"), Just("internal"), Just("com")],
+            kind in any::<u16>(),
+        ) {
+            let mut name = labels;
+            let written = if upper { asked.to_ascii_uppercase() } else { asked.to_owned() };
+            name.push(written.into_bytes());
+            let query = question(&name, kind, CLASS_IN);
+            let reply = answer(&query, tld).unwrap();
+            prop_assert_eq!(&reply[HEADER..query.len()], &query[HEADER..]);
+            let expected = if asked == tld { NOERROR } else { REFUSED };
+            prop_assert_eq!(rcode(&reply), expected);
+        }
+
+        #[test]
+        fn a_question_cut_short_is_called_malformed(
+            labels in prop::collection::vec(label(), 1..4),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let query = question(&labels, TYPE_A, CLASS_IN);
+            let short = &query[..HEADER + cut.index(query.len() - HEADER)];
+            let reply = answer(short, "localhost").unwrap();
+            prop_assert_eq!(rcode(&reply), FORMERR);
+        }
+    }
+}
