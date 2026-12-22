@@ -32,3 +32,28 @@ pub fn save(ports: &Ports) -> anyhow::Result<()> {
 fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("registered-ports.json"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_or_damaged_file_ties_no_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registered-ports.json");
+        assert_eq!(load_from(&path), Ports::default());
+
+        std::fs::write(&path, "{\"ports\": [").unwrap();
+        assert_eq!(load_from(&path), Ports::default());
+    }
+
+    #[test]
+    fn the_ports_written_are_the_ports_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registered-ports.json");
+        let mut ports = Ports::default();
+        ports.add(3000, PathBuf::from("/src/shop"));
+        write_json(&path, &ports).unwrap();
+        assert_eq!(load_from(&path), ports);
+    }
+}
