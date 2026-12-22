@@ -749,6 +749,8 @@ dependencies = [
  "hyper-util",
  "jiyu-core",
  "jiyu-pki",
+ "jiyu-platform",
+ "libc",
  "proptest",
  "rcgen",
  "rustls",
@@ -759,6 +761,7 @@ dependencies = [
  "tokio-stream",
  "tower-service",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
