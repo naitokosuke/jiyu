@@ -376,6 +376,12 @@ Developer ID には、リポジトリの所有者の Apple Developer Program の
 binary は、macOS のランナーでビルドします。
 `ring` と `aws-lc-rs` が対象の環境向けに C をビルドするため、Linux からのクロスビルドはできません ([#182](https://github.com/naitokosuke/jiyu/issues/182))。
 
+リリースには、アーカイブと SHA-256 のほかに、binary の依存関係の SBOM (`jiyu-aarch64-apple-darwin.cdx.json`、CycloneDX の JSON) を添付します ([#401](https://github.com/naitokosuke/jiyu/issues/401))。
+SBOM は `Cargo.lock` から cargo-cyclonedx で生成し、ビルド時だけの依存関係を含みません。
+SHA-256 はアーカイブと同じ場所から取得するため、破損は検出できても、差し替えは検出できません。
+そこで、ワークフローはアーカイブのビルドの来歴 (build provenance) を GitHub の attestation として記録します。
+取得したアーカイブがこのリポジトリのワークフローでビルドされたことは、`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu` で確認できます。
+
 最初のリリースは v0.1.0 です。
 
 Homebrew の formula は、このリポジトリの `Formula/jiyu.rb` です。

@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,6 +22,9 @@ jobs:
           rustflags: ""
           target: aarch64-apple-darwin
           cache: false
+      - uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: cargo-cyclonedx
       - name: The tag names the workspace's version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "jiyu") | .version')
@@ -34,6 +39,13 @@ jobs:
           archive=jiyu-aarch64-apple-darwin.tar.gz
           tar -C target/aarch64-apple-darwin/release -czf "dist/$archive" jiyu
           (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: SBOM
+        run: |
+          cargo cyclonedx --manifest-path crates/jiyu/Cargo.toml --format json --spec-version 1.5 --target aarch64-apple-darwin --no-build-deps --override-filename jiyu-aarch64-apple-darwin.cdx
+          mv crates/jiyu/jiyu-aarch64-apple-darwin.cdx.json dist/
+      - uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: dist/jiyu-aarch64-apple-darwin.tar.gz
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
