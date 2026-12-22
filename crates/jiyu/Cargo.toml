@@ -40,3 +40,6 @@ tempfile.workspace = true
 # would spend that long saying nothing. No crate comes with this
 # (docs/tech-notes/dependencies-2026-09.md): it is tokio's own clock.
 tokio = { workspace = true, features = ["test-util"] }
+hyper = { workspace = true, features = ["client", "http1", "http2", "server"] }
+hyper-util = { workspace = true, features = ["http1", "http2"] }
+tokio-rustls.workspace = true
