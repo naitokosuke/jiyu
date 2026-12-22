@@ -3,7 +3,7 @@
 Stable, named HTTPS URLs for every dev server you run, across all your Git Worktrees, without changing how you start them
 
 jiyu runs on macOS today
-There is no release yet, so you build it from the source ([Setup](#setup))
+Install it with `install.sh` from a GitHub release ([Setup](#setup))
 
 ## What it does
 
@@ -35,8 +35,8 @@ jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Si
 Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
 
 It ships as a single binary for Apple Silicon, installed by `install.sh` from a GitHub release; a Homebrew formula is to follow
-No release has been made yet, so today you build it from the source with the Rust pinned in `rust-toolchain.toml`
-Once there is one, this installs it to `~/.local/bin` without touching your shell profile:
+This installs it to `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later
+On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
