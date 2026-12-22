@@ -71,7 +71,13 @@ fn run(mut command: Command) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
+        .status()
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("running {}: {err}", command.get_program().display()),
+            )
+        })?;
     if status.success() {
         Ok(())
     } else {

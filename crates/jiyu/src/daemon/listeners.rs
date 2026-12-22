@@ -23,7 +23,11 @@ pub async fn take(name: &str, fallback: &[String]) -> (Vec<TcpListener>, bool) {
     let from_launchd = match jiyu_platform::launchd::activate_sockets(name) {
         Ok(sockets) => sockets,
         Err(err) => {
-            tracing::error!(%name, %err, "taking the sockets from launchd failed");
+            tracing::error!(
+                %name,
+                %err,
+                "taking the sockets from launchd failed, so jiyu serves on its fallback ports; `jiyu doctor --fix` loads the LaunchAgent again"
+            );
             Vec::new()
         }
     };
@@ -40,7 +44,7 @@ pub async fn take(name: &str, fallback: &[String]) -> (Vec<TcpListener>, bool) {
                 Some(listener)
             }
             Err(err) => {
-                tracing::error!(%err, "using a socket from launchd failed");
+                tracing::error!(%name, %err, "using a socket from launchd failed; `jiyu doctor --fix` loads the LaunchAgent again");
                 None
             }
         })
@@ -56,7 +60,7 @@ async fn bind_all(addrs: &[String]) -> Vec<TcpListener> {
                 tracing::info!(%addr, "proxy listening");
                 listeners.push(listener);
             }
-            Err(err) => tracing::error!(%addr, %err, "the proxy could not listen"),
+            Err(err) => tracing::error!(%addr, %err, "{}", cannot_listen(addr, &err)),
         }
     }
     listeners
@@ -81,4 +85,43 @@ pub fn tls_config(
         routes.load().get(host).is_some()
     }));
     Ok((jiyu_proxy::tls_config(resolver.clone()), resolver))
+}
+
+fn cannot_listen(addr: &str, err: &std::io::Error) -> String {
+    let port = addr.rsplit(':').next().unwrap_or(addr);
+    if err.kind() == std::io::ErrorKind::AddrInUse {
+        format!(
+            "the proxy could not listen on {addr}, because another program listens there; \
+             `lsof -nP -iTCP:{port} -sTCP:LISTEN` names it; stop it, then start jiyu again \
+             with `jiyu daemon stop` and `jiyu daemon start`"
+        )
+    } else {
+        format!("the proxy could not listen on {addr}: {err}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_in_use_says_how_to_find_what_holds_it() {
+        let err = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let said = cannot_listen("127.0.0.1:8443", &err);
+        assert!(said.contains("127.0.0.1:8443"), "{said}");
+        assert!(said.contains("another program listens there"), "{said}");
+        assert!(said.contains("`lsof -nP -iTCP:8443 -sTCP:LISTEN`"), "{said}");
+        let said = cannot_listen("[::1]:8080", &err);
+        assert!(said.contains("-iTCP:8080 "), "{said}");
+    }
+
+    #[test]
+    fn another_failure_keeps_the_os_reason_beside_the_address() {
+        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let said = cannot_listen("127.0.0.1:80", &err);
+        assert!(
+            said.starts_with("the proxy could not listen on 127.0.0.1:80: "),
+            "{said}"
+        );
+    }
 }
