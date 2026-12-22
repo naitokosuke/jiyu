@@ -272,6 +272,9 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),
         (&["register", "65536"], "invalid value '65536'"),
+        (&["register", "0"], "invalid value '0'"),
+        (&["unregister", "0"], "invalid value '0'"),
+        (&["port", "--take", "0"], "invalid value '0'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
         (&["unregister", "-1"], "unexpected argument '-1'"),
         (

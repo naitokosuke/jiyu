@@ -58,11 +58,13 @@ pub enum Command {
     /// Tie a port to this directory, for a dev server jiyu cannot see by itself
     Register {
         /// The port; without it, the ties made so far are listed
+        #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
     },
     /// Untie a port from this directory
     Unregister {
         /// The port; without it, the one tied here
+        #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
         /// Untie every port tied to this directory
         #[arg(long, conflicts_with = "port")]
@@ -71,7 +73,7 @@ pub enum Command {
     /// Show the ports held for unified origins and what uses them
     Port {
         /// Take this port from the process listening on it, after asking
-        #[arg(long, value_name = "PORT")]
+        #[arg(long, value_name = "PORT", value_parser = dev_server_port())]
         take: Option<u16>,
     },
     /// Start a browser of jiyu's own, where the API domains an approved
@@ -166,4 +168,8 @@ pub enum DaemonCommand {
     /// the daemon it starts; run by launchd for the daemon itself
     #[command(hide = true)]
     Reload,
+}
+
+fn dev_server_port() -> clap::builder::RangedI64ValueParser<u16> {
+    clap::value_parser!(u16).range(1..)
 }
