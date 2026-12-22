@@ -25,7 +25,7 @@ pub enum Command {
         #[arg(long)]
         all: bool,
         /// Print JSON
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         json: bool,
     },
     /// Open the URL of the dev server in the current worktree in the browser

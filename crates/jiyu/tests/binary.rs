@@ -262,6 +262,7 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["nope"], "unrecognized subcommand 'nope'"),
         (&["--nope"], "unexpected argument '--nope'"),
         (&["ls", "--nope"], "unexpected argument '--nope'"),
+        (&["ls", "--all", "--json"], "'--all' cannot be used with '--json'"),
         (&["open", "x"], "unexpected argument 'x'"),
         (&["watch", "x"], "unexpected argument 'x'"),
         (&["url", "x"], "unexpected argument 'x'"),
@@ -315,7 +316,7 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
     let socket = machine.socket().display().to_string();
     for args in [
         &["ls"][..],
-        &["ls", "--all", "--json"],
+        &["ls", "--json"],
         &["url"],
         &["open"],
         &["watch"],
