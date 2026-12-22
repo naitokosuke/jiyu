@@ -139,6 +139,13 @@ mod tests {
     }
 
     #[test]
+    fn outside_git_the_root_is_the_directory_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(root(&here), here);
+    }
+
+    #[test]
     fn a_project_without_a_config_has_nothing_to_approve() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read(dir.path()), None);

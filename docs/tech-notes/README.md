@@ -19,5 +19,6 @@
 * [実装時に確認する事項](implementation-checks.md)
 * [実機検証の記録（2026-09-19）](verification-2026-09.md)
 * [資源の使用量の計測（2026-09-20）](performance-2026-09.md)
+* [プロファイルの見直し（2026-12-22）](performance-2026-12.md)
 * [依存の見直し（2026-09-20）](dependencies-2026-09.md)
 * [検証の道具の試行（2026-09-25〜27）](verification-tools-2026-09.md)

@@ -690,6 +690,24 @@ mod tests {
             )
         );
         assert_eq!(
+            with_origin(toml, "", "fix-cart_api", origin).as_deref(),
+            Some("[rewrite.fix-cart_api]\norigin = \"http://localhost:3000\"\n"),
+            "a name TOML takes bare is written bare"
+        );
+        assert_eq!(
+            with_origin(
+                toml,
+                "[services]\nweb = 5173\n[rewrite.api]\nreferer = \"x\"\n",
+                "api",
+                origin
+            )
+            .as_deref(),
+            Some(
+                "[services]\nweb = 5173\n[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n"
+            ),
+            "a table without an origin gets one under its header"
+        );
+        assert_eq!(
             with_origin(toml, "rewrite = { api = { origin = \"x\" } }\n", "api", origin),
             None,
             "written in a way a line cannot be added to"
