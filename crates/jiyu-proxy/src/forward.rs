@@ -510,7 +510,10 @@ pub async fn serve_redirect(listener: TcpListener) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     answer_each(listener, move |req| {
         if !request_host(req).is_some_and(|host| is_loopback(&host)) {
-            return text(StatusCode::MISDIRECTED_REQUEST, "This port answers only localhost.\n");
+            return text(
+                StatusCode::MISDIRECTED_REQUEST,
+                "This port answers only localhost.\n",
+            );
         }
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
