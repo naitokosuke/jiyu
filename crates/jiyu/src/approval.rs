@@ -113,11 +113,6 @@ pub fn load_from(path: &Path) -> Approvals {
     read_json_or_default(path)
 }
 
-pub fn save(approvals: &Approvals) -> anyhow::Result<()> {
-    write_json(&path()?, approvals)?;
-    Ok(())
-}
-
 /// In the data directory, which `jiyu uninstall` removes; never in the
 /// repository (ADR 0016).
 pub fn path() -> anyhow::Result<PathBuf> {
@@ -134,6 +129,13 @@ mod tests {
             digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn outside_git_the_root_is_the_directory_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(root(&here), here);
     }
 
     #[test]
@@ -190,6 +192,11 @@ mod tests {
         assert!(
             load_from(&record).approves(&project),
             "a daemon started later reads it"
+        );
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&record).unwrap().permissions())
+                & 0o777,
+            0o600
         );
 
         let by_hand_then_jiyu = jiyu_api::Approve {
