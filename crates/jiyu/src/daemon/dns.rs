@@ -58,7 +58,8 @@ pub async fn start(tld: &'static str) -> Option<String> {
         Err(err) => {
             tracing::error!(
                 addr = %addr(), %err,
-                "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves"
+                "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves; \
+                 `lsof -nP -iUDP:{PORT}` names a program that holds the port, and `jiyu doctor` checks name resolution"
             );
             Some(err.to_string())
         }
@@ -71,7 +72,11 @@ pub async fn serve(socket: UdpSocket, tld: &str) {
         let (len, from) = match socket.recv_from(&mut buf).await {
             Ok(got) => got,
             Err(err) => {
-                tracing::error!(%err, "jiyu's DNS stopped reading");
+                tracing::error!(
+                    addr = %addr(),
+                    %err,
+                    "jiyu's DNS stopped reading, so *.{tld} resolves only in browsers that do it themselves until jiyu restarts; `jiyu daemon stop` and then `jiyu daemon start` restart it"
+                );
                 return;
             }
         };

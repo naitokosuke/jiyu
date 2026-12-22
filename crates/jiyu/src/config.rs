@@ -558,14 +558,18 @@ impl Live {
                     // setting doing nothing" without waiting for a
                     // `jiyu doctor` the user has no reason to run.
                     for key in config.unknown_keys() {
-                        tracing::warn!(key = key.path, "a key in the config file is not read: {key}");
+                        tracing::warn!(
+                            key = key.path,
+                            file = %path.as_deref().unwrap_or(&self.dir).display(),
+                            "a key in the config file is not read: {key}"
+                        );
                     }
                 }
                 state.config = config;
             }
             Err(err) => tracing::error!(
                 err = format!("{err:#}"),
-                "the config file has an error; keeping the last good config"
+                "the config file has an error; keeping the last good config until the file is fixed"
             ),
         }
     }

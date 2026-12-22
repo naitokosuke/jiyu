@@ -606,7 +606,7 @@ pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStr
             Some((stream, peer))
         }
         Err(err) => {
-            tracing::warn!(%err, "accepting a connection failed");
+            tracing::warn!(addr = ?listener.local_addr().ok(), %err, "accepting a connection on this address failed; jiyu goes on accepting the next one");
             None
         }
     }
