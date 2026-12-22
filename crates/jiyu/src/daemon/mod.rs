@@ -237,9 +237,9 @@ pub async fn run() -> anyhow::Result<u8> {
                 events,
                 ports: ties,
                 approvals,
-                core: Some(tx),
-                rejections: Some(proxy.rejections()),
-                refusals: Some(proxy.refusals()),
+                core: tx,
+                rejections: proxy.rejections(),
+                refusals: proxy.refusals(),
                 own: Own {
                     log: started_at_login.then(crate::logs::path).transpose()?,
                     ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),

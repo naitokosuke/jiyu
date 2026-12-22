@@ -54,46 +54,19 @@ pub enum Msg {
         item: Item,
         check: Check,
     },
-    Ports {
-        change: PortChange,
-    },
     Declined {
         items: Vec<Item>,
         declined: bool,
     },
-    Reserve {
-        mark: Process,
-        command: String,
-        /// Where the command runs, read before the message was sent: Git is
-        /// too slow to ask while the core holds every other decision.
-        placement: Box<Placement>,
-    },
-    /// The user approved `project` with `jiyu setup`, or, with
-    /// `rewritten_from`, one of jiyu's own commands wrote it over content
-    /// with that digest (ADR 0016).
-    Approve {
-        project: Project,
-        rewritten_from: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    Ports(Vec<TiedPort>),
-    Reserved(Option<crate::view::Reserved>),
-    /// How the project stands once the message is handled.
-    Approval(Standing),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub persist: bool,
-    pub ports_changed: bool,
     pub choices_changed: bool,
     pub events: Vec<Event>,
     pub announcements: Vec<Announcement>,
     pub notices: Vec<Notice>,
-    pub answer: Option<Answer>,
 }
 
 pub const NO_STANDARD_PORTS: &str =
@@ -173,58 +146,58 @@ impl State {
         &self.approvals
     }
 
+    pub fn change_ports(&mut self, change: PortChange) -> Vec<TiedPort> {
+        self.ports.apply(change);
+        tied(&self.ports)
+    }
+
+    pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
+        if self.approvals.apply(project.clone(), rewritten_from, now) {
+            tracing::info!(root = %project.root.display(), "approved the project config");
+        }
+        self.approvals.standing(project)
+    }
+
+    pub fn reserve(
+        &mut self,
+        mark: Process,
+        command: String,
+        placement: Placement,
+        now: u64,
+    ) -> (Option<crate::view::Reserved>, Effects) {
+        let tld = self.tld;
+        let mut effects = Effects::default();
+        let dropped = self.registry.sweep_reserved(self.alive);
+        for record in &dropped {
+            tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
+        }
+        let reserved = match self.registry.reserve(mark, command, placement, now) {
+            Ok(reserved) => reserved,
+            Err(full) => {
+                tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
+                return (None, effects);
+            }
+        };
+        let url = url(tld, &reserved.name);
+        tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
+        // Neither the held row nor a swept one is on disk, so the
+        // file changes only where making room took a kept name.
+        effects.persist = !reserved.reclaimed.is_empty();
+        announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
+        let answer = crate::view::Reserved {
+            host: reserved.name.host(tld.as_str()),
+            url,
+        };
+        (Some(answer), effects)
+    }
+
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
         let tld = self.tld;
         let mut effects = Effects::default();
         match msg {
-            Msg::Ports { change } => {
-                self.ports.apply(change);
-                effects.answer = Some(Answer::Ports(tied(&self.ports)));
-                effects.ports_changed = true;
-            }
-            Msg::Approve {
-                project,
-                rewritten_from,
-            } => {
-                if self
-                    .approvals
-                    .apply(project.clone(), rewritten_from.as_deref(), now)
-                {
-                    tracing::info!(root = %project.root.display(), "approved the project config");
-                }
-                effects.answer = Some(Answer::Approval(self.approvals.standing(&project)));
-            }
             Msg::Declined { items, declined } => {
                 self.health.set_declined(&items, declined);
                 effects.choices_changed = true;
-            }
-            Msg::Reserve {
-                mark,
-                command,
-                placement,
-            } => {
-                let dropped = self.registry.sweep_reserved(self.alive);
-                for record in &dropped {
-                    tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
-                }
-                let reserved = match self.registry.reserve(mark, command, *placement, now) {
-                    Ok(reserved) => reserved,
-                    Err(full) => {
-                        tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
-                        effects.answer = Some(Answer::Reserved(None));
-                        return effects;
-                    }
-                };
-                let url = url(tld, &reserved.name);
-                tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
-                // Neither the held row nor a swept one is on disk, so the
-                // file changes only where making room took a kept name.
-                effects.persist = !reserved.reclaimed.is_empty();
-                announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
-                effects.answer = Some(Answer::Reserved(Some(crate::view::Reserved {
-                    host: reserved.name.host(tld.as_str()),
-                    url,
-                })));
             }
             Msg::Health { item, check } => {
                 let was_ok = self.health.is_ok(item);
@@ -699,31 +672,18 @@ mod tests {
             repository: None,
             digest: "a".into(),
         };
-        let by_jiyu = |digest: &str, before: &str| Msg::Approve {
-            project: Project {
-                digest: digest.into(),
-                ..shop.clone()
-            },
-            rewritten_from: Some(before.into()),
+        let rewritten = Project {
+            digest: "b".into(),
+            ..shop.clone()
         };
 
-        let unapproved = state.step(by_jiyu("b", "a"), 1);
-        assert_eq!(unapproved.answer, Some(Answer::Approval(Standing::Unapproved)));
+        let unapproved = state.approve(&rewritten, Some("a"), 1);
+        assert_eq!(unapproved, Standing::Unapproved);
         assert!(state.approvals().approvals.is_empty());
 
-        let setup = Msg::Approve {
-            project: shop.clone(),
-            rewritten_from: None,
-        };
-        assert_eq!(
-            state.step(setup, 2).answer,
-            Some(Answer::Approval(Standing::Approved))
-        );
+        assert_eq!(state.approve(&shop, None, 2), Standing::Approved);
         assert!(state.approvals().approves(&shop));
-        assert_eq!(
-            state.step(by_jiyu("b", "a"), 3).answer,
-            Some(Answer::Approval(Standing::Approved))
-        );
+        assert_eq!(state.approve(&rewritten, Some("a"), 3), Standing::Approved);
     }
 
     #[test]
@@ -797,15 +757,8 @@ mod tests {
         let Msg::Up { seen, .. } = up_on(mark.pid, 3000, branch) else {
             unreachable!("up_on builds an Up")
         };
-        let effects = state.step(
-            Msg::Reserve {
-                mark,
-                command: command.to_owned(),
-                placement: Box::new(seen.placement),
-            },
-            now,
-        );
-        let Some(Answer::Reserved(Some(reserved))) = effects.answer.clone() else {
+        let (reserved, effects) = state.reserve(mark, command.to_owned(), seen.placement, now);
+        let Some(reserved) = reserved else {
             panic!("the core answered with a name: {effects:?}");
         };
         (reserved, effects)
@@ -1135,58 +1088,39 @@ mod tests {
     #[test]
     fn tying_and_untying_ports_answers_with_what_remains() {
         let mut state = state();
-        let ties = |effects: Effects| match effects.answer {
-            Some(Answer::Ports(ties)) => ties
+        let mut change = |change: PortChange| {
+            state
+                .change_ports(change)
                 .into_iter()
                 .map(|tie| (tie.port, display(&tie.dir)))
-                .collect::<Vec<_>>(),
-            other => panic!("a change to the ties answers with them, not {other:?}"),
+                .collect::<Vec<_>>()
         };
 
-        let effects = state.step(
-            Msg::Ports {
-                change: PortChange::Tie {
-                    port: 5173,
-                    dir: PathBuf::from("/src/shop"),
-                },
-            },
-            1,
-        );
-        assert!(effects.ports_changed);
-        assert_eq!(ties(effects), [(5173, "/src/shop".to_owned())]);
-
-        let effects = state.step(
-            Msg::Ports {
-                change: PortChange::Tie {
-                    port: 3000,
-                    dir: PathBuf::from("/src/blog"),
-                },
-            },
-            2,
+        assert_eq!(
+            change(PortChange::Tie {
+                port: 5173,
+                dir: PathBuf::from("/src/shop"),
+            }),
+            [(5173, "/src/shop".to_owned())]
         );
         assert_eq!(
-            ties(effects),
+            change(PortChange::Tie {
+                port: 3000,
+                dir: PathBuf::from("/src/blog"),
+            }),
             [(3000, "/src/blog".to_owned()), (5173, "/src/shop".to_owned())],
             "in port order"
         );
-
-        let effects = state.step(
-            Msg::Ports {
-                change: PortChange::Untie { port: 5173 },
-            },
-            3,
+        assert_eq!(
+            change(PortChange::Untie { port: 5173 }),
+            [(3000, "/src/blog".to_owned())]
         );
-        assert_eq!(ties(effects), [(3000, "/src/blog".to_owned())]);
-
-        let effects = state.step(
-            Msg::Ports {
-                change: PortChange::UntieAll {
-                    dir: PathBuf::from("/src/blog"),
-                },
-            },
-            4,
+        assert_eq!(
+            change(PortChange::UntieAll {
+                dir: PathBuf::from("/src/blog"),
+            }),
+            []
         );
-        assert_eq!(ties(effects), []);
     }
 
     #[test]
@@ -1330,8 +1264,8 @@ mod properties {
         ]
     }
 
-    fn msg(op: &Op, state: &State) -> Msg {
-        match *op {
+    fn take(op: &Op, state: &mut State, now: u64) -> Effects {
+        let msg = match *op {
             Op::Up { pid, port, branch } => up_on(pid, port, BRANCHES[branch]),
             Op::Down { pid, port } => Msg::Down {
                 id: ServerId { pid, port },
@@ -1362,28 +1296,32 @@ mod properties {
                     health_failing("the test untrusted the CA")
                 },
             },
-            Op::Reserve { pid, branch } => Msg::Reserve {
-                mark: Process {
+            Op::Reserve { pid, branch } => {
+                let mark = Process {
                     pid,
                     started_at: u64::from(pid),
-                },
-                command: "pnpm dev".into(),
-                placement: Box::new(placement(BRANCHES[branch])),
-            },
-            Op::Tie { port, dir } => Msg::Ports {
-                change: PortChange::Tie {
+                };
+                return state
+                    .reserve(mark, "pnpm dev".into(), placement(BRANCHES[branch]), now)
+                    .1;
+            }
+            Op::Tie { port, dir } => {
+                state.change_ports(PortChange::Tie {
                     port,
                     dir: PathBuf::from(format!("/src/{}", BRANCHES[dir])),
-                },
-            },
-            Op::Untie { port } => Msg::Ports {
-                change: PortChange::Untie { port },
-            },
+                });
+                return Effects::default();
+            }
+            Op::Untie { port } => {
+                state.change_ports(PortChange::Untie { port });
+                return Effects::default();
+            }
             Op::Declined { trust, declined } => Msg::Declined {
                 items: vec![if trust { Item::Trust } else { Item::Notifications }],
                 declined,
             },
-        }
+        };
+        state.step(msg, now)
     }
 
     proptest! {
@@ -1392,8 +1330,7 @@ mod properties {
             let mut state = super::tests::state();
             for (i, op) in ops.iter().enumerate() {
                 let before = state.registry.table().kept_records();
-                let msg = msg(op, &state);
-                let effects = state.step(msg, u64::try_from(i).unwrap() + 1);
+                let effects = take(op, &mut state, u64::try_from(i).unwrap() + 1);
                 let after = state.registry.table().kept_records();
                 prop_assert_eq!(
                     effects.persist,
@@ -1415,8 +1352,7 @@ mod properties {
         fn no_two_rows_hold_one_name(ops in prop::collection::vec(op(), 0..24)) {
             let mut state = super::tests::state();
             for (i, op) in ops.iter().enumerate() {
-                let msg = msg(op, &state);
-                state.step(msg, u64::try_from(i).unwrap() + 1);
+                take(op, &mut state, u64::try_from(i).unwrap() + 1);
                 let mut by_name: BTreeMap<String, Key> = BTreeMap::new();
                 for record in state.registry.table().kept_records() {
                     let host = url_of(state.tld, &record);
