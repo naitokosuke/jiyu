@@ -2,12 +2,12 @@
 //! degradable item, kept in the data directory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiyu_core::health::{History, Item};
 use serde::{Deserialize, Serialize};
 
-use crate::store::{read_json_or_default, write_json};
+use crate::store::{known_entries, read_json_or_default, write_json};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Choices {
@@ -16,7 +16,7 @@ pub struct Choices {
 
 impl Choices {
     pub fn load() -> anyhow::Result<Self> {
-        Ok(read_json_or_default(&choices_path()?))
+        Ok(load_choices_from(&choices_path()?))
     }
 
     /// Records that the user turned `items` down, or accepted them.
@@ -63,7 +63,7 @@ pub fn save(declined: &BTreeSet<Item>) -> anyhow::Result<()> {
 }
 
 pub fn load_history() -> anyhow::Result<BTreeMap<Item, History>> {
-    Ok(read_json_or_default(&history_path()?))
+    Ok(load_history_from(&history_path()?))
 }
 
 pub fn save_history(history: &BTreeMap<Item, History>) -> anyhow::Result<()> {
@@ -77,4 +77,88 @@ fn choices_path() -> anyhow::Result<PathBuf> {
 
 fn history_path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("health.json"))
+}
+
+#[derive(Default, Deserialize)]
+struct ChoicesOnDisk {
+    #[serde(default)]
+    declined: Vec<serde_json::Value>,
+}
+
+fn load_choices_from(path: &Path) -> Choices {
+    let file: ChoicesOnDisk = read_json_or_default(path);
+    Choices {
+        declined: known_entries(path, file.declined).collect(),
+    }
+}
+
+fn load_history_from(path: &Path) -> BTreeMap<Item, History> {
+    let file: serde_json::Map<String, serde_json::Value> = read_json_or_default(path);
+    let entries = file
+        .into_iter()
+        .map(|(item, history)| serde_json::Value::Array(vec![serde_json::Value::String(item), history]));
+    known_entries(path, entries).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_choice_a_newer_jiyu_wrote_leaves_the_known_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("choices.json");
+        fs::write(&path, r#"{"declined":["trust","from-the-future","autostart"]}"#).unwrap();
+
+        let choices = load_choices_from(&path);
+
+        assert_eq!(choices.declined, BTreeSet::from([Item::Trust, Item::Autostart]));
+    }
+
+    #[test]
+    fn a_history_a_newer_jiyu_wrote_leaves_the_known_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("health.json");
+        fs::write(
+            &path,
+            r#"{"trust":{"was_ok":true,"notified":false},
+                "from-the-future":{"was_ok":true,"notified":true},
+                "network":{"was_ok":false,"notified":true}}"#,
+        )
+        .unwrap();
+
+        let history = load_history_from(&path);
+
+        assert_eq!(
+            history,
+            BTreeMap::from([
+                (
+                    Item::Trust,
+                    History {
+                        was_ok: true,
+                        notified: false
+                    }
+                ),
+                (
+                    Item::Network,
+                    History {
+                        was_ok: false,
+                        notified: true
+                    }
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_reads_as_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("choices.json");
+        fs::write(&path, b"{ not json").unwrap();
+
+        assert!(load_choices_from(&path).declined.is_empty());
+        assert!(load_history_from(&path).is_empty());
+    }
 }
