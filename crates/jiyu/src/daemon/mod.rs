@@ -125,7 +125,9 @@ pub async fn run() -> anyhow::Result<u8> {
     tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
 
     let proxy = Arc::new(
-        jiyu_proxy::Proxy::new(routes.clone()).trusting(Arc::new(jiyu_platform::trust::system_certificates)),
+        jiyu_proxy::Proxy::new(routes.clone())
+            .under(tld)
+            .trusting(Arc::new(jiyu_platform::trust::system_certificates)),
     );
     let (notify_urls, urls) = mpsc::unbounded_channel();
     let (tell_refusals, refusals) = mpsc::channel(16);
