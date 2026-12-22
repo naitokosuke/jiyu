@@ -20,6 +20,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 aws-lc-rs = "1"
 
 anyhow.workspace = true
+libc.workspace = true
 
 clap.workspace = true
 http-body-util.workspace = true
