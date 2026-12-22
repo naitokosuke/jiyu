@@ -16,8 +16,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LAGGED_EVENT, LOG_FOLLOW_PATH, LOG_PATH, Lagged,
-    PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
+    API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LAGGED_EVENT, LOG_FOLLOW_PATH,
+    LOG_PATH, Lagged, PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
@@ -521,7 +521,10 @@ fn events(api: &Api) -> Response<Body> {
         let frame = match event {
             Ok(event) => format!("data: {}\n\n", serde_json::to_string(&event).ok()?),
             Err(BroadcastStreamRecvError::Lagged(missed)) => {
-                format!("event: {LAGGED_EVENT}\ndata: {}\n\n", serde_json::to_string(&Lagged { missed }).ok()?)
+                format!(
+                    "event: {LAGGED_EVENT}\ndata: {}\n\n",
+                    serde_json::to_string(&Lagged { missed }).ok()?
+                )
             }
         };
         Some(Ok(Frame::data(Bytes::from(frame))))

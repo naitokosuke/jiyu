@@ -588,7 +588,11 @@ pub async fn watch_output(
         jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", cli::watch_event_line(event, picks))),
         jiyu_api::Streamed::Lagged(lagged) => {
             let servers = servers_of(socket).await?;
-            Ok(format!("{}\n{}", cli::lagged_line(*lagged), cli::watch_list(&servers, picks)))
+            Ok(format!(
+                "{}\n{}",
+                cli::lagged_line(*lagged),
+                cli::watch_list(&servers, picks)
+            ))
         }
     }
 }
