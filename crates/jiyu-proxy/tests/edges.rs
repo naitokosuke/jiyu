@@ -636,6 +636,7 @@ async fn forwarding_headers_say_what_jiyu_saw_and_keep_the_chain_before_it() {
 
     let req = get("/")
         .header("x-forwarded-for", "203.0.113.7")
+        .header("x-forwarded-for", "198.51.100.2")
         .header("x-forwarded-host", "evil.example")
         .header("x-forwarded-proto", "https")
         .body(empty())
@@ -647,7 +648,7 @@ async fn forwarding_headers_say_what_jiyu_saw_and_keep_the_chain_before_it() {
     assert_eq!(values(&seen, "x-forwarded-proto"), ["http"], "{seen}");
     assert_eq!(
         values(&seen, "x-forwarded-for").join(", "),
-        "203.0.113.7, 127.0.0.1",
+        "203.0.113.7, 198.51.100.2, 127.0.0.1",
         "{seen}"
     );
 }
