@@ -442,4 +442,28 @@ mod tests {
         assert_eq!(target_of(&uri("[::1]:8443")), Some(("::1".to_owned(), 8443)));
         assert_eq!(target_of(&uri("/path")), None);
     }
+
+    #[tokio::test]
+    async fn the_oss_cas_that_cannot_be_read_are_said_to_be_unreadable() {
+        let err = client_config(Arc::new(|| Err(io::Error::other("no keychain"))))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the OS's CAs could not be read: no keychain");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_with_no_certificate_in_it_leaves_nothing_to_check_against() {
+        let err = client_config(Arc::new(|| Ok("not a certificate".to_owned())))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "there are no CAs to check it against");
+    }
+
+    #[tokio::test]
+    async fn the_real_domains_are_spoken_to_in_http_1_1() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
 }
