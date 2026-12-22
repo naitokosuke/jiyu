@@ -324,3 +324,32 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn the_binary_a_bundle_records_is_read_back_from_its_info_plist(
+            version in "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+            path in "(\\PC|</string>|<key>|&lt;|&amp;){0,30}",
+            digest in "[0-9a-f]{16}",
+        ) {
+            let source = Source { path: PathBuf::from(&path), digest: digest.clone() };
+            let plist = info_plist(&version, &source);
+            prop_assert_eq!(value_of(&plist, DIGEST_KEY), Some(digest.as_str()));
+            prop_assert_eq!(value_of(&plist, PATH_KEY).map(crate::unescape_xml), Some(path));
+        }
+
+        #[test]
+        fn any_info_plist_is_read_without_panicking(plist in "(\\PC|<key>JiyuSourcePath</key><string>|</string>){0,40}") {
+            let _ = value_of(&plist, PATH_KEY);
+            let _ = value_of(&plist, DIGEST_KEY);
+        }
+    }
+}
