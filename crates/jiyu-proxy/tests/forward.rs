@@ -4,11 +4,11 @@ mod common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{HOST_NAME, body_text, dev_server, dev_server_https};
+use common::{HOST_NAME, body_text, dev_server, dev_server_https, dev_server_on, streaming_dev_server};
 use http_body_util::{BodyExt, Empty};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -451,17 +451,16 @@ async fn stopped_dev_server_is_a_bad_gateway() {
 #[tokio::test]
 async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
     // A port nothing listens on yet, so the first request is refused.
-    let addr = {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        taken.local_addr().unwrap()
-    };
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
     let proxy = proxy_to(http(addr)).await;
 
     let refused = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
 
     // The same address, listening again — as the same process would.
-    let served = dev_server(&addr.to_string()).await;
+    let (served, _) = dev_server_on(socket.listen(1024).unwrap());
     assert_eq!(served, addr);
 
     let answered = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
@@ -484,19 +483,24 @@ async fn a_request_looping_through_jiyu_is_stopped() {
 
 #[tokio::test]
 async fn streamed_responses_are_not_held_back() {
-    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let (upstream, chunks) = streaming_dev_server().await;
+    let proxy = proxy_to(http(upstream)).await;
+    chunks
+        .send(Ok(Frame::data(Bytes::from_static(b"data: first\n\n"))))
+        .await
+        .unwrap();
     let res = send(proxy, get("/stream").body(Empty::new()).unwrap()).await;
-    let started = Instant::now();
     let mut body = res.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(first, "data: first\n\n");
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "first chunk took {:?}",
-        started.elapsed()
-    );
+    chunks
+        .send(Ok(Frame::data(Bytes::from_static(b"data: second\n\n"))))
+        .await
+        .unwrap();
+    drop(chunks);
     let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(second, "data: second\n\n");
+    assert!(body.frame().await.is_none());
 }
 
 #[tokio::test]
