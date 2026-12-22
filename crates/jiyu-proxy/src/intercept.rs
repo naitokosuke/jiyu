@@ -33,6 +33,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::accept::Patience;
 use crate::forward::{
     Body, Millis, Proxy, accept, empty, header_text, path_and_query, reflect_origin, server_config, splice,
     strip_hop_by_hop, text, wants_upgrade,
@@ -84,10 +85,9 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         upstream_tls: OnceCell::new(),
         announced: Mutex::new(HashSet::new()),
     });
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req| {
