@@ -952,7 +952,7 @@ jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` を�
 これは、`jiyu init` で自動起動を断った利用者が jiyu を使うための経路です。
 `jiyu init` は、自動起動を断られたその場でこの経路を案内します。
 
-### jiyu port [--take <port>]
+### jiyu port [--take &lt;port&gt;]
 
 予約ポートの使用状況と、統一 Origin の適用対象を表示します。
 適用対象とは、そのポートを宣言したプロジェクトと、そのプロジェクトで稼働中の URL です。
@@ -967,7 +967,7 @@ jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` を�
 API 側が許可する Origin の候補から一つを選ぶと、それをプロジェクト設定へ保存します。
 候補を選べるのは標準入力が端末のときだけで、そうでなければ表示だけで終了します。
 
-### jiyu browser [<url>]
+### jiyu browser [&lt;url&gt;]
 
 外部 API のインターセプトを働かせる専用のブラウザを、ふだんのプロファイルとは別のプロファイルで起動します。
 インターセプト用の証明書は、このブラウザにだけ信頼させます。
@@ -990,13 +990,13 @@ URL を省くと、`jiyu open` と同じく、いまの Worktree の URL を開�
 
 `jiyu doctor` がこのコマンドを示すのは、OS も補助設定も名前を解決できない場合と、利用者が補助設定を断った場合に限ります。
 
-### jiyu run [-- <command>]
+### jiyu run [-- &lt;command&gt;]
 
 コマンドを子プロセスとして起動し、その子孫が待ち受けるものを開発サーバーとして明示します ([ADR](adr/0023-registered-dev-commands.md))。
 あわせて、SSR 用の CA 環境変数を設定します。
 このコマンドは、登録していないコマンドを一回だけ開発サーバーとして起動したいときと、シェルの設定が効かない起動経路 (IDE の実行機能など) のための経路です。
 
-### jiyu register [<port>] / jiyu unregister [<port>] [--all]
+### jiyu register [&lt;port&gt;] / jiyu unregister [&lt;port&gt;] [--all]
 
 いま居る作業ディレクトリと指定のポートを結び付け、検知では開発サーバーとみなせないものにも URL を与えます ([ADR](adr/0024-registered-ports.md))。
 ポートを省いた `jiyu register` は、いま結び付いているポートを一覧にします。
@@ -1004,7 +1004,7 @@ URL を省くと、`jiyu open` と同じく、いまの Worktree の URL を開�
 ポートを省くとこの作業ディレクトリに結び付いたものを、`--all` を付けるとそのすべてを外します。
 結び付けたポートが待ち受けていなければ URL は出さず、ほかの開発サーバーと同じく停止中として扱います。
 
-### jiyu ca-env [--shell <shell>]
+### jiyu ca-env [--shell &lt;shell&gt;]
 
 SSR 用の CA 環境変数を設定するシェルのコードを出力します。
 シェルはログインシェルから決定し、`--shell` で明示することもできます。
@@ -1015,7 +1015,7 @@ SSR 用の CA 環境変数を設定するシェルのコードを出力します
 `--lan` を付けると、同一ネットワークへの公開用の名前を証明する CA の証明書を出力します ([ADR](adr/0034-network-ca.md))。
 秘密鍵は出力しません。
 
-### jiyu logs [-f] [-n <lines>]
+### jiyu logs [-f] [-n &lt;lines&gt;]
 
 プロキシのログ、Origin の変換とインターセプトの適用ログ、検知のイベントを表示します。
 `-f` を付けると、表示を追い続けます。
