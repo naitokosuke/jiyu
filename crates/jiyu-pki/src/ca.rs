@@ -380,13 +380,13 @@ impl Authority {
         let _shared = File::open(dir.join(LOCK_FILE))
             .ok()
             .filter(|lock| lock.lock_shared().is_ok());
-        let certificate = |name: &str| {
+        let read_pem = |name: &str| {
             let path = dir.join(name);
             let pem = fs::read(&path).map_err(at(&path))?;
             CertificateDer::from_pem_slice(&pem).map_err(|e| invalid(format!("{name}: {e}")))
         };
-        let intermediate = certificate(INTERMEDIATE_FILE)?;
-        let root = certificate(ROOT_FILE)?;
+        let intermediate = read_pem(INTERMEDIATE_FILE)?;
+        let root = read_pem(ROOT_FILE)?;
         let issued = Parts::of(intermediate.as_ref())
             .ok_or_else(|| invalid(format!("{INTERMEDIATE_FILE} is not a certificate")))?;
         let key = CaKey::load(dir, issued.spki)?;
@@ -598,8 +598,8 @@ struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    fn of(certificate: &'a [u8]) -> Option<Self> {
-        let tbs = Der::read(Der::read(certificate)?.content)?;
+    fn of(der: &'a [u8]) -> Option<Self> {
+        let tbs = Der::read(Der::read(der)?.content)?;
         let signature = bit_string(Der::read(tbs.rest)?.rest)?;
         let mut fields = tbs.content;
         let mut spki = None;
