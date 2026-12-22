@@ -57,17 +57,17 @@ _jiyu_ca_env() {{
   if [[ -r $repos ]]; then
     here=${{PWD:A}}
     while IFS= read -r dir; do
-      if [[ -n $dir && ( $here == $dir || $here == $dir/* ) ]]; then inside=1; break; fi
+      if [[ -n $dir && ( $here == "$dir" || $here == "$dir"/* ) ]]; then inside=1; break; fi
     done < $repos
   fi
   for v in {replacing}; do
     saved={SAVED_PREFIX}$v
     if (( inside )) && [[ -r $bundle ]]; then
-      if [[ ${{(P)v-}} != $bundle ]]; then
+      if [[ ${{(P)v-}} != "$bundle" ]]; then
         if [[ -n ${{(P)v+x}} ]]; then export $saved=${{(P)v}}; else unset $saved; fi
         export $v=$bundle
       fi
-    elif [[ ${{(P)v-}} == $bundle ]]; then
+    elif [[ ${{(P)v-}} == "$bundle" ]]; then
       if [[ -n ${{(P)saved+x}} ]]; then export $v=${{(P)saved}}; else unset $v; fi
       unset $saved
     fi
@@ -76,7 +76,7 @@ _jiyu_ca_env() {{
 _jiyu_ca_stale() {{
   local bundle={bundle} v
   for v in {replacing}; do
-    if [[ ${{(P)v-}} == $bundle ]]; then
+    if [[ ${{(P)v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
       return
     fi
@@ -166,7 +166,7 @@ function _jiyu_ca_env --on-variable PWD
     if test -r $repos
         set -l here (builtin pwd -P)
         while read -l dir
-            if test -n "$dir"; and begin; test "$here" = "$dir"; or string match -q -- "$dir/*" "$here"; end
+            if test -n "$dir"; and begin; test "$here" = "$dir"; or test (string sub -l (string length -- "$dir/") -- "$here") = "$dir/"; end
                 set inside 1
                 break
             end
