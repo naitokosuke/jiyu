@@ -327,6 +327,7 @@ mod verification {
     }
 
     #[kani::proof]
+    #[kani::unwind(3)]
     fn root_is_the_worktree_or_else_the_dir() {
         let worktree = if kani::any() {
             Some(String::from("w"))
