@@ -74,6 +74,30 @@ impl Scratch {
         self.git(dir, &["rev-parse", "HEAD"])
     }
 
+    pub(crate) fn fake_cargo(&self, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let log = self.path("bin/log");
+        self.write(
+            "bin/cargo",
+            &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()),
+        );
+        let cargo = self.path("bin/cargo");
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cargo.to_string_lossy().into_owned()
+    }
+
+    pub(crate) fn cargo_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path("bin/log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub(crate) fn forget_cargo_calls(&self) {
+        let _ = std::fs::remove_file(self.path("bin/log"));
+    }
+
     pub(crate) fn repository(&self) {
         self.git(".", &["init", "-q", "--bare", "origin.git"]);
         self.git(".", &["clone", "-q", "origin.git", "main"]);
