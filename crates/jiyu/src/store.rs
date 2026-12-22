@@ -178,6 +178,21 @@ pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Pat
         .unwrap_or_default()
 }
 
+pub fn known_entries<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    entries: impl IntoIterator<Item = serde_json::Value>,
+) -> impl Iterator<Item = T> {
+    entries
+        .into_iter()
+        .filter_map(move |entry| match T::deserialize(&entry) {
+            Ok(known) => Some(known),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %entry, %error, "skipped an entry this jiyu does not know");
+                None
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
