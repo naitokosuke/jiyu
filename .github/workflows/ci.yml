@@ -57,6 +57,18 @@ jobs:
           tool: cargo-deny
       - run: cargo xtask ci
 
+  formula:
+    runs-on: macos-latest
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_FROM_API: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: brew tap naitokosuke/jiyu "$GITHUB_WORKSPACE"
+      - run: brew install naitokosuke/jiyu/jiyu
+      - run: brew test naitokosuke/jiyu/jiyu
+      - run: brew audit --formula naitokosuke/jiyu/jiyu
+
   miri:
     # The `unsafe` that walks raw pointers without calling the OS, under
     # Miri (docs/tech-notes/verification-tools-2026-09.md, miri). Every

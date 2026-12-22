@@ -34,13 +34,26 @@ After that, you only use your normal dev command; projects need no per-project s
 jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
 Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
 
-It ships as a single binary for Apple Silicon, installed by `install.sh` from a GitHub release; a Homebrew formula is to follow
-This installs it to `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later
-On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
+It ships as a single binary for Apple Silicon, from a GitHub release
+The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
 ```
+
+Or with Homebrew, which takes this repository as its tap:
+
+```sh
+brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
+brew install naitokosuke/jiyu/jiyu
+```
+
+On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
+
+## Releasing
+
+Set the version in the workspace `Cargo.toml`, merge it, and push the tag `v<version>`; the Release workflow builds and publishes the binary
+Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pull request
 
 ## Development
 
