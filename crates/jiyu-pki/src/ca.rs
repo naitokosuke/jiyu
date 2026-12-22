@@ -1,10 +1,9 @@
 //! The machine's CA: a name-constrained root and intermediate (ADR 0015),
 //! and leaf certificates issued by the intermediate (ADR 0004).
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -132,20 +131,15 @@ fn make(
         intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
 
-    fs::create_dir_all(dir).map_err(at(dir))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(at(dir))?;
+    jiyu_platform::private::create_dir(dir).map_err(at(dir))?;
     match intermediate_key {
-        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob(), 0o600)?,
-        CaKey::File(key) => write(
-            &dir.join(INTERMEDIATE_KEY_FILE),
-            key.serialize_pem().as_bytes(),
-            0o600,
-        )?,
+        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob())?,
+        CaKey::File(key) => write(&dir.join(INTERMEDIATE_KEY_FILE), key.serialize_pem().as_bytes())?,
     }
-    write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes(), 0o644)?;
-    write(&dir.join(PERMITTED_FILE), permitted.as_bytes(), 0o644)?;
+    write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes())?;
+    write(&dir.join(PERMITTED_FILE), permitted.as_bytes())?;
     // Written last: its presence means the CA is complete.
-    write(&dir.join(ROOT_FILE), root.pem().as_bytes(), 0o644)?;
+    write(&dir.join(ROOT_FILE), root.pem().as_bytes())?;
     Ok(())
 }
 
@@ -447,19 +441,8 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> CaError {
     move |source| CaError::Io { path, source }
 }
 
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), CaError> {
-    write_file(path, bytes, mode).map_err(at(path))
-}
-
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+fn write(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
+    jiyu_platform::private::write(path, bytes).map_err(at(path))
 }
 
 #[cfg(test)]
@@ -635,7 +618,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_intermediate_key_is_written_and_it_is_private() {
+    fn only_the_intermediate_key_is_written_and_every_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         generate(dir.path(), &["localhost"]).unwrap();
         let mut files: Vec<String> = fs::read_dir(dir.path())
@@ -653,7 +638,9 @@ mod tests {
         assert_eq!(files, expected);
 
         let mode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(key_file), 0o600);
+        for file in expected {
+            assert_eq!(mode(file), 0o600, "{file}");
+        }
         assert_eq!(
             fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
             0o700
@@ -685,11 +672,10 @@ mod tests {
         write(
             &dir.path().join(INTERMEDIATE_KEY_FILE),
             key.serialize_pem().as_bytes(),
-            0o600,
         )
         .unwrap();
-        write(&dir.path().join(INTERMEDIATE_FILE), root.pem().as_bytes(), 0o644).unwrap();
-        write(&dir.path().join(ROOT_FILE), root.pem().as_bytes(), 0o644).unwrap();
+        write(&dir.path().join(INTERMEDIATE_FILE), root.pem().as_bytes()).unwrap();
+        write(&dir.path().join(ROOT_FILE), root.pem().as_bytes()).unwrap();
         assert!(!key_in_enclave(dir.path()));
         let ca = Authority::load(dir.path()).unwrap();
         assert_eq!(ca.spki, key.subject_public_key_info());
@@ -809,7 +795,6 @@ mod tests {
         write(
             &dir.path().join(INTERMEDIATE_KEY_FILE),
             key.serialize_pem().as_bytes(),
-            0o600,
         )
         .unwrap();
         fs::write(dir.path().join(INTERMEDIATE_FILE), "not a certificate").unwrap();
