@@ -186,6 +186,11 @@ mod tests {
             load_from(&record).approves(&project),
             "a daemon started later reads it"
         );
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&record).unwrap().permissions())
+                & 0o777,
+            0o600
+        );
 
         let by_hand_then_jiyu = jiyu_api::Approve {
             project: Project {

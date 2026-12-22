@@ -141,4 +141,37 @@ mod tests {
         // not repeat the wording for a file it threw away.
         assert!(!named.detail.contains("last good config"), "{}", named.detail);
     }
+
+    #[test]
+    fn a_config_that_does_not_parse_is_failing_and_the_last_good_one_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = config_finding(dir.path());
+        assert_eq!(none.state, State::Ok);
+        assert!(none.detail.contains("using the defaults"), "{}", none.detail);
+
+        std::fs::write(dir.path().join("config.toml"), "tld = [\n").unwrap();
+        let broken = config_finding(dir.path());
+        assert_eq!(broken.state, State::Failing);
+        assert!(
+            broken.detail.ends_with("; the daemon keeps the last good config"),
+            "{}",
+            broken.detail
+        );
+    }
+
+    #[test]
+    fn a_json_config_beside_a_toml_one_is_said_to_be_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "").unwrap();
+        std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+        let finding = config_finding(dir.path());
+        assert_eq!(finding.state, State::Ok);
+        assert!(
+            finding
+                .detail
+                .ends_with("config.json is ignored because config.toml is used"),
+            "{}",
+            finding.detail
+        );
+    }
 }
