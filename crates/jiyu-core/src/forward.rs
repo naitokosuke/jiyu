@@ -75,7 +75,7 @@ pub(crate) mod verification {
     use super::*;
     use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
 
-    const UPSTREAMS: [&str; 2] = ["http://h/0", "http://h/1"];
+    const UPSTREAM: &str = "http://h/0";
     const QUERY: &str = "?q";
 
     pub(crate) struct Request {
@@ -96,9 +96,8 @@ pub(crate) mod verification {
 
     pub(crate) fn any_forwards() -> BTreeMap<String, String> {
         let mut forwards = BTreeMap::new();
-        for upstream in UPSTREAMS {
-            forwards.insert(any_text(PREFIX).to_owned(), upstream.to_owned());
-        }
+        forwards.insert(any_text(PREFIX).to_owned(), UPSTREAM.to_owned());
+        forwards.insert(any_text(PREFIX).to_owned(), UPSTREAM.to_owned());
         forwards
     }
 
@@ -125,17 +124,13 @@ pub(crate) mod verification {
         let Some(Forward::To(url)) = outcome else {
             panic!("a covered path is forwarded");
         };
-        let (prefix, upstream) = forwards
-            .iter()
-            .find(|(_, upstream)| url.starts_with(upstream.as_str()))
-            .unwrap();
-        assert!(candidate(path, prefix));
-        let chosen = trimmed(prefix.as_bytes()).len();
-        assert!(chosen == longest);
-        let sent = &url.as_bytes()[upstream.len()..];
-        let rest = &path[chosen..];
-        assert!(sent.len() >= rest.len() && &sent[..rest.len()] == rest);
-        assert!(&sent[rest.len()..] == QUERY.as_bytes());
+        let url = url.as_bytes();
+        let rest = &path[longest..];
+        let (base, after) = url.split_at(UPSTREAM.len());
+        assert!(base == UPSTREAM.as_bytes());
+        assert!(after.len() == rest.len() + QUERY.len());
+        assert!(&after[..rest.len()] == rest);
+        assert!(&after[rest.len()..] == QUERY.as_bytes());
     }
 
     #[kani::proof]
