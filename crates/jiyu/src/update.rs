@@ -254,6 +254,7 @@ impl Drop for Work {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
     use std::os::unix::fs::PermissionsExt;
 
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -306,8 +307,10 @@ mod tests {
             .public_key()
             .as_ref()
             .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+            .fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
         (pair, public)
     }
 
