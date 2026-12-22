@@ -5,6 +5,7 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
+mod measure;
 mod mutants;
 mod probe;
 mod prune;
@@ -75,7 +76,7 @@ const CI: &[Check] = &[
 /// 99th percentile (#113), the idle measurement the processor share
 /// (#139). What they still judge on any machine is judged there too, so
 /// a failure here is the change and not the load.
-const MEASURE: &[Check] = &[Check {
+const MEASURE: Check = Check {
     name: "measurements",
     args: &[
         "test",
@@ -86,13 +87,14 @@ const MEASURE: &[Check] = &[Check {
         "--nocapture",
     ],
     needs: None,
-}];
+};
 
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     match task.as_deref() {
         Some("ci") => run(&cargo(), "ci", CI),
-        Some("measure") => run(&cargo(), "measure", MEASURE),
+        Some("measure") => measure::run(&cargo(), &MEASURE, &measure::output()),
+        Some("measure-compare") => measure::compare(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("mutants") => {
             let cargo = cargo();
             if !has_subcommand(&cargo, "mutants") {
@@ -106,13 +108,18 @@ fn main() -> ExitCode {
         Some("prune-worktrees") => prune::run(),
         Some("probe-dev") => probe::dev(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask <ci | measure | mutants | probe | prune-worktrees>");
+            eprintln!(
+                "usage: cargo xtask <ci | measure | measure-compare | mutants | probe | prune-worktrees>"
+            );
             eprintln!();
             eprintln!(
                 "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
             );
             eprintln!(
-                "  measure    run the measurements behind the requirements' numbers, in a release build"
+                "  measure    run the measurements behind the requirements' numbers, in a release build, into target/measurements.tsv"
+            );
+            eprintln!(
+                "  measure-compare  print a Markdown table of two measure runs' measurements.tsv, main's first"
             );
             eprintln!(
                 "  mutants    run the pull request's mutation testing on what changed against origin/main"
@@ -254,15 +261,12 @@ mod tests {
 
     #[test]
     fn measure_runs_the_ignored_measurements_in_a_release_build_in_a_job_of_its_own() {
-        let checks: Vec<(&str, String)> = MEASURE.iter().map(|c| (c.name, c.args.join(" "))).collect();
+        assert_eq!(MEASURE.name, "measurements");
         assert_eq!(
-            checks,
-            [(
-                "measurements",
-                "test --workspace --release -- --ignored --nocapture".to_owned()
-            )]
+            MEASURE.args.join(" "),
+            "test --workspace --release -- --ignored --nocapture"
         );
-        assert!(MEASURE.iter().all(|c| c.needs.is_none()));
+        assert!(MEASURE.needs.is_none());
 
         let jobs = ci_workflow();
         assert_eq!(running(&jobs, "cargo xtask measure"), ["measure"]);
@@ -331,7 +335,8 @@ mod tests {
     fn fails_when_cargo_cannot_run() {
         let scratch = Scratch::new("ci-nocargo");
         let missing = scratch.path("bin/missing").display().to_string();
-        assert_eq!(run(&missing, "measure", MEASURE), ExitCode::FAILURE);
+        let out = scratch.path("measurements.tsv");
+        assert_eq!(measure::run(&missing, &MEASURE, &out), ExitCode::FAILURE);
         assert!(!has_subcommand(&missing, "mutants"));
     }
 
@@ -339,8 +344,10 @@ mod tests {
     fn measure_passes_or_fails_with_its_one_check() {
         let scratch = Scratch::new("measure");
         let cargo = fake(&scratch, "nothing");
-        assert_eq!(run(&cargo, "measure", MEASURE), ExitCode::SUCCESS);
+        let out = scratch.path("measurements.tsv");
+        assert_eq!(measure::run(&cargo, &MEASURE, &out), ExitCode::SUCCESS);
+        assert!(out.exists());
         let cargo = fake(&scratch, "test --workspace --release -- --ignored --nocapture");
-        assert_eq!(run(&cargo, "measure", MEASURE), ExitCode::FAILURE);
+        assert_eq!(measure::run(&cargo, &MEASURE, &out), ExitCode::FAILURE);
     }
 }
