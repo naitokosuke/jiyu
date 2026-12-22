@@ -44,6 +44,25 @@ pub fn of_this_process() -> Usage {
     }
 }
 
+pub fn of_this_thread_cpu() -> Option<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "clock_gettime writes the timespec it is given and nothing else"
+    )]
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) };
+    if read != 0 {
+        return None;
+    }
+    Some(Duration::new(
+        u64::try_from(now.tv_sec).ok()?,
+        u32::try_from(now.tv_nsec).ok()?,
+    ))
+}
+
 fn time(value: libc::timeval) -> Duration {
     let seconds = u64::try_from(value.tv_sec).unwrap_or(0);
     let micros = u32::try_from(value.tv_usec).unwrap_or(0);
