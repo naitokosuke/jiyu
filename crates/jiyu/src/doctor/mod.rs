@@ -349,6 +349,35 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn only_failing_or_declined_findings_with_a_fix_are_offered_one() {
+        let findings = [
+            finding(State::Ok, Some(Fix::Trust)),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+            finding(State::Failing, None),
+            finding(State::Declined, None),
+        ];
+        let tried = std::cell::RefCell::new(Vec::new());
+        apply_all(&findings, &Asker { assume_yes: true }, |what| {
+            tried.borrow_mut().push(what);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(tried.into_inner().is_empty());
+    }
+
+    #[test]
+    fn working_and_unknown_items_are_marked_and_offered_nothing() {
+        let findings = [
+            finding(State::Ok, None),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+        ];
+        let out = report(&findings);
+        assert_eq!(out, "✓ Trust            detail\n? Trust            detail\n");
+        assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
     #[test]
     fn failing_items_point_at_the_fix() {
         let out = report(&[finding(State::Failing, Some(Fix::Trust))]);
