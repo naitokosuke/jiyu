@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod hosts;
 pub mod init;
 pub mod logs;
+pub mod ls;
 pub mod notifications;
 pub mod port;
 pub mod registered;
@@ -26,6 +27,8 @@ pub mod store;
 pub mod tld;
 pub mod uninstall;
 pub mod update;
+pub mod url;
+pub mod watch;
 
 pub(crate) fn home() -> anyhow::Result<std::path::PathBuf> {
     std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown; set HOME to it"))

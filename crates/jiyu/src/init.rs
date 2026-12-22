@@ -10,6 +10,7 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
+use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -94,7 +95,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
             println!("Dev servers already running got these URLs:");
-            print!("{}", cli::urls(&servers));
+            print!("{}", urls(&servers));
         }
         _ => {}
     }
@@ -588,10 +589,23 @@ impl Asker {
         })
     }
 }
+/// The running servers' URLs alone, for the end of `jiyu init`: it has
+/// already said how each of its steps went, and the daemon's table can still
+/// hold what it saw before them (#330).
+pub fn urls(servers: &jiyu_api::Servers) -> String {
+    let mut out = String::new();
+    for server in &servers.running {
+        let _ = writeln!(out, "{}  {}", server.url, cli::describe(&server.place));
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
+    use jiyu_api::Servers;
+
     use super::*;
+    use crate::cli::fixtures::{broken, monorepo};
 
     const ROOT: &str = "/data/ca/root.pem";
 
@@ -730,5 +744,17 @@ mod tests {
                 "the prompt offers {name}, which the CA cannot vouch for:\n{permitted}"
             );
         }
+    }
+
+    #[test]
+    fn urls_leaves_the_problems_to_ls() {
+        let servers = Servers {
+            health: vec![broken(Item::Notifications, false)],
+            ..monorepo()
+        };
+        let out = urls(&servers);
+        assert!(out.starts_with("https://main.shop.localhost  shop  main\n"));
+        assert!(out.contains("https://api.main.shop.localhost  "));
+        assert!(!out.contains('!'));
     }
 }

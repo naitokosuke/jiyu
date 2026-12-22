@@ -2,7 +2,7 @@
 //! generated inputs so that the bug cannot come back in a shape the fix's
 //! own example did not have.
 
-use jiyu::cli;
+use jiyu::init;
 use jiyu_api::{HealthStatus, Place, RunningServer, Servers};
 use jiyu_core::health::Item;
 use proptest::prelude::*;
@@ -60,7 +60,7 @@ proptest! {
             health: health.iter().map(|&(item, declined)| broken(Item::ALL[item], declined)).collect(),
             ..Servers::default()
         };
-        let out = cli::urls(&servers);
+        let out = init::urls(&servers);
         let lines: Vec<_> = out.lines().collect();
         prop_assert_eq!(lines.len(), urls.len(), "{}", out);
         for (line, url) in lines.iter().zip(&urls) {

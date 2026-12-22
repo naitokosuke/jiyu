@@ -662,7 +662,7 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
     assert_eq!(blocked.reach, Reach::OwnResolverBrowsers);
     assert!(blocked.with_cause.contains(cause), "{blocked:?}");
     assert!(
-        jiyu::cli::ls(&servers, false).contains("Only Chrome, Firefox, and Edge reach these URLs"),
+        jiyu::ls::ls(&servers, false).contains("Only Chrome, Firefox, and Edge reach these URLs"),
         "the list says who reaches the names it prints"
     );
 
@@ -878,7 +878,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
             file: config.display().to_string(),
         }]
     );
-    let listed = jiyu::cli::ls(&servers, false);
+    let listed = jiyu::ls::ls(&servers, false);
     assert!(
         listed.contains(&format!(
             "{} changed since it was approved, so what it sets that needs approval is off  → run `jiyu setup` in {}",
@@ -981,7 +981,7 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
         }],
         "only the config approving would change something for"
     );
-    let listed = jiyu::cli::ls(&servers, false);
+    let listed = jiyu::ls::ls(&servers, false);
     assert!(
         listed.contains(&format!(
             "{} sets what needs approval, so it is off until you approve it  → run `jiyu setup` in {}",
