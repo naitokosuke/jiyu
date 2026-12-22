@@ -359,3 +359,84 @@ fn eval_of_ca_env_sets_the_variables_and_puts_them_back() {
         );
     });
 }
+
+#[test]
+fn a_project_path_with_pattern_characters_is_compared_literally() {
+    let place = Place::new();
+    let (root, bundle) = (place.root(), place.bundle());
+    let base = place.shop.parent().unwrap();
+    let project = base.join("p*q?r[st]");
+    let decoy = base.join("pXXqYrs");
+    let starred = base.join("pXXq?r[st]");
+    for dir in [project.join("apps"), decoy.join("apps"), starred.join("apps")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(&place.files.repos, format!("{}\n", project.display())).unwrap();
+    let entry = proxy::entry(jiyu::tld::current().as_str());
+    let outside = env(&[
+        ("NODE_EXTRA_CA_CERTS", &root),
+        ("DENO_CERT", &root),
+        ("SSL_CERT_FILE", MINE),
+        ("NO_PROXY", &entry),
+        ("no_proxy", &entry),
+    ]);
+    let mut inside = outside.clone();
+    inside.extend(env(&[
+        ("SSL_CERT_FILE", &bundle),
+        ("REQUESTS_CA_BUNDLE", &bundle),
+        ("CURL_CA_BUNDLE", &bundle),
+        ("_JIYU_SAVED_SSL_CERT_FILE", MINE),
+    ]));
+    let given = [
+        ("SSL_CERT_FILE", MINE),
+        ("PROJECT", project.to_str().unwrap()),
+        ("DECOY", decoy.to_str().unwrap()),
+        ("STARRED", starred.to_str().unwrap()),
+    ];
+
+    each_shell(|shell, program| {
+        let options: &[&str] = match shell {
+            Shell::Zsh => &[
+                "",
+                "setopt GLOB_SUBST",
+                "setopt GLOB_SUBST KSH_GLOB EXTENDED_GLOB",
+            ],
+            Shell::Bash | Shell::Fish => &[""],
+        };
+        for option in options {
+            let start = start(shell);
+            let seen = place.session(
+                shell,
+                program,
+                &place.elsewhere,
+                &given,
+                &[
+                    option,
+                    &start,
+                    r#"cd "$PROJECT/apps""#,
+                    SNAP,
+                    r#"cd "$DECOY""#,
+                    SNAP,
+                    r#"cd "$PROJECT""#,
+                    SNAP,
+                    r#"cd "$DECOY/apps""#,
+                    SNAP,
+                    r#"cd "$STARRED/apps""#,
+                    SNAP,
+                ],
+            );
+            assert_eq!(
+                seen,
+                [
+                    inside.clone(),
+                    outside.clone(),
+                    inside.clone(),
+                    outside.clone(),
+                    outside.clone(),
+                ],
+                "{} with {option:?}",
+                shell.name()
+            );
+        }
+    });
+}
