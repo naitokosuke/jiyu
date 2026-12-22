@@ -119,7 +119,7 @@ pub enum Command {
     CaEnv {
         /// zsh, bash, or fish; the login shell by default
         #[arg(long)]
-        shell: Option<String>,
+        shell: Option<crate::ssr::Shell>,
     },
     /// Run a command with the CA variables for SSR runtimes set
     Run {

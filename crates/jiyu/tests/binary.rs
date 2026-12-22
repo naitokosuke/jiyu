@@ -286,6 +286,7 @@ fn usage_errors_exit_two_and_touch_nothing() {
             &["ca-env", "--shell"],
             "a value is required for '--shell <SHELL>'",
         ),
+        (&["ca-env", "--shell", "tcsh"], "invalid value 'tcsh'"),
         (&["hosts"], "Usage: jiyu hosts <COMMAND>"),
         (&["hosts", "nope"], "unrecognized subcommand 'nope'"),
         (&["daemon"], "Usage: jiyu daemon <COMMAND>"),
