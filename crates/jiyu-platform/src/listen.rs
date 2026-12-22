@@ -613,6 +613,63 @@ mod macos {
     }
 
     #[cfg(test)]
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn word() -> impl Strategy<Value = String> {
+            "[ -~]{1,12}"
+        }
+
+        fn answer(argc: usize, exec_path: &str, padding: usize, strings: &[String]) -> Vec<u8> {
+            let mut buf = c_int::try_from(argc).unwrap().to_ne_bytes().to_vec();
+            buf.extend_from_slice(exec_path.as_bytes());
+            buf.resize(buf.len() + 1 + padding, 0);
+            for word in strings {
+                buf.extend_from_slice(word.as_bytes());
+                buf.push(0);
+            }
+            buf
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+            #[test]
+            fn a_command_line_and_its_marker_are_read_as_the_kernel_wrote_them(
+                exec_path in "[a-z/]{0,16}",
+                padding in 0usize..8,
+                argv in prop::collection::vec(word(), 1..5),
+                environment in prop::collection::vec("[A-Z_]{1,8}=[ -~]{0,8}", 0..4),
+                marked in any::<bool>(),
+            ) {
+                let mut strings = argv.clone();
+                strings.extend(environment.iter().cloned());
+                if marked {
+                    strings.push(format!("{RUN_MARKER}=1"));
+                }
+                strings.extend([String::new(), format!("{RUN_MARKER}=dyld")]);
+                let buf = answer(argv.len(), &exec_path, padding, &strings);
+                let marked = marked || environment.iter().any(|entry| entry.split('=').next() == Some(RUN_MARKER));
+                prop_assert_eq!(parse_proc_args(&buf), Arguments::Read { argv, marked });
+            }
+
+            #[test]
+            fn any_answer_from_the_kernel_is_read_without_panicking(
+                buf in prop::collection::vec(any::<u8>(), 0..96),
+                argc in prop_oneof![Just(None), any::<c_int>().prop_map(Some)],
+            ) {
+                let mut buf = buf;
+                if let Some(argc) = argc {
+                    buf.splice(..buf.len().min(size_of::<c_int>()), argc.to_ne_bytes());
+                }
+                let _ = parse_proc_args(&buf);
+            }
+        }
+    }
+
+    #[cfg(test)]
     mod tests {
         use super::*;
 
