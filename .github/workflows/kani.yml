@@ -10,7 +10,6 @@ on:
       - "crates/jiyu-core/src/table.rs"
       - "crates/jiyu-core/src/reserve.rs"
       - "crates/jiyu-core/src/ports.rs"
-      - "crates/jiyu-core/src/registry.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -68,16 +67,6 @@ jobs:
             harnesses: >-
               --harness ports::verification::remove_keeps_the_invariant_and_frees_what_it_held
               --harness ports::verification::remove_all_in_keeps_the_invariant_and_frees_what_it_held
-          - group: registry-up
-            harnesses: --harness registry::verification::up_keeps_the_invariant
-          - group: registry-reserve
-            harnesses: --harness registry::verification::reserve_keeps_the_invariant
-          - group: registry-down
-            harnesses: --harness registry::verification::down_keeps_the_invariant_and_frees_what_it_held
-          - group: registry-sweep
-            harnesses: --harness registry::verification::sweep_keeps_the_invariant_and_frees_what_it_held
-          - group: registry-reclaim
-            harnesses: --harness registry::verification::reclaim_keeps_the_invariant_and_spares_what_is_in_use
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1

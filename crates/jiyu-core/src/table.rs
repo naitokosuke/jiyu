@@ -559,14 +559,8 @@ fn port_of<P>(key: &Key<P>) -> Option<u16> {
 /// invariant is explored with every operation. That is the induction step:
 /// the empty table satisfies it, and no operation breaks it.
 #[cfg(kani)]
-pub(crate) mod verification {
+mod verification {
     use super::*;
-
-    pub(crate) fn from_rows<P, B: Base, C, const N: usize>(
-        rows: [Option<Record<P, B, C>>; N],
-    ) -> Table<P, B, C, N> {
-        Table { rows: Box::new(rows) }
-    }
 
     const ROWS: usize = 3;
 
