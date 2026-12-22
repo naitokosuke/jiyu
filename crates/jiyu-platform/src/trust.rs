@@ -56,11 +56,11 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     Ok(status.success())
 }
 
-pub fn register(root: &Path) -> Result<(), TrustError> {
+pub fn register(certificate: &[u8]) -> Result<(), TrustError> {
     if !is_supported() {
-        return Err(TrustError::Unsupported(root.display().to_string()));
+        return Err(TrustError::Unsupported("jiyu's root CA".to_owned()));
     }
-    let status = register_command(root).status()?;
+    let status = crate::feed(&mut registration(), certificate)?;
     if status.success() {
         Ok(())
     } else {
@@ -118,15 +118,46 @@ pub fn installed(common_name: &str) -> Vec<String> {
     let Ok(output) = find_command(common_name).output() else {
         return Vec::new();
     };
-    // Which stream `security` prints the fingerprints on has moved between
-    // releases, so both are read.
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-        .map(|hash| hash.trim().to_owned())
+    named_exactly(&String::from_utf8_lossy(&output.stdout), common_name)
+}
+
+fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
+    fingerprinted(printed)
+        .filter(|(_, block)| {
+            x509_parser::pem::parse_x509_pem(block.as_bytes()).is_ok_and(|(_, pem)| {
+                pem.parse_x509().is_ok_and(|certificate| {
+                    let names: Vec<_> = certificate
+                        .subject()
+                        .iter_common_name()
+                        .map(|name| name.as_str().ok())
+                        .collect();
+                    names == [Some(common_name)]
+                })
+            })
+        })
+        .map(|(hash, _)| hash.to_owned())
         .collect()
 }
+
+fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    printed.split_inclusive(END).filter_map(|block| {
+        let (before, certificate) = block.split_at(block.find(BEGIN)?);
+        let hash = before
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+            .next_back()?
+            .trim();
+        (!hash.is_empty()).then_some((hash, certificate.trim()))
+    })
+}
+
+fn registration() -> Command {
+    register_command(Path::new(STDIN))
+}
+
+const STDIN: &str = "/dev/stdin";
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
@@ -302,7 +333,7 @@ fn find_command(common_name: &str) -> Command {
     let mut command = Command::new("/usr/bin/security");
     command
         .arg("find-certificate")
-        .args(["-a", "-c", common_name, "-Z"])
+        .args(["-a", "-c", common_name, "-Z", "-p"])
         .arg(SYSTEM_KEYCHAIN);
     command
 }
@@ -363,25 +394,47 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_fingerprints_security_prints() {
+    fn takes_only_the_certificates_named_exactly_so() {
         assert_eq!(
             find_command("jiyu Local Root CA").get_program(),
             "/usr/bin/security"
         );
-        let printed = "SHA-1 hash: BA1C9A11B01516E6990E8EB0CFBDADB83424822E\n\
-                       SHA-256 hash: 0000\n   SHA-1 hash: EFD8B0158DF60AC19209AFA90BDBE65209A24C5E\n";
-        let found: Vec<String> = printed
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-            .map(|hash| hash.trim().to_owned())
-            .collect();
-        assert_eq!(
-            found,
-            [
-                "BA1C9A11B01516E6990E8EB0CFBDADB83424822E",
-                "EFD8B0158DF60AC19209AFA90BDBE65209A24C5E"
-            ]
+        let ours = include_str!("../testdata/ours.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        let inside = include_str!("../testdata/inside.pem");
+        let printed = format!(
+            "SHA-256 hash: 01\nSHA-1 hash: 0A\n{longer}SHA-256 hash: 02\nSHA-1 hash: 0B\n{ours}\
+             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{ours}SHA-1 hash: \n{ours}"
         );
+        assert_eq!(named_exactly(&printed, "jiyu Local Root CA"), ["0B", "0D"]);
+        assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
+        assert!(named_exactly(ours, "jiyu Local Root CA").is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "reads this machine's keychains"]
+    fn the_fingerprint_is_the_one_security_deletes_by() {
+        let output = Command::new("/usr/bin/security")
+            .args(["find-certificate", "-c", "ISRG Root X1", "-Z", "-p"])
+            .arg(SYSTEM_ROOTS_KEYCHAIN)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let hash = printed
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert_eq!(named_exactly(&printed, "ISRG Root X1"), [hash]);
+    }
+
+    #[test]
+    fn the_checked_root_reaches_security_on_a_pipe_rather_than_in_a_file() {
+        let args = crate::args(&registration());
+        assert!(args.contains(&"add-trusted-cert".to_owned()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some(STDIN));
     }
 
     #[test]

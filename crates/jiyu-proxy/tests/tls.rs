@@ -180,3 +180,25 @@ async fn names_outside_jiyu_get_no_certificate() {
     let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
     assert!(connect(&setup, "example.com", b"http/1.1").await.is_err());
 }
+
+#[tokio::test]
+async fn an_http2_request_head_over_64_kib_is_answered_431() {
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    for (size, expected) in [
+        (60 * 1024, StatusCode::OK),
+        (64 * 1024, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE),
+    ] {
+        let req = Request::get(format!("https://{HOST_NAME}/echo"))
+            .version(Version::HTTP_2)
+            .header("cookie", format!("a={}", "x".repeat(size)))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let res = sender.send_request(req).await.unwrap();
+        assert_eq!(res.status(), expected, "a cookie of {size} bytes");
+    }
+}

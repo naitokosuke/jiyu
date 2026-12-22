@@ -304,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_line_is_shown_by_its_program_and_script_names() {
+        assert_eq!(
+            shown(&argv(
+                "/usr/local/bin/node --no-warnings /opt/pnpm/bin/pnpm.cjs dev"
+            )),
+            ["pnpm", "dev"]
+        );
+        assert_eq!(
+            shown(&argv("/opt/homebrew/bin/cargo run --release")),
+            ["cargo", "run", "--release"]
+        );
+        assert_eq!(
+            shown(&argv("/usr/bin/python3 /src/shop/manage.py runserver")),
+            ["manage.py", "runserver"]
+        );
+        assert!(shown(&[]).is_empty());
+    }
+
+    #[test]
     fn users_register_their_own_commands() {
         let commands = DevCommands::new(&[], &["ruby server.rb".to_owned(), "./bin/server".to_owned()]);
         assert_eq!(commands.find(&[argv("ruby server.rb")]), Some("ruby server.rb"));
