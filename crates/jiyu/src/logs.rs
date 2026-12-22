@@ -29,7 +29,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
     let log = match crate::client::log(&socket, asked).await {
         Ok(log) => log,
         Err(err) if err.is::<crate::client::NoAnswer>() => {
-            eprintln!("The daemon is not running, so its log cannot be asked for.");
+            crate::report::error("The daemon is not running, so its log cannot be asked for.");
             eprintln!("{}", crate::silence::Cause::read().say());
             eprintln!("It writes to {} when launchd starts it.", path()?.display());
             return Ok(ExitCode::FAILURE);
@@ -37,15 +37,15 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         Err(err) => return Err(err),
     };
     let Some(log_path) = &log.path else {
-        eprintln!(
-            "The daemon was started by hand and writes to the terminal it runs in, so there is no log here."
+        crate::report::error(
+            "The daemon was started by hand and writes to the terminal it runs in, so there is no log here.",
         );
         return Ok(ExitCode::FAILURE);
     };
     {
         let mut out = std::io::stdout().lock();
         for line in &log.lines {
-            let _ = writeln!(out, "{line}");
+            let _ = writeln!(out, "{}", plain(line));
         }
         let _ = out.flush();
     }
@@ -59,7 +59,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
     }
     if follow {
         crate::client::follow_log(&socket, |line| {
-            println!("{line}");
+            println!("{}", plain(&line));
             true
         })
         .await?;
@@ -71,6 +71,61 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
 /// control API; the CLI only names it.
 pub fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::state_dir()?.join("daemon.log"))
+}
+
+pub fn init_tracing(daemon: bool) {
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    let default = if daemon { "info" } else { "off" };
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
+    let ansi = colored(
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        std::env::var_os("NO_COLOR").as_deref(),
+    );
+    let _ = subscriber(filter, ansi, std::io::stderr).try_init();
+}
+
+fn subscriber<W>(
+    filter: tracing_subscriber::EnvFilter,
+    ansi: bool,
+    writer: W,
+) -> impl tracing::Subscriber + Send + Sync + 'static
+where
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(ansi)
+        .with_writer(writer)
+        .finish()
+}
+
+fn colored(terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
+    terminal && no_color.is_none_or(std::ffi::OsStr::is_empty)
+}
+
+fn plain(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\u{1b}') {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.clone().next() == Some('[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// What to say when the log could not give as many lines as were asked for
@@ -116,5 +171,59 @@ mod tests {
         // and saying otherwise would send the user to a file that is not
         // there.
         assert_eq!(older_note(3, 200, None), None);
+    }
+
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Kept {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn the_line_written_to_the_log_file_has_no_escape_byte() {
+        let kept = Kept::default();
+        let ansi = colored(false, None);
+        let subscriber = subscriber(tracing_subscriber::EnvFilter::new("info"), ansi, kept.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(dir = "/a/ca", "created the local CA");
+        });
+        let written = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+        assert!(written.contains("created the local CA"), "{written}");
+        assert!(written.contains("WARN"), "{written}");
+        assert!(!written.contains('\u{1b}'), "{written:?}");
+    }
+
+    #[test]
+    fn color_is_for_a_terminal_that_did_not_turn_it_off() {
+        assert!(colored(true, None));
+        assert!(colored(true, Some("".as_ref())));
+        assert!(!colored(true, Some("1".as_ref())));
+        assert!(!colored(false, None));
+    }
+
+    #[test]
+    fn lines_an_older_daemon_colored_are_shown_plain() {
+        let line = "\u{1b}[2m2026-12-22T05:48:17Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mjiyu_core::state\u{1b}[0m\u{1b}[2m:\u{1b}[0m stopped";
+        assert_eq!(
+            plain(line),
+            "2026-12-22T05:48:17Z  WARN jiyu_core::state: stopped"
+        );
+        assert_eq!(plain("already plain"), "already plain");
     }
 }
