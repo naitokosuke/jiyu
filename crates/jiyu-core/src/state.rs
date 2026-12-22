@@ -1164,6 +1164,10 @@ mod tests {
         );
         assert!(effects.ports_changed);
         assert_eq!(ties(effects), [(5173, "/src/shop".to_owned())]);
+        assert_eq!(
+            state.ports().get(5173).map(|entry| display(&entry.dir)),
+            Some("/src/shop".to_owned())
+        );
 
         let effects = state.step(
             Msg::Ports {
