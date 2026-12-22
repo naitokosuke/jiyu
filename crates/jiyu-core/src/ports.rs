@@ -14,30 +14,36 @@
 //! over what the other wrote. Reading and writing the file it lives in is
 //! the daemon's (`jiyu::registered`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::view::PortChange;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Ports {
-    pub ports: Vec<Entry>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ports<D = PathBuf> {
+    #[serde(default)]
+    pub ports: Vec<Entry<D>>,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self { ports: Vec::new() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
+pub struct Entry<D = PathBuf> {
     pub port: u16,
-    pub dir: PathBuf,
+    pub dir: D,
 }
 
-impl Ports {
-    pub fn get(&self, port: u16) -> Option<&Entry> {
+impl<D: PartialEq> Ports<D> {
+    pub fn get(&self, port: u16) -> Option<&Entry<D>> {
         self.ports.iter().find(|entry| entry.port == port)
     }
 
-    pub fn add(&mut self, port: u16, dir: PathBuf) -> Option<PathBuf> {
+    pub fn add(&mut self, port: u16, dir: D) -> Option<D> {
         if let Some(entry) = self.ports.iter_mut().find(|entry| entry.port == port) {
             let was = std::mem::replace(&mut entry.dir, dir);
             return (was != entry.dir).then_some(was);
@@ -47,19 +53,36 @@ impl Ports {
         None
     }
 
-    pub fn remove(&mut self, port: u16) -> Option<Entry> {
+    pub fn remove(&mut self, port: u16) -> Option<Entry<D>> {
         let at = self.ports.iter().position(|entry| entry.port == port)?;
         Some(self.ports.remove(at))
     }
 
-    pub fn remove_all_in(&mut self, dir: &Path) -> Vec<Entry> {
-        let (gone, kept) = std::mem::take(&mut self.ports)
-            .into_iter()
-            .partition(|entry| entry.dir == dir);
-        self.ports = kept;
+    pub fn remove_all_in<Q: ?Sized>(&mut self, dir: &Q) -> Vec<Entry<D>>
+    where
+        D: PartialEq<Q>,
+    {
+        let mut gone = Vec::new();
+        self.remove_all_in_into(dir, |entry| gone.push(entry));
         gone
     }
 
+    fn remove_all_in_into<Q: ?Sized>(&mut self, dir: &Q, mut sink: impl FnMut(Entry<D>))
+    where
+        D: PartialEq<Q>,
+    {
+        let mut at = 0;
+        while at < self.ports.len() {
+            if self.ports[at].dir == *dir {
+                sink(self.ports.remove(at));
+            } else {
+                at += 1;
+            }
+        }
+    }
+}
+
+impl Ports {
     pub fn apply(&mut self, change: PortChange) {
         match change {
             PortChange::Tie { port, dir } => {
@@ -75,9 +98,115 @@ impl Ports {
     }
 }
 
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const TIED: usize = 3;
+
+    type Proved = Ports<u8>;
+
+    fn any_dir() -> u8 {
+        kani::any()
+    }
+
+    fn invariant(ports: &Proved) -> bool {
+        ports.ports.windows(2).all(|pair| pair[0].port < pair[1].port)
+    }
+
+    fn any_ports() -> Proved {
+        let mut ports = Proved { ports: Vec::new() };
+        let len: usize = kani::any();
+        kani::assume(len <= TIED);
+        for _ in 0..len {
+            ports.ports.push(Entry {
+                port: kani::any(),
+                dir: any_dir(),
+            });
+        }
+        kani::assume(invariant(&ports));
+        ports
+    }
+
+    fn others_kept(before: &Proved, after: &Proved, port: u16) -> bool {
+        before
+            .ports
+            .iter()
+            .filter(|entry| entry.port != port)
+            .all(|entry| after.get(entry.port) == Some(entry))
+            && after
+                .ports
+                .iter()
+                .filter(|entry| entry.port != port)
+                .all(|entry| before.get(entry.port) == Some(entry))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn add_keeps_the_invariant() {
+        let mut ports = any_ports();
+        let before = ports.clone();
+        let port: u16 = kani::any();
+        let dir = any_dir();
+
+        let was = ports.add(port, dir.clone());
+
+        assert!(invariant(&ports));
+        assert!(ports.get(port).is_some_and(|entry| entry.dir == dir));
+        assert!(others_kept(&before, &ports, port));
+        match before.get(port) {
+            None => assert!(was.is_none() && ports.ports.len() == before.ports.len() + 1),
+            Some(old) => {
+                assert!(ports.ports.len() == before.ports.len());
+                assert!(was == (old.dir != dir).then(|| old.dir.clone()));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn remove_keeps_the_invariant_and_frees_what_it_held() {
+        let mut ports = any_ports();
+        let before = ports.clone();
+        let port: u16 = kani::any();
+
+        let gone = ports.remove(port);
+
+        assert!(invariant(&ports));
+        assert!(ports.get(port).is_none());
+        assert!(others_kept(&before, &ports, port));
+        assert!(gone.as_ref() == before.get(port));
+        assert!(ports.ports.len() + usize::from(gone.is_some()) == before.ports.len());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn remove_all_in_keeps_the_invariant_and_frees_what_it_held() {
+        let mut ports = any_ports();
+        let before = ports.clone();
+        let dir = any_dir();
+
+        let mut gone = 0;
+        ports.remove_all_in_into(&dir, |entry| {
+            assert!(entry.dir == dir && before.get(entry.port) == Some(&entry));
+            gone += 1;
+        });
+
+        assert!(invariant(&ports));
+        assert!(
+            before
+                .ports
+                .iter()
+                .all(|entry| (entry.dir == dir) != (ports.get(entry.port) == Some(entry)))
+        );
+        assert!(ports.ports.len() + gone == before.ports.len());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_port_is_tied_to_one_directory_at_a_time() {

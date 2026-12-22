@@ -11,8 +11,6 @@
 //! effect: a dev server that took the number first serves the browser
 //! directly, and no header of jiyu's is on that path.
 
-use std::collections::BTreeMap;
-
 use crate::rewrite::Rewrites;
 
 /// The port a unified origin names, when it is one jiyu can hold.
@@ -69,26 +67,113 @@ pub fn own(rewrites: &Rewrites) -> impl Iterator<Item = (String, String)> + '_ {
 /// worktrees of one project declare its number once between them.
 #[must_use]
 pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Declaration> {
-    let mut holder: BTreeMap<u16, String> = BTreeMap::new();
     let mut declarations: Vec<Declaration> = Vec::new();
     for (project, origin) in origins {
-        let Some(port) = port_of(&origin) else {
-            continue;
-        };
-        if declarations
-            .iter()
-            .any(|d| d.port == port && d.project == project)
-        {
-            continue;
+        if let Some(port) = port_of(&origin) {
+            settle(&mut declarations, project, port);
         }
-        let held_by = holder.entry(port).or_insert_with(|| project.clone());
-        declarations.push(Declaration {
-            port,
-            lost_to: (*held_by != project).then(|| held_by.clone()),
-            project,
-        });
     }
     declarations
+}
+
+fn settle(declarations: &mut Vec<Declaration>, project: String, port: u16) {
+    if declarations
+        .iter()
+        .any(|d| d.port == port && d.project == project)
+    {
+        return;
+    }
+    let lost_to = declarations
+        .iter()
+        .find(|d| d.port == port)
+        .map(|first| first.project.clone())
+        .filter(|holder| *holder != project);
+    declarations.push(Declaration {
+        port,
+        project,
+        lost_to,
+    });
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const DECLARED: usize = 3;
+
+    fn any_project() -> String {
+        String::from(if kani::any() { "a" } else { "b" })
+    }
+
+    fn any_port() -> u16 {
+        if kani::any() { 3000 } else { 4000 }
+    }
+
+    fn holder<'a>(declarations: &'a [Declaration], port: u16) -> Option<&'a String> {
+        declarations.iter().find(|d| d.port == port).map(|d| &d.project)
+    }
+
+    fn invariant(declarations: &[Declaration]) -> bool {
+        declarations.iter().enumerate().all(|(i, d)| {
+            let earlier = &declarations[..i];
+            !earlier.iter().any(|e| e.port == d.port && e.project == d.project)
+                && match holder(earlier, d.port) {
+                    None => d.lost_to.is_none(),
+                    Some(first) => d.lost_to.as_ref() == Some(first) && *first != d.project,
+                }
+        })
+    }
+
+    fn one_holder_per_port(declarations: &[Declaration]) -> bool {
+        declarations.iter().enumerate().all(|(i, d)| {
+            d.lost_to.is_some()
+                || declarations[..i]
+                    .iter()
+                    .all(|e| e.port != d.port || e.lost_to.is_some())
+        })
+    }
+
+    fn any_declarations() -> Vec<Declaration> {
+        let mut declarations = Vec::new();
+        let len: usize = kani::any();
+        kani::assume(len <= DECLARED);
+        for _ in 0..len {
+            declarations.push(Declaration {
+                port: any_port(),
+                project: any_project(),
+                lost_to: if kani::any() { Some(any_project()) } else { None },
+            });
+        }
+        kani::assume(invariant(&declarations));
+        declarations
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn settle_keeps_the_invariant() {
+        let mut declarations = any_declarations();
+        let before = declarations.clone();
+        let project = any_project();
+        let port = any_port();
+        let had = before.iter().any(|d| d.port == port && d.project == project);
+
+        settle(&mut declarations, project.clone(), port);
+
+        assert!(invariant(&declarations));
+        assert!(one_holder_per_port(&declarations));
+        assert!(declarations[..before.len()] == before[..]);
+        if had {
+            assert!(declarations.len() == before.len());
+        } else {
+            assert!(declarations.len() == before.len() + 1);
+            let added = &declarations[before.len()];
+            assert!(added.port == port && added.project == project);
+            assert!(
+                holder(&declarations, port)
+                    .is_some_and(|first| { added.lost_to.is_none() == (*first == project) })
+            );
+        }
+    }
 }
 
 #[cfg(test)]

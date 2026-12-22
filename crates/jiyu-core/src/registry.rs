@@ -5,12 +5,26 @@ use std::collections::BTreeMap;
 use crate::devcmd;
 use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
-use crate::table::{Assigned, Entry, Full, Key, Place, Process, Record, Slot, Table};
+use crate::table::{Assigned, Base, DEFAULT_LIMIT, Entry, Full, Key, Place, Process, Record, Slot, Table};
+
+pub trait Command: Clone {
+    type Id: PartialEq;
+
+    fn identity(&self) -> Self::Id;
+}
+
+impl Command for String {
+    type Id = Vec<String>;
+
+    fn identity(&self) -> Vec<String> {
+        devcmd::identity(self)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Running {
-    pub key: Key,
-    pub name: Name,
+pub struct Running<P = Place, H = Name> {
+    pub key: Key<P>,
+    pub name: H,
     pub origin: Origin,
     pub upstream: Upstream,
     pub process_name: String,
@@ -22,22 +36,22 @@ pub struct Running {
     pub since: u64,
 }
 
-pub struct Up {
-    pub assigned: Assigned,
+pub struct Up<P = Place, B: Base = Name, C = String> {
+    pub assigned: Assigned<P, B, C>,
     pub joined: bool,
     pub changed: bool,
 }
 
-pub struct Stopped {
-    pub running: Running,
+pub struct Stopped<P = Place, H = Name> {
+    pub running: Running<P, H>,
     pub last: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Reservation {
-    key: Key,
+struct Reservation<P, C> {
+    key: Key<P>,
     first: bool,
-    command: String,
+    command: C,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,9 +60,9 @@ pub struct Behind {
     pub run: Option<Process>,
 }
 
-pub struct Reserved {
-    pub name: Name,
-    pub reclaimed: Vec<Record>,
+pub struct Reserved<P = Place, B: Base = Name, C = String> {
+    pub name: B::Host,
+    pub reclaimed: Vec<Record<P, B, C>>,
 }
 
 /// An unmounted drive, a network volume that dropped, a container's bind
@@ -60,14 +74,14 @@ pub enum Presence {
     Gone,
 }
 
-pub type Ask = fn(&Key, &Entry) -> Presence;
+pub type Ask<P = Place, B = Name, C = String> = fn(&Key<P>, &Entry<B, C>) -> Presence;
 
 #[derive(Clone, Debug)]
-pub struct Registry {
-    table: Table,
-    running: BTreeMap<ServerId, Running>,
-    reserved: BTreeMap<Process, Reservation>,
-    presence: Ask,
+pub struct Registry<P = Place, B: Base = Name, C = String, const N: usize = DEFAULT_LIMIT> {
+    table: Table<P, B, C, N>,
+    running: BTreeMap<ServerId, Running<P, B::Host>>,
+    reserved: BTreeMap<Process, Reservation<P, C>>,
+    presence: Ask<P, B, C>,
 }
 
 impl Registry {
@@ -75,27 +89,8 @@ impl Registry {
         Self::asking(table, |_, _| Presence::Present)
     }
 
-    pub fn asking(mut table: Table, presence: Ask) -> Self {
-        table.stop_all();
-        Self {
-            table,
-            running: BTreeMap::new(),
-            reserved: BTreeMap::new(),
-            presence,
-        }
-    }
-
-    pub fn table(&self) -> &Table {
-        &self.table
-    }
-
-    pub fn running(&self) -> impl Iterator<Item = (&ServerId, &Running)> {
-        self.running.iter()
-    }
-
-    /// The rows held for runs that have not listened yet, by their marks.
-    pub fn promised(&self) -> impl Iterator<Item = (Process, &Key)> {
-        self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
+    pub fn asking(table: Table, presence: Ask) -> Self {
+        Self::over(table, presence)
     }
 
     pub fn up(
@@ -107,6 +102,79 @@ impl Registry {
         process_name: String,
         now: u64,
     ) -> Result<Up, Full> {
+        let base = placement.origin.base_name();
+        let place = Place {
+            worktree: placement.worktree,
+            branch: placement.branch,
+            dir: placement.dir,
+        };
+        let arrival = Arrival {
+            place,
+            device: placement.device,
+            origin: placement.origin,
+            upstream,
+            process_name,
+        };
+        self.up_at(id, behind, arrival, &base, now)
+    }
+
+    pub fn reserve(
+        &mut self,
+        mark: Process,
+        command: String,
+        placement: Placement,
+        now: u64,
+    ) -> Result<Reserved, Full> {
+        let base = placement.origin.base_name();
+        let place = Place {
+            worktree: placement.worktree,
+            branch: placement.branch,
+            dir: placement.dir,
+        };
+        self.reserve_at(mark, command, place, &base, now)
+    }
+}
+
+struct Arrival<P> {
+    place: P,
+    device: Option<u64>,
+    origin: Origin,
+    upstream: Upstream,
+    process_name: String,
+}
+
+impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
+    fn over(mut table: Table<P, B, C, N>, presence: Ask<P, B, C>) -> Self {
+        table.stop_all();
+        Self {
+            table,
+            running: BTreeMap::new(),
+            reserved: BTreeMap::new(),
+            presence,
+        }
+    }
+
+    pub fn table(&self) -> &Table<P, B, C, N> {
+        &self.table
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = (&ServerId, &Running<P, B::Host>)> {
+        self.running.iter()
+    }
+
+    /// The rows held for runs that have not listened yet, by their marks.
+    pub fn promised(&self) -> impl Iterator<Item = (Process, &Key<P>)> {
+        self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
+    }
+
+    fn up_at(
+        &mut self,
+        id: ServerId,
+        behind: Behind,
+        arrival: Arrival<P>,
+        base: &B,
+        now: u64,
+    ) -> Result<Up<P, B, C>, Full> {
         let Behind { process, run } = behind;
         if let Some(running) = self.running.get(&id) {
             return Ok(Up {
@@ -120,16 +188,17 @@ impl Registry {
             });
         }
 
+        let Arrival {
+            place,
+            device,
+            origin,
+            upstream,
+            process_name,
+        } = arrival;
         let here = Key {
-            place: Place {
-                worktree: placement.worktree,
-                branch: placement.branch,
-                dir: placement.dir,
-            },
+            place,
             slot: Slot::Port(id.port),
         };
-        let base = placement.origin.base_name();
-        let device = placement.device;
         let key = match process.and_then(|process| self.table.held_by(process, id.port)) {
             Some(known) => known.clone(),
             None => here,
@@ -146,11 +215,16 @@ impl Registry {
         if self.table.get(&key).is_none()
             && let Some(old) = promised
                 .map(|held| held.key.clone())
-                .or_else(|| self.free_row_here(&key, &base))
+                .or_else(|| self.free_row_here(&key, base))
         {
             self.table.rekey(&old, key.clone());
         }
-        let mut assigned = self.table.assign(key.clone(), &base, process, now)?;
+        let reserved = &self.reserved;
+        let mut assigned = self
+            .table
+            .assign_sparing(key.clone(), base, process, now, |row| {
+                reserved.values().any(|held| &held.key == row)
+            })?;
         // Read now, while the place is there: it is what the question
         // "deleted, or unmounted?" is answered against later.
         self.table.set_device(&key, device);
@@ -162,7 +236,7 @@ impl Registry {
         let running = Running {
             key,
             name: assigned.name.clone(),
-            origin: placement.origin,
+            origin,
             upstream,
             process_name,
             process,
@@ -182,23 +256,19 @@ impl Registry {
     /// what tells two dev servers in one directory apart, and there is no
     /// port yet, so a name taken on a guess would be a URL in a bookmark
     /// moved to the other application (ADR 0017, [`Entry::run`]).
-    pub fn reserve(
+    fn reserve_at(
         &mut self,
         mark: Process,
-        command: String,
-        placement: Placement,
+        command: C,
+        place: P,
+        base: &B,
         now: u64,
-    ) -> Result<Reserved, Full> {
+    ) -> Result<Reserved<P, B, C>, Full> {
         let here = Key {
-            place: Place {
-                worktree: placement.worktree,
-                branch: placement.branch,
-                dir: placement.dir,
-            },
+            place,
             slot: Slot::Run(mark),
         };
-        let base = placement.origin.base_name();
-        if let Some(old) = self.row_for_run(&here, &base, &command) {
+        if let Some(old) = self.row_for_run(&here, base, &command) {
             let name = self
                 .table
                 .get(&old)
@@ -218,7 +288,12 @@ impl Registry {
                 reclaimed: Vec::new(),
             });
         }
-        let assigned = self.table.reserve(&here, &base, command.clone(), now)?;
+        let reserved = &self.reserved;
+        let assigned = self
+            .table
+            .reserve_sparing(&here, base, command.clone(), now, |row| {
+                reserved.values().any(|held| &held.key == row)
+            })?;
         self.reserved.insert(
             mark,
             Reservation {
@@ -233,7 +308,7 @@ impl Registry {
         })
     }
 
-    fn drop_unused(&mut self, held: &Key, used: &Key) {
+    fn drop_unused(&mut self, held: &Key<P>, used: &Key<P>) {
         if held != used && matches!(held.slot, Slot::Run(_)) {
             self.table.reclaim(|key| key == held);
         }
@@ -243,7 +318,7 @@ impl Registry {
     /// marks are swept by the next `jiyu run` (ADR 0025) and so is this, at
     /// the next reservation: a command that dies while building leaves a
     /// name behind for as long as it leaves a mark behind, and no longer.
-    pub fn sweep_reserved(&mut self, mut alive: impl FnMut(Process) -> bool) -> Vec<Record> {
+    pub fn sweep_reserved(&mut self, mut alive: impl FnMut(Process) -> bool) -> Vec<Record<P, B, C>> {
         let ended: Vec<Process> = self
             .reserved
             .keys()
@@ -265,7 +340,7 @@ impl Registry {
     /// A dev server that reloads by forking loses a process at every reload
     /// while its port never stops being held, so the name it answers on is
     /// only stopped when nothing is left listening on it (#130).
-    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped> {
+    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped<P, B::Host>> {
         let running = self.running.remove(&id)?;
         // This process holds nothing now, so the row stops saying it does;
         // what is left is the processes a later daemon would still find
@@ -280,15 +355,15 @@ impl Registry {
         Some(Stopped { running, last })
     }
 
-    fn holders(&self, key: &Key) -> impl Iterator<Item = (&ServerId, &Running)> {
+    fn holders(&self, key: &Key<P>) -> impl Iterator<Item = (&ServerId, &Running<P, B::Host>)> {
         self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
     /// A row promised to a run is in use like a running one: a run started
     /// in a moved worktree is promised the row its old place left behind,
     /// and that place is the one that is gone (ADR 0044).
-    pub fn reclaim(&mut self, mut gone: impl FnMut(&Key) -> bool) -> Vec<Record> {
-        let in_use: Vec<Key> = self
+    pub fn reclaim(&mut self, mut gone: impl FnMut(&Key<P>) -> bool) -> Vec<Record<P, B, C>> {
+        let in_use: Vec<Key<P>> = self
             .running
             .values()
             .map(|r| r.key.clone())
@@ -297,7 +372,7 @@ impl Registry {
         self.table.reclaim(|key| !in_use.contains(key) && gone(key))
     }
 
-    fn free_row_here(&self, key: &Key, base: &Name) -> Option<Key> {
+    fn free_row_here(&self, key: &Key<P>, base: &B) -> Option<Key<P>> {
         let free = self.free_rows(key, base);
         if let Some(here) = latest(free.here.into_iter()) {
             return Some(here);
@@ -313,14 +388,10 @@ impl Registry {
     /// with the same one. A row of this place that no run has been recorded
     /// for is not this run's — it may be the other server's, waiting for the
     /// port it has always had ([`Entry::run`], #148).
-    fn row_for_run(&self, key: &Key, base: &Name, command: &str) -> Option<Key> {
-        let id = devcmd::identity(command);
-        let ran = |(_, entry): &(&Key, &Entry)| {
-            entry
-                .run
-                .as_deref()
-                .is_some_and(|last| devcmd::identity(last) == id)
-        };
+    fn row_for_run(&self, key: &Key<P>, base: &B, command: &C) -> Option<Key<P>> {
+        let id = command.identity();
+        let ran =
+            |(_, entry): &Row<'_, P, B, C>| entry.run.as_ref().is_some_and(|last| last.identity() == id);
         let free = self.free_rows(key, base);
         if let Some(here) = latest(free.here.iter().copied().filter(&ran)) {
             return Some(here);
@@ -338,12 +409,19 @@ impl Registry {
     /// A row a run has been promised counts as in use, or the second of two
     /// runs started before either listens would be handed the name the first
     /// is already carrying in its environment (#148).
-    fn free_rows(&self, key: &Key, base: &Name) -> Free<'_> {
-        let running: Vec<&Key> = self.running.values().map(|r| &r.key).collect();
-        let promised: Vec<&Key> = self.reserved.values().map(|held| &held.key).collect();
-        let mut free = Free::default();
+    fn free_rows(&self, key: &Key<P>, base: &B) -> Free<'_, P, B, C> {
+        let running: Vec<&Key<P>> = self.running.values().map(|r| &r.key).collect();
+        let promised: Vec<&Key<P>> = self.reserved.values().map(|held| &held.key).collect();
+        let mut free = Free {
+            here: Vec::new(),
+            elsewhere: Vec::new(),
+        };
         for (old, entry) in self.table.iter() {
-            if &entry.base != base || running.contains(&old) || promised.contains(&old) {
+            if &entry.base != base
+                || matches!(old.slot, Slot::Run(_))
+                || running.contains(&old)
+                || promised.contains(&old)
+            {
                 continue;
             }
             if old.place == key.place {
@@ -381,7 +459,7 @@ impl Registry {
     /// only rows wearing the exact name this place wants, in another place,
     /// and only where this place has no row of its own: on a machine where
     /// nothing has moved, no rows and no syscalls.
-    fn left_behind<'a>(&self, elsewhere: Vec<(&'a Key, &'a Entry)>) -> Vec<(&'a Key, &'a Entry)> {
+    fn left_behind<'a>(&self, elsewhere: Vec<Row<'a, P, B, C>>) -> Vec<Row<'a, P, B, C>> {
         let presence = self.presence;
         elsewhere
             .into_iter()
@@ -390,15 +468,295 @@ impl Registry {
     }
 }
 
-#[derive(Default)]
-struct Free<'a> {
-    here: Vec<(&'a Key, &'a Entry)>,
-    elsewhere: Vec<(&'a Key, &'a Entry)>,
+type Row<'a, P, B, C> = (&'a Key<P>, &'a Entry<B, C>);
+
+struct Free<'a, P, B: Base, C> {
+    here: Vec<Row<'a, P, B, C>>,
+    elsewhere: Vec<Row<'a, P, B, C>>,
 }
 
-fn latest<'a>(rows: impl Iterator<Item = (&'a Key, &'a Entry)>) -> Option<Key> {
+fn latest<'a, P: Clone + 'a, B: Base + 'a, C: 'a>(
+    rows: impl Iterator<Item = Row<'a, P, B, C>>,
+) -> Option<Key<P>> {
     rows.max_by_key(|(_, entry)| entry.last_used)
         .map(|(old, _)| old.clone())
+}
+
+#[cfg(kani)]
+mod verification {
+    use std::array;
+
+    use super::*;
+    use crate::server::Scheme;
+
+    const ROWS: usize = 2;
+    const SERVERS: usize = 2;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, kani::Arbitrary)]
+    struct Colliding(u8);
+
+    impl Base for Colliding {
+        type Host = u8;
+
+        fn host(&self, suffix: u32) -> u8 {
+            self.0.wrapping_add((suffix - 1) as u8)
+        }
+    }
+
+    impl Command for u8 {
+        type Id = u8;
+
+        fn identity(&self) -> u8 {
+            *self
+        }
+    }
+
+    type Proved = Registry<u8, Colliding, u8, ROWS>;
+
+    fn any_record() -> Record<u8, Colliding, u8> {
+        Record {
+            key: kani::any(),
+            entry: Entry {
+                base: kani::any(),
+                name: kani::any(),
+                running: kani::any(),
+                last_used: kani::any(),
+                processes: kani::any(),
+                run: kani::any(),
+                device: None,
+            },
+        }
+    }
+
+    fn origin() -> Origin {
+        Origin::Plain { dir: String::new() }
+    }
+
+    fn upstream() -> Upstream {
+        Upstream {
+            addr: ([127, 0, 0, 1], 80).into(),
+            scheme: Scheme::Http,
+        }
+    }
+
+    fn any_id() -> ServerId {
+        ServerId {
+            pid: kani::any(),
+            port: kani::any(),
+        }
+    }
+
+    fn presence(key: &Key<u8>, _: &Entry<Colliding, u8>) -> Presence {
+        match key.place % 3 {
+            0 => Presence::Gone,
+            1 => Presence::Unreachable,
+            _ => Presence::Present,
+        }
+    }
+
+    fn any_registry() -> Proved {
+        let mut registry = Proved {
+            table: Table::from_rows(array::from_fn(|_| kani::any::<bool>().then(any_record))),
+            running: BTreeMap::new(),
+            reserved: BTreeMap::new(),
+            presence,
+        };
+        for _ in 0..SERVERS {
+            if kani::any() {
+                registry.running.insert(
+                    any_id(),
+                    Running {
+                        key: kani::any(),
+                        name: kani::any(),
+                        origin: origin(),
+                        upstream: upstream(),
+                        process_name: String::new(),
+                        process: kani::any(),
+                        since: kani::any(),
+                    },
+                );
+            }
+            if kani::any() {
+                registry.reserved.insert(
+                    kani::any(),
+                    Reservation {
+                        key: kani::any(),
+                        first: kani::any(),
+                        command: kani::any(),
+                    },
+                );
+            }
+        }
+        kani::assume(invariant(&registry));
+        registry
+    }
+
+    fn invariant(registry: &Proved) -> bool {
+        let table = &registry.table;
+        table.invariant()
+            && registry.running.iter().all(|(id, running)| {
+                running.key.slot == Slot::Port(id.port)
+                    && table
+                        .get(&running.key)
+                        .is_some_and(|entry| entry.running && entry.name == running.name)
+            })
+            && registry.reserved.iter().all(|(mark, held)| {
+                table.get(&held.key).is_some()
+                    && (!matches!(held.key.slot, Slot::Run(_)) || held.key.slot == Slot::Run(*mark))
+                    && registry
+                        .reserved
+                        .iter()
+                        .all(|(other, theirs)| other == mark || theirs.key != held.key)
+            })
+    }
+
+    fn same_rows_same_names(before: &Proved, after: &Proved) -> bool {
+        before.table.len() == after.table.len()
+            && before
+                .table
+                .iter()
+                .all(|(key, entry)| after.table.get(key).is_some_and(|now| now.name == entry.name))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn up_keeps_the_invariant() {
+        let mut registry = any_registry();
+        let id = any_id();
+        let behind = Behind {
+            process: kani::any(),
+            run: kani::any(),
+        };
+        let base: Colliding = kani::any();
+        let arrival = Arrival {
+            place: kani::any(),
+            device: None,
+            origin: origin(),
+            upstream: upstream(),
+            process_name: String::new(),
+        };
+
+        let outcome = registry.up_at(id, behind, arrival, &base, kani::any());
+
+        assert!(invariant(&registry));
+        if let Ok(up) = outcome {
+            assert!(
+                registry
+                    .running
+                    .get(&id)
+                    .is_some_and(|running| running.name == up.assigned.name)
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn reserve_keeps_the_invariant() {
+        let mut registry = any_registry();
+        let mark: Process = kani::any();
+        let command: u8 = kani::any();
+        let base: Colliding = kani::any();
+
+        let outcome = registry.reserve_at(mark, command, kani::any(), &base, kani::any());
+
+        assert!(invariant(&registry));
+        if let Ok(reserved) = outcome {
+            assert!(
+                registry
+                    .reserved
+                    .get(&mark)
+                    .and_then(|held| registry.table.get(&held.key))
+                    .is_some_and(|entry| entry.name == reserved.name)
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn down_keeps_the_invariant_and_frees_what_it_held() {
+        let mut registry = any_registry();
+        let before = registry.clone();
+        let id = any_id();
+
+        let stopped = registry.down(id, kani::any());
+
+        assert!(invariant(&registry));
+        assert!(same_rows_same_names(&before, &registry));
+        assert!(registry.reserved == before.reserved);
+        assert!(!registry.running.contains_key(&id));
+        assert!(registry.running.len() + usize::from(stopped.is_some()) == before.running.len());
+        assert!(
+            registry
+                .running
+                .iter()
+                .all(|(other, running)| before.running.get(other) == Some(running))
+        );
+        if let Some(Stopped { running, last }) = stopped {
+            assert!(before.running.get(&id) == Some(&running));
+            assert!(last == registry.running.values().all(|other| other.key != running.key));
+            let row = registry.table.get(&running.key);
+            assert!(
+                running
+                    .process
+                    .is_none_or(|p| row.is_none_or(|entry| !entry.processes.contains(p)))
+            );
+            assert!(!last || row.is_none_or(|entry| !entry.running));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn sweep_keeps_the_invariant_and_frees_what_it_held() {
+        let mut registry = any_registry();
+        let before = registry.clone();
+        let ended: Process = kani::any();
+
+        let dropped = registry.sweep_reserved(|mark| mark != ended);
+
+        assert!(invariant(&registry));
+        assert!(!registry.reserved.contains_key(&ended));
+        assert!(registry.running == before.running);
+        assert!(
+            before
+                .reserved
+                .iter()
+                .all(|(mark, held)| *mark == ended || registry.reserved.get(mark) == Some(held))
+        );
+        assert!(
+            registry.reserved.len() + usize::from(before.reserved.contains_key(&ended))
+                == before.reserved.len()
+        );
+        assert!(dropped.len() <= 1);
+        assert!(dropped.iter().all(|record| {
+            before
+                .reserved
+                .get(&ended)
+                .is_some_and(|held| held.key == record.key)
+                && matches!(record.key.slot, Slot::Run(_))
+        }));
+        assert!(registry.table.len() + dropped.len() == before.table.len());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn reclaim_keeps_the_invariant_and_spares_what_is_in_use() {
+        let mut registry = any_registry();
+        let before = registry.clone();
+        let mask: u8 = kani::any();
+
+        let reclaimed = registry.reclaim(|key| key.place & mask != 0);
+
+        assert!(invariant(&registry));
+        assert!(registry.running == before.running);
+        assert!(registry.reserved == before.reserved);
+        assert!(reclaimed.iter().all(|record| record.key.place & mask != 0));
+        assert!(registry.table.len() + reclaimed.len() == before.table.len());
+    }
 }
 
 #[cfg(test)]
@@ -1316,6 +1674,28 @@ mod tests {
             .unwrap();
         assert_eq!(host(&kept.name), "main.shop.localhost");
         assert_eq!(host(&told.name), "main-2.shop.localhost");
+    }
+
+    #[test]
+    fn a_full_table_does_not_hand_a_promised_name_to_another_run() {
+        let mut registry = Registry::new(Table::new());
+        let first = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 1);
+        for n in 1..registry.table().capacity() {
+            let pid = u32::try_from(n).unwrap() + 100;
+            up(&mut registry, id(pid, 3000), &format!("/src/shop/apps/a{n}"), 2);
+        }
+        let second = registry.reserve(
+            process(2, 20),
+            "pnpm storybook".to_owned(),
+            placement("/src/shop"),
+            3,
+        );
+        assert!(second.is_err() || second.unwrap().name != first.name);
+        assert!(
+            registry
+                .promised()
+                .all(|(_, key)| registry.table().get(key).is_some())
+        );
     }
 
     fn key_at(port: u16) -> Key {

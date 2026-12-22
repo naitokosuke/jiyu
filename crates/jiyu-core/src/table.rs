@@ -229,6 +229,11 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
+    #[cfg(kani)]
+    pub(crate) fn from_rows(rows: [Option<Record<P, B, C>>; N]) -> Self {
+        Self { rows: Box::new(rows) }
+    }
+
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
         let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
         let excess = records.len().saturating_sub(N);
@@ -296,7 +301,18 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         process: Option<Process>,
         now: u64,
     ) -> Result<Assigned<P, B, C>, Full> {
-        self.take(key, base, process, true, now)
+        self.assign_sparing(key, base, process, now, |_| false)
+    }
+
+    pub fn assign_sparing(
+        &mut self,
+        key: Key<P>,
+        base: &B,
+        process: Option<Process>,
+        now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
+    ) -> Result<Assigned<P, B, C>, Full> {
+        self.take(key, base, process, true, now, spare)
     }
 
     /// A held name is a stopped name in every way that shows — it is in the
@@ -314,7 +330,18 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         command: C,
         now: u64,
     ) -> Result<Assigned<P, B, C>, Full> {
-        let assigned = self.take(key.clone(), base, None, false, now)?;
+        self.reserve_sparing(key, base, command, now, |_| false)
+    }
+
+    pub fn reserve_sparing(
+        &mut self,
+        key: &Key<P>,
+        base: &B,
+        command: C,
+        now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
+    ) -> Result<Assigned<P, B, C>, Full> {
+        let assigned = self.take(key.clone(), base, None, false, now, spare)?;
         self.remember_run(key, command);
         Ok(assigned)
     }
@@ -341,6 +368,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         process: Option<Process>,
         running: bool,
         now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
     ) -> Result<Assigned<P, B, C>, Full> {
         if let Some(record) = self.row_mut(&key) {
             record.entry.running = running;
@@ -355,7 +383,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             });
         }
 
-        let reclaimed = self.make_room()?;
+        let reclaimed = self.make_room(spare)?;
         let name = self.unique(base);
         let mut processes = Holders::default();
         if let Some(process) = process {
@@ -475,7 +503,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .expect("an unused suffix exists")
     }
 
-    fn make_room(&mut self) -> Result<Vec<Record<P, B, C>>, Full> {
+    fn make_room(&mut self, spare: impl Fn(&Key<P>) -> bool) -> Result<Vec<Record<P, B, C>>, Full> {
         if self.rows.iter().any(Option::is_none) {
             return Ok(Vec::new());
         }
@@ -484,7 +512,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .iter()
             .enumerate()
             .filter_map(|(i, row)| row.as_ref().map(|record| (i, record)))
-            .filter(|(_, record)| !record.entry.running)
+            .filter(|(_, record)| !record.entry.running && !spare(&record.key))
             .min_by_key(|(_, record)| record.entry.last_used)
             .map(|(i, _)| i);
         match oldest.and_then(|i| self.rows[i].take()) {
