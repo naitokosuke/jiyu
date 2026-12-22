@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
 
+use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
@@ -467,10 +468,9 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let proxy = proxy.clone();
         tokio::spawn(serve_connection(
             stream,
@@ -512,10 +512,9 @@ async fn answer_each<F>(listener: TcpListener, answer: F)
 where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let answer = answer.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
@@ -568,10 +567,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
@@ -599,17 +597,21 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     }
 }
 
-pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
-    match listener.accept().await {
-        Ok((stream, peer)) => {
-            let _ = stream.set_nodelay(true);
-            Some((stream, peer))
-        }
-        Err(err) => {
-            tracing::warn!(addr = ?listener.local_addr().ok(), %err, "accepting a connection on this address failed; jiyu goes on accepting the next one");
-            None
-        }
-    }
+pub(crate) async fn accept(
+    listener: &TcpListener,
+    patience: &mut Patience,
+) -> (tokio::net::TcpStream, SocketAddr) {
+    let (stream, peer) = patience
+        .accept(
+            || listener.accept(),
+            || match listener.local_addr() {
+                Ok(addr) => addr.to_string(),
+                Err(err) => format!("an address that cannot be read ({err})"),
+            },
+        )
+        .await;
+    let _ = stream.set_nodelay(true);
+    (stream, peer)
 }
 
 async fn serve_connection(

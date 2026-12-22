@@ -139,17 +139,12 @@ impl ControlServer {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> anyhow::Result<()> {
         let mut shutdown = std::pin::pin!(shutdown);
+        let mut patience = jiyu_proxy::accept::Patience::default();
         loop {
-            let accepted = tokio::select! {
+            let accepted = patience.accept(|| self.listener.accept(), || self.path.display());
+            let (stream, _) = tokio::select! {
                 () = &mut shutdown => break,
-                accepted = self.listener.accept() => accepted,
-            };
-            let stream = match accepted {
-                Ok((stream, _)) => stream,
-                Err(err) => {
-                    tracing::debug!(%err, "accepting a control connection failed");
-                    continue;
-                }
+                accepted = accepted => accepted,
             };
             // Read once, from the connection itself: the socket's own
             // permissions already keep others out, and this holds even if
