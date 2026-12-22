@@ -140,7 +140,11 @@ mod tests {
         let rowless = network_finding(true, Some(&jiyu_api::Servers::default()));
         assert_eq!(rowless.state, State::Unknown);
         assert_eq!(rowless.fix, Some(Fix::RestartDaemon));
-        assert!(rowless.detail.contains("older than this jiyu"), "{}", rowless.detail);
+        assert!(
+            rowless.detail.contains("older than this jiyu"),
+            "{}",
+            rowless.detail
+        );
     }
 
     #[test]
