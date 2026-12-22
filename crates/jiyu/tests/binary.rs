@@ -349,7 +349,10 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         let started = std::time::Instant::now();
         let ran = machine.jiyu(args);
         assert_eq!(ran.code, Some(3), "jiyu {args:?}\n{ran:?}");
-        assert!(started.elapsed() < DEADLINE, "jiyu {args:?} waited for a daemon that is not there");
+        assert!(
+            started.elapsed() < DEADLINE,
+            "jiyu {args:?} waited for a daemon that is not there"
+        );
         assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stderr.contains("jiyu doctor"), "jiyu {args:?}\n{ran:?}");

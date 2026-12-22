@@ -197,7 +197,7 @@ pub async fn url(all: bool, wait: Option<u64>) -> anyhow::Result<ExitCode> {
         let servers = match client::servers(&socket).await {
             Ok(servers) => servers,
             Err(err) if err.is::<client::NoAnswer>() => {
-                eprintln!("Error: {:?}", crate::silence::explained(err));
+                crate::report::failure(&crate::silence::explained(err));
                 return Ok(ExitCode::from(URL_UNAVAILABLE));
             }
             Err(err) => return Err(err),
