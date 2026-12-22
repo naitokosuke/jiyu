@@ -144,3 +144,35 @@ pub async fn reclaim_deleted(core: mpsc::Sender<state::Incoming>, records: watch
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_save_that_fails_or_panics_does_not_stop_the_next_one() {
+        let (publish, latest) = watch::channel(0u32);
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let saving = tokio::spawn(save_each(
+            latest,
+            move |value: u32| {
+                seen_tx.send(value).unwrap();
+                match value {
+                    1 => Err("the disk is full"),
+                    2 => panic!("a save that panics"),
+                    _ => Ok(()),
+                }
+            },
+            "saving failed",
+            "saving panicked",
+        ));
+
+        for value in 1..=3 {
+            publish.send(value).unwrap();
+            assert_eq!(seen.recv().await, Some(value));
+        }
+        drop(publish);
+        saving.await.expect("the saving loop ends when nothing publishes any more");
+        assert_eq!(seen.recv().await, None);
+    }
+}
