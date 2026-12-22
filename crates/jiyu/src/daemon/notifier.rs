@@ -77,7 +77,7 @@ impl Told {
                 "saving which CORS refusals were told failed, so the next daemon may tell them again"
             ),
             Err(err) => {
-                tracing::warn!(%err, file = %self.path.display(), "saving which CORS refusals were told panicked")
+                tracing::warn!(%err, file = %self.path.display(), "saving which CORS refusals were told panicked");
             }
         }
         true
