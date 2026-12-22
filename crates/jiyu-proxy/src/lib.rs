@@ -7,6 +7,8 @@ pub mod guide;
 pub mod intercept;
 pub mod routes;
 
-pub use forward::{Proxy, Timeouts, serve, serve_redirect, serve_redirect_for, serve_reserved, serve_tls, tls_config};
+pub use forward::{
+    Proxy, Timeouts, serve, serve_redirect, serve_redirect_for, serve_reserved, serve_tls, tls_config,
+};
 pub use intercept::{Intercept, serve_intercept};
 pub use routes::{Route, RouteHub, Routes, SharedRoutes};
