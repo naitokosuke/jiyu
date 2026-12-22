@@ -725,7 +725,6 @@ dependencies = [
 name = "jiyu-platform"
 version = "0.1.1"
 dependencies = [
- "aws-lc-rs",
  "block2",
  "libc",
  "listeners",
@@ -734,7 +733,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "proptest",
- "rcgen",
  "sysinfo",
  "tempfile",
  "thiserror",

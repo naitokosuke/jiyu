@@ -123,28 +123,34 @@ pub fn installed(common_name: &str) -> Vec<String> {
 }
 
 fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
-    certificates(printed)
-        .filter_map(|block| x509_parser::pem::parse_x509_pem(block.as_bytes()).ok())
-        .filter(|(_, pem)| {
-            pem.parse_x509().is_ok_and(|certificate| {
-                let names: Vec<_> = certificate
-                    .subject()
-                    .iter_common_name()
-                    .map(|name| name.as_str().ok())
-                    .collect();
-                names == [Some(common_name)]
+    fingerprinted(printed)
+        .filter(|(_, block)| {
+            x509_parser::pem::parse_x509_pem(block.as_bytes()).is_ok_and(|(_, pem)| {
+                pem.parse_x509().is_ok_and(|certificate| {
+                    let names: Vec<_> = certificate
+                        .subject()
+                        .iter_common_name()
+                        .map(|name| name.as_str().ok())
+                        .collect();
+                    names == [Some(common_name)]
+                })
             })
         })
-        .map(|(_, pem)| sha1(&pem.contents))
+        .map(|(hash, _)| hash.to_owned())
         .collect()
 }
 
-fn sha1(der: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, der);
-    digest.as_ref().iter().fold(String::new(), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02X}");
-        hex
+fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    printed.split_inclusive(END).filter_map(|block| {
+        let (before, certificate) = block.split_at(block.find(BEGIN)?);
+        let hash = before
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+            .last()?
+            .trim();
+        (!hash.is_empty()).then_some((hash, certificate.trim()))
     })
 }
 
@@ -333,7 +339,7 @@ fn find_command(common_name: &str) -> Command {
     let mut command = Command::new("/usr/bin/security");
     command
         .arg("find-certificate")
-        .args(["-a", "-c", common_name, "-p"])
+        .args(["-a", "-c", common_name, "-Z", "-p"])
         .arg(SYSTEM_KEYCHAIN);
     command
 }
@@ -399,28 +405,16 @@ mod tests {
             find_command("jiyu Local Root CA").get_program(),
             "/usr/bin/security"
         );
-        let named = |common_name: &str| {
-            let mut params = rcgen::CertificateParams::default();
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, common_name);
-            let key = rcgen::KeyPair::generate().unwrap();
-            let certificate = params.self_signed(&key).unwrap();
-            (certificate.pem(), sha1(certificate.der()))
-        };
-        let (ours, our_hash) = named("jiyu Local Root CA");
-        let (older, older_hash) = named("jiyu Local Root CA");
-        let (longer, _) = named("jiyu Local Root CA by someone else");
-        let (inside, _) = named("Not the jiyu Local Root CA");
+        let ours = include_str!("../testdata/ours.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        let inside = include_str!("../testdata/inside.pem");
         let printed = format!(
-            "SHA-256 hash: 00\nSHA-1 hash: 00\n{longer}SHA-1 hash: 00\n{ours}{inside}SHA-1 hash: 00\n{older}"
+            "SHA-256 hash: 01\nSHA-1 hash: 0A\n{longer}SHA-256 hash: 02\nSHA-1 hash: 0B\n{ours}\
+             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{ours}SHA-1 hash: \n{ours}"
         );
-        assert_eq!(
-            named_exactly(&printed, "jiyu Local Root CA"),
-            [our_hash, older_hash]
-        );
+        assert_eq!(named_exactly(&printed, "jiyu Local Root CA"), ["0B", "0D"]);
         assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
-        assert_eq!(sha1(b""), "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709");
+        assert!(named_exactly(ours, "jiyu Local Root CA").is_empty());
     }
 
     #[cfg(target_os = "macos")]
