@@ -142,8 +142,9 @@ mod verification {
         let approved = ApprovedByHost::new(BTreeMap::from([(
             "a.localhost".to_owned(),
             Approved {
+                rewrites: BTreeMap::new(),
+                allow_cors: Vec::new(),
                 forwards: forwards.clone(),
-                ..Approved::default()
             },
         )]));
         let asked = request.path_and_query();
