@@ -81,7 +81,7 @@ fn parse_version(version: &str) -> (u32, u32, u32) {
 
 /// Bun reads `NODE_EXTRA_CA_CERTS` fully from 1.2.3, and the 1.3 line lost
 /// it until 1.3.2.
-fn bun_problem(version: &str) -> Option<String> {
+pub fn bun_problem(version: &str) -> Option<String> {
     let v = parse_version(version);
     let bad = v < (1, 2, 3) || ((1, 3, 0)..(1, 3, 2)).contains(&v);
     bad.then(|| format!("Bun {version} misses NODE_EXTRA_CA_CERTS; upgrade to 1.3.2 or later"))
