@@ -675,4 +675,97 @@ mod tests {
         assert!(exists(dir.path()));
         assert!(root_path(dir.path()).is_file());
     }
+
+    #[test]
+    fn a_scope_of_no_names_is_the_loopback_addresses_alone() {
+        assert_eq!(permitted_scope(&[]), "the loopback addresses");
+        assert_eq!(
+            permitted_scope(&["localhost"]),
+            "names under .localhost and for the loopback addresses"
+        );
+        assert_eq!(
+            permitted_scope(&["localhost", "test", "dev"]),
+            "names under .localhost, .test and .dev and for the loopback addresses"
+        );
+    }
+
+    #[test]
+    fn removing_the_ca_takes_every_file_and_can_be_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+
+        remove(dir.path()).unwrap();
+        assert!(!exists(dir.path()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        remove(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_removed_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(INTERMEDIATE_FILE)).unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_FILE).join("x"), "").unwrap();
+
+        let (file, err) = remove(dir.path()).unwrap_err();
+        assert_eq!(file, INTERMEDIATE_FILE);
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_damaged_key_makes_the_ca_unusable_rather_than_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_KEY_FILE), "not a key").unwrap();
+
+        let err = Authority::load(dir.path()).err().unwrap();
+        assert!(matches!(&err, CaError::Invalid { dir: d, .. } if d == dir.path()), "{err}");
+        assert!(err.to_string().starts_with("the CA files in "), "{err}");
+    }
+
+    #[test]
+    fn a_damaged_enclave_key_makes_the_ca_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), "not a wrapped key").unwrap();
+
+        assert!(matches!(
+            Authority::load(dir.path()),
+            Err(CaError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn a_ca_with_its_key_file_gone_says_what_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+
+        assert!(matches!(Authority::load(dir.path()), Err(CaError::Io(_))));
+    }
+
+    #[test]
+    fn a_damaged_certificate_beside_a_good_key_makes_the_ca_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        write(
+            &dir.path().join(INTERMEDIATE_KEY_FILE),
+            key.serialize_pem().as_bytes(),
+            0o600,
+        )
+        .unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+
+        assert!(matches!(
+            Authority::load(dir.path()),
+            Err(CaError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn a_leaf_just_issued_is_still_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let leaf = authority(&dir).issue("main.shop.localhost").unwrap();
+        assert!(leaf.still_good());
+    }
 }
