@@ -113,11 +113,6 @@ pub fn load_from(path: &Path) -> Approvals {
     read_json_or_default(path)
 }
 
-pub fn save(approvals: &Approvals) -> anyhow::Result<()> {
-    write_json(&path()?, approvals)?;
-    Ok(())
-}
-
 /// In the data directory, which `jiyu uninstall` removes; never in the
 /// repository (ADR 0016).
 pub fn path() -> anyhow::Result<PathBuf> {
