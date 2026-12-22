@@ -372,28 +372,33 @@ impl State {
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
         }
-        let taken: HashSet<&Name> = self
-            .registry
-            .table()
+        let table = self.registry.table();
+        let taken: std::cell::OnceCell<HashSet<&Name>> = std::cell::OnceCell::new();
+        let mut running_rows: Vec<(&Key, &Name)> = table
             .iter()
-            .map(|(_, entry)| &entry.name)
+            .filter(|(_, entry)| entry.running)
+            .map(|(key, entry)| (key, &entry.base))
             .collect();
+        running_rows.sort_by(|a, b| a.0.cmp(b.0));
+        let base_of = |key: &Key| match running_rows.binary_search_by(|(row, _)| (*row).cmp(key)) {
+            Ok(at) => running_rows[at].1,
+            Err(_) => &table.get(key).expect("a running key is in the table").base,
+        };
         by_server
             .into_values()
             .map(|mut processes| {
                 processes.sort_by_key(|(id, running)| (running.since, id.pid));
                 let (id, running) = processes[0];
-                let base = &self
-                    .registry
-                    .table()
-                    .get(&running.key)
-                    .expect("a running key is in the table")
-                    .base;
+                let base = base_of(&running.key);
                 let mut pids: Vec<u32> = processes.iter().map(|(id, _)| id.pid).collect();
                 pids.sort_unstable();
                 RunningServer {
                     url: url(tld, &running.name),
-                    collides_with: (base != &running.name && taken.contains(base)).then(|| url(tld, base)),
+                    collides_with: (base != &running.name
+                        && taken
+                            .get_or_init(|| table.iter().map(|(_, entry)| &entry.name).collect())
+                            .contains(base))
+                    .then(|| url(tld, base)),
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
@@ -492,7 +497,9 @@ impl From<TiedPort> for crate::ports::Entry {
 }
 
 pub fn url(tld: Tld, name: &Name) -> String {
-    format!("https://{}", name.host(tld.as_str()))
+    let mut url = String::from("https://");
+    name.push_host(&mut url, tld.as_str());
+    url
 }
 
 fn url_of(tld: Tld, record: &Record) -> String {
@@ -571,6 +578,16 @@ mod tests {
             self.announcements.extend(effects.announcements.iter().cloned());
             effects
         }
+    }
+
+    #[test]
+    fn ties_sent_over_the_api_come_back_as_the_same_entries() {
+        let mut ports = Ports::default();
+        ports.add(3000, PathBuf::from("/src/shop"));
+        ports.add(8080, PathBuf::from("/src/blog"));
+
+        let back: Vec<crate::ports::Entry> = tied(&ports).into_iter().map(Into::into).collect();
+        assert_eq!(back, ports.ports);
     }
 
     #[test]
@@ -1088,7 +1105,7 @@ mod tests {
     #[test]
     fn tying_and_untying_ports_answers_with_what_remains() {
         let mut state = state();
-        let mut change = |change: PortChange| {
+        let change = |state: &mut State, change: PortChange| {
             state
                 .change_ports(change)
                 .into_iter()
@@ -1097,28 +1114,41 @@ mod tests {
         };
 
         assert_eq!(
-            change(PortChange::Tie {
-                port: 5173,
-                dir: PathBuf::from("/src/shop"),
-            }),
+            change(
+                &mut state,
+                PortChange::Tie {
+                    port: 5173,
+                    dir: PathBuf::from("/src/shop"),
+                }
+            ),
             [(5173, "/src/shop".to_owned())]
         );
         assert_eq!(
-            change(PortChange::Tie {
-                port: 3000,
-                dir: PathBuf::from("/src/blog"),
-            }),
+            state.ports().get(5173).map(|entry| display(&entry.dir)),
+            Some("/src/shop".to_owned())
+        );
+        assert_eq!(
+            change(
+                &mut state,
+                PortChange::Tie {
+                    port: 3000,
+                    dir: PathBuf::from("/src/blog"),
+                }
+            ),
             [(3000, "/src/blog".to_owned()), (5173, "/src/shop".to_owned())],
             "in port order"
         );
         assert_eq!(
-            change(PortChange::Untie { port: 5173 }),
+            change(&mut state, PortChange::Untie { port: 5173 }),
             [(3000, "/src/blog".to_owned())]
         );
         assert_eq!(
-            change(PortChange::UntieAll {
-                dir: PathBuf::from("/src/blog"),
-            }),
+            change(
+                &mut state,
+                PortChange::UntieAll {
+                    dir: PathBuf::from("/src/blog"),
+                }
+            ),
             []
         );
     }
