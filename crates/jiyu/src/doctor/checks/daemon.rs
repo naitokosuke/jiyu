@@ -149,6 +149,30 @@ mod tests {
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
     }
 
+    #[test]
+    fn the_daemons_resources_are_said_in_whole_megabytes() {
+        assert_eq!(resources(None), "");
+        let usage = jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.5,
+            resident_memory_bytes: 30 * 1024 * 1024 + 1,
+            peak_memory_bytes: 42 * 1024 * 1024 + 1024 * 1024 - 1,
+        };
+        assert_eq!(
+            resources(Some(usage)),
+            ", using 1.50% of a core since it started and holding 30 MB of the 50 MB it is \
+             allowed, 42 MB at its peak"
+        );
+        let older = jiyu_api::Usage {
+            resident_memory_bytes: 0,
+            ..usage
+        };
+        assert_eq!(
+            resources(Some(older)),
+            ", using 1.50% of a core since it started and holding 42 MB at its peak"
+        );
+    }
+
     fn usage(resident_memory_bytes: u64) -> jiyu_api::Usage {
         jiyu_api::Usage {
             uptime_seconds: 100.0,
