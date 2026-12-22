@@ -156,22 +156,9 @@ fn child() {
     });
 }
 
-#[allow(clippy::undocumented_unsafe_blocks)]
 fn lower_descriptor_limit() {
     let lowest_free = std::fs::File::open("/dev/null").unwrap();
     let limit = u64::try_from(lowest_free.as_raw_fd()).unwrap() + SPARE_DESCRIPTORS;
     drop(lowest_free);
-    let mut rlimit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlimit) },
-        0
-    );
-    rlimit.rlim_cur = limit;
-    assert_eq!(
-        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const rlimit) },
-        0
-    );
+    jiyu_platform::limit_open_files(limit).unwrap();
 }
