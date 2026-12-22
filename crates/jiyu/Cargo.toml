@@ -35,7 +35,6 @@ tracing-subscriber.workspace = true
 toml = "1"
 
 [dev-dependencies]
-libc.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 # The repeated checks are minutes apart, and a test that waited them out
