@@ -8,6 +8,8 @@
 mod mutants;
 mod probe;
 mod prune;
+#[cfg(test)]
+mod scratch;
 
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;

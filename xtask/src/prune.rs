@@ -24,6 +24,11 @@ struct Worktree {
 }
 
 pub(crate) fn run() -> ExitCode {
+    prune(&|| Command::new("git"), &merged_on_github)
+}
+
+fn prune(git_command: &dyn Fn() -> Command, github: &dyn Fn(&str) -> Option<bool>) -> ExitCode {
+    let git = |args: &[&str]| git(git_command, args);
     let Some(listing) = git(&["worktree", "list", "--porcelain"]) else {
         return ExitCode::FAILURE;
     };
@@ -45,7 +50,7 @@ pub(crate) fn run() -> ExitCode {
             eprintln!("- {shown}: on a detached HEAD, left alone");
             continue;
         };
-        match merged(branch) {
+        match merged(git_command, github, branch) {
             Some(true) => {}
             Some(false) => {
                 eprintln!("- {shown}: {branch} is not merged, left alone");
@@ -101,14 +106,22 @@ fn parse(listing: &str) -> Vec<Worktree> {
 }
 
 /// `None` when it could not be told, which leaves the worktree alone.
-fn merged(branch: &str) -> Option<bool> {
-    let ancestor = Command::new("git")
+fn merged(
+    git_command: &dyn Fn() -> Command,
+    github: &dyn Fn(&str) -> Option<bool>,
+    branch: &str,
+) -> Option<bool> {
+    let ancestor = git_command()
         .args(["merge-base", "--is-ancestor", branch, BASE])
         .status()
         .ok()?;
     if ancestor.success() {
         return Some(true);
     }
+    github(branch)
+}
+
+fn merged_on_github(branch: &str) -> Option<bool> {
     let out = Command::new("gh")
         .args([
             "pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length",
@@ -130,8 +143,8 @@ fn merged(branch: &str) -> Option<bool> {
     }
 }
 
-fn git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).output().ok()?;
+fn git(git_command: &dyn Fn() -> Command, args: &[&str]) -> Option<String> {
+    let out = git_command().args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -142,6 +155,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::scratch::Scratch;
 
     #[test]
     fn reads_branches_locks_and_detached_heads_from_the_listing() {
@@ -167,5 +181,99 @@ mod tests {
                 (Path::new("/tmp/c"), Some("x"), true),
             ]
         );
+    }
+
+    fn worktree(scratch: &Scratch, name: &str) {
+        scratch.git(
+            "main",
+            &["worktree", "add", "-q", "-b", name, &format!("../wt/{name}")],
+        );
+    }
+
+    fn remains(scratch: &Scratch, name: &str) -> (bool, bool) {
+        let worktree = scratch.path(&format!("wt/{name}")).exists();
+        let branch = !scratch.git("main", &["branch", "--list", name]).is_empty();
+        (worktree, branch)
+    }
+
+    #[test]
+    fn removes_only_the_merged_clean_worktrees() {
+        let scratch = Scratch::new("prune");
+        scratch.repository();
+        for name in [
+            "merged",
+            "squashed",
+            "unmerged",
+            "dirty",
+            "untracked",
+            "locked",
+            "unknown",
+        ] {
+            worktree(&scratch, name);
+            scratch.commit(&format!("wt/{name}"), &format!("{name}.txt"), name);
+        }
+        for name in ["merged", "dirty", "untracked", "locked"] {
+            scratch.git("main", &["merge", "-q", "--no-ff", "-m", name, name]);
+        }
+        scratch.git("main", &["merge", "-q", "--squash", "squashed"]);
+        scratch.git("main", &["commit", "-q", "-m", "squashed"]);
+        scratch.git("main", &["push", "-q", "origin", "main"]);
+        scratch.git("main", &["worktree", "add", "-q", "--detach", "../wt/detached"]);
+
+        scratch.write("wt/merged/target/debug/big", "build output");
+        scratch.write("wt/dirty/dirty.txt", "edited after the merge");
+        scratch.write("wt/untracked/notes.txt", "not added");
+        scratch.git("main", &["worktree", "lock", "../wt/locked"]);
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let github = |branch: &str| {
+            asked.borrow_mut().push(branch.to_owned());
+            match branch {
+                "squashed" => Some(true),
+                "unknown" => None,
+                _ => Some(false),
+            }
+        };
+        let code = prune(&scratch.git_command(&scratch.path("main")), &github);
+
+        assert_eq!(code, ExitCode::FAILURE, "GitHub could not be asked about one");
+        assert_eq!(remains(&scratch, "merged"), (false, false));
+        assert_eq!(remains(&scratch, "squashed"), (false, false));
+        for kept in ["unmerged", "dirty", "untracked", "locked", "unknown"] {
+            assert_eq!(remains(&scratch, kept), (true, true), "{kept}");
+        }
+        assert!(scratch.path("wt/detached").exists());
+        assert_eq!(
+            std::fs::read_to_string(scratch.path("wt/dirty/dirty.txt")).unwrap(),
+            "edited after the merge"
+        );
+        assert!(scratch.path("wt/untracked/notes.txt").exists());
+        assert_eq!(*asked.borrow(), ["squashed", "unknown", "unmerged"]);
+    }
+
+    #[test]
+    fn succeeds_when_everything_was_told_and_leaves_the_checkout_it_runs_from() {
+        let scratch = Scratch::new("prune-here");
+        scratch.repository();
+        for name in ["here", "elsewhere"] {
+            worktree(&scratch, name);
+            scratch.commit(&format!("wt/{name}"), &format!("{name}.txt"), name);
+            scratch.git("main", &["merge", "-q", "--no-ff", "-m", name, name]);
+        }
+        scratch.git("main", &["push", "-q", "origin", "main"]);
+
+        let code = prune(&scratch.git_command(&scratch.path("wt/here")), &|_| Some(false));
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(remains(&scratch, "here"), (true, true));
+        assert_eq!(remains(&scratch, "elsewhere"), (false, false));
+        assert!(scratch.path("main").exists());
+    }
+
+    #[test]
+    fn fails_and_removes_nothing_outside_a_repository() {
+        let scratch = Scratch::new("prune-none");
+        let code = prune(&scratch.git_command(&scratch.root), &|_| Some(true));
+        assert_eq!(code, ExitCode::FAILURE);
     }
 }
