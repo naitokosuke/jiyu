@@ -768,7 +768,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
 
-        assert!(matches!(Authority::load(dir.path()), Err(CaError::Io(_))));
+        let err = Authority::load(dir.path()).err().unwrap();
+        assert!(
+            matches!(&err, CaError::Io { path, .. } if *path == dir.path().join(INTERMEDIATE_KEY_FILE)),
+            "{err}"
+        );
     }
 
     #[test]
