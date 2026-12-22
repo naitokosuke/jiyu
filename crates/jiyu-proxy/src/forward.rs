@@ -16,7 +16,6 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
 use jiyu_core::proxy as decide;
 use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
@@ -29,6 +28,7 @@ use tokio_stream::StreamExt as _;
 
 use crate::compat;
 use crate::guide::{self, Situation};
+use crate::limits::{Limits, Slots, accept, auto_builder};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -115,6 +115,7 @@ pub struct Proxy {
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    pub(crate) limits: Limits,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -154,6 +155,7 @@ impl Proxy {
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             outside: outside::Outside::default(),
+            limits: Limits::default(),
         }
     }
 
@@ -162,6 +164,12 @@ impl Proxy {
     #[must_use]
     pub fn trusting(mut self, roots: crate::intercept::Roots) -> Self {
         self.outside = outside::Outside::trusting(roots);
+        self
+    }
+
+    #[must_use]
+    pub fn limited(mut self, limits: Limits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -467,8 +475,9 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let slots = Slots::new(&proxy.limits);
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
+        let Some((stream, peer)) = accept(&listener, &slots).await else {
             continue;
         };
         let proxy = proxy.clone();
@@ -487,7 +496,7 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
-    answer_each(listener, redirect_to_https).await;
+    answer_each(listener, Limits::default(), redirect_to_https).await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -496,7 +505,8 @@ pub async fn serve_redirect(listener: TcpListener) {
 /// forwarded from here: the number is held so that no dev server has it,
 /// and the page is what makes that visible to whoever opens it.
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
-    answer_each(listener, move |req| {
+    let limits = proxy.limits;
+    answer_each(listener, limits, move |req| {
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
             jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
@@ -508,12 +518,13 @@ pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16,
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, answer: F)
+async fn answer_each<F>(listener: TcpListener, limits: Limits, answer: F)
 where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
+    let slots = Slots::new(&limits);
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
+        let Some((stream, peer)) = accept(&listener, &slots).await else {
             continue;
         };
         let answer = answer.clone();
@@ -522,8 +533,10 @@ where
                 let res = answer(&req);
                 async move { Ok::<_, Infallible>(res) }
             });
-            let builder = auto::Builder::new(TokioExecutor::new());
-            if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
+            if let Err(err) = auto_builder(&limits)
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+            {
                 tracing::debug!(%err, %peer, "connection ended with an error");
             }
         });
@@ -568,8 +581,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
+    let slots = Slots::new(&proxy.limits);
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
+        let Some((stream, peer)) = accept(&listener, &slots).await else {
             continue;
         };
         let proxy = proxy.clone();
@@ -599,27 +613,14 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     }
 }
 
-pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
-    match listener.accept().await {
-        Ok((stream, peer)) => {
-            let _ = stream.set_nodelay(true);
-            Some((stream, peer))
-        }
-        Err(err) => {
-            tracing::warn!(%err, "accepting a connection failed");
-            None
-        }
-    }
-}
-
 async fn serve_connection(
     io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     conn: Conn,
     proxy: Arc<Proxy>,
 ) {
     let peer = conn.peer;
+    let builder = auto_builder(&proxy.limits);
     let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
-    let builder = auto::Builder::new(TokioExecutor::new());
     if let Err(err) = builder
         .serve_connection_with_upgrades(TokioIo::new(io), service)
         .await
