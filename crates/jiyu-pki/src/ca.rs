@@ -256,7 +256,10 @@ impl rcgen::SigningKey for CaKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
         match self {
             Self::Enclave(key) => key.sign(message).map_err(|err| {
-                tracing::error!(%err, "the Secure Enclave did not sign");
+                tracing::error!(
+                    %err,
+                    "the Secure Enclave did not sign with the CA's key, so no certificate is issued; `jiyu trust --renew` makes a new CA"
+                );
                 rcgen::Error::RemoteKeyError
             }),
             Self::File(key) => key.sign(message),
