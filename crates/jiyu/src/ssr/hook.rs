@@ -260,7 +260,7 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
     text.push_str(&startup_line(files, shell));
     text.push('\n');
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     Ok(Installed::Added(path))

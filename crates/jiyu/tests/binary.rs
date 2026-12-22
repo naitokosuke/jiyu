@@ -1,0 +1,762 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use clap::CommandFactory;
+use jiyu::daemon::state::{self, Handles, Msg, Seen};
+use jiyu::daemon::{Api, ControlServer, Own};
+use jiyu_core::health::{Check, Health, Item};
+use jiyu_core::registry::Registry;
+use jiyu_core::server::{Scheme, ServerId, Upstream};
+use jiyu_core::table::Table;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const DEADLINE: Duration = Duration::from_secs(10);
+
+struct Machine {
+    _root: tempfile::TempDir,
+    home: PathBuf,
+    shop: PathBuf,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let root = tempfile::Builder::new().prefix("j").tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let home = base.join("h");
+        let shop = base.join("shop");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&shop).unwrap();
+        Self {
+            _root: root,
+            home,
+            shop,
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.home.join(".local/state/jiyu/run/jiyu.sock")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.home.join(".local/share/jiyu")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jiyu"));
+        command
+            .args(args)
+            .current_dir(&self.shop)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn jiyu(&self, args: &[&str]) -> Ran {
+        Ran::from(self.command(args).output().unwrap())
+    }
+
+    async fn jiyu_async(&self, args: &[&str]) -> Ran {
+        let output = tokio::time::timeout(
+            DEADLINE,
+            tokio::process::Command::from(self.command(args)).output(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("jiyu {args:?} finished within {DEADLINE:?}"))
+        .unwrap();
+        Ran::from(output)
+    }
+
+    fn home_is_empty(&self) -> bool {
+        std::fs::read_dir(&self.home).unwrap().next().is_none()
+    }
+}
+
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl From<Output> for Ran {
+    fn from(output: Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Ran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "exit {:?}\n--- stdout\n{}--- stderr\n{}",
+            self.code, self.stdout, self.stderr
+        )
+    }
+}
+
+struct Daemon {
+    handles: Handles,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Daemon {
+    async fn start(machine: &Machine) -> Self {
+        Self::start_with(machine, Own::default()).await
+    }
+
+    async fn start_with(machine: &Machine, own: Own) -> Self {
+        let handles = state::spawn(Registry::new(Table::new()), Health::default());
+        let server = ControlServer::bind(&machine.socket()).await.unwrap();
+        let api = Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
+            core: Some(handles.tx.clone()),
+            rejections: None,
+            refusals: None,
+            own,
+        };
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(server.serve(api, async {
+            let _ = stopped.await;
+        }));
+        Self { handles, stop, task }
+    }
+
+    async fn up(&self, dir: &Path, port: u16) {
+        self.handles
+            .tx
+            .send(
+                Msg::Up {
+                    id: ServerId { pid: 1, port },
+                    seen: Box::new(Seen {
+                        placement: jiyu_detect::git::place(dir),
+                        upstream: Upstream {
+                            addr: ([127, 0, 0, 1], port).into(),
+                            scheme: Scheme::Http,
+                        },
+                        process_name: "node".to_owned(),
+                        process: None,
+                        run: None,
+                    }),
+                    announce: false,
+                }
+                .into(),
+            )
+            .await
+            .unwrap();
+        let mut view = self.handles.view.clone();
+        tokio::time::timeout(
+            DEADLINE,
+            view.wait_for(|servers| servers.running.iter().any(|s| s.port == port)),
+        )
+        .await
+        .expect("the server is listed")
+        .unwrap();
+    }
+
+    async fn failing(&self, item: Item) {
+        self.handles
+            .tx
+            .send(
+                Msg::Health {
+                    item,
+                    check: Check::Failing {
+                        cause: "broken for the test".to_owned(),
+                    },
+                }
+                .into(),
+            )
+            .await
+            .unwrap();
+        let mut view = self.handles.view.clone();
+        tokio::time::timeout(
+            DEADLINE,
+            view.wait_for(|servers| servers.health.iter().any(|h| h.item == item.name() && !h.ok)),
+        )
+        .await
+        .expect("the failure is listed")
+        .unwrap();
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+fn subcommand_paths() -> Vec<Vec<String>> {
+    let mut paths = Vec::new();
+    for command in jiyu::args::Cli::command().get_subcommands() {
+        let name = command.get_name().to_owned();
+        paths.push(vec![name.clone()]);
+        for nested in command.get_subcommands() {
+            paths.push(vec![name.clone(), nested.get_name().to_owned()]);
+        }
+    }
+    paths
+}
+
+#[test]
+fn version_prints_the_package_version() {
+    let machine = Machine::new();
+    for flag in ["--version", "-V"] {
+        let ran = machine.jiyu(&[flag]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        assert_eq!(ran.stdout, format!("jiyu {}\n", env!("CARGO_PKG_VERSION")));
+    }
+}
+
+#[test]
+fn help_lists_every_visible_subcommand() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["--help"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("Usage: jiyu <COMMAND>"), "{ran:?}");
+    for command in jiyu::args::Cli::command().get_subcommands() {
+        let listed = ran
+            .stdout
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(command.get_name()));
+        assert_eq!(
+            listed,
+            !command.is_hide_set(),
+            "{} is listed exactly when it is not hidden:\n{ran:?}",
+            command.get_name()
+        );
+    }
+    assert!(machine.home_is_empty(), "help writes nothing");
+}
+
+#[test]
+fn every_subcommand_answers_help_with_its_own_usage() {
+    let machine = Machine::new();
+    for path in subcommand_paths() {
+        let mut args: Vec<&str> = path.iter().map(String::as_str).collect();
+        args.push("--help");
+        let ran = machine.jiyu(&args);
+        assert_eq!(ran.code, Some(0), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            ran.stdout.contains(&format!("Usage: jiyu {}", path.join(" "))),
+            "jiyu {args:?}\n{ran:?}"
+        );
+    }
+    assert!(machine.home_is_empty(), "help writes nothing");
+}
+
+#[test]
+fn usage_errors_exit_two_and_touch_nothing() {
+    let machine = Machine::new();
+    let cases: &[(&[&str], &str)] = &[
+        (&[], "Usage: jiyu <COMMAND>"),
+        (&["nope"], "unrecognized subcommand 'nope'"),
+        (&["--nope"], "unexpected argument '--nope'"),
+        (&["ls", "--nope"], "unexpected argument '--nope'"),
+        (&["open", "x"], "unexpected argument 'x'"),
+        (&["watch", "x"], "unexpected argument 'x'"),
+        (&["url", "x"], "unexpected argument 'x'"),
+        (&["doctor", "--nope"], "unexpected argument '--nope'"),
+        (&["init", "--nope"], "unexpected argument '--nope'"),
+        (&["setup", "x"], "unexpected argument 'x'"),
+        (&["register", "x"], "invalid value 'x'"),
+        (&["register", "65536"], "invalid value '65536'"),
+        (&["register", "1", "2"], "unexpected argument '2'"),
+        (&["unregister", "-1"], "unexpected argument '-1'"),
+        (&["port", "--take"], "a value is required for '--take <PORT>'"),
+        (&["port", "--take", "http"], "invalid value 'http'"),
+        (&["browser", "a", "b"], "unexpected argument 'b'"),
+        (&["cors", "x"], "unexpected argument 'x'"),
+        (&["logs", "-n", "many"], "invalid value 'many'"),
+        (&["uninstall", "--nope"], "unexpected argument '--nope'"),
+        (&["self-update", "now"], "unexpected argument 'now'"),
+        (&["trust", "--nope"], "unexpected argument '--nope'"),
+        (&["untrust", "x"], "unexpected argument 'x'"),
+        (&["ca-cert", "x"], "unexpected argument 'x'"),
+        (
+            &["ca-env", "--shell"],
+            "a value is required for '--shell <SHELL>'",
+        ),
+        (&["hosts"], "Usage: jiyu hosts <COMMAND>"),
+        (&["hosts", "nope"], "unrecognized subcommand 'nope'"),
+        (&["daemon"], "Usage: jiyu daemon <COMMAND>"),
+        (&["daemon", "nope"], "unrecognized subcommand 'nope'"),
+        (&["notification-permission", "x"], "unexpected argument 'x'"),
+    ];
+    for (args, said) in cases {
+        let ran = machine.jiyu(args);
+        assert_eq!(ran.code, Some(2), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains(said), "jiyu {args:?} says {said:?}\n{ran:?}");
+        assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
+    }
+    assert!(
+        machine.home_is_empty(),
+        "a command line that does not parse does nothing"
+    );
+}
+
+#[test]
+fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
+    let machine = Machine::new();
+    let socket = machine.socket().display().to_string();
+    for args in [
+        &["ls"][..],
+        &["ls", "--all", "--json"],
+        &["url"],
+        &["open"],
+        &["watch"],
+        &["port"],
+        &["cors"],
+    ] {
+        let ran = machine.jiyu(args);
+        assert_eq!(ran.code, Some(1), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("jiyu doctor"), "jiyu {args:?}\n{ran:?}");
+    }
+
+    let logs = machine.jiyu(&["logs"]);
+    assert_eq!(logs.code, Some(1), "{logs:?}");
+    assert!(
+        logs.stderr.contains(
+            &machine
+                .home
+                .join(".local/state/jiyu/daemon.log")
+                .display()
+                .to_string()
+        ),
+        "the log's path is named for whoever opens it by hand\n{logs:?}"
+    );
+
+    let browser = machine.jiyu(&["browser"]);
+    assert_eq!(browser.code, Some(1), "{browser:?}");
+    assert!(browser.stderr.contains("jiyu daemon start"), "{browser:?}");
+}
+
+#[test]
+fn daemon_start_and_reload_refuse_without_the_login_agent() {
+    let machine = Machine::new();
+    let start = machine.jiyu(&["daemon", "start"]);
+    assert_eq!(start.code, Some(1), "{start:?}");
+    assert!(start.stderr.contains("jiyu init"), "{start:?}");
+
+    let reload = machine.jiyu(&["daemon", "reload"]);
+    assert_eq!(reload.code, Some(1), "{reload:?}");
+    assert!(reload.stderr.contains("LaunchAgent"), "{reload:?}");
+}
+
+#[test]
+fn notification_permission_refuses_outside_the_app_bundle() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["notification-permission"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.stderr.contains("jiyu.app"), "{ran:?}");
+    assert!(ran.stdout.is_empty(), "{ran:?}");
+}
+
+#[test]
+fn ca_cert_prints_the_root_it_keeps_under_home() {
+    let machine = Machine::new();
+    let first = machine.jiyu(&["ca-cert"]);
+    assert_eq!(first.code, Some(0), "{first:?}");
+    assert!(
+        first.stdout.starts_with("-----BEGIN CERTIFICATE-----\n"),
+        "{first:?}"
+    );
+    let kept = std::fs::read_to_string(machine.data().join("ca/root.pem")).unwrap();
+    assert_eq!(first.stdout, kept);
+    assert_eq!(
+        machine.jiyu(&["ca-cert"]).stdout,
+        kept,
+        "the CA is made once and kept"
+    );
+
+    let lan = machine.jiyu(&["ca-cert", "--lan"]);
+    assert_eq!(lan.code, Some(0), "{lan:?}");
+    assert_eq!(
+        lan.stdout,
+        std::fs::read_to_string(machine.data().join("network-ca/root.pem")).unwrap()
+    );
+    assert_ne!(lan.stdout, kept, "the local network has a CA of its own");
+}
+
+#[test]
+fn ca_env_prints_code_for_the_shell_asked_for() {
+    let machine = Machine::new();
+    let root = machine.data().join("ca/root.pem").display().to_string();
+
+    let zsh = machine.jiyu(&["ca-env", "--shell", "zsh"]);
+    assert_eq!(zsh.code, Some(0), "{zsh:?}");
+    assert!(
+        zsh.stdout
+            .contains(&format!("export NODE_EXTRA_CA_CERTS='{root}'")),
+        "{zsh:?}"
+    );
+    assert!(
+        zsh.stdout
+            .lines()
+            .all(|line| line.starts_with("export ") || line.starts_with("unset ")),
+        "only shell code goes to stdout, which is eval'ed\n{zsh:?}"
+    );
+    assert!(
+        zsh.stderr.contains("SSL_CERT_FILE"),
+        "what is left out outside a named directory is said on stderr\n{zsh:?}"
+    );
+
+    let fish = machine.jiyu(&["ca-env", "--shell", "fish"]);
+    assert_eq!(fish.code, Some(0), "{fish:?}");
+    assert!(
+        fish.stdout
+            .contains(&format!("set -gx NODE_EXTRA_CA_CERTS '{root}'")),
+        "{fish:?}"
+    );
+}
+
+#[test]
+fn run_execs_the_command_with_jiyus_variables() {
+    let machine = Machine::new();
+    let root = machine.data().join("ca/root.pem").display().to_string();
+
+    let env = machine.jiyu(&["run", "--", "/usr/bin/env"]);
+    assert_eq!(env.code, Some(0), "{env:?}");
+    let vars: Vec<&str> = env.stdout.lines().collect();
+    assert!(vars.contains(&"JIYU_RUN=1"), "{env:?}");
+    assert!(
+        vars.contains(&format!("NODE_EXTRA_CA_CERTS={root}").as_str()),
+        "{env:?}"
+    );
+    assert!(
+        !vars.iter().any(|v| v.starts_with("JIYU_URL=")),
+        "no daemon, so no name\n{env:?}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(env.stderr.contains("JIYU_URL"), "{env:?}");
+
+    let failing = machine.jiyu(&["run", "--", "/bin/sh", "-c", "exit 7"]);
+    assert_eq!(
+        failing.code,
+        Some(7),
+        "the command's exit code is jiyu's\n{failing:?}"
+    );
+
+    let missing = machine.jiyu(&["run", "--", "/nonexistent/dev-server"]);
+    assert_eq!(missing.code, Some(1), "{missing:?}");
+    assert!(missing.stderr.contains("/nonexistent/dev-server"), "{missing:?}");
+
+    let nothing = machine.jiyu(&["run"]);
+    assert_eq!(nothing.code, Some(1), "{nothing:?}");
+    assert!(nothing.stderr.contains("jiyu run -- "), "{nothing:?}");
+}
+
+#[test]
+fn trust_refuses_while_the_config_keeps_the_ca_out() {
+    let machine = Machine::new();
+    let config = machine.home.join(".config/jiyu/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "trust = false\n").unwrap();
+
+    for args in [&["trust"][..], &["trust", "--renew"]] {
+        let ran = machine.jiyu(args);
+        assert_eq!(ran.code, Some(1), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("trust = false"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            ran.stderr.contains(&config.display().to_string()),
+            "jiyu {args:?}\n{ran:?}"
+        );
+    }
+    assert!(
+        !machine.data().join("ca").exists(),
+        "nothing was made for a trust that was refused"
+    );
+}
+
+#[test]
+fn setup_shows_the_project_config_and_leaves_approving_to_a_terminal() {
+    let machine = Machine::new();
+    let none = machine.jiyu(&["setup"]);
+    assert_eq!(none.code, Some(0), "{none:?}");
+    assert!(
+        none.stdout.contains(&machine.shop.display().to_string()),
+        "{none:?}"
+    );
+
+    std::fs::write(machine.shop.join("jiyu.toml"), "[services]\nweb = 5173\n").unwrap();
+    let scripted = machine.jiyu(&["setup"]);
+    assert_eq!(scripted.code, Some(1), "{scripted:?}");
+    assert!(scripted.stdout.contains("    web = 5173"), "{scripted:?}");
+    assert!(
+        !machine.data().join("approvals.json").exists(),
+        "nothing approved without a person at a terminal"
+    );
+}
+
+#[test]
+fn unregister_without_a_daemon_reads_the_ties_on_disk() {
+    let machine = Machine::new();
+    let listed = machine.jiyu(&["register"]);
+    assert_eq!(listed.code, Some(0), "{listed:?}");
+    assert!(listed.stdout.contains("jiyu register <port>"), "{listed:?}");
+
+    let port = machine.jiyu(&["unregister", "5173"]);
+    assert_eq!(port.code, Some(1), "{port:?}");
+    assert!(port.stderr.contains("5173"), "{port:?}");
+
+    let here = machine.jiyu(&["unregister"]);
+    assert_eq!(here.code, Some(1), "{here:?}");
+    assert!(
+        here.stderr.contains(&machine.shop.display().to_string()),
+        "{here:?}"
+    );
+}
+
+#[test]
+fn hosts_add_without_a_daemon_writes_nothing() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["hosts", "add"]);
+    match ran.code {
+        Some(0) => assert!(ran.stdout.contains("/etc/hosts"), "{ran:?}"),
+        Some(1) => assert!(
+            ran.stderr.contains(&machine.socket().display().to_string()),
+            "{ran:?}"
+        ),
+        _ => panic!("{ran:?}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_reports_on_a_machine_without_a_daemon() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["doctor"]);
+    assert_eq!(ran.code, Some(1), "nothing runs, which is a failure\n{ran:?}");
+    let daemon = ran
+        .stdout
+        .lines()
+        .find(|line| line.contains("Daemon"))
+        .unwrap_or_else(|| panic!("{ran:?}"));
+    assert!(daemon.starts_with('✗'), "{ran:?}");
+    assert!(ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ls_url_and_open_answer_from_the_daemon() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+
+    let empty = machine.jiyu_async(&["ls"]).await;
+    assert_eq!(empty.code, Some(0), "{empty:?}");
+    assert!(!empty.stdout.contains("https://"), "{empty:?}");
+    let url = machine.jiyu_async(&["url"]).await;
+    assert_eq!(url.code, Some(1), "{url:?}");
+    assert!(url.stdout.is_empty(), "{url:?}");
+    let open = machine.jiyu_async(&["open"]).await;
+    assert_eq!(open.code, Some(1), "nothing to open\n{open:?}");
+    assert!(open.stdout.is_empty(), "{open:?}");
+
+    daemon.up(&machine.shop, 5173).await;
+    let ls = machine.jiyu_async(&["ls"]).await;
+    assert_eq!(ls.code, Some(0), "{ls:?}");
+    let row = ls
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("https://shop.localhost"))
+        .unwrap_or_else(|| panic!("{ls:?}"));
+    assert!(row.contains("port 5173"), "{ls:?}");
+
+    let json = machine.jiyu_async(&["ls", "--json"]).await;
+    assert_eq!(json.code, Some(0), "{json:?}");
+    let servers: jiyu_api::Servers = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(servers.running.len(), 1);
+    assert_eq!(servers.running[0].url, "https://shop.localhost");
+    assert_eq!(servers.running[0].port, 5173);
+
+    for args in [&["url"][..], &["url", "--all"]] {
+        let url = machine.jiyu_async(args).await;
+        assert_eq!(url.code, Some(0), "jiyu {args:?}\n{url:?}");
+        assert_eq!(url.stdout, "https://shop.localhost\n", "jiyu {args:?}");
+    }
+
+    daemon.failing(Item::StandardPorts).await;
+    let url = machine.jiyu_async(&["url"]).await;
+    assert_eq!(
+        url.code,
+        Some(1),
+        "a URL that reaches nothing is not handed out\n{url:?}"
+    );
+    assert!(url.stdout.is_empty(), "{url:?}");
+    assert!(url.stderr.contains(Item::StandardPorts.name()), "{url:?}");
+    let open = machine.jiyu_async(&["open"]).await;
+    assert_eq!(open.code, Some(1), "{open:?}");
+    assert!(open.stdout.is_empty(), "{open:?}");
+    let ls = machine.jiyu_async(&["ls"]).await;
+    assert_eq!(ls.code, Some(0), "{ls:?}");
+    assert!(!ls.stdout.contains("https://shop.localhost"), "{ls:?}");
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn register_and_unregister_tie_ports_through_the_daemon() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+    daemon.up(&machine.shop, 5173).await;
+
+    let tied = machine.jiyu_async(&["register", "5173"]).await;
+    assert_eq!(tied.code, Some(0), "{tied:?}");
+    assert!(
+        tied.stdout.contains(&machine.shop.display().to_string()),
+        "{tied:?}"
+    );
+    assert!(
+        tied.stdout.lines().any(|line| line == "https://shop.localhost"),
+        "the URL is printed as soon as the daemon has it\n{tied:?}"
+    );
+    let ports = jiyu::client::ports(&machine.socket()).await.unwrap();
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0].port, 5173);
+    assert_eq!(ports[0].dir, machine.shop);
+
+    let listed = machine.jiyu_async(&["register"]).await;
+    assert_eq!(listed.code, Some(0), "{listed:?}");
+    assert!(
+        listed
+            .stdout
+            .contains(&format!("5173\t{}", machine.shop.display())),
+        "{listed:?}"
+    );
+
+    let untied = machine.jiyu_async(&["unregister"]).await;
+    assert_eq!(untied.code, Some(0), "{untied:?}");
+    assert!(untied.stdout.contains("5173"), "{untied:?}");
+    assert!(jiyu::client::ports(&machine.socket()).await.unwrap().is_empty());
+    assert!(
+        !machine.data().join("registered-ports.json").exists(),
+        "the daemon keeps the ties, not the CLI"
+    );
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn port_cors_and_browser_answer_from_a_daemon_started_by_hand() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+
+    let port = machine.jiyu_async(&["port"]).await;
+    assert_eq!(port.code, Some(0), "{port:?}");
+    assert!(!port.stdout.is_empty(), "{port:?}");
+
+    let cors = machine.jiyu_async(&["cors"]).await;
+    assert_eq!(cors.code, Some(0), "{cors:?}");
+
+    let browser = machine.jiyu_async(&["browser"]).await;
+    assert_eq!(browser.code, Some(1), "no proxy port, so no browser\n{browser:?}");
+    assert!(browser.stderr.contains("jiyu doctor"), "{browser:?}");
+
+    let logs = machine.jiyu_async(&["logs"]).await;
+    assert_eq!(
+        logs.code,
+        Some(1),
+        "a daemon started by hand keeps no log file\n{logs:?}"
+    );
+    assert!(logs.stdout.is_empty(), "{logs:?}");
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_prints_the_end_of_the_daemons_log() {
+    let machine = Machine::new();
+    let log = machine.home.join("daemon.log");
+    std::fs::write(&log, "first\nsecond\nthird\n").unwrap();
+    let daemon = Daemon::start_with(
+        &machine,
+        Own {
+            log: Some(log),
+            ..Own::default()
+        },
+    )
+    .await;
+
+    let all = machine.jiyu_async(&["logs"]).await;
+    assert_eq!(all.code, Some(0), "{all:?}");
+    assert_eq!(all.stdout, "first\nsecond\nthird\n");
+
+    let two = machine.jiyu_async(&["logs", "-n", "2"]).await;
+    assert_eq!(two.code, Some(0), "{two:?}");
+    assert_eq!(two.stdout, "second\nthird\n");
+
+    daemon.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn run_hands_the_command_the_url_the_daemon_holds_for_it() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+
+    let env = machine.jiyu_async(&["run", "--", "/usr/bin/env"]).await;
+    assert_eq!(env.code, Some(0), "{env:?}");
+    assert!(
+        env.stdout
+            .lines()
+            .any(|line| line == "JIYU_URL=https://shop.localhost"),
+        "{env:?}"
+    );
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_lists_then_follows_what_the_daemon_assigns() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+    let listening = daemon.handles.events.receiver_count();
+
+    let mut child = tokio::process::Command::from(machine.command(&["watch"]))
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    tokio::time::timeout(DEADLINE, async {
+        while daemon.handles.events.receiver_count() == listening {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("jiyu watch subscribes to the events");
+    daemon.up(&machine.shop, 5173).await;
+
+    let seen = tokio::time::timeout(DEADLINE, async {
+        let mut seen = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let done = line.contains("https://shop.localhost");
+            seen.push(line);
+            if done {
+                break;
+            }
+        }
+        seen
+    })
+    .await
+    .expect("the new URL is printed");
+    assert!(
+        seen.last()
+            .is_some_and(|line| line.starts_with("[1] + https://shop.localhost")),
+        "{seen:?}"
+    );
+
+    child.kill().await.unwrap();
+    daemon.stop().await;
+}

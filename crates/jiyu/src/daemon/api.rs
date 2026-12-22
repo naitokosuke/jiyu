@@ -107,7 +107,7 @@ impl ControlServer {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                bail!("another jiyu daemon is already running on {}", path.display());
+                bail!(already_running(path));
             }
             Err(fs::TryLockError::Error(err)) => {
                 return Err(err).with_context(|| format!("locking {}", lock_path.display()));
@@ -117,7 +117,7 @@ impl ControlServer {
         // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
-                bail!("another jiyu daemon is already running on {}", path.display());
+                bail!(already_running(path));
             }
             fs::remove_file(path).with_context(|| format!("removing stale socket {}", path.display()))?;
         }
@@ -583,12 +583,25 @@ pub fn mark_start() {
 
 fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let meta = fs::metadata(dir)?;
+    let meta = fs::metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
     if meta.uid() != jiyu_platform::current_uid() {
-        bail!("{} is owned by another user", dir.display());
+        bail!(
+            "{} is owned by another user, so jiyu will not keep its control socket there; \
+             `chown` it to yourself or remove it",
+            dir.display()
+        );
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("making {} private", dir.display()))?;
     Ok(())
+}
+
+fn already_running(socket: &Path) -> String {
+    format!(
+        "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
+         or with Ctrl-C where `jiyu daemon run` is running, before starting another",
+        socket.display()
+    )
 }
 
 pub async fn shutdown_signal() {
@@ -734,5 +747,19 @@ mod tests {
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
         std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+    }
+
+    #[tokio::test]
+    async fn a_second_daemon_is_told_how_to_stop_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let _first = ControlServer::bind(&socket).await.unwrap();
+        let Err(err) = ControlServer::bind(&socket).await else {
+            panic!("a second daemon bound the same socket");
+        };
+        let said = format!("{err:#}");
+        assert!(said.contains("already running on"), "{said}");
+        assert!(said.contains("run/jiyu.sock"), "{said}");
+        assert!(said.contains("`jiyu daemon stop`"), "{said}");
     }
 }
