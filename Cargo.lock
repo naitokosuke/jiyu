@@ -675,6 +675,7 @@ name = "jiyu-api"
 version = "0.1.1"
 dependencies = [
  "jiyu-core",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -730,6 +731,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
+ "proptest",
  "sysinfo",
  "tempfile",
  "thiserror",
@@ -746,6 +748,7 @@ dependencies = [
  "hyper-util",
  "jiyu-core",
  "jiyu-pki",
+ "proptest",
  "rcgen",
  "rustls",
  "tempfile",
