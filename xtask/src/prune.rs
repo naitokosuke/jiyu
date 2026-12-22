@@ -24,10 +24,10 @@ struct Worktree {
 }
 
 pub(crate) fn run() -> ExitCode {
-    prune(&|| Command::new("git"), &merged_on_github)
+    prune(&|| Command::new("git"), &merged_heads_on_github)
 }
 
-fn prune(git_command: &dyn Fn() -> Command, github: &dyn Fn(&str) -> Option<bool>) -> ExitCode {
+fn prune(git_command: &dyn Fn() -> Command, github: &dyn Fn(&str) -> Option<Vec<String>>) -> ExitCode {
     let git = |args: &[&str]| git(git_command, args);
     let Some(listing) = git(&["worktree", "list", "--porcelain"]) else {
         return ExitCode::FAILURE;
@@ -108,27 +108,47 @@ fn parse(listing: &str) -> Vec<Worktree> {
 /// `None` when it could not be told, which leaves the worktree alone.
 fn merged(
     git_command: &dyn Fn() -> Command,
-    github: &dyn Fn(&str) -> Option<bool>,
+    github: &dyn Fn(&str) -> Option<Vec<String>>,
     branch: &str,
 ) -> Option<bool> {
-    let ancestor = git_command()
-        .args(["merge-base", "--is-ancestor", branch, BASE])
-        .status()
-        .ok()?;
-    if ancestor.success() {
+    let ancestor_of = |commit: &str| {
+        git_command()
+            .args(["merge-base", "--is-ancestor", branch, commit])
+            .status()
+    };
+    if ancestor_of(BASE).ok()?.success() {
         return Some(true);
     }
-    github(branch)
+    let heads = github(branch)?;
+    Some(
+        heads
+            .iter()
+            .any(|head| ancestor_of(head).is_ok_and(|status| status.success())),
+    )
 }
 
-fn merged_on_github(branch: &str) -> Option<bool> {
+fn merged_heads_on_github(branch: &str) -> Option<Vec<String>> {
     let out = Command::new("gh")
         .args([
-            "pr", "list", "--state", "merged", "--head", branch, "--json", "number", "--jq", "length",
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--head",
+            branch,
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".[].headRefOid",
         ])
         .output();
     match out {
-        Ok(out) if out.status.success() => Some(String::from_utf8_lossy(&out.stdout).trim() != "0"),
+        Ok(out) if out.status.success() => Some(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        ),
         Ok(out) => {
             eprintln!(
                 "✗ could not ask GitHub about {branch}: {}",
@@ -200,9 +220,12 @@ mod tests {
     fn removes_only_the_merged_clean_worktrees() {
         let scratch = Scratch::new("prune");
         scratch.repository();
+        let mut heads = std::collections::HashMap::new();
         for name in [
             "merged",
             "squashed",
+            "moved-on",
+            "reused",
             "unmerged",
             "dirty",
             "untracked",
@@ -210,17 +233,21 @@ mod tests {
             "unknown",
         ] {
             worktree(&scratch, name);
-            scratch.commit(&format!("wt/{name}"), &format!("{name}.txt"), name);
+            let head = scratch.commit(&format!("wt/{name}"), &format!("{name}.txt"), name);
+            heads.insert(name, head);
         }
         for name in ["merged", "dirty", "untracked", "locked"] {
             scratch.git("main", &["merge", "-q", "--no-ff", "-m", name, name]);
         }
-        scratch.git("main", &["merge", "-q", "--squash", "squashed"]);
-        scratch.git("main", &["commit", "-q", "-m", "squashed"]);
+        for name in ["squashed", "moved-on"] {
+            scratch.git("main", &["merge", "-q", "--squash", name]);
+            scratch.git("main", &["commit", "-q", "-m", name]);
+        }
         scratch.git("main", &["push", "-q", "origin", "main"]);
         scratch.git("main", &["worktree", "add", "-q", "--detach", "../wt/detached"]);
 
         scratch.write("wt/merged/target/debug/big", "build output");
+        scratch.commit("wt/moved-on", "later.txt", "committed after the merge");
         scratch.write("wt/dirty/dirty.txt", "edited after the merge");
         scratch.write("wt/untracked/notes.txt", "not added");
         scratch.git("main", &["worktree", "lock", "../wt/locked"]);
@@ -229,9 +256,10 @@ mod tests {
         let github = |branch: &str| {
             asked.borrow_mut().push(branch.to_owned());
             match branch {
-                "squashed" => Some(true),
+                "squashed" | "moved-on" => Some(vec![heads[branch].clone()]),
+                "reused" => Some(vec!["1".repeat(40)]),
                 "unknown" => None,
-                _ => Some(false),
+                _ => Some(Vec::new()),
             }
         };
         let code = prune(&scratch.git_command(&scratch.path("main")), &github);
@@ -239,16 +267,28 @@ mod tests {
         assert_eq!(code, ExitCode::FAILURE, "GitHub could not be asked about one");
         assert_eq!(remains(&scratch, "merged"), (false, false));
         assert_eq!(remains(&scratch, "squashed"), (false, false));
-        for kept in ["unmerged", "dirty", "untracked", "locked", "unknown"] {
+        for kept in [
+            "moved-on",
+            "reused",
+            "unmerged",
+            "dirty",
+            "untracked",
+            "locked",
+            "unknown",
+        ] {
             assert_eq!(remains(&scratch, kept), (true, true), "{kept}");
         }
         assert!(scratch.path("wt/detached").exists());
+        assert!(scratch.path("wt/moved-on/later.txt").exists());
         assert_eq!(
             std::fs::read_to_string(scratch.path("wt/dirty/dirty.txt")).unwrap(),
             "edited after the merge"
         );
         assert!(scratch.path("wt/untracked/notes.txt").exists());
-        assert_eq!(*asked.borrow(), ["squashed", "unknown", "unmerged"]);
+        assert_eq!(
+            *asked.borrow(),
+            ["moved-on", "reused", "squashed", "unknown", "unmerged"]
+        );
     }
 
     #[test]
@@ -262,7 +302,9 @@ mod tests {
         }
         scratch.git("main", &["push", "-q", "origin", "main"]);
 
-        let code = prune(&scratch.git_command(&scratch.path("wt/here")), &|_| Some(false));
+        let code = prune(&scratch.git_command(&scratch.path("wt/here")), &|_| {
+            Some(Vec::new())
+        });
 
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(remains(&scratch, "here"), (true, true));
@@ -273,7 +315,7 @@ mod tests {
     #[test]
     fn fails_and_removes_nothing_outside_a_repository() {
         let scratch = Scratch::new("prune-none");
-        let code = prune(&scratch.git_command(&scratch.root), &|_| Some(true));
+        let code = prune(&scratch.git_command(&scratch.root), &|_| Some(Vec::new()));
         assert_eq!(code, ExitCode::FAILURE);
     }
 }
