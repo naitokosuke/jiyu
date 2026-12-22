@@ -718,6 +718,7 @@ dependencies = [
  "thiserror",
  "time",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

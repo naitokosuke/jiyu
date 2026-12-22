@@ -180,7 +180,45 @@ mod tests {
 
     use super::*;
     use crate::approval::{Approvals, Project};
-    use crate::daemon::tasks::{SAVE_WITHIN, Tasks};
+    use crate::daemon::tasks::{Ended, SAVE_WITHIN, Tasks};
+
+    #[tokio::test]
+    async fn a_save_that_fails_or_panics_does_not_stop_the_next_one() {
+        let (publish, latest) = watch::channel(0u32);
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::default();
+        tasks.spawn_saver("saving", |stop| {
+            save_each(
+                latest,
+                stop,
+                move |value: u32| {
+                    seen_tx.send(value).unwrap();
+                    match value {
+                        1 => Err("the disk is full"),
+                        2 => panic!("a save that panics"),
+                        _ => Ok(()),
+                    }
+                },
+                "saving failed",
+                "saving panicked",
+            )
+        });
+
+        for value in 1..=3 {
+            publish.send(value).unwrap();
+            assert_eq!(seen.recv().await, Some(value));
+        }
+        drop(publish);
+        assert_eq!(
+            tasks.failed().await,
+            Ended {
+                name: "saving",
+                panicked: false
+            },
+            "the saving loop ends when nothing publishes any more"
+        );
+        assert_eq!(seen.recv().await, None);
+    }
 
     #[tokio::test]
     async fn an_approval_published_just_before_the_stop_is_on_disk() {
