@@ -39,9 +39,10 @@ pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
     let root = jiyu_pki::ca::root_path(dir);
     if untrust_old && !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty() {
         trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
-            .map_err(|err| anyhow::anyhow!("removing the old CA failed: {err}"))?;
+            .map_err(|err| anyhow::anyhow!("removing the old CA from the trust store failed: {err}"))?;
     }
-    jiyu_pki::ca::remove(dir).map_err(|(file, err)| anyhow::anyhow!("removing the old {file}: {err}"))?;
+    jiyu_pki::ca::remove(dir)
+        .map_err(|(file, err)| anyhow::anyhow!("removing the old {file} from {}: {err}", dir.display()))?;
     ensure(dir, tld)
 }
 

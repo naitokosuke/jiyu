@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use jiyu_platform::service;
 use jiyu_platform::trust;
 
@@ -93,7 +94,7 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
             println!("! Removing jiyu's reload job from launchd failed: {err}");
         }
         if plist.exists() {
-            fs::remove_file(&plist)?;
+            fs::remove_file(&plist).with_context(|| format!("removing {}", plist.display()))?;
         }
         println!("✓ jiyu no longer starts at login.");
     }

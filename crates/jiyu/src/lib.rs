@@ -28,5 +28,5 @@ pub mod uninstall;
 pub mod update;
 
 pub(crate) fn home() -> anyhow::Result<std::path::PathBuf> {
-    std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown"))
+    std::env::home_dir().ok_or_else(|| anyhow::anyhow!("the home directory is unknown; set HOME to it"))
 }
