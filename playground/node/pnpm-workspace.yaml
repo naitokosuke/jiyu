@@ -1,10 +1,5 @@
 packages:
   - apps/*
-# Nuxt's build pipeline needs esbuild's own binary, which its install script
-# fetches. pnpm asks before running any install script; this is the answer.
 allowBuilds:
   esbuild: true
-  # Astro pulls in sharp for its image service, and sharp's install script
-  # fetches the native library it wraps. Nothing here uses an image, but the
-  # install fails outright when the answer is missing, so here it is.
   sharp: true
