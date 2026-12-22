@@ -2,7 +2,6 @@
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use jiyu_api::CorsRefusal;
 use jiyu_core::cors::Notified;

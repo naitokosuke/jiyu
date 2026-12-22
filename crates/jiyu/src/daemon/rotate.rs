@@ -16,7 +16,6 @@
 //! zero of the same path.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Looking only at startup would miss the case the limit exists for: a
