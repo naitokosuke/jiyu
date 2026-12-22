@@ -435,10 +435,8 @@ mod verification {
         let project = any_project();
         let from: u8 = kani::any();
         let now: u64 = kani::any();
-        let was = Place {
-            digest: from,
-            ..project.clone()
-        };
+        let mut was = project.clone();
+        was.digest = from;
         let approved_before = approvals.approves(&was);
         let before = approvals.clone();
 

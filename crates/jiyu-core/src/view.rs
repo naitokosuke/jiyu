@@ -360,10 +360,8 @@ mod verification {
                 lost: kani::any(),
             });
         }
-        let servers = Servers {
-            health,
-            ..Servers::default()
-        };
+        let mut servers = Servers::default();
+        servers.health = health;
         let item = any_item();
 
         let found = servers.health_of(item);
