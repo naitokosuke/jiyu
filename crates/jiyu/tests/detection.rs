@@ -83,7 +83,7 @@ fn helper_http_server() {
             .map(|port| {
                 let port: u16 = port.parse().unwrap();
                 let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                let thread = std::thread::spawn(move || answer_http(&listener, Instant::now()));
+                let thread = std::thread::spawn(move || answer_http(&listener, 0));
                 std::thread::sleep(stagger);
                 thread
             })
@@ -95,13 +95,14 @@ fn helper_http_server() {
     }
 
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    answer_http(&listener, Instant::now() + Duration::from_secs(deaf));
+    answer_http(&listener, deaf);
 }
 
-fn answer_http(listener: &TcpListener, serves_from: Instant) {
+fn answer_http(listener: &TcpListener, mut deaf: u64) {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
-        if Instant::now() < serves_from {
+        if deaf > 0 {
+            deaf -= 1;
             drop(stream);
             continue;
         }
@@ -535,7 +536,7 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
     let server = helper(
         Command::new(std::env::current_exe().unwrap())
             .env(SERVE_PORT, port.to_string())
-            .env(SERVE_DEAF, "5"),
+            .env(SERVE_DEAF, "4"),
         &root,
     );
     let pid = server.id();
