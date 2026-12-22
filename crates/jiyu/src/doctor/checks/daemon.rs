@@ -1,0 +1,175 @@
+use crate::doctor::{Finding, Fix, State};
+
+pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
+    use crate::daemon::starts::{ago, seconds};
+
+    Finding {
+        title: "Daemon",
+        state: State::Failing,
+        detail: format!(
+            "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
+             `jiyu logs` has what it wrote before each of them",
+            crashing.starts,
+            seconds(crashing.within),
+            ago(now.saturating_sub(crashing.last)),
+        ),
+        fix: Some(Fix::RestartDaemon),
+    }
+}
+
+pub(super) fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Option<Finding> {
+    let cli = env!("CARGO_PKG_VERSION");
+    let same_api = status.api_version == jiyu_api::API_VERSION;
+    if status.daemon_version == cli && same_api && !stale_bundle {
+        return None;
+    }
+    let detail = if same_api && status.daemon_version == cli {
+        format!(
+            "the running daemon is another build of jiyu {cli}, from before this binary was put \
+             in place; restart it to run this one"
+        )
+    } else if same_api {
+        format!(
+            "the running daemon is jiyu {}, this is jiyu {cli}; restart it to run the new one",
+            status.daemon_version
+        )
+    } else {
+        format!(
+            "the running daemon speaks control API v{} and this jiyu speaks v{}; \
+             restart it, and if that does not help, the two binaries are too far apart",
+            status.api_version,
+            jiyu_api::API_VERSION
+        )
+    };
+    Some(Finding {
+        title: "Daemon binary",
+        state: State::Failing,
+        detail,
+        fix: Some(Fix::RestartDaemon),
+    })
+}
+
+/// What the daemon has used since it started, when it reports it
+/// (requirements: 常駐時の資源).
+///
+/// This is the only place either number is read of the daemon a user is
+/// actually running: nothing in the test suite starts one, and on macOS a
+/// process cannot read another's usage, so the daemon reads its own and
+/// answers with it here. The measurements in `crates/jiyu/tests/scale.rs`
+/// hold the parts to their targets; this line holds the whole.
+///
+/// The resident set leads, because it is the reading the 50 MB is about.
+/// The peak follows it rather than standing in for it: a high-water mark
+/// never comes back down, so a daemon sitting well inside the target can
+/// still report a peak from its first scan, when it read every process on
+/// the machine. A daemon from before the resident set was reported sends
+/// zero for it, and then only the peak is shown.
+pub(super) fn resources(usage: Option<jiyu_api::Usage>) -> String {
+    let Some(usage) = usage else {
+        return String::new();
+    };
+    let memory = if usage.resident_memory_bytes == 0 {
+        format!("{} MB at its peak", megabytes(usage.peak_memory_bytes))
+    } else {
+        format!(
+            "{} MB of the {MEMORY_TARGET_MB} MB it is allowed, {} MB at its peak",
+            megabytes(usage.resident_memory_bytes),
+            megabytes(usage.peak_memory_bytes)
+        )
+    };
+    format!(
+        ", using {:.2}% of a core since it started and holding {memory}",
+        usage.cpu_share(),
+    )
+}
+
+const MEMORY_TARGET_MB: u64 = 50;
+
+fn megabytes(bytes: u64) -> u64 {
+    bytes / 1024 / 1024
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(version: &str, api: u32) -> jiyu_api::Status {
+        jiyu_api::Status {
+            daemon_version: version.to_owned(),
+            api_version: api,
+            usage: None,
+            pid: None,
+            browser_proxy: None,
+        }
+    }
+
+    #[test]
+    fn a_daemon_from_another_version_is_named() {
+        let mine = env!("CARGO_PKG_VERSION");
+        assert!(daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), false).is_none());
+
+        let older =
+            daemon_binary_finding(&status("0.0.1-old", jiyu_api::API_VERSION), false).expect("a finding");
+        assert_eq!(older.state, State::Failing);
+        assert!(older.detail.contains("0.0.1-old"), "{}", older.detail);
+        assert!(older.detail.contains(mine), "{}", older.detail);
+        assert_eq!(older.fix, Some(Fix::RestartDaemon));
+
+        let api = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION + 1), false).expect("a finding");
+        assert!(api.detail.contains("control API"), "{}", api.detail);
+    }
+
+    #[test]
+    fn a_daemon_that_keeps_dying_is_called_crashing_rather_than_stopped() {
+        let crashing = crate::daemon::starts::Crashing {
+            starts: 3,
+            within: 24,
+            last: 10_000,
+        };
+        let finding = crash_loop_finding(&crashing, 10_120);
+        assert_eq!(finding.title, "Daemon");
+        assert_eq!(finding.state, State::Failing);
+
+        let report = crate::doctor::report(&[finding]);
+        assert_eq!(
+            report,
+            "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
+             launchd is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
+             them\n  fix: jiyu doctor --fix\n"
+        );
+        assert!(!report.contains("not running"), "stopped is a different problem");
+    }
+
+    #[test]
+    fn a_daemon_from_another_build_of_the_same_version_is_named_too() {
+        let mine = env!("CARGO_PKG_VERSION");
+        let stale = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), true).expect("a finding");
+        assert_eq!(stale.state, State::Failing);
+        assert_eq!(stale.fix, Some(Fix::RestartDaemon));
+        assert!(stale.detail.contains("another build"), "{}", stale.detail);
+    }
+
+    #[test]
+    fn the_daemons_resources_are_said_in_whole_megabytes() {
+        assert_eq!(resources(None), "");
+        let usage = jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.5,
+            resident_memory_bytes: 30 * 1024 * 1024 + 1,
+            peak_memory_bytes: 42 * 1024 * 1024 + 1024 * 1024 - 1,
+        };
+        assert_eq!(
+            resources(Some(usage)),
+            ", using 1.50% of a core since it started and holding 30 MB of the 50 MB it is \
+             allowed, 42 MB at its peak"
+        );
+        let older = jiyu_api::Usage {
+            resident_memory_bytes: 0,
+            ..usage
+        };
+        assert_eq!(
+            resources(Some(older)),
+            ", using 1.50% of a core since it started and holding 42 MB at its peak"
+        );
+    }
+}

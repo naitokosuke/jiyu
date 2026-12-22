@@ -110,7 +110,7 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
         return Err(format!(
             "jiyu browser starts {}, and none of them is in /Applications or ~/Applications. \
              Safari and Firefox cannot be started with a profile, a proxy and a CA of their own, \
-             so interception works in none of them.",
+             so interception works in none of them. Install one of them and run `jiyu browser` again.",
             or_list(&CHROMIUM)
         ));
     };
@@ -282,5 +282,13 @@ mod tests {
         assert!(profile_dir().unwrap().starts_with(&data));
         assert!(ca_dir().unwrap().starts_with(&data));
         assert_ne!(ca_dir().unwrap(), crate::ca::dir().unwrap());
+    }
+
+    #[test]
+    fn without_a_browser_it_says_which_to_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = start(&Fake::default(), &launch(dir.path())).unwrap_err();
+        assert!(said.contains("Google Chrome"), "{said}");
+        assert!(said.contains("run `jiyu browser` again"), "{said}");
     }
 }

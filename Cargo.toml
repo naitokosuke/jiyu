@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 
@@ -11,6 +11,7 @@ publish = false
 # what uv, ruff, and oxc share: pedantic minus the lints meant for published
 # library APIs, and a few restriction lints picked one by one.
 [workspace.lints.rust]
+unsafe_code = "forbid"
 unreachable_pub = "warn"
 # `cfg(kani)` guards the bounded proofs `cargo kani` runs (docs/design/README.md, 検証の方針).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

@@ -42,18 +42,20 @@ pub fn bundle_path() -> anyhow::Result<PathBuf> {
 /// Such a path is resolved here, symbolic links and all, because a
 /// relative name that means nothing later is worse than a canonical one.
 fn source_binary() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe().context("finding the running jiyu binary")?;
     Ok(if exe.is_absolute() {
         exe
     } else {
-        exe.canonicalize()?
+        exe.canonicalize()
+            .with_context(|| format!("resolving {}", exe.display()))?
     })
 }
 
 pub fn install_bundle() -> anyhow::Result<PathBuf> {
     let binary = source_binary()?;
     let path = bundle_path()?;
-    std::fs::create_dir_all(path.parent().expect("the bundle has a directory"))?;
+    let apps = path.parent().expect("the bundle has a directory");
+    std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
     bundle::install(&binary, &path, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("building {}", path.display()))?;
     Ok(bundle::executable(&path))
@@ -65,7 +67,8 @@ pub fn install_bundle() -> anyhow::Result<PathBuf> {
 pub fn refresh_bundle() -> anyhow::Result<bool> {
     let binary = source_binary()?;
     let path = bundle_path()?;
-    std::fs::create_dir_all(path.parent().expect("the bundle has a directory"))?;
+    let apps = path.parent().expect("the bundle has a directory");
+    std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
     bundle::install_if_stale(&binary, &path, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("building {}", path.display()))
 }
@@ -115,7 +118,9 @@ pub fn open_settings() -> anyhow::Result<()> {
 
 pub fn permission_command(request: bool) -> anyhow::Result<ExitCode> {
     if !notify::available() {
-        bail!("this command only works in jiyu.app");
+        bail!(
+            "`jiyu notification-permission` only works in the copy of jiyu inside jiyu.app, which runs it itself"
+        );
     }
     if request && notify::permission()? == Permission::NotDetermined {
         // An unanswered prompt still records the answer later. On macOS 27
