@@ -1602,4 +1602,113 @@ mod tests {
         let ok = interception_finding(Some(&interception_row(true, false)), None);
         assert_eq!(ok.state, State::Ok);
     }
+
+    #[test]
+    fn an_interception_port_freed_since_says_jiyu_takes_it_and_otherwise_the_daemons_cause() {
+        let free = interception_finding(
+            Some(&interception_row(false, false)),
+            Some(&jiyu_api::Standing::Free),
+        );
+        assert_eq!(free.state, State::Failing);
+        assert_eq!(free.detail, "port 8481 is free now, and jiyu takes it within seconds");
+
+        let unasked = interception_finding(Some(&interception_row(false, false)), None);
+        assert_eq!(unasked.detail, "port 8481 is held by another program");
+    }
+
+    #[test]
+    fn a_daemon_without_the_rows_is_told_apart_from_no_daemon_at_all() {
+        let older = interception_finding(None, None);
+        assert_eq!(older.state, State::Unknown);
+        assert_eq!(older.fix, Some(Fix::RestartDaemon));
+        assert!(older.detail.contains("older than this jiyu"), "{}", older.detail);
+
+        let none = network_finding(true, None);
+        assert_eq!(none.state, State::Unknown);
+        assert_eq!(none.fix, None);
+        assert!(none.detail.contains("not running"), "{}", none.detail);
+
+        let rowless = network_finding(true, Some(&jiyu_api::Servers::default()));
+        assert_eq!(rowless.state, State::Unknown);
+        assert_eq!(rowless.fix, Some(Fix::RestartDaemon));
+    }
+
+    #[test]
+    fn sharing_turned_on_since_the_daemon_read_the_config_waits_for_it() {
+        let servers = jiyu_api::Servers {
+            health: vec![jiyu_api::HealthStatus {
+                declined: true,
+                ..network_row(false, None)
+            }],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(true, Some(&servers));
+        assert_eq!(finding.state, State::Unknown);
+        assert!(finding.detail.contains("has not read `lan = true` yet"), "{}", finding.detail);
+
+        let shared = jiyu_api::Servers {
+            health: vec![network_row(true, None)],
+            ..jiyu_api::Servers::default()
+        };
+        assert_eq!(
+            network_finding(true, Some(&shared)).detail,
+            "shared on the local network"
+        );
+    }
+
+    #[test]
+    fn a_config_that_does_not_parse_is_failing_and_the_last_good_one_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = config_finding(dir.path());
+        assert_eq!(none.state, State::Ok);
+        assert!(none.detail.contains("using the defaults"), "{}", none.detail);
+
+        std::fs::write(dir.path().join("config.toml"), "tld = [\n").unwrap();
+        let broken = config_finding(dir.path());
+        assert_eq!(broken.state, State::Failing);
+        assert!(
+            broken.detail.ends_with("; the daemon keeps the last good config"),
+            "{}",
+            broken.detail
+        );
+    }
+
+    #[test]
+    fn a_json_config_beside_a_toml_one_is_said_to_be_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "").unwrap();
+        std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+        let finding = config_finding(dir.path());
+        assert_eq!(finding.state, State::Ok);
+        assert!(
+            finding
+                .detail
+                .ends_with("config.json is ignored because config.toml is used"),
+            "{}",
+            finding.detail
+        );
+    }
+
+    fn usage(resident_memory_bytes: u64) -> jiyu_api::Usage {
+        jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.0,
+            resident_memory_bytes,
+            peak_memory_bytes: 40 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn the_daemons_usage_leads_with_the_resident_set_against_its_target() {
+        assert_eq!(resources(None), "");
+        assert_eq!(
+            resources(Some(usage(12 * 1024 * 1024))),
+            ", using 1.00% of a core since it started and holding 12 MB of the 50 MB it is allowed, 40 MB at its peak"
+        );
+        assert_eq!(
+            resources(Some(usage(0))),
+            ", using 1.00% of a core since it started and holding 40 MB at its peak",
+            "a daemon from before the resident set was reported"
+        );
+    }
 }
