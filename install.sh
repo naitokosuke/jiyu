@@ -1,14 +1,4 @@
 #!/bin/sh
-# Installs jiyu from its GitHub release:
-#
-#   curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
-#
-# JIYU_VERSION picks a release (v0.1.0); the latest by default.
-# JIYU_INSTALL_DIR is where `jiyu` goes; ~/.local/bin by default.
-#
-# It changes no shell profile (docs/requirements.md, 配布形式): when the
-# directory is not on PATH, it says so and leaves the line to you. Run it
-# again to update.
 set -eu
 
 repo=naitokosuke/jiyu
