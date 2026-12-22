@@ -232,6 +232,30 @@ mod tests {
     }
 
     #[test]
+    fn a_hosts_file_that_cannot_be_read_is_named_and_nothing_is_written() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+
+        let err = hosts.registered().unwrap_err();
+        assert!(
+            matches!(&err, HostsError::Read(path, _) if path == dir.path()),
+            "{err}"
+        );
+        assert!(matches!(
+            hosts.add(&names(&["main.shop.localhost"])),
+            Err(HostsError::Read(..))
+        ));
+        assert!(matches!(hosts.remove(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
+    fn a_missing_hosts_file_holds_no_names() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path().join("hosts"));
+        assert!(hosts.registered().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_file_without_a_last_newline_gets_one_before_jiyus_lines() {
         let (_dir, hosts) = file("127.0.0.1 localhost");
         hosts.add(&names(&["main.shop.localhost"])).expect("adding");
