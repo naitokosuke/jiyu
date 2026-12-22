@@ -21,9 +21,11 @@ jiyu が手元に置くファイルには、利用者が書くものと jiyu が
 * データディレクトリ (`~/.local/share/jiyu`)
   認証局の鍵と証明書、割り当てた URL の記録、通知のための `jiyu.app`、SSR 用のフックと証明書の束を置きます。
 * 状態ディレクトリ (`~/.local/state/jiyu`)
-  デーモンのログと制御用のソケットを置きます。
+  デーモンのログと制御用のソケット (`run/jiyu.sock`) を置きます。
 * 自動起動の登録 (`~/Library/LaunchAgents/dev.jiyu.daemon.plist`)
-  jiyu が標準ポートの受け渡しとバイナリの場所を書き込み、`jiyu init` と `jiyu doctor --fix` のたびに書き直します。
+  jiyu が標準ポートの受け渡しとバイナリの場所を書き込みます。
+  `jiyu init` で自動起動を選んだときと、`jiyu doctor --fix` が自動起動の登録を直すときに書き直します。
+  デーモンが標準ポートを取り直すときにも書き直します。
 
 データディレクトリには、認証局の秘密鍵があります。
 dotfiles のリポジトリにはコミットせず、ほかのマシンとも同期しないでください。
@@ -134,6 +136,8 @@ home-manager が切り替えると、設定ファイルのリンク先が Nix �
 ## XDG の環境変数
 
 jiyu は、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` に従います。
+ただし、制御用のソケットは、これらの変数にかかわらず `~/.local/state/jiyu/run/jiyu.sock` に置きます。
+CLI とデーモンが、環境変数の違いにかかわらず同じ場所で落ち合うためです。
 LaunchAgent はシェルの環境変数を引き継ぎません。
 そのため、`jiyu init` はこれらの値を LaunchAgent の定義に書き写します。
 
