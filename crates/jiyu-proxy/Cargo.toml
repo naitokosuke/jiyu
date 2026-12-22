@@ -16,14 +16,19 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1", "http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "aws-lc-rs", "tls12"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "server-auto", "tokio"] }
+libc.workspace = true
 rustls.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-stream = { version = "0.1", default-features = false }
+tower-service = "0.3"
 tracing.workspace = true
 
 [dev-dependencies]
+jiyu-platform.workspace = true
 proptest.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util", "time"] }
+tracing-subscriber.workspace = true

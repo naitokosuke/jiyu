@@ -290,3 +290,34 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod file_contract {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_refusal_is_pinned() {
+        let refusal = Refusal {
+            message: "Bootstrap failed: 48: Address already in use".to_owned(),
+            asked_at: 1_700_000_000,
+        };
+        assert_eq!(
+            serde_json::to_value(&refusal).unwrap(),
+            json!({"message": "Bootstrap failed: 48: Address already in use", "asked_at": 1_700_000_000})
+        );
+        assert_eq!(
+            serde_json::to_value(Refusal::default()).unwrap(),
+            json!({"message": "", "asked_at": 0})
+        );
+    }
+
+    #[test]
+    fn a_refusal_written_before_the_asking_was_noted_still_reads() {
+        let refusal: Refusal =
+            serde_json::from_value(json!({"message": "Bootstrap failed: 5: Input/output error"})).unwrap();
+        assert_eq!(refusal.message, "Bootstrap failed: 5: Input/output error");
+        assert_eq!(refusal.asked_at, 0);
+    }
+}
