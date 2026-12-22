@@ -1,10 +1,3 @@
-"""A FastAPI dev server, for checking what jiyu carries to and from one.
-
-Three things it does that a proxy can get wrong: a page, a WebSocket that
-stays open and echoes, and a stream of server-sent events that must arrive
-as they are written rather than all at the end.
-"""
-
 import asyncio
 import itertools
 
@@ -52,6 +45,4 @@ async def events() -> StreamingResponse:
             yield f"data: tick {n}\n\n"
             await asyncio.sleep(1)
 
-    # Nothing may hold these back: the point of the endpoint is that each
-    # one reaches the browser when it is written.
     return StreamingResponse(ticks(), media_type="text/event-stream")
