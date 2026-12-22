@@ -399,28 +399,33 @@ impl State {
         for (id, running) in self.registry.running() {
             by_server.entry(&running.key).or_default().push((id, running));
         }
-        let taken: HashSet<&Name> = self
-            .registry
-            .table()
+        let table = self.registry.table();
+        let taken: std::cell::OnceCell<HashSet<&Name>> = std::cell::OnceCell::new();
+        let mut running_rows: Vec<(&Key, &Name)> = table
             .iter()
-            .map(|(_, entry)| &entry.name)
+            .filter(|(_, entry)| entry.running)
+            .map(|(key, entry)| (key, &entry.base))
             .collect();
+        running_rows.sort_by(|a, b| a.0.cmp(b.0));
+        let base_of = |key: &Key| match running_rows.binary_search_by(|(row, _)| (*row).cmp(key)) {
+            Ok(at) => running_rows[at].1,
+            Err(_) => &table.get(key).expect("a running key is in the table").base,
+        };
         by_server
             .into_values()
             .map(|mut processes| {
                 processes.sort_by_key(|(id, running)| (running.since, id.pid));
                 let (id, running) = processes[0];
-                let base = &self
-                    .registry
-                    .table()
-                    .get(&running.key)
-                    .expect("a running key is in the table")
-                    .base;
+                let base = base_of(&running.key);
                 let mut pids: Vec<u32> = processes.iter().map(|(id, _)| id.pid).collect();
                 pids.sort_unstable();
                 RunningServer {
                     url: url(tld, &running.name),
-                    collides_with: (base != &running.name && taken.contains(base)).then(|| url(tld, base)),
+                    collides_with: (base != &running.name
+                        && taken
+                            .get_or_init(|| table.iter().map(|(_, entry)| &entry.name).collect())
+                            .contains(base))
+                    .then(|| url(tld, base)),
                     branch_now: None,
                     rejected: None,
                     refused_upgrade: None,
