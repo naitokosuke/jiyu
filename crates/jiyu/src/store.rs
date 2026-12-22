@@ -101,12 +101,23 @@ impl Store {
             Ok(file) if file.version == SCHEMA_VERSION => Ok(Table::from_records(file.records)),
             outcome => {
                 let aside = self.path.with_extension("json.unreadable");
-                fs::rename(&self.path, &aside)?;
+                fs::rename(&self.path, &aside).with_context(|| {
+                    format!(
+                        "moving the unreadable {} aside to {}",
+                        self.path.display(),
+                        aside.display()
+                    )
+                })?;
                 let reason = match outcome {
                     Ok(file) => format!("unknown schema version {}", file.version),
                     Err(err) => err.to_string(),
                 };
-                tracing::warn!(moved_to = %aside.display(), %reason, "could not read the assignments; starting empty");
+                tracing::warn!(
+                    file = %self.path.display(),
+                    moved_to = %aside.display(),
+                    %reason,
+                    "could not read the assignments, so every dev server is named again; the old file is kept beside it"
+                );
                 Ok(Table::new())
             }
         }
@@ -131,6 +142,11 @@ impl Store {
 /// about to rename, which published half of it, and the first rename left
 /// the second with nothing to rename (ADR 0044).
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    replace_with_json(path, value)
+        .map_err(|err| io::Error::new(err.kind(), format!("writing {}: {err}", path.display())))
+}
+
+fn replace_with_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
 
     let dir = path.parent().expect("a data file has a parent directory");
@@ -322,6 +338,16 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("jiyu"), "").unwrap();
+        let err = store(&dir).save(Vec::new()).unwrap_err();
+        let said = err.to_string();
+        assert!(said.starts_with("writing "), "{said}");
+        assert!(said.contains("jiyu/assignments.json"), "{said}");
     }
 
     #[test]
