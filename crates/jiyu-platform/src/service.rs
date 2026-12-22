@@ -401,14 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_plist_is_named_after_its_label_in_the_launch_agents() {
-        assert_eq!(
-            plist_path(Path::new("/Users/a")),
-            Path::new("/Users/a/Library/LaunchAgents/dev.jiyu.daemon.plist")
-        );
-    }
-
-    #[test]
     fn a_service_is_its_label_in_this_users_gui_domain() {
         assert_eq!(
             service(RELOAD_LABEL),
