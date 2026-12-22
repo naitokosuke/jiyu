@@ -83,7 +83,7 @@ jobs:
       # its own Rust for the proofs. Nothing here is worth caching: the
       # install is not in the target directory, and the proofs are rebuilt
       # from scratch each run anyway.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
           cache: false
