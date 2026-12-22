@@ -18,9 +18,15 @@ pub enum Reason {
 impl std::fmt::Display for Reason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Symlink => f.write_str("it is a symbolic link, and jiyu reads a project config only from a regular file"),
+            Self::Symlink => {
+                f.write_str("it is a symbolic link, and jiyu reads a project config only from a regular file")
+            }
             Self::NotRegular => f.write_str("it is not a regular file"),
-            Self::TooLarge => write!(f, "it is larger than {} KiB, the most jiyu reads of a project config", LIMIT / 1024),
+            Self::TooLarge => write!(
+                f,
+                "it is larger than {} KiB, the most jiyu reads of a project config",
+                LIMIT / 1024
+            ),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -103,7 +109,9 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
 }
 
 fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
-    let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let file = options
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(Reason::NotRegular);
@@ -120,7 +128,11 @@ pub(crate) mod tests {
 
     pub(crate) fn outside_secret() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join("credentials"), "aws_secret_access_key = hunter2\n").unwrap();
+        std::fs::write(
+            home.path().join("credentials"),
+            "aws_secret_access_key = hunter2\n",
+        )
+        .unwrap();
         home
     }
 
@@ -169,14 +181,20 @@ pub(crate) mod tests {
     fn a_fifo_is_refused_without_blocking() {
         let root = tempfile::tempdir().unwrap();
         fifo(&root.path().join("jiyu.toml"));
-        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::NotRegular));
+        assert!(matches!(
+            read(root.path()).unwrap_err().reason,
+            Reason::NotRegular
+        ));
     }
 
     #[test]
     fn a_directory_is_refused() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("jiyu.toml")).unwrap();
-        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::NotRegular));
+        assert!(matches!(
+            read(root.path()).unwrap_err().reason,
+            Reason::NotRegular
+        ));
     }
 
     #[test]
@@ -184,7 +202,11 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         oversized(&root.path().join("jiyu.toml"));
         assert!(matches!(read(root.path()).unwrap_err().reason, Reason::TooLarge));
-        std::fs::write(root.path().join("jiyu.toml"), "#".repeat(usize::try_from(LIMIT).unwrap())).unwrap();
+        std::fs::write(
+            root.path().join("jiyu.toml"),
+            "#".repeat(usize::try_from(LIMIT).unwrap()),
+        )
+        .unwrap();
         assert!(read(root.path()).is_ok(), "the limit itself is allowed");
     }
 
