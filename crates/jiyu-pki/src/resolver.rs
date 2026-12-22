@@ -225,7 +225,7 @@ mod tests {
     use crate::ca::{self, LEAF_LIFETIME};
 
     fn resolver(dir: &tempfile::TempDir) -> Resolver {
-        ca::generate(dir.path(), &["localhost"]).unwrap();
+        ca::generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap();
         let authority = Authority::load(dir.path()).unwrap();
         Resolver::new(authority, "localhost", |host| host == "main.shop.localhost")
     }
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn the_cache_stops_at_its_limit_and_drops_the_oldest() {
         let dir = tempfile::tempdir().unwrap();
-        ca::generate(dir.path(), &["localhost"]).unwrap();
+        ca::generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap();
         let authority = Authority::load(dir.path()).unwrap();
         let r = Resolver::new(authority, "localhost", |_| true);
 
