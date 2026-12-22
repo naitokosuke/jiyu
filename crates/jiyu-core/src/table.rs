@@ -229,11 +229,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    #[cfg(kani)]
-    pub(crate) fn from_rows(rows: [Option<Record<P, B, C>>; N]) -> Self {
-        Self { rows: Box::new(rows) }
-    }
-
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
         let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
         let excess = records.len().saturating_sub(N);
@@ -564,8 +559,14 @@ fn port_of<P>(key: &Key<P>) -> Option<u16> {
 /// invariant is explored with every operation. That is the induction step:
 /// the empty table satisfies it, and no operation breaks it.
 #[cfg(kani)]
-mod verification {
+pub(crate) mod verification {
     use super::*;
+
+    pub(crate) fn from_rows<P, B: Base, C, const N: usize>(
+        rows: [Option<Record<P, B, C>>; N],
+    ) -> Table<P, B, C, N> {
+        Table { rows: Box::new(rows) }
+    }
 
     const ROWS: usize = 3;
 

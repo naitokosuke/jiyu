@@ -556,7 +556,9 @@ mod verification {
 
     fn any_registry() -> Proved {
         let mut registry = Proved {
-            table: Table::from_rows(array::from_fn(|_| kani::any::<bool>().then(any_record))),
+            table: crate::table::verification::from_rows(array::from_fn(|_| {
+                kani::any::<bool>().then(any_record)
+            })),
             running: BTreeMap::new(),
             reserved: BTreeMap::new(),
             presence,
@@ -1696,6 +1698,17 @@ mod tests {
                 .promised()
                 .all(|(_, key)| registry.table().get(key).is_some())
         );
+    }
+
+    #[test]
+    fn a_row_left_by_a_run_that_moved_is_not_promised_to_another_run() {
+        let mut registry = Registry::new(Table::new());
+        let first = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 1);
+        reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop/apps/web", 2);
+        let second = reserve(&mut registry, process(2, 20), "pnpm dev", "/src/shop", 3);
+        let again = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 4);
+        assert_eq!(again.name, first.name);
+        assert_ne!(second.name, again.name, "two runs are never told one name");
     }
 
     fn key_at(port: u16) -> Key {

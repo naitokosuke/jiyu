@@ -150,6 +150,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(5)]
+    #[kani::solver(minisat)]
     fn settle_keeps_the_invariant() {
         let mut declarations = any_declarations();
         let before = declarations.clone();

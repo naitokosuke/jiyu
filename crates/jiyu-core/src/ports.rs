@@ -48,7 +48,10 @@ impl<D: PartialEq> Ports<D> {
             let was = std::mem::replace(&mut entry.dir, dir);
             return (was != entry.dir).then_some(was);
         }
-        let at = self.ports.partition_point(|entry| entry.port < port);
+        let at = self
+            .ports
+            .binary_search_by_key(&port, |entry| entry.port)
+            .unwrap_or_else(|at| at);
         self.ports.insert(at, Entry { port, dir });
         None
     }
@@ -143,6 +146,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn add_keeps_the_invariant() {
         let mut ports = any_ports();
         let before = ports.clone();
@@ -165,6 +169,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn remove_keeps_the_invariant_and_frees_what_it_held() {
         let mut ports = any_ports();
         let before = ports.clone();
@@ -181,6 +186,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(6)]
+    #[kani::solver(minisat)]
     fn remove_all_in_keeps_the_invariant_and_frees_what_it_held() {
         let mut ports = any_ports();
         let before = ports.clone();
@@ -242,9 +248,11 @@ mod tests {
         let mut ports = Ports::default();
         ports.add(8080, "/src/blog".into());
         ports.add(3000, "/src/shop".into());
+        ports.add(5173, "/src/docs".into());
+        ports.add(9000, "/src/docs".into());
         assert_eq!(
             ports.ports.iter().map(|e| e.port).collect::<Vec<_>>(),
-            [3000, 8080]
+            [3000, 5173, 8080, 9000]
         );
     }
 }
