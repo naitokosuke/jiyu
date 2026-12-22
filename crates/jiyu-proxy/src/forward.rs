@@ -1254,11 +1254,14 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
 }
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
+    let mut chain: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
     let ip = peer.ip().to_string();
-    let value = match header_text(headers, "x-forwarded-for") {
-        Some(prior) => format!("{prior}, {ip}"),
-        None => ip,
-    };
+    chain.push(&ip);
+    let value = chain.join(", ");
     if let Ok(value) = HeaderValue::try_from(value) {
         headers.insert("x-forwarded-for", value);
     }

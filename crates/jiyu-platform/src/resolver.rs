@@ -22,7 +22,9 @@ pub enum ResolverError {
     Unsupported,
     #[error("running `{0}` failed: {1}")]
     Spawn(&'static str, #[source] std::io::Error),
-    #[error("`sudo {0}` did not succeed ({1})")]
+    #[error(
+        "`sudo {0}` did not succeed ({1}); sudo needs your password here, so run the command again to retry"
+    )]
     Refused(&'static str, std::process::ExitStatus),
     #[error("{0:?} is not a domain name, so jiyu will not write a file named after it under /etc")]
     NotADomain(String),

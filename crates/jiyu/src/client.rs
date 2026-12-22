@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
+use anyhow::Context;
 use http_body_util::{BodyExt, Empty};
 use hyper::Request;
 use hyper::body::{Bytes, Incoming};
@@ -58,7 +58,7 @@ pub async fn take(socket: &Path, take: &jiyu_api::Take) -> anyhow::Result<jiyu_a
 pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyhow::Result<()> {
     let answer = send(socket, post(jiyu_api::CHOICES_PATH, change)?).await?;
     if !answer.status().is_success() {
-        bail!("the daemon refused the choice ({})", answer.status());
+        return Err(answered(answer.status(), jiyu_api::CHOICES_PATH));
     }
     Ok(())
 }
@@ -177,10 +177,10 @@ async fn post_json<T: DeserializeOwned>(
 ) -> anyhow::Result<T> {
     let answer = send(socket, post(path, value)?).await?;
     if !answer.status().is_success() {
-        bail!("the jiyu daemon answered {} to {path}", answer.status());
+        return Err(answered(answer.status(), path));
     }
     let body = answer.into_body().collect().await?.to_bytes();
-    Ok(serde_json::from_slice(&body)?)
+    decode(&body, path)
 }
 
 async fn get_json<T: DeserializeOwned>(socket: &Path, path: &str) -> anyhow::Result<T> {
@@ -190,7 +190,24 @@ async fn get_json<T: DeserializeOwned>(socket: &Path, path: &str) -> anyhow::Res
         .collect()
         .await?
         .to_bytes();
-    Ok(serde_json::from_slice(&body)?)
+    decode(&body, path)
+}
+
+fn decode<T: DeserializeOwned>(body: &[u8], path: &str) -> anyhow::Result<T> {
+    serde_json::from_slice(body)
+        .with_context(|| format!("reading the jiyu daemon's answer to {path}; {ANOTHER_VERSION}"))
+}
+
+const ANOTHER_VERSION: &str = "the daemon may be another version of jiyu than this one: \
+                               `jiyu doctor` compares the two, and `jiyu doctor --fix` restarts it";
+
+fn answered(status: hyper::StatusCode, path: &str) -> anyhow::Error {
+    let next = if status.is_server_error() {
+        "`jiyu logs` shows what went wrong in it"
+    } else {
+        ANOTHER_VERSION
+    };
+    anyhow::anyhow!("the jiyu daemon answered {status} to {path}; {next}")
 }
 
 async fn request(socket: &Path, path: &str) -> anyhow::Result<hyper::Response<Incoming>> {
@@ -200,7 +217,7 @@ async fn request(socket: &Path, path: &str) -> anyhow::Result<hyper::Response<In
         .body(Empty::<Bytes>::new())?;
     let res = sender.send_request(req).await?;
     if !res.status().is_success() {
-        bail!("the jiyu daemon answered {} to {path}", res.status());
+        return Err(answered(res.status(), path));
     }
     Ok(res)
 }
@@ -219,6 +236,25 @@ mod tests {
             }]
         );
         assert!(parse_sse_block::<Event>(":\n\n").is_empty());
+    }
+
+    #[test]
+    fn an_unknown_request_points_at_a_daemon_of_another_version() {
+        let said = answered(hyper::StatusCode::NOT_FOUND, SERVERS_PATH).to_string();
+        assert!(
+            said.starts_with("the jiyu daemon answered 404 Not Found to /v1/servers"),
+            "{said}"
+        );
+        assert!(said.contains("`jiyu doctor --fix`"), "{said}");
+        let said = format!("{:#}", decode::<Status>(b"{}", STATUS_PATH).unwrap_err());
+        assert!(said.contains(STATUS_PATH), "{said}");
+        assert!(said.contains("`jiyu doctor`"), "{said}");
+    }
+
+    #[test]
+    fn a_failing_daemon_points_at_its_log() {
+        let said = answered(hyper::StatusCode::INTERNAL_SERVER_ERROR, STATUS_PATH).to_string();
+        assert!(said.contains("`jiyu logs`"), "{said}");
     }
 }
 

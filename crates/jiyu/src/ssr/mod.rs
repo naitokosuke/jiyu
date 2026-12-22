@@ -274,7 +274,16 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     let ca = files.changes(assigned, |name| std::env::var(name).ok());
     apply(&mut child, &child_env(bypass.as_deref(), named.as_ref(), ca));
     let err = child.exec();
-    Err(err).with_context(|| format!("running {program}"))
+    Err(not_run(program, err))
+}
+
+fn not_run(program: &str, err: std::io::Error) -> anyhow::Error {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return anyhow::anyhow!(
+            "running {program}: there is no such command; check its spelling, and that it is installed and on PATH"
+        );
+    }
+    anyhow::Error::new(err).context(format!("running {program}"))
 }
 
 /// 起動への非介在 states this as a closed list, so it is assembled in one
@@ -426,6 +435,24 @@ mod tests {
     use jiyu_core::table::{Entry, Holders, Key, Place};
 
     use super::*;
+
+    #[test]
+    fn a_command_that_is_not_there_is_named() {
+        let said = format!(
+            "{:#}",
+            not_run("pnpx", std::io::Error::from(std::io::ErrorKind::NotFound))
+        );
+        assert!(said.starts_with("running pnpx: "), "{said}");
+        assert!(said.contains("on PATH"), "{said}");
+        let said = format!(
+            "{:#}",
+            not_run(
+                "./dev",
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+            )
+        );
+        assert!(said.starts_with("running ./dev: "), "{said}");
+    }
     fn record(worktree: Option<&str>, dir: &str) -> Record {
         let name = Origin::Plain { dir: "x".into() }.base_name();
         Record {

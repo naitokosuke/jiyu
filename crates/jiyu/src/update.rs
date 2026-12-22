@@ -52,7 +52,12 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     if !checksum_matches(&checksum, &archive) {
         bail!("{ARCHIVE} of {latest} does not match its checksum; nothing was changed");
     }
-    replace(&binary, &archive).with_context(|| format!("could not replace {}", binary.display()))?;
+    replace(&binary, &archive).with_context(|| {
+        format!(
+            "could not replace {}; the jiyu there is unchanged, and {RELEASES} has the release to install by hand",
+            binary.display()
+        )
+    })?;
     println!("Updated jiyu {current} to {latest} at {}", binary.display());
     println!("A running daemon moves to the new binary by itself");
     Ok(ExitCode::SUCCESS)
@@ -106,10 +111,9 @@ async fn client() -> anyhow::Result<HttpsClient> {
 
 async fn latest_tag(client: &HttpsClient) -> anyhow::Result<String> {
     let url = format!("{RELEASES}/latest");
-    let response = client
-        .get(url.parse()?)
-        .await
-        .with_context(|| format!("could not reach {url}"))?;
+    let response = client.get(url.parse()?).await.with_context(|| {
+        format!("could not reach {url}; check the network connection and run `jiyu self-update` again")
+    })?;
     let location = response
         .headers()
         .get(header::LOCATION)
@@ -124,10 +128,9 @@ async fn latest_tag(client: &HttpsClient) -> anyhow::Result<String> {
 async fn fetch(client: &HttpsClient, url: &str) -> anyhow::Result<Bytes> {
     let mut uri: Uri = url.parse()?;
     for _ in 0..REDIRECT_LIMIT {
-        let response = client
-            .get(uri.clone())
-            .await
-            .with_context(|| format!("could not reach {uri}"))?;
+        let response = client.get(uri.clone()).await.with_context(|| {
+            format!("could not reach {uri}; check the network connection and run `jiyu self-update` again")
+        })?;
         let status = response.status();
         if status.is_redirection() {
             let location = response
@@ -149,9 +152,9 @@ async fn fetch(client: &HttpsClient, url: &str) -> anyhow::Result<Bytes> {
 fn replace(binary: &Path, archive: &[u8]) -> anyhow::Result<()> {
     let dir = binary.parent().context("the binary has no directory")?;
     let work = Work(dir.join(format!(".jiyu-update-{}", std::process::id())));
-    std::fs::create_dir(&work.0)?;
+    std::fs::create_dir(&work.0).with_context(|| format!("creating {}", work.0.display()))?;
     let archive_path = work.0.join(ARCHIVE);
-    std::fs::write(&archive_path, archive)?;
+    std::fs::write(&archive_path, archive).with_context(|| format!("writing {}", archive_path.display()))?;
     let status = std::process::Command::new("tar")
         .arg("-xzf")
         .arg(&archive_path)
@@ -164,8 +167,10 @@ fn replace(binary: &Path, archive: &[u8]) -> anyhow::Result<()> {
         bail!("tar could not unpack {ARCHIVE} ({status})");
     }
     let unpacked = work.0.join("jiyu");
-    std::fs::set_permissions(&unpacked, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    std::fs::rename(&unpacked, binary)?;
+    std::fs::set_permissions(&unpacked, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .with_context(|| format!("making {} executable", unpacked.display()))?;
+    std::fs::rename(&unpacked, binary)
+        .with_context(|| format!("moving the new jiyu to {}", binary.display()))?;
     Ok(())
 }
 
