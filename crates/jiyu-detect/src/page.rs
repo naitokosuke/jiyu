@@ -285,6 +285,65 @@ mod tests {
             Answer::Silent
         );
     }
+
+    #[tokio::test]
+    async fn a_status_line_without_a_number_is_silence() {
+        let garbled = server("HTTP/1.1 OK\r\nContent-Type: text/html\r\n\r\nhi").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(garbled, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_port_nothing_listens_on_is_silence() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(addr, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_speak_tls_is_silence_over_https() {
+        let plain = server("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(plain, Scheme::Https, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_whose_body_never_ends_is_judged_on_what_arrived() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\n")
+                .await;
+            let filler = vec![b'x'; compat::MAX_BODY + 4096];
+            let _ = stream.write_all(&filler).await;
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::NoPage { status: 403 }
+        );
+    }
 }
 
 #[cfg(test)]

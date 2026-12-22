@@ -103,6 +103,86 @@ impl Usage {
 
 #[cfg(test)]
 mod tests {
+    fn usage(uptime_seconds: f64, cpu_seconds: f64) -> Usage {
+        Usage {
+            uptime_seconds,
+            cpu_seconds,
+            resident_memory_bytes: 0,
+            peak_memory_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn the_cpu_share_is_cpu_time_over_uptime_in_percent() {
+        assert!((usage(200.0, 1.0).cpu_share() - 0.5).abs() < f64::EPSILON);
+        assert!((usage(10.0, 20.0).cpu_share() - 200.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_daemon_that_has_just_started_uses_no_cpu_share() {
+        assert!(usage(0.0, 1.0).cpu_share().abs() < f64::EPSILON);
+        assert!(usage(-1.0, 1.0).cpu_share().abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn the_status_of_an_older_daemon_still_reads() {
+        let status: Status = serde_json::from_str(r#"{"daemon_version":"0.0.9","api_version":1}"#).unwrap();
+        assert_eq!(
+            status,
+            Status {
+                daemon_version: "0.0.9".into(),
+                api_version: API_VERSION,
+                usage: None,
+                pid: None,
+                browser_proxy: None,
+            }
+        );
+
+        let usage: Usage =
+            serde_json::from_str(r#"{"uptime_seconds":1.0,"cpu_seconds":0.5,"peak_memory_bytes":7}"#)
+                .unwrap();
+        assert_eq!(usage.resident_memory_bytes, 0);
+        assert_eq!(usage.peak_memory_bytes, 7);
+    }
+
+    #[test]
+    fn taking_a_port_answers_with_its_kind_in_snake_case() {
+        assert_eq!(
+            serde_json::to_value(Taking::Held).unwrap(),
+            serde_json::json!({"kind": "held"})
+        );
+        assert_eq!(
+            serde_json::to_value(Taking::InUse { by: None }).unwrap(),
+            serde_json::json!({"kind": "in_use", "by": null})
+        );
+        assert_eq!(
+            serde_json::from_value::<Taking>(serde_json::json!({"kind": "undeclared"})).unwrap(),
+            Taking::Undeclared
+        );
+        assert!(serde_json::from_value::<Taking>(serde_json::json!({"kind": "stolen"})).is_err());
+    }
+
+    #[test]
+    fn an_approval_that_names_no_rewrite_is_one_the_user_read() {
+        let approve: Approve = serde_json::from_value(serde_json::json!({
+            "project": {"root": "/src/shop", "repository": null, "digest": "ab"}
+        }))
+        .unwrap();
+        assert_eq!(approve.rewritten_from, None);
+        assert_eq!(approve.project.root, std::path::Path::new("/src/shop"));
+    }
+
+    #[test]
+    fn a_take_without_a_process_to_stop_round_trips() {
+        let take = Take {
+            port: 3000,
+            stop: None,
+        };
+        let text = serde_json::to_string(&take).unwrap();
+        assert_eq!(serde_json::from_str::<Take>(&text).unwrap(), take);
+        assert!(serde_json::from_str::<Take>(r#"{"port":70000,"stop":null}"#).is_err());
+    }
+
     use std::path::PathBuf;
 
     use jiyu_core::approval::Project;
