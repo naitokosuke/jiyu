@@ -953,6 +953,13 @@ mod tests {
     }
 
     #[test]
+    fn a_default_table_is_an_empty_one() {
+        let table: Table = Table::default();
+        assert!(table.is_empty());
+        assert!(table.records().is_empty());
+    }
+
+    #[test]
     fn reclaim_removes_all_matching_keys_at_once() {
         let mut table: Table = Table::new();
         assign(&mut table, key("a", "/src/shop", 0), &base("a", None), 1);
