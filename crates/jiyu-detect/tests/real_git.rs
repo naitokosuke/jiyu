@@ -631,6 +631,26 @@ fn a_worktree_whose_main_checkout_was_moved_after_repair() {
 }
 
 #[test]
+fn a_worktree_whose_main_checkout_was_moved_or_deleted_is_no_repository() {
+    let Some(sb) = Sandbox::new() else { return };
+    let shop = sb.repo("src/shop");
+    let moved = sb.worktree_add(&shop, "src/shop---moved", &["-b", "fix/cart"]);
+    let deleted = sb.repo("src/blog");
+    let orphan = sb.worktree_add(&deleted, "src/blog---orphan", &["-b", "draft"]);
+
+    fs::rename(&shop, sb.path("src/shop-moved")).unwrap();
+    fs::remove_dir_all(&deleted).unwrap();
+
+    for (dir, label) in [
+        (&moved, "shop-moved.localhost"),
+        (&orphan, "blog-orphan.localhost"),
+    ] {
+        sb.not_a_repository_to_git(dir);
+        assert_plain(&place(dir), label);
+    }
+}
+
+#[test]
 fn a_reftable_repository_and_its_linked_worktree_are_found() {
     let Some(sb) = Sandbox::new() else { return };
     let probe = sb.path("probe");
