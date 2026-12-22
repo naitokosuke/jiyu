@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use jiyu::client;
 use jiyu::daemon::{Api, ControlServer};
-use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers};
+use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers, Streamed};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Table;
 use tokio::sync::{oneshot, watch};
@@ -556,7 +556,69 @@ async fn streams_events_as_they_happen() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(received, [first, second]);
+    assert_eq!(received, [Streamed::Event(first), Streamed::Event(second)]);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_subscriber_that_falls_behind_is_told_and_the_watcher_lists_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let (_tx, servers) = watch::channel(Arc::new(Servers {
+        running: vec![running_server("main.shop.localhost", 7)],
+        ..Servers::default()
+    }));
+    let api = Api {
+        servers,
+        ..Api::empty()
+    };
+    let sender = api.events.clone();
+    let daemon = Running::start_with(&path, api).await;
+
+    let reader = tokio::spawn({
+        let path = path.clone();
+        async move {
+            let mut received = Vec::new();
+            client::events(&path, |streamed| {
+                received.push(streamed);
+                received.len() < 2
+            })
+            .await
+            .unwrap();
+            received
+        }
+    });
+    while sender.receiver_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    for n in 0..20 {
+        sender
+            .send(Event::Stopped {
+                url: format!("https://{n}.shop.localhost"),
+            })
+            .unwrap();
+    }
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        received,
+        [
+            Streamed::Lagged(jiyu_api::Lagged { missed: 4 }),
+            Streamed::Event(Event::Stopped {
+                url: "https://4.shop.localhost".into()
+            }),
+        ]
+    );
+
+    let mut picks = jiyu::cli::Picks::default();
+    let shown = jiyu::commands::watch_output(&received[0], &path, &mut picks)
+        .await
+        .unwrap();
+    assert!(shown.starts_with("Fell behind and missed 4 events"), "{shown}");
+    assert!(shown.contains("https://main.shop.localhost"), "{shown}");
     daemon.stop().await;
 }
 
