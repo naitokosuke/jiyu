@@ -643,7 +643,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jiyu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiyu-core",
  "serde",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-detect"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiyu-core",
  "jiyu-pki",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-pki"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "libc",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "jiyu-proxy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "http-body-util",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "yasna"
