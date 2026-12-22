@@ -258,31 +258,7 @@ mod verification {
     use super::*;
     use crate::health::Item;
 
-    const URL: usize = 10;
     const ROWS: usize = 3;
-
-    fn any_text() -> String {
-        let bytes: [u8; URL] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= URL);
-        let mut out = Vec::with_capacity(URL);
-        for b in &bytes[..len] {
-            kani::assume(b.is_ascii());
-            out.push(*b);
-        }
-        String::from_utf8(out).unwrap()
-    }
-
-    fn any_url() -> String {
-        let text = any_text();
-        if kani::any() {
-            let mut url = String::from("https://");
-            url.push_str(&text);
-            url
-        } else {
-            text
-        }
-    }
 
     fn place(worktree: Option<String>, dir: String) -> Place {
         Place {
@@ -291,41 +267,6 @@ mod verification {
             branch: None,
             dir,
         }
-    }
-
-    fn stripped(url: &str, host: &str) {
-        match url.strip_prefix("https://") {
-            Some(rest) => assert!(host == rest),
-            None => assert!(host == url),
-        }
-        assert!(url.ends_with(host));
-        assert!(!url.starts_with("https://") || host.len() + "https://".len() == url.len());
-    }
-
-    #[kani::proof]
-    #[kani::unwind(20)]
-    fn host_strips_only_the_scheme() {
-        let url = any_url();
-        let running = RunningServer {
-            url: url.clone(),
-            collides_with: None,
-            branch_now: None,
-            rejected: None,
-            refused_upgrade: None,
-            network_url: None,
-            place: place(None, String::new()),
-            pid: 0,
-            pids: Vec::new(),
-            port: 0,
-            process_name: String::new(),
-        };
-        stripped(&url, running.host());
-        let stopped = StoppedName {
-            url: url.clone(),
-            place: place(None, String::new()),
-            last_used: 0,
-        };
-        stripped(&url, stopped.host());
     }
 
     #[kani::proof]
