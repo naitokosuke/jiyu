@@ -695,6 +695,7 @@ dependencies = [
  "jiyu-core",
  "jiyu-pki",
  "jiyu-platform",
+ "libc",
  "proptest",
  "rcgen",
  "rustls",
