@@ -84,9 +84,10 @@ pub async fn run() -> anyhow::Result<u8> {
     // was watching are nothing to this one, so they go.
     table.forget_ended(state::alive);
     let choices = crate::choices::Choices::load()?;
+    let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
     // Read once: every name, certificate and DNS answer of this daemon
     // ends in it, and another one comes with a restart (ADR 0032).
-    let tld = crate::tld::current();
+    let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
     let state::Handles {
         tx,
@@ -108,7 +109,6 @@ pub async fn run() -> anyhow::Result<u8> {
         tld,
     );
 
-    let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
     let ports = config.borrow().ports.clone();
     let ssr = crate::ssr::Files::new(&data_dir);
 
