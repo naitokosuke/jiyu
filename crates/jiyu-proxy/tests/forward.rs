@@ -4,11 +4,11 @@ mod common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{HOST_NAME, body_text, dev_server, dev_server_https, dev_server_on};
+use common::{HOST_NAME, body_text, dev_server, dev_server_https, dev_server_on, streaming_dev_server};
 use http_body_util::{BodyExt, Empty};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -483,19 +483,24 @@ async fn a_request_looping_through_jiyu_is_stopped() {
 
 #[tokio::test]
 async fn streamed_responses_are_not_held_back() {
-    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let (upstream, chunks) = streaming_dev_server().await;
+    let proxy = proxy_to(http(upstream)).await;
+    chunks
+        .send(Ok(Frame::data(Bytes::from_static(b"data: first\n\n"))))
+        .await
+        .unwrap();
     let res = send(proxy, get("/stream").body(Empty::new()).unwrap()).await;
-    let started = Instant::now();
     let mut body = res.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(first, "data: first\n\n");
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "first chunk took {:?}",
-        started.elapsed()
-    );
+    chunks
+        .send(Ok(Frame::data(Bytes::from_static(b"data: second\n\n"))))
+        .await
+        .unwrap();
+    drop(chunks);
     let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(second, "data: second\n\n");
+    assert!(body.frame().await.is_none());
 }
 
 #[tokio::test]
