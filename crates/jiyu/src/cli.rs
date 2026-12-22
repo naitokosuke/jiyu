@@ -350,6 +350,12 @@ pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
     }
 }
 
+pub fn lagged_line(lagged: jiyu_api::Lagged) -> String {
+    let missed = lagged.missed;
+    let events = if missed == 1 { "event" } else { "events" };
+    format!("Fell behind and missed {missed} {events}; the list as it is now:")
+}
+
 pub fn event_line(event: &jiyu_api::Event) -> String {
     use jiyu_api::Event;
     match event {
