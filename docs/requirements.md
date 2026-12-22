@@ -368,14 +368,16 @@ jiyu は単一の実行可能バイナリとして配布し、外部依存の事
 このため、インストールスクリプトの経路は Developer ID の署名と公証を待たずに使用できます。
 ブラウザで取得した binary には、隔離の属性が付きます。
 署名と公証が無ければ、開発元を確認できないというダイアログが表示されます。
-署名と公証をするかどうかは、まだ決めていません。
+当面は、Developer ID の署名と公証をしません。
+インストールスクリプトと `jiyu self-update` は隔離の属性を付けずに取得するため、どちらの経路も Gatekeeper に止められないからです。
+Developer ID には、リポジトリの所有者の Apple Developer Program の登録が要ります。
+ブラウザで取得した場合は、`xattr -d com.apple.quarantine jiyu` で隔離の属性を外します。
 
 リリースは、Cargo.toml の版と同じ `v<版>` のタグを push すると、`.github/workflows/release.yml` が作成します。
 binary は、macOS のランナーでビルドします。
 `ring` と `aws-lc-rs` が対象の環境向けに C をビルドするため、Linux からのクロスビルドはできません ([#182](https://github.com/naitokosuke/jiyu/issues/182))。
 
-リリースは、まだ一つも作成していません。
-現在 jiyu を入手する方法は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドすることだけです。
+最初のリリースは v0.1.0 です。
 
 Homebrew の formula は、まだ用意していません。
 
@@ -816,8 +818,8 @@ Linux はビルドとテストの対象であり、jiyu が URL を割り当て�
 Rust は、`rust-toolchain.toml` で 1.100.1 に固定します。
 `nix develop`、rustup、GitHub Actions のいずれもこのファイルを読むため、同じ lint がどこでも同じように働きます。
 
-リリースがまだ無い現在、jiyu を入手するには自分でビルドする必要があります ([配布形式](#配布形式))。
-そのため、この版はそのまま利用者に必要な版です。
+Intel の Mac では jiyu を自分でビルドする必要があります ([配布形式](#配布形式))。
+そのため、この版はそのまま、その利用者に必要な版です。
 `cargo xtask ci` が使う cargo-deny は、開発用のシェルがインストールします。
 
 `playground` は、別の flake を持ちます。
