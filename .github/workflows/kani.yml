@@ -42,7 +42,8 @@ jobs:
               --harness label::verification::with_suffix_fits_and_keeps_the_suffix
           - group: names
             harnesses: >-
-              --harness name::verification::host_is_a_name_under_the_tld
+              --harness name::verification::plain_host_is_a_name_under_the_tld
+              --harness name::verification::git_host_is_a_name_under_the_tld
               --harness name::verification::host_of_the_longest_labels_fits
               --harness tld::verification::every_tld_is_a_label_that_parses_back
           - group: lan-names
