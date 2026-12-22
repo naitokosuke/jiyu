@@ -1,12 +1,5 @@
 name: Mutants
 
-# Mutation testing of jiyu-core (docs/design/README.md, 検証の方針): the
-# code is rewritten piece by piece and the tests must notice. A pull
-# request is judged on the pieces its diff touches, which keeps the job in
-# minutes on a billed private repository; the whole crate, which takes
-# over an hour, is judged once a week beside the Kani proofs,
-# and only if jiyu-core changed that week, since the same code gives the
-# same mutants.
 on:
   pull_request:
     paths:
