@@ -9,6 +9,7 @@ const TEST: &str = "a_full_descriptor_table_neither_spins_nor_floods_the_log_and
 const SPARE_DESCRIPTORS: u64 = 4;
 const HELD_CONNECTIONS: usize = 8;
 const BURST: Duration = Duration::from_secs(2);
+const KNOCK_TIMEOUT: Duration = Duration::from_millis(200);
 const WARNING: &str = "accepting a connection on this address failed";
 
 #[test]
@@ -85,7 +86,7 @@ fn knock_for(addr: SocketAddr, burst: Duration) -> usize {
     let end = Instant::now() + burst;
     let mut knocks = 0;
     while Instant::now() < end {
-        if TcpStream::connect(addr).is_ok() {
+        if TcpStream::connect_timeout(&addr, KNOCK_TIMEOUT).is_ok() {
             knocks += 1;
         }
         std::thread::sleep(Duration::from_millis(5));
