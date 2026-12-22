@@ -272,7 +272,10 @@ async fn stop(handover: upgrade::Handover) {
 fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
     let dir = crate::config::dir()?;
     if let Some(ignored) = crate::config::locate(&dir).ignored {
-        tracing::warn!(file = %ignored.display(), "ignored: config.toml is used instead");
+        tracing::warn!(
+            file = %ignored.display(),
+            "this file is ignored because config.toml is beside it; move its settings into config.toml and remove it"
+        );
     }
     Ok(Arc::new(crate::config::Live::new(dir)))
 }
@@ -354,7 +357,11 @@ async fn serve_https(
     let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone(), tld) {
         Ok(tls) => tls,
         Err(err) => {
-            tracing::error!(%err, "HTTPS is unavailable");
+            tracing::error!(
+                dir = %ca_dir.display(),
+                err = format!("{err:#}"),
+                "HTTPS is unavailable, because jiyu could not load its CA; `jiyu trust --renew` makes a new one, which the next daemon that starts uses"
+            );
             return false;
         }
     };

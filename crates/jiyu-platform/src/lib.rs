@@ -25,6 +25,54 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+#[cfg(target_os = "macos")]
+pub fn rename_this_process(title: &str) {
+    use std::ffi::{c_char, c_int};
+
+    unsafe extern "C" {
+        fn _NSGetArgc() -> *mut c_int;
+        fn _NSGetArgv() -> *mut *mut *mut c_char;
+        fn _NSGetEnviron() -> *mut *mut *mut c_char;
+    }
+
+    unsafe fn end_of(start: *mut c_char) -> *mut c_char {
+        let mut at = start;
+        // SAFETY: the string ends in a NUL, which stops this.
+        unsafe {
+            while *at != 0 {
+                at = at.add(1);
+            }
+            at.add(1)
+        }
+    }
+
+    // SAFETY: the pointers are libSystem's own, and the strings they point
+    // at are the ones the kernel laid out for this process at `exec`.
+    unsafe {
+        let argc = usize::try_from(*_NSGetArgc()).unwrap_or(0);
+        let argv = *_NSGetArgv();
+        let environ = *_NSGetEnviron();
+        let start = *argv;
+        assert!(!start.is_null() && argc > 0, "a process has a command line");
+        let mut end = start;
+        for i in 0..argc {
+            let word = *argv.add(i);
+            if !word.is_null() {
+                end = end.max(end_of(word));
+            }
+        }
+        let mut i = 0;
+        while !(*environ.add(i)).is_null() {
+            end = end.max(end_of(*environ.add(i)));
+            i += 1;
+        }
+        let size = usize::try_from(end.offset_from(start)).unwrap_or(0);
+        assert!(size > title.len(), "the title has to fit in the region");
+        std::ptr::write_bytes(start, 0, size);
+        std::ptr::copy_nonoverlapping(title.as_ptr().cast::<c_char>(), start, title.len());
+    }
+}
+
 /// Escapes text going into one of the property lists jiyu writes, so that
 /// a path holding `&` or `<` stays a path. Quotes need no escaping because
 /// nothing here is written as an attribute.
@@ -82,5 +130,25 @@ mod tests {
             assert_eq!(super::unescape_xml(&super::escape_xml(path)), path);
         }
         assert!(!super::escape_xml("/a/R&D/jiyu").contains("R&D"));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn escaped_text_holds_no_markup_and_reads_back_as_it_was(
+            text in "(\\PC|&lt;|&gt;|&amp;|[&<>]){0,30}",
+        ) {
+            let escaped = escape_xml(&text);
+            prop_assert!(!escaped.contains(['<', '>']));
+            prop_assert_eq!(unescape_xml(&escaped), text);
+        }
     }
 }

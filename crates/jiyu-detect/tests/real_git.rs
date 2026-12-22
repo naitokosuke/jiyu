@@ -779,3 +779,32 @@ fn a_reftable_that_cannot_be_read_gives_a_plain_placement_not_a_wrong_name() {
     assert_plain(&place(&shop), "shop.localhost");
     assert_plain(&place(&fix), "shop-fix-cart.localhost");
 }
+
+#[test]
+fn a_reftable_repository_and_its_linked_worktree_are_found() {
+    let Some(sb) = Sandbox::new() else { return };
+    let probe = sb.path("probe");
+    fs::create_dir_all(&probe).unwrap();
+    if !sb
+        .run(&probe, &["init", "-q", "--ref-format=reftable"])
+        .status
+        .success()
+    {
+        eprintln!("skipped: this git cannot make reftable repositories (needs 2.45 or later)");
+        return;
+    }
+    let shop = sb.repo_with("src/shop", &["--ref-format=reftable"]);
+    assert!(shop.join(".git/reftable").is_dir());
+    let linked = sb.worktree_add(&shop, "src/shop---fix-cart", &["-b", "fix/cart"]);
+
+    for dir in [&shop, &linked] {
+        let placement = place(dir);
+        let Origin::Git { repo, .. } = &placement.origin else {
+            panic!("a plain placement at {}", dir.display());
+        };
+        assert_eq!(repo, "shop");
+        let git = sb.rev_parse(dir).expect("git sees the repository");
+        assert_eq!(placement.worktree.as_deref(), Some(git.toplevel.as_path()));
+        assert_eq!(repository(dir), Some(git.common_dir));
+    }
+}
