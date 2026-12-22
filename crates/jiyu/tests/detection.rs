@@ -200,6 +200,7 @@ async fn ports_reported(server: &mut Helper, count: usize) -> Vec<(u16, Instant)
     ports
 }
 
+#[cfg(target_os = "macos")]
 fn spawn_server_serving_below(cwd: &Path, below: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(SERVE_BELOW, below).arg(STARTS_THE_SERVER);
