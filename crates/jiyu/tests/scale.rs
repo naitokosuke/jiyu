@@ -617,3 +617,109 @@ const TARGET_MEMORY_MB: u64 = 50;
 fn megabytes(bytes: u64) -> u64 {
     bytes / 1024 / 1024
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
+async fn a_message_to_the_core_at_size_stays_a_small_part_of_the_arrival_budget() {
+    let _turn = turn().await;
+    let at_size = core_messages(SERVERS);
+    println!(
+        "a core message at {SERVERS} servers and {URLS} URLs, median of {STEPS}: {:?}: the step \
+         {:?}, the route snapshot {:?}, the view {:?}",
+        at_size.total, at_size.step, at_size.routes, at_size.view,
+    );
+    let all_running = core_messages(URLS);
+    println!(
+        "  with all {URLS} URLs running, beyond the {SERVERS} 規模 names: {:?}: the step {:?}, the \
+         route snapshot {:?}, the view {:?}",
+        all_running.total, all_running.step, all_running.routes, all_running.view,
+    );
+    assert!(
+        at_size.total < STEP_BUDGET,
+        "a message to the core took {:?} at the median, and every dev server that starts sends \
+         one inside the 3 seconds 応答性 allows",
+        at_size.total,
+    );
+}
+
+const STEPS: u32 = 200;
+
+const STEP_BUDGET: Duration = Duration::from_millis(10);
+
+struct CoreMessage {
+    step: Duration,
+    routes: Duration,
+    view: Duration,
+    total: Duration,
+}
+
+fn core_messages(running: usize) -> CoreMessage {
+    let mut registry = Registry::new(Table::new());
+    fill(&mut registry);
+    for i in running..URLS {
+        let pid = u32::try_from(i).expect("fits") + 1000;
+        registry.down(ServerId { pid, port: 3000 }, (URLS + i) as u64);
+    }
+    let mut state = jiyu::daemon::state::State::new(
+        registry,
+        jiyu_core::health::Health::default(),
+        jiyu_core::ports::Ports::default(),
+        jiyu_core::approval::Approvals::default(),
+        |_| true,
+    );
+    assert_eq!(state.registry().running().count(), running);
+    assert_eq!(state.registry().table().records().len(), URLS);
+
+    let restarted = ServerId {
+        pid: 1000,
+        port: 3000,
+    };
+    let (mut steps, mut routes, mut views, mut totals) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for round in 0..STEPS {
+        let msg = if round % 2 == 0 {
+            jiyu::daemon::state::Msg::Down { id: restarted }
+        } else {
+            jiyu::daemon::state::Msg::Up {
+                id: restarted,
+                seen: Box::new(jiyu::daemon::state::Seen {
+                    placement: placement(std::path::Path::new("/src"), 0),
+                    upstream: upstream(),
+                    process_name: "node".to_owned(),
+                    process: Some(Process {
+                        pid: restarted.pid,
+                        started_at: u64::from(restarted.pid),
+                    }),
+                    run: None,
+                }),
+                announce: true,
+            }
+        };
+        let started = Instant::now();
+        std::hint::black_box(state.step(msg, (10 * URLS) as u64 + u64::from(round)));
+        let stepped = Instant::now();
+        std::hint::black_box(state.routes());
+        let routed = Instant::now();
+        std::hint::black_box(state.view());
+        let viewed = Instant::now();
+        steps.push(stepped - started);
+        routes.push(routed - stepped);
+        views.push(viewed - routed);
+        totals.push(viewed - started);
+    }
+    assert_eq!(
+        state.view().running.len(),
+        running,
+        "the restarted server is back"
+    );
+    CoreMessage {
+        step: median(&mut steps),
+        routes: median(&mut routes),
+        view: median(&mut views),
+        total: median(&mut totals),
+    }
+}
+
+fn median(samples: &mut [Duration]) -> Duration {
+    samples.sort_unstable();
+    samples[samples.len() / 2]
+}
