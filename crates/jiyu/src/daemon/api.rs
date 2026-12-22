@@ -16,13 +16,14 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_api::{
-    API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LOG_FOLLOW_PATH, LOG_PATH,
-    PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
+    API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LAGGED_EVENT, LOG_FOLLOW_PATH,
+    LOG_PATH, Lagged, PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::StreamExt;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -124,7 +125,8 @@ impl ControlServer {
 
         let listener =
             UnixListener::bind(path).with_context(|| format!("binding control socket {}", path.display()))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("making the control socket {} private", path.display()))?;
         Ok(Self {
             listener,
             path: path.to_owned(),
@@ -138,17 +140,12 @@ impl ControlServer {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> anyhow::Result<()> {
         let mut shutdown = std::pin::pin!(shutdown);
+        let mut patience = jiyu_proxy::accept::Patience::default();
         loop {
-            let accepted = tokio::select! {
+            let accepted = patience.accept(|| self.listener.accept(), || self.path.display());
+            let (stream, _) = tokio::select! {
                 () = &mut shutdown => break,
-                accepted = self.listener.accept() => accepted,
-            };
-            let stream = match accepted {
-                Ok((stream, _)) => stream,
-                Err(err) => {
-                    tracing::debug!(%err, "accepting a control connection failed");
-                    continue;
-                }
+                accepted = accepted => accepted,
             };
             // Read once, from the connection itself: the socket's own
             // permissions already keep others out, and this holds even if
@@ -173,7 +170,9 @@ impl ControlServer {
             });
         }
         match fs::remove_file(&self.path) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.into()),
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("removing the control socket {}", self.path.display()))
+            }
             _ => Ok(()),
         }
     }
@@ -520,12 +519,18 @@ async fn read_json<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Op
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Streams events as they happen. A subscriber that falls behind skips
-/// what it missed; `jiyu watch` shows the list again when it reconnects.
 fn events(api: &Api) -> Response<Body> {
     let events = BroadcastStream::new(api.events.subscribe()).filter_map(|event| {
-        let json = serde_json::to_string(&event.ok()?).ok()?;
-        Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
+        let frame = match event {
+            Ok(event) => format!("data: {}\n\n", serde_json::to_string(&event).ok()?),
+            Err(BroadcastStreamRecvError::Lagged(missed)) => {
+                format!(
+                    "event: {LAGGED_EVENT}\ndata: {}\n\n",
+                    serde_json::to_string(&Lagged { missed }).ok()?
+                )
+            }
+        };
+        Some(Ok(Frame::data(Bytes::from(frame))))
     });
     sse(events)
 }
