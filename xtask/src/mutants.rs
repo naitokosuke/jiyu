@@ -1,12 +1,6 @@
 //! `cargo xtask mutants`: the pull request's mutation testing, run here
 //! before pushing (`.github/workflows/mutants.yml`, "Mutants in the
 //! diff").
-//!
-//! The job is the one a pull request most often fails, and the slowest to
-//! learn from: a missed mutant is found only after the push, on a billed
-//! runner, and every fix is another push and another run. The same two
-//! steps run here against the same diff, so a miss is found first on the
-//! machine that made it.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
