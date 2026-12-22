@@ -34,12 +34,16 @@ struct Cpu(Duration);
 
 impl Cpu {
     fn now() -> Self {
-        Self(jiyu_platform::this_thread_cpu())
+        Self(this_thread_cpu())
     }
 
     fn elapsed(&self) -> Duration {
-        jiyu_platform::this_thread_cpu().saturating_sub(self.0)
+        this_thread_cpu().saturating_sub(self.0)
     }
+}
+
+fn this_thread_cpu() -> Duration {
+    jiyu_platform::usage::of_this_thread_cpu().expect("this thread's processor time")
 }
 
 #[test]
