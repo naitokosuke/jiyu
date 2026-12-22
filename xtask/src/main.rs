@@ -8,6 +8,8 @@
 mod mutants;
 mod probe;
 mod prune;
+#[cfg(test)]
+mod scratch;
 
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
@@ -89,10 +91,10 @@ const MEASURE: &[Check] = &[Check {
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     match task.as_deref() {
-        Some("ci") => run("ci", CI),
-        Some("measure") => run("measure", MEASURE),
+        Some("ci") => run(&cargo(), "ci", CI),
+        Some("measure") => run(&cargo(), "measure", MEASURE),
         Some("mutants") => {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let cargo = cargo();
             if !has_subcommand(&cargo, "mutants") {
                 eprintln!("✗ mutants needs `cargo mutants`; install it with:");
                 eprintln!("    cargo install --locked cargo-mutants (or: nix develop, which has it)");
@@ -124,12 +126,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(task: &str, checks: &[Check]) -> ExitCode {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+fn cargo() -> String {
+    std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned())
+}
+
+fn run(cargo: &str, task: &str, checks: &[Check]) -> ExitCode {
     let started = Instant::now();
     for check in checks {
         if let Some(tool) = &check.needs
-            && !has_subcommand(&cargo, tool.subcommand)
+            && !has_subcommand(cargo, tool.subcommand)
         {
             eprintln!(
                 "✗ {} needs `cargo {}`; install it with:",
@@ -139,7 +144,7 @@ fn run(task: &str, checks: &[Check]) -> ExitCode {
             return ExitCode::FAILURE;
         }
         eprintln!("==> {}: cargo {}", check.name, check.args.join(" "));
-        match Command::new(&cargo).args(check.args).status() {
+        match Command::new(cargo).args(check.args).status() {
             Ok(status) if status.success() => {}
             Ok(status) => {
                 eprintln!("✗ {} failed ({status})", check.name);
@@ -167,4 +172,175 @@ fn has_subcommand(cargo: &str, subcommand: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::*;
+    use crate::scratch::Scratch;
+
+    fn jobs(workflow: &str) -> BTreeMap<String, String> {
+        let mut jobs = BTreeMap::new();
+        let mut current: Option<String> = None;
+        let body = workflow.split_once("\njobs:\n").unwrap().1;
+        for line in body.lines() {
+            let name = line
+                .strip_prefix("  ")
+                .filter(|rest| !rest.starts_with(' ') && !rest.starts_with('#'))
+                .and_then(|rest| rest.strip_suffix(':'));
+            if let Some(name) = name {
+                current = Some(name.to_owned());
+                jobs.insert(name.to_owned(), String::new());
+            } else if let Some(job) = &current {
+                let text = jobs.get_mut(job).unwrap();
+                text.push_str(line.trim());
+                text.push('\n');
+            }
+        }
+        jobs
+    }
+
+    fn ci_workflow() -> BTreeMap<String, String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
+        jobs(&std::fs::read_to_string(path).unwrap())
+    }
+
+    fn running(jobs: &BTreeMap<String, String>, step: &str) -> Vec<String> {
+        jobs.iter()
+            .filter(|(_, text)| text.lines().any(|line| line == format!("- run: {step}")))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn ci_runs_the_checks_the_workflow_expects() {
+        let checks: Vec<(&str, String)> = CI.iter().map(|c| (c.name, c.args.join(" "))).collect();
+        assert_eq!(
+            checks,
+            [
+                ("format", "fmt --all --check".to_owned()),
+                (
+                    "lint",
+                    "clippy --workspace --all-targets -- -D warnings".to_owned()
+                ),
+                ("test", "test --workspace".to_owned()),
+                ("dependencies", "deny --log-level error check".to_owned()),
+            ]
+        );
+        let tools: Vec<_> = CI
+            .iter()
+            .filter_map(|c| c.needs.as_ref().map(|t| (c.name, t.subcommand)))
+            .collect();
+        assert_eq!(tools, [("dependencies", "deny")]);
+
+        let jobs = ci_workflow();
+        let ci = running(&jobs, "cargo xtask ci");
+        assert_eq!(ci, ["check", "check-macos"]);
+        for job in &ci {
+            let text = &jobs[job];
+            assert!(
+                text.contains("tool: cargo-deny\n"),
+                "{job} does not install cargo-deny"
+            );
+            assert!(
+                text.contains("rustflags: \"\"\n"),
+                "{job} lets RUSTFLAGS turn warnings into errors"
+            );
+        }
+    }
+
+    #[test]
+    fn measure_runs_the_ignored_measurements_in_a_release_build_in_a_job_of_its_own() {
+        let checks: Vec<(&str, String)> = MEASURE.iter().map(|c| (c.name, c.args.join(" "))).collect();
+        assert_eq!(
+            checks,
+            [(
+                "measurements",
+                "test --workspace --release -- --ignored --nocapture".to_owned()
+            )]
+        );
+        assert!(MEASURE.iter().all(|c| c.needs.is_none()));
+
+        let jobs = ci_workflow();
+        assert_eq!(running(&jobs, "cargo xtask measure"), ["measure"]);
+        assert!(
+            running(&jobs, "cargo xtask ci")
+                .iter()
+                .all(|job| job != "measure")
+        );
+        assert!(jobs["measure"].contains("rustflags: \"\"\n"));
+    }
+
+    fn fake(scratch: &Scratch, failing: &str) -> String {
+        scratch.fake_cargo(&format!(
+            "case \"$*\" in\n  \"{failing}\") exit 1 ;;\nesac\nexit 0"
+        ))
+    }
+
+    #[test]
+    fn ci_passes_when_every_check_passes_and_runs_them_in_order() {
+        let scratch = Scratch::new("ci-pass");
+        let cargo = fake(&scratch, "nothing");
+        assert_eq!(run(&cargo, "ci", CI), ExitCode::SUCCESS);
+        assert_eq!(
+            scratch.cargo_calls(),
+            [
+                "fmt --all --check",
+                "clippy --workspace --all-targets -- -D warnings",
+                "test --workspace",
+                "deny --version",
+                "deny --log-level error check",
+            ]
+        );
+    }
+
+    #[test]
+    fn ci_fails_at_the_first_failing_check_and_runs_none_after_it() {
+        let scratch = Scratch::new("ci-fail");
+        let cargo = fake(&scratch, "clippy --workspace --all-targets -- -D warnings");
+        assert_eq!(run(&cargo, "ci", CI), ExitCode::FAILURE);
+        assert_eq!(
+            scratch.cargo_calls(),
+            [
+                "fmt --all --check",
+                "clippy --workspace --all-targets -- -D warnings"
+            ]
+        );
+
+        let scratch = Scratch::new("ci-fail-last");
+        let cargo = fake(&scratch, "deny --log-level error check");
+        assert_eq!(run(&cargo, "ci", CI), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn ci_fails_without_running_a_check_whose_tool_is_missing() {
+        let scratch = Scratch::new("ci-nodeny");
+        let cargo = fake(&scratch, "deny --version");
+        assert_eq!(run(&cargo, "ci", CI), ExitCode::FAILURE);
+        let calls = scratch.cargo_calls();
+        assert_eq!(calls.last().map(String::as_str), Some("deny --version"));
+        assert!(!calls.iter().any(|c| c == "deny --log-level error check"));
+        assert!(!has_subcommand(&cargo, "deny"));
+        assert!(has_subcommand(&cargo, "mutants"));
+    }
+
+    #[test]
+    fn fails_when_cargo_cannot_run() {
+        let scratch = Scratch::new("ci-nocargo");
+        let missing = scratch.path("bin/missing").display().to_string();
+        assert_eq!(run(&missing, "measure", MEASURE), ExitCode::FAILURE);
+        assert!(!has_subcommand(&missing, "mutants"));
+    }
+
+    #[test]
+    fn measure_passes_or_fails_with_its_one_check() {
+        let scratch = Scratch::new("measure");
+        let cargo = fake(&scratch, "nothing");
+        assert_eq!(run(&cargo, "measure", MEASURE), ExitCode::SUCCESS);
+        let cargo = fake(&scratch, "test --workspace --release -- --ignored --nocapture");
+        assert_eq!(run(&cargo, "measure", MEASURE), ExitCode::FAILURE);
+    }
 }

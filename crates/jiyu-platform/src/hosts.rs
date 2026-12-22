@@ -274,3 +274,39 @@ mod tests {
         assert_eq!(args, ["/usr/bin/tee", "/etc/hosts"]);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn name() -> impl Strategy<Value = String> {
+        "[a-z0-9-]{1,12}(\\.[a-z0-9-]{1,12}){0,3}"
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn the_names_jiyu_wrote_are_read_back_whatever_else_the_file_holds(
+            names in prop::collection::btree_set(name(), 0..4),
+            others in prop::collection::vec("[ -~\t]{0,40}", 0..4),
+        ) {
+            let others: Vec<String> = others.into_iter().filter(|line| !is_jiyus(line)).collect();
+            let mut text: String = others.iter().flat_map(|line| [line.as_str(), "\n"]).collect();
+            for name in &names {
+                text.push_str(&lines(name));
+            }
+            prop_assert_eq!(registered(&text), names);
+        }
+
+        #[test]
+        fn any_hosts_file_is_read_without_panicking(text in "(\\PC|\\n|\\t){0,120}") {
+            for name in registered(&text) {
+                prop_assert!(!name.contains(char::is_whitespace));
+                prop_assert!(!name.contains('#'));
+            }
+        }
+    }
+}
