@@ -942,6 +942,14 @@ mod tests {
         assert_eq!(b, Err(Full));
         assert_eq!(table.len(), 1);
         assert!(table.get(&key("a", "/src/shop", 0)).is_some());
+        assert_eq!(Full.to_string(), "the name table is full of running servers");
+    }
+
+    #[test]
+    fn a_default_table_is_an_empty_one() {
+        let table: Table = Table::default();
+        assert!(table.is_empty());
+        assert!(table.records().is_empty());
     }
 
     #[test]
