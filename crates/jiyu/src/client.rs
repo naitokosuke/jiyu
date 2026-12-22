@@ -127,6 +127,10 @@ impl NoAnswer {
             source,
         }
     }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
 }
 
 impl std::fmt::Display for NoAnswer {
