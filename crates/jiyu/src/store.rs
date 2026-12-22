@@ -1,10 +1,8 @@
 //! Keeping the assignment table on disk.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use jiyu_core::table::{Record, Table};
@@ -131,26 +129,8 @@ impl Store {
 /// about to rename, which published half of it, and the first rename left
 /// the second with nothing to rename (ADR 0044).
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
-
-    let dir = path.parent().expect("a data file has a parent directory");
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    let n = WRITES.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let written = File::create_new(&tmp)
-        .and_then(|mut out| {
-            out.write_all(&bytes)?;
-            out.sync_all()
-        })
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written?;
-    File::open(dir)?.sync_all()
+    jiyu_platform::private::write(path, &bytes)
 }
 
 /// Reads JSON from `path`, or `T::default()` when the file is missing or
@@ -298,15 +278,25 @@ mod tests {
     }
 
     #[test]
-    fn the_data_directory_is_private() {
+    fn the_data_directory_and_the_table_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         store(&dir).save(Vec::new()).unwrap();
-        let mode = fs::metadata(dir.path().join("jiyu"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700);
+        let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(dir.path().join("jiyu")), 0o700);
+        assert_eq!(mode(dir.path().join("jiyu/assignments.json")), 0o600);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_leaves_the_previous_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu/ports.json");
+        write_json(&path, &vec![1u32]).unwrap();
+        let unwritable: std::collections::HashMap<(u8, u8), u8> = [((1, 2), 3)].into();
+        assert!(write_json(&path, &unwritable).is_err());
+        let kept: Vec<u32> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept, [1]);
     }
 
     #[test]

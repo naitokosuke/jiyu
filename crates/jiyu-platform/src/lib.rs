@@ -14,6 +14,7 @@ pub mod listen;
 pub mod mdns;
 pub mod notify;
 pub mod paths;
+pub mod private;
 pub mod resolver;
 pub mod service;
 pub mod trust;
