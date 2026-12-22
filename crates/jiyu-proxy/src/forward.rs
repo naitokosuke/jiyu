@@ -616,7 +616,7 @@ pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStr
             Some((stream, peer))
         }
         Err(err) => {
-            tracing::warn!(%err, "accepting a connection failed");
+            tracing::warn!(addr = ?listener.local_addr().ok(), %err, "accepting a connection on this address failed; jiyu goes on accepting the next one");
             None
         }
     }
@@ -1533,5 +1533,124 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const NAMES: [&str; 12] = [
+        "connection",
+        "keep-alive",
+        "te",
+        "upgrade",
+        "proxy-connection",
+        "trailer",
+        "transfer-encoding",
+        "accept",
+        "cookie",
+        "x-request-id",
+        "x-trace",
+        "authorization",
+    ];
+
+    fn token() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(&NAMES[..]).prop_map(str::to_owned),
+            "[A-Za-z-]{1,8}"
+        ]
+    }
+
+    fn headers() -> impl Strategy<Value = HeaderMap> {
+        (
+            prop::collection::vec((prop::sample::select(&NAMES[..]), "[ -~]{0,10}"), 0..8),
+            prop::collection::vec(prop::collection::vec(token(), 0..4), 0..3),
+        )
+            .prop_map(|(fields, connections)| {
+                let mut headers = HeaderMap::new();
+                for (name, value) in fields {
+                    headers.append(name, HeaderValue::from_str(&value).unwrap());
+                }
+                for tokens in connections {
+                    headers.append(
+                        header::CONNECTION,
+                        HeaderValue::from_str(&tokens.join(", ")).unwrap(),
+                    );
+                }
+                headers
+            })
+    }
+
+    fn named_by_connection(headers: &HeaderMap) -> Vec<String> {
+        connection_tokens(headers).map(str::to_ascii_lowercase).collect()
+    }
+
+    fn host() -> impl Strategy<Value = String> {
+        "[A-Za-z0-9-]{1,10}(\\.[A-Za-z0-9-]{1,10}){0,3}"
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn only_the_end_to_end_headers_the_connection_does_not_name_go_on(headers in headers()) {
+            let named = named_by_connection(&headers);
+            let mut stripped = headers.clone();
+            strip_hop_by_hop(&mut stripped, false);
+            for name in headers.keys() {
+                let hop = HOP_BY_HOP.contains(&name.as_str()) || named.iter().any(|n| n == name.as_str());
+                if hop {
+                    prop_assert!(!stripped.contains_key(name), "{name} went on");
+                } else {
+                    prop_assert_eq!(
+                        stripped.get_all(name).iter().collect::<Vec<_>>(),
+                        headers.get_all(name).iter().collect::<Vec<_>>()
+                    );
+                }
+            }
+            let mut again = stripped.clone();
+            strip_hop_by_hop(&mut again, false);
+            prop_assert_eq!(again, stripped);
+        }
+
+        #[test]
+        fn an_upgrade_kept_goes_on_as_the_only_hop_header(headers in headers(), protocol in "[a-z]{1,10}") {
+            let mut upgrading = headers;
+            upgrading.insert(header::UPGRADE, HeaderValue::from_str(&protocol).unwrap());
+            strip_hop_by_hop(&mut upgrading, true);
+            prop_assert_eq!(header_text(&upgrading, header::UPGRADE), Some(protocol.as_str()));
+            prop_assert_eq!(
+                upgrading.get_all(header::CONNECTION).iter().collect::<Vec<_>>(),
+                vec![HeaderValue::from_static("upgrade")]
+            );
+            for name in HOP_BY_HOP.iter().filter(|name| !["connection", "upgrade"].contains(name)) {
+                prop_assert!(!upgrading.contains_key(*name));
+            }
+        }
+
+        #[test]
+        fn the_host_a_request_names_is_its_host_lowercased_without_port_or_root_dot(
+            host in host(),
+            port in proptest::option::of(any::<u16>()),
+            dot in any::<bool>(),
+        ) {
+            let port = port.map_or_default(|port| format!(":{port}"));
+            let value = format!("{host}{}{port}", if dot { "." } else { "" });
+            let req = Request::builder().header(header::HOST, value).body(()).unwrap();
+            prop_assert_eq!(request_host(&req), Some(host.to_ascii_lowercase()));
+        }
+
+        #[test]
+        fn any_host_header_names_a_lowercase_host_or_none(value in "[ -~]{0,30}") {
+            let req = Request::builder().header(header::HOST, value).body(()).unwrap();
+            if let Some(host) = request_host(&req) {
+                prop_assert!(!host.is_empty());
+                prop_assert!(!host.bytes().any(|byte| byte.is_ascii_uppercase()));
+                prop_assert!(host.starts_with('[') || !host.contains(':'));
+            }
+        }
     }
 }
