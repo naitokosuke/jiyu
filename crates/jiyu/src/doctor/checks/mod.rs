@@ -1,0 +1,221 @@
+//! The checks behind `jiyu doctor`: each returns one line of the report.
+
+mod clients;
+mod config;
+mod daemon;
+mod dev_servers;
+mod interception;
+mod name_resolution;
+mod network;
+mod notifications;
+mod ports;
+mod shell_hook;
+mod tld;
+mod trust;
+
+use jiyu_core::health::Item;
+use jiyu_platform::service;
+
+use super::{Finding, Fix, State};
+use crate::choices::Choices;
+use crate::{ca, client, ssr};
+
+use clients::clients_finding;
+use config::{config_finding, rewrite_finding};
+use daemon::{crash_loop_finding, daemon_binary_finding, resources};
+use dev_servers::{host_check_findings, upgrade_findings};
+pub use interception::interception_finding;
+pub use name_resolution::{name_resolution, resolves};
+pub use network::network_finding;
+use notifications::notifications_finding;
+use ports::{ports_finding, reserved_findings};
+use shell_hook::{runtimes_finding, shell_hook_finding};
+use tld::tld_finding;
+use trust::{trust_finding, turned_off_trust_finding};
+
+pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
+    let mut declined = Choices::load()?.declined;
+    let registers = crate::config::registers_trust();
+    if !registers {
+        declined.insert(Item::Trust);
+    }
+    let state_for = |ok: bool, item: Item| match (ok, declined.contains(&item)) {
+        (true, _) => State::Ok,
+        (false, true) => State::Declined,
+        (false, false) => State::Failing,
+    };
+    let mut findings = Vec::new();
+
+    let socket = jiyu_platform::paths::control_socket()?;
+    let daemon = client::status(&socket).await.ok();
+    let home = crate::home()?;
+    let agent_installed = service::definition_path(&home).exists();
+    let agent_loaded = service::is_loaded();
+
+    let crashing = match daemon {
+        Some(_) => None,
+        None => crate::daemon::starts::recorded(),
+    };
+    findings.push(if let Some(crashing) = crashing {
+        crash_loop_finding(&crashing, crate::daemon::starts::now())
+    } else {
+        match (&daemon, agent_loaded) {
+            (Some(status), true) => Finding {
+                title: "Daemon",
+                state: State::Ok,
+                detail: format!(
+                    "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
+                    status.daemon_version,
+                    resources(status.usage)
+                ),
+                fix: None,
+            },
+            (Some(status), false) => Finding {
+                title: "Daemon",
+                state: state_for(false, Item::Autostart),
+                detail: format!(
+                    "running by hand (jiyu {}){}; it will not start at login",
+                    status.daemon_version,
+                    resources(status.usage)
+                ),
+                fix: Some(Fix::Agent),
+            },
+            (None, _) => Finding {
+                title: "Daemon",
+                state: state_for(false, Item::Autostart),
+                detail: if agent_installed {
+                    "not running; `jiyu daemon start` starts it".to_owned()
+                } else {
+                    "not running and not set up to start at login".to_owned()
+                },
+                fix: Some(Fix::Agent),
+            },
+        }
+    });
+
+    let stale_bundle = agent_loaded && matches!(crate::notifications::bundle_is_current(), Ok(Some(false)));
+    if let Some(status) = &daemon
+        && let Some(finding) = daemon_binary_finding(status, stale_bundle)
+    {
+        findings.push(finding);
+    }
+
+    let servers = match &daemon {
+        Some(_) => client::servers(&socket).await.ok(),
+        None => None,
+    };
+    let ports = servers
+        .as_ref()
+        .map(|servers| servers.health_of(Item::StandardPorts).cloned());
+    findings.push(match ports {
+        Some(None) => older_daemon("Standard ports"),
+        Some(Some(status)) => {
+            let state = state_for(status.ok, Item::StandardPorts);
+            ports_finding(status, state)
+        }
+        None => no_daemon("Standard ports"),
+    });
+
+    let ca_dir = ca::dir()?;
+    let configured = crate::tld::configured();
+    let tld = crate::tld::in_effect(configured, &ca_dir);
+    if let Some(finding) = tld_finding(configured, tld, !declined.contains(&Item::Trust)) {
+        findings.push(finding);
+    }
+    let root = jiyu_pki::ca::root_path(&ca_dir);
+    let trusted = jiyu_pki::ca::exists(&ca_dir) && jiyu_platform::trust::is_trusted(&root)?;
+    let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[tld.as_str()]);
+    findings.push(if trusted || registers {
+        trust_finding(
+            trusted,
+            narrow,
+            jiyu_platform::trust::is_supported(),
+            &root,
+            state_for(trusted, Item::Trust),
+        )
+    } else {
+        turned_off_trust_finding()
+    });
+
+    findings.push(clients_finding(tld, &home, &root, daemon.is_some(), trusted, &declined).await);
+    findings.push(shell_hook_finding(&home, &ssr::Files::locate()?, &state_for));
+    if let Some(finding) = runtimes_finding(trusted) {
+        findings.push(finding);
+    }
+    let config_dir = crate::config::dir()?;
+    findings.push(config_finding(&config_dir));
+    if let Some(finding) = rewrite_finding(&config_dir) {
+        findings.push(finding);
+    }
+    if let Some(servers) = &servers {
+        findings.extend(reserved_findings(servers));
+        findings.extend(host_check_findings(servers));
+        findings.extend(upgrade_findings(servers));
+    }
+    // The configured TLD rather than the one in effect: while the two
+    // differ, this says what the names need once `--fix` has switched.
+    findings.push(name_resolution(
+        configured,
+        declined.contains(&Item::NameResolution),
+        servers.as_ref().map(crate::hosts::assigned).as_ref(),
+    ));
+    if cfg!(target_os = "macos") {
+        findings.push(notifications_finding(state_for));
+    }
+    let lan = crate::config::load(&config_dir).is_ok_and(|config| config.lan);
+    findings.push(network_finding(lan, servers.as_ref()));
+    if let Some(servers) = &servers {
+        let row = servers.health_of(Item::Interception);
+        let now = match row {
+            Some(row) if !row.ok => {
+                let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, crate::browser::PORT));
+                Some(crate::daemon::reserve::held_now(crate::browser::PORT, &[addr]).await)
+            }
+            _ => None,
+        };
+        findings.push(interception_finding(row, now.as_ref()));
+    }
+    Ok(findings)
+}
+
+/// A daemon from before the check answers without the row it reads, and a
+/// restart puts this jiyu's daemon in its place.
+fn older_daemon(title: &'static str) -> Finding {
+    Finding {
+        title,
+        state: State::Unknown,
+        detail: "unknown: the running daemon is older than this jiyu".to_owned(),
+        fix: Some(Fix::RestartDaemon),
+    }
+}
+
+fn no_daemon(title: &'static str) -> Finding {
+    Finding {
+        title,
+        state: State::Unknown,
+        detail: "unknown while the daemon is not running".to_owned(),
+        fix: None,
+    }
+}
+
+#[cfg(test)]
+fn running(url: &str) -> jiyu_api::RunningServer {
+    jiyu_api::RunningServer {
+        url: url.to_owned(),
+        collides_with: None,
+        branch_now: None,
+        rejected: None,
+        refused_upgrade: None,
+        network_url: None,
+        place: jiyu_api::Place {
+            worktree: None,
+            repo: None,
+            branch: None,
+            dir: "/src/shop".into(),
+        },
+        pid: 1,
+        pids: vec![1],
+        port: 5173,
+        process_name: "node".into(),
+    }
+}
