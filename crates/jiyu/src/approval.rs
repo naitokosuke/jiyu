@@ -76,31 +76,25 @@ pub async fn approve_at(
     record: &Path,
     change: &jiyu_api::Approve,
 ) -> anyhow::Result<Standing> {
-    if let Ok(standing) = client::approve(socket, change).await {
-        return Ok(standing);
-    }
-    let mut approvals = load_from(record);
-    if approvals.apply(
-        change.project.clone(),
-        change.rewritten_from.as_deref(),
-        crate::daemon::starts::now(),
-    ) {
-        write_json(record, &approvals)?;
-    }
-    Ok(approvals.standing(&change.project))
+    client::or_offline(client::approve(socket, change), || {
+        let mut approvals = load_from(record);
+        if approvals.apply(
+            change.project.clone(),
+            change.rewritten_from.as_deref(),
+            crate::daemon::starts::now(),
+        ) {
+            write_json(record, &approvals)?;
+        }
+        Ok(approvals.standing(&change.project))
+    })
+    .await
 }
 
 /// The approvals as the daemon holds them, or as the file has them when no
 /// daemon answers.
-pub async fn current() -> Approvals {
-    let socket = jiyu_platform::paths::control_socket();
-    match socket {
-        Ok(socket) => match client::approvals(&socket).await {
-            Ok(approvals) => approvals,
-            Err(_) => load(),
-        },
-        Err(_) => load(),
-    }
+pub async fn current() -> anyhow::Result<Approvals> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    client::or_offline(client::approvals(&socket), || Ok(load())).await
 }
 
 /// A missing or unreadable file means nothing is approved, which asks the
@@ -199,6 +193,63 @@ mod tests {
             Standing::Changed
         );
         assert!(load_from(&record).approves(&project), "the record is as it was");
+    }
+
+    fn answer_503_once(socket: &Path) -> tokio::task::JoinHandle<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut read = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                read.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&read);
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    assert!(n > 0, "the request ended before its headers");
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::to_owned))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        })
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_answers_an_error_fails_the_approval_and_leaves_the_record_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("run/jiyu.sock");
+        let record = dir.path().join("data/approvals.json");
+        let served = answer_503_once(&socket);
+        let change = jiyu_api::Approve {
+            project: Project {
+                root: "/src/shop".into(),
+                repository: None,
+                digest: "a".into(),
+            },
+            rewritten_from: None,
+        };
+
+        let err = approve_at(&socket, &record, &change).await.unwrap_err();
+
+        let said = format!("{err:#}");
+        assert!(said.contains("503"), "{said}");
+        assert!(said.contains(jiyu_api::APPROVALS_PATH), "{said}");
+        assert!(!record.exists(), "the daemon's copy would overwrite it");
+        served.await.unwrap();
     }
 
     #[test]
