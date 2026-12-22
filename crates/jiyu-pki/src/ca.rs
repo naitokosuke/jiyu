@@ -207,23 +207,14 @@ pub fn permitted(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join(PERMITTED_FILE)).ok()
 }
 
-/// The TLDs the CA vouches for, as recorded when it was made. `None` for a
-/// CA made by a jiyu that kept no record.
 pub fn permitted_tlds(dir: &Path) -> Option<Vec<String>> {
-    let written = permitted(dir)?;
-    Some(
-        written
-            .lines()
-            .filter_map(|line| line.strip_prefix("dns:"))
-            .map(str::to_owned)
-            .collect(),
-    )
+    crate::root::scope(dir)?.tlds().map(<[String]>::to_vec)
 }
 
 /// A CA that vouches for more is not wrong in a way that breaks anything,
 /// so it keeps working; `jiyu doctor` says it can be narrowed.
 pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
-    permitted(dir).is_some_and(|written| written == permitted_list(tlds))
+    crate::root::trustable(dir, tlds).is_ok()
 }
 
 /// The same scope, said the way someone being asked to trust the root needs
@@ -236,15 +227,13 @@ pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
 /// is the one direction a consent prompt must never drift.
 pub fn permitted_scope(tlds: &[&str]) -> String {
     let names: Vec<String> = tlds.iter().map(|tld| format!(".{tld}")).collect();
-    let Some((last, rest)) = names.split_last() else {
+    if names.is_empty() {
         return "the loopback addresses".to_owned();
-    };
-    let names = if rest.is_empty() {
-        last.clone()
-    } else {
-        format!("{} and {last}", rest.join(", "))
-    };
-    format!("names under {names} and for the loopback addresses")
+    }
+    format!(
+        "names under {} and for the loopback addresses",
+        crate::root::listed(&names)
+    )
 }
 
 fn permitted_list(tlds: &[&str]) -> String {
@@ -801,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_ca_may_vouch_for_is_written_down_beside_it() {
+    fn what_the_ca_may_vouch_for_is_read_from_its_root() {
         let dir = tempfile::tempdir().unwrap();
         generate(dir.path(), &["localhost"]).unwrap();
         assert!(permits_only(dir.path(), &["localhost"]));
@@ -809,6 +798,10 @@ mod tests {
         assert_eq!(permitted_tlds(dir.path()), Some(vec!["localhost".to_owned()]));
 
         std::fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
+        assert!(permits_only(dir.path(), &["localhost"]));
+        assert_eq!(permitted_tlds(dir.path()), Some(vec!["localhost".to_owned()]));
+
+        std::fs::remove_file(dir.path().join(ROOT_FILE)).unwrap();
         assert!(!permits_only(dir.path(), &["localhost"]));
         assert_eq!(permitted_tlds(dir.path()), None);
     }

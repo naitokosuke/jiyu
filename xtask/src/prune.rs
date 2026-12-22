@@ -14,8 +14,10 @@
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BASE: &str = "origin/main";
+const FRESH_FOR: Duration = Duration::from_hours(24);
 
 struct Worktree {
     path: PathBuf,
@@ -50,6 +52,10 @@ fn prune(git_command: &dyn Fn() -> Command, github: &dyn Fn(&str) -> Option<Vec<
             eprintln!("- {shown}: on a detached HEAD, left alone");
             continue;
         };
+        if just_created(git_command, branch) {
+            eprintln!("- {shown}: {branch} was created within a day and has no commits yet, left alone");
+            continue;
+        }
         match merged(git_command, github, branch) {
             Some(true) => {}
             Some(false) => {
@@ -125,6 +131,28 @@ fn merged(
             .iter()
             .any(|head| ancestor_of(head).is_ok_and(|status| status.success())),
     )
+}
+
+fn just_created(git_command: &dyn Fn() -> Command, branch: &str) -> bool {
+    let reference = format!("refs/heads/{branch}");
+    let Some(log) = git(
+        git_command,
+        &["reflog", "show", "--date=unix", "--format=%gd", &reference],
+    ) else {
+        return false;
+    };
+    let mut entries = log.lines();
+    let (Some(only), None) = (entries.next(), entries.next()) else {
+        return false;
+    };
+    let created = only
+        .rsplit_once("@{")
+        .and_then(|(_, rest)| rest.strip_suffix('}'))
+        .and_then(|seconds| seconds.parse::<u64>().ok());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    created.is_some_and(|created| now.saturating_sub(created) < FRESH_FOR.as_secs())
 }
 
 fn merged_heads_on_github(branch: &str) -> Option<Vec<String>> {
@@ -245,6 +273,13 @@ mod tests {
         }
         scratch.git("main", &["push", "-q", "origin", "main"]);
         scratch.git("main", &["worktree", "add", "-q", "--detach", "../wt/detached"]);
+        worktree(&scratch, "fresh");
+        let stale = scratch.git_command(&scratch.path("main"))()
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .args(["worktree", "add", "-q", "-b", "stale", "../wt/stale"])
+            .status()
+            .unwrap();
+        assert!(stale.success());
 
         scratch.write("wt/merged/target/debug/big", "build output");
         scratch.commit("wt/moved-on", "later.txt", "committed after the merge");
@@ -267,9 +302,11 @@ mod tests {
         assert_eq!(code, ExitCode::FAILURE, "GitHub could not be asked about one");
         assert_eq!(remains(&scratch, "merged"), (false, false));
         assert_eq!(remains(&scratch, "squashed"), (false, false));
+        assert_eq!(remains(&scratch, "stale"), (false, false));
         for kept in [
             "moved-on",
             "reused",
+            "fresh",
             "unmerged",
             "dirty",
             "untracked",

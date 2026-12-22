@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use jiyu_platform::trust::{self, TrustError};
 
+use jiyu_pki::root::TrustableRoot;
+
 use crate::tld::Tld;
 
 pub fn dir() -> anyhow::Result<PathBuf> {
@@ -57,6 +59,7 @@ pub enum Trusted {
     Unsupported,
     Refused(String),
     Unavailable(String),
+    Rejected(String),
 }
 
 impl Trusted {
@@ -90,6 +93,10 @@ impl Trusted {
             Trusted::Unavailable(err) => {
                 format!("! jiyu could not ask the OS to trust its root CA: {err}.")
             }
+            Trusted::Rejected(err) => format!(
+                "! jiyu did not ask the OS to trust the root CA on disk, because it is not the \
+                 one jiyu made: {err}."
+            ),
         }
     }
 }
@@ -98,8 +105,14 @@ impl Trusted {
 /// root being trusted: the policy the setting was granted under decides
 /// that, and a setting granted under another one leaves this at
 /// [`Trusted::NotYet`].
-pub fn register(root: &Path) -> Trusted {
-    outcome(trust::register(root), || trust::is_trusted(root).unwrap_or(false))
+pub fn register(checked: &TrustableRoot, root: &Path) -> Trusted {
+    outcome(trust::register(checked.pem().as_bytes()), || {
+        trust::is_trusted(root).unwrap_or(false)
+    })
+}
+
+pub fn checked(dir: &Path, tld: Tld) -> Result<TrustableRoot, Trusted> {
+    jiyu_pki::root::trustable(dir, &[tld.as_str()]).map_err(|err| Trusted::Rejected(err.to_string()))
 }
 
 fn outcome(registered: Result<(), TrustError>, trusted: impl FnOnce() -> bool) -> Trusted {
@@ -128,6 +141,13 @@ pub fn advice(outcome: &Trusted, root: &Path) -> String {
             return format!(
                 "  Take {} to the clients that need it by hand; nothing else in jiyu waits on this.\n",
                 root.display()
+            );
+        }
+        Trusted::Rejected(_) => {
+            return format!(
+                "  Nothing was added to the System keychain. `jiyu trust --renew` makes a new CA \
+                 in {} that vouches only for jiyu's own names, and trusts it.\n",
+                root.parent().unwrap_or(root).display()
             );
         }
         Trusted::NotYet | Trusted::Refused(_) | Trusted::Unavailable(_) => {}
@@ -273,6 +293,31 @@ mod tests {
         let said = report(&refused(), root);
         assert!(said.contains("MDM"), "{said}");
         assert!(!report(&Trusted::NotYet, root).contains("MDM"));
+    }
+
+    #[test]
+    fn a_root_jiyu_did_not_make_is_never_offered_for_trust_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        let checked = checked(dir.path(), Tld::LOCALHOST).unwrap();
+        assert_eq!(
+            checked.scope().said(),
+            "names under .localhost and for the loopback addresses"
+        );
+
+        let rejected = checked_for(dir.path(), "test").unwrap_err();
+        assert!(matches!(rejected, Trusted::Rejected(_)), "{rejected:?}");
+        assert!(!rejected.is_trusted());
+        assert!(!rejected.worth_asking_again());
+        let said = report(&rejected, Path::new(ROOT));
+        assert!(said.contains("not the one jiyu made"), "{said}");
+        assert!(said.contains("jiyu trust --renew"), "{said}");
+        assert!(!said.contains("add-trusted-cert"), "{said}");
+        assert!(!said.contains("Keychain Access"), "{said}");
+    }
+
+    fn checked_for(dir: &Path, tld: &str) -> Result<TrustableRoot, Trusted> {
+        checked(dir, tld.parse().unwrap())
     }
 
     #[test]
