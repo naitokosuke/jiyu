@@ -736,6 +736,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror",
+ "x509-parser",
 ]
 
 [[package]]
