@@ -255,7 +255,7 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
     daemon.await.expect("the daemon task").expect("a clean shutdown");
 
     println!(
-        "branch_now: {SERVERS} worktrees read in {reads:?}, of a {round_trip:?} round trip \
+        "branch_now: {SERVERS} worktrees read in {reads:?} of processor time, beside a {round_trip:?} round trip \
          the caller has already paid ({:.0}%)",
         reads.as_secs_f64() / round_trip.as_secs_f64() * 100.0,
     );
@@ -313,7 +313,7 @@ fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
 fn best_of_three(mut work: impl FnMut()) -> Duration {
     (0..3)
         .map(|_| {
-            let started = Instant::now();
+            let started = Cpu::now();
             work();
             started.elapsed()
         })
