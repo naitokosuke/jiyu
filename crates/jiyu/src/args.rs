@@ -97,6 +97,8 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    #[command(about = "Update jiyu to the latest release, when the install script put it here")]
+    SelfUpdate,
     /// Trust jiyu's root CA in the OS trust store
     Trust {
         /// Make a new CA first, for one made by an older jiyu that vouches

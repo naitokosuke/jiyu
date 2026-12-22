@@ -70,6 +70,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Cors => jiyu::cors::run().await,
         Command::Logs { follow, lines } => jiyu::logs::run(follow, lines).await,
         Command::Uninstall { yes } => jiyu::uninstall::uninstall(yes).await,
+        Command::SelfUpdate => jiyu::update::run().await,
         Command::Trust { renew } => commands::trust(renew).await,
         Command::Untrust => commands::untrust().await,
         Command::CaCert { lan } => commands::ca_cert(lan),

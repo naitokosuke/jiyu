@@ -113,13 +113,12 @@ brew upgrade jiyu
 何らかの理由で入れ替えが行われなかった場合は、`jiyu doctor` が「Daemon binary」の行で知らせます。
 そのときは、`jiyu daemon stop && jiyu daemon start` で手動で入れ替えてください。
 
-インストールスクリプトで導入した場合に更新に使う `jiyu self-update` は、まだ実装していません ([コマンド一覧](commands.md#まだ実装していないコマンド))。
-現在は、インストールスクリプトをもう一度実行して、新しいバイナリを同じ場所へ置いてください。
+インストールスクリプトで導入した場合は、`jiyu self-update` で更新します ([コマンド一覧](commands.md#jiyu-self-update))。
+インストールスクリプトをもう一度実行しても、同じように更新できます。
 その後は、Homebrew の場合と同じです。
 
-jiyu が外部のサーバーと通信するのは、`jiyu self-update` を実行したときだけになる予定です。
-現在は通信しません。
-利用状況の送信や、更新の自動確認もしません。
+jiyu が自分から外部のサーバーと通信するのは、`jiyu self-update` を実行したときだけです。
+利用状況の送信や、更新の自動確認はしません。
 
 `jiyu doctor` がクライアントに開かせる `https://jiyu-doctor.<tld>` も、環境変数にプロキシが設定されている場合にそのプロキシへは出ません。
 起動するクライアントに、jiyu の TLD を除外リストに入れて渡すためです ([ADR 0026](../adr/0026-proxy-bypass-for-jiyus-tld.md))。

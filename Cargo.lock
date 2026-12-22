@@ -650,6 +650,7 @@ dependencies = [
  "clap",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "jiyu-api",
  "jiyu-core",

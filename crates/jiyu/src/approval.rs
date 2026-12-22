@@ -53,7 +53,7 @@ pub fn approved(approvals: &Approvals, root: &Path) -> Option<ProjectFile> {
     read(root).filter(|file| approvals.approves(&file.project))
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use std::fmt::Write;
 
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
