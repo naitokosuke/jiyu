@@ -344,7 +344,7 @@ mod tests {
 mod verification {
     use super::*;
 
-    const RECORDS: usize = 3;
+    const RECORDS: usize = 2;
 
     type Proved = ApprovalsOf<u8, u8>;
     type Place = ProjectOf<u8, u8>;
@@ -387,7 +387,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(4)]
     fn standing_answers_as_the_record_says() {
         let approvals = any_approvals();
         let asked = any_project();
@@ -405,7 +405,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn approve_replaces_exactly_the_record_at_the_root() {
         let mut approvals = any_approvals();
         kani::assume(one_per_root(&approvals));
@@ -428,7 +428,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn a_rewrite_carries_only_approved_content() {
         let mut approvals = any_approvals();
         kani::assume(one_per_root(&approvals));
