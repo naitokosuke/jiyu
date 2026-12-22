@@ -65,7 +65,7 @@ pub enum Command {
         /// The port; without it, the one tied here
         port: Option<u16>,
         /// Untie every port tied to this directory
-        #[arg(long)]
+        #[arg(long, conflicts_with = "port")]
         all: bool,
     },
     /// Show the ports held for unified origins and what uses them

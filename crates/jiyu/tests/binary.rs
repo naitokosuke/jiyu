@@ -272,6 +272,10 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["register", "65536"], "invalid value '65536'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
         (&["unregister", "-1"], "unexpected argument '-1'"),
+        (
+            &["unregister", "3000", "--all"],
+            "the argument '[PORT]' cannot be used with '--all'",
+        ),
         (&["port", "--take"], "a value is required for '--take <PORT>'"),
         (&["port", "--take", "http"], "invalid value 'http'"),
         (&["browser", "a", "b"], "unexpected argument 'b'"),
