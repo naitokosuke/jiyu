@@ -449,8 +449,13 @@ mod tests {
         let (core, mut rx) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
+        let (config, following) =
+            crate::config::follow_every(dir.path().to_owned(), std::time::Duration::from_millis(20))
+                .await
+                .unwrap();
+        let following = tokio::spawn(following);
         let task = tokio::spawn(run(Parts {
-            config: crate::config::read_once(dir.path()),
+            config,
             routes: jiyu_proxy::routes::shared(table()),
             tld: crate::tld::Tld::default(),
             core,
@@ -484,5 +489,6 @@ mod tests {
         assert!(published.borrow().is_none());
         drop(rx);
         task.abort();
+        following.abort();
     }
 }

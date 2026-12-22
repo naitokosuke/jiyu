@@ -507,7 +507,7 @@ pub async fn follow(dir: PathBuf) -> anyhow::Result<(Watched, impl Future<Output
     follow_every(dir, FOLLOW_EVERY).await
 }
 
-async fn follow_every(
+pub(crate) async fn follow_every(
     dir: PathBuf,
     every: Duration,
 ) -> anyhow::Result<(Watched, impl Future<Output = ()> + Send + 'static)> {
