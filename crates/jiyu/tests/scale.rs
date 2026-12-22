@@ -43,20 +43,7 @@ impl Cpu {
 }
 
 fn this_thread_cpu() -> Duration {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "clock_gettime writes the timespec it is given and nothing else"
-    )]
-    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) };
-    assert_eq!(read, 0, "this thread's processor time could not be read");
-    Duration::new(
-        u64::try_from(now.tv_sec).expect("a time since the thread started"),
-        u32::try_from(now.tv_nsec).expect("nanoseconds below a second"),
-    )
+    jiyu_platform::usage::of_this_thread_cpu().expect("this thread's processor time")
 }
 
 #[test]
