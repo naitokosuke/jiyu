@@ -248,7 +248,7 @@ impl Serving {
         let lookup = routes.clone();
         let resolver =
             jiyu_pki::Resolver::new(authority, lan::TLD, move |host| lookup.load().get(host).is_some());
-        let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()));
+        let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()).checking_owners(super::owner_check()));
         let tls = jiyu_proxy::tls_config(Arc::new(resolver));
         tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
         Ok(Self {

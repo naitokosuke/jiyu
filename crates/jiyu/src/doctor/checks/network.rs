@@ -129,4 +129,48 @@ mod tests {
             "the settings do not help there"
         );
     }
+
+    #[test]
+    fn a_daemon_without_the_rows_is_told_apart_from_no_daemon_at_all() {
+        let none = network_finding(true, None);
+        assert_eq!(none.state, State::Unknown);
+        assert_eq!(none.fix, None);
+        assert!(none.detail.contains("not running"), "{}", none.detail);
+
+        let rowless = network_finding(true, Some(&jiyu_api::Servers::default()));
+        assert_eq!(rowless.state, State::Unknown);
+        assert_eq!(rowless.fix, Some(Fix::RestartDaemon));
+        assert!(
+            rowless.detail.contains("older than this jiyu"),
+            "{}",
+            rowless.detail
+        );
+    }
+
+    #[test]
+    fn sharing_turned_on_since_the_daemon_read_the_config_waits_for_it() {
+        let servers = jiyu_api::Servers {
+            health: vec![jiyu_api::HealthStatus {
+                declined: true,
+                ..network_row(false, None)
+            }],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(true, Some(&servers));
+        assert_eq!(finding.state, State::Unknown);
+        assert!(
+            finding.detail.contains("has not read `lan = true` yet"),
+            "{}",
+            finding.detail
+        );
+
+        let shared = jiyu_api::Servers {
+            health: vec![network_row(true, None)],
+            ..jiyu_api::Servers::default()
+        };
+        assert_eq!(
+            network_finding(true, Some(&shared)).detail,
+            "shared on the local network"
+        );
+    }
 }
