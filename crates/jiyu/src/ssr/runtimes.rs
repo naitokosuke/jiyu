@@ -117,3 +117,30 @@ mod tests {
         assert!(go_problem("1.26.7", false, false).is_none());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_version_is_read_as_its_numbers_whatever_follows_them(
+            major in any::<u32>(),
+            minor in any::<u32>(),
+            patch in any::<u32>(),
+            suffix in "([a-z-]{1,4}[0-9]{0,2})?",
+        ) {
+            prop_assert_eq!(parse_version(&format!("{major}.{minor}.{patch}{suffix}")), (major, minor, patch));
+        }
+
+        #[test]
+        fn any_version_text_is_read_without_panicking(version in "\\PC{0,20}") {
+            let _ = parse_version(&version);
+            let _ = bun_problem(&version);
+        }
+    }
+}
