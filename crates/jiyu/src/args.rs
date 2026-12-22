@@ -124,7 +124,7 @@ pub enum Command {
     /// Run a command with the CA variables for SSR runtimes set
     Run {
         /// The command, after `--`
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
     /// Write jiyu's names into /etc/hosts, where nothing else resolves them
