@@ -1,5 +1,45 @@
 use crate::doctor::{Finding, Fix, State};
 
+pub(super) fn daemon_finding(
+    daemon: Option<&jiyu_api::Status>,
+    agent_loaded: bool,
+    agent_installed: bool,
+    unset: State,
+) -> Finding {
+    match (daemon, agent_loaded) {
+        (Some(status), true) => Finding {
+            title: "Daemon",
+            state: State::Ok,
+            detail: format!(
+                "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
+                status.daemon_version,
+                resources(status.usage)
+            ),
+            fix: None,
+        },
+        (Some(status), false) => Finding {
+            title: "Daemon",
+            state: unset,
+            detail: format!(
+                "running by hand (jiyu {}){}; it will not start at login",
+                status.daemon_version,
+                resources(status.usage)
+            ),
+            fix: Some(Fix::Agent),
+        },
+        (None, _) => Finding {
+            title: "Daemon",
+            state: unset,
+            detail: if agent_installed {
+                "not running; `jiyu daemon start` starts it".to_owned()
+            } else {
+                "not running and not set up to start at login".to_owned()
+            },
+            fix: Some(Fix::Agent),
+        },
+    }
+}
+
 pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
     use crate::daemon::starts::{ago, seconds};
 
@@ -17,7 +57,11 @@ pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now
     }
 }
 
-pub(super) fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: bool) -> Option<Finding> {
+pub(super) fn daemon_binary_finding(
+    status: &jiyu_api::Status,
+    stale_bundle: bool,
+    by_hand: bool,
+) -> Option<Finding> {
     let cli = env!("CARGO_PKG_VERSION");
     let same_api = status.api_version == jiyu_api::API_VERSION;
     if status.daemon_version == cli && same_api && !stale_bundle {
@@ -41,11 +85,19 @@ pub(super) fn daemon_binary_finding(status: &jiyu_api::Status, stale_bundle: boo
             jiyu_api::API_VERSION
         )
     };
+    let detail = if by_hand {
+        format!(
+            "{detail}\n`jiyu doctor --fix` restarts only a daemon launchd started: stop this one \
+             with Ctrl-C where `jiyu daemon run` is running, and start it again"
+        )
+    } else {
+        detail
+    };
     Some(Finding {
         title: "Daemon binary",
         state: State::Failing,
         detail,
-        fix: Some(Fix::RestartDaemon),
+        fix: (!by_hand).then_some(Fix::RestartDaemon),
     })
 }
 
@@ -106,16 +158,17 @@ mod tests {
     #[test]
     fn a_daemon_from_another_version_is_named() {
         let mine = env!("CARGO_PKG_VERSION");
-        assert!(daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), false).is_none());
+        assert!(daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), false, false).is_none());
 
-        let older =
-            daemon_binary_finding(&status("0.0.1-old", jiyu_api::API_VERSION), false).expect("a finding");
+        let older = daemon_binary_finding(&status("0.0.1-old", jiyu_api::API_VERSION), false, false)
+            .expect("a finding");
         assert_eq!(older.state, State::Failing);
         assert!(older.detail.contains("0.0.1-old"), "{}", older.detail);
         assert!(older.detail.contains(mine), "{}", older.detail);
         assert_eq!(older.fix, Some(Fix::RestartDaemon));
 
-        let api = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION + 1), false).expect("a finding");
+        let api =
+            daemon_binary_finding(&status(mine, jiyu_api::API_VERSION + 1), false, false).expect("a finding");
         assert!(api.detail.contains("control API"), "{}", api.detail);
     }
 
@@ -143,9 +196,40 @@ mod tests {
     #[test]
     fn a_daemon_from_another_build_of_the_same_version_is_named_too() {
         let mine = env!("CARGO_PKG_VERSION");
-        let stale = daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), true).expect("a finding");
+        let stale =
+            daemon_binary_finding(&status(mine, jiyu_api::API_VERSION), true, false).expect("a finding");
         assert_eq!(stale.state, State::Failing);
         assert_eq!(stale.fix, Some(Fix::RestartDaemon));
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
+    }
+
+    #[test]
+    fn what_doctor_offers_for_each_state_of_the_daemon() {
+        let mine = status(env!("CARGO_PKG_VERSION"), jiyu_api::API_VERSION);
+        let old = status("0.0.1-old", jiyu_api::API_VERSION);
+
+        let stopped = daemon_finding(None, true, true, State::Failing);
+        assert_eq!((stopped.state, stopped.fix), (State::Failing, Some(Fix::Agent)));
+
+        let at_login = daemon_finding(Some(&mine), true, true, State::Failing);
+        assert_eq!((at_login.state, at_login.fix), (State::Ok, None));
+        assert!(daemon_binary_finding(&mine, false, false).is_none());
+
+        let restart = daemon_binary_finding(&old, false, false).expect("a finding");
+        assert_eq!(restart.fix, Some(Fix::RestartDaemon));
+
+        let by_hand = daemon_finding(Some(&mine), false, true, State::Failing);
+        assert_eq!((by_hand.state, by_hand.fix), (State::Failing, Some(Fix::Agent)));
+        assert!(
+            by_hand.detail.starts_with("running by hand"),
+            "{}",
+            by_hand.detail
+        );
+        assert!(daemon_binary_finding(&mine, false, true).is_none());
+
+        let old_by_hand = daemon_binary_finding(&old, false, true).expect("a finding");
+        assert_eq!((old_by_hand.state, old_by_hand.fix), (State::Failing, None));
+        assert!(old_by_hand.detail.contains("Ctrl-C"), "{}", old_by_hand.detail);
+        assert!(!crate::doctor::report(&[old_by_hand]).contains("fix:"));
     }
 }

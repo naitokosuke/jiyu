@@ -16,13 +16,13 @@ mod trust;
 use jiyu_core::health::Item;
 use jiyu_platform::service;
 
-use super::{Finding, Fix, State};
+use super::{Finding, State};
 use crate::choices::Choices;
 use crate::{ca, client, ssr};
 
 use clients::clients_finding;
 use config::{config_finding, rewrite_finding};
-use daemon::{crash_loop_finding, daemon_binary_finding, resources};
+use daemon::{crash_loop_finding, daemon_binary_finding, daemon_finding};
 use dev_servers::{host_check_findings, upgrade_findings};
 pub use interception::interception_finding;
 pub use name_resolution::{name_resolution, resolves};
@@ -59,43 +59,17 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     findings.push(if let Some(crashing) = crashing {
         crash_loop_finding(&crashing, crate::daemon::starts::now())
     } else {
-        match (&daemon, agent_loaded) {
-            (Some(status), true) => Finding {
-                title: "Daemon",
-                state: State::Ok,
-                detail: format!(
-                    "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
-                    status.daemon_version,
-                    resources(status.usage)
-                ),
-                fix: None,
-            },
-            (Some(status), false) => Finding {
-                title: "Daemon",
-                state: state_for(false, Item::Autostart),
-                detail: format!(
-                    "running by hand (jiyu {}){}; it will not start at login",
-                    status.daemon_version,
-                    resources(status.usage)
-                ),
-                fix: Some(Fix::Agent),
-            },
-            (None, _) => Finding {
-                title: "Daemon",
-                state: state_for(false, Item::Autostart),
-                detail: if agent_installed {
-                    "not running; `jiyu daemon start` starts it".to_owned()
-                } else {
-                    "not running and not set up to start at login".to_owned()
-                },
-                fix: Some(Fix::Agent),
-            },
-        }
+        daemon_finding(
+            daemon.as_ref(),
+            agent_loaded,
+            agent_installed,
+            state_for(false, Item::Autostart),
+        )
     });
 
     let stale_bundle = agent_loaded && matches!(crate::notifications::bundle_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
-        && let Some(finding) = daemon_binary_finding(status, stale_bundle)
+        && let Some(finding) = daemon_binary_finding(status, stale_bundle, !agent_loaded)
     {
         findings.push(finding);
     }
@@ -184,8 +158,10 @@ fn older_daemon(title: &'static str) -> Finding {
     Finding {
         title,
         state: State::Unknown,
-        detail: "unknown: the running daemon is older than this jiyu".to_owned(),
-        fix: Some(Fix::RestartDaemon),
+        detail: "unknown: the running daemon is older than this jiyu; restarting it as `Daemon binary` \
+                 says lets it answer"
+            .to_owned(),
+        fix: None,
     }
 }
 
@@ -217,5 +193,18 @@ fn running(url: &str) -> jiyu_api::RunningServer {
         pids: vec![1],
         port: 5173,
         process_name: "node".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_daemon_is_left_to_the_finding_that_can_restart_it() {
+        let finding = older_daemon("Standard ports");
+        assert_eq!(finding.state, State::Unknown);
+        assert_eq!(finding.fix, None);
+        assert!(finding.detail.contains("Daemon binary"), "{}", finding.detail);
     }
 }
