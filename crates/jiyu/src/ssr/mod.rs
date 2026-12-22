@@ -450,6 +450,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_is_known_by_the_end_of_its_path_and_names_its_hook() {
+        assert_eq!(Shell::from_name("/bin/zsh"), Some(Shell::Zsh));
+        assert_eq!(Shell::from_name("/opt/homebrew/bin/bash"), Some(Shell::Bash));
+        assert_eq!(Shell::from_name("fish"), Some(Shell::Fish));
+        assert_eq!(Shell::from_name("/bin/sh"), None);
+        let files = Files::new(Path::new("/d"));
+        assert_eq!(files.hook(Shell::Zsh), Path::new("/d/ssr/hook.zsh"));
+        assert_eq!(files.hook(Shell::Bash), Path::new("/d/ssr/hook.bash"));
+        assert_eq!(files.hook(Shell::Fish), Path::new("/d/ssr/hook.fish"));
+    }
+
+    #[test]
     fn a_worktree_counts_once_and_directories_outside_git_count_too() {
         let roots = repo_roots(&[
             record(Some("/src/shop"), "/src/shop/apps/web"),
@@ -457,6 +469,20 @@ mod tests {
             record(None, "/tmp/site"),
         ]);
         assert_eq!(roots, [PathBuf::from("/src/shop"), PathBuf::from("/tmp/site")]);
+    }
+
+    #[test]
+    fn the_repositories_written_are_the_ones_a_shell_finds_itself_in() {
+        let data = tempfile::tempdir().unwrap();
+        let files = Files::new(data.path());
+        files
+            .write_repos(&[
+                record(Some("/src/shop"), "/src/shop/apps/web"),
+                record(None, "/tmp/site"),
+            ])
+            .unwrap();
+        assert_eq!(fs::read_to_string(&files.repos).unwrap(), "/src/shop\n/tmp/site\n");
+        assert!(files.assigned_url_in(Path::new("/src/shop/apps/web")));
     }
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
