@@ -345,7 +345,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(17)]
     fn health_of_finds_the_first_row_of_the_item() {
         let len: usize = kani::any();
         kani::assume(len <= ROWS);
