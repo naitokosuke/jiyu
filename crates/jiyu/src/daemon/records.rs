@@ -129,7 +129,10 @@ async fn save_each<T, E>(
         let save = save.clone();
         match tokio::task::spawn_blocking(move || save(value)).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::error!(err = format!("{err:#}"), "{failed}"),
+            Ok(Err(err)) => tracing::error!(
+                err = format!("{err:#}"),
+                "{failed}; it is written again at the next change, once what the error names is fixed"
+            ),
             Err(err) => tracing::error!(%err, "{panicked}"),
         }
     }
