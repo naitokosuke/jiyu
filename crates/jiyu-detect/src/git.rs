@@ -1,6 +1,8 @@
 //! Reading where a dev server runs from its working directory: the worktree,
 //! the branch, and the repository name (ADR 0017).
 
+mod reftable;
+
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -9,6 +11,7 @@ use jiyu_core::name::{Origin, repo_name_from_remote};
 use jiyu_core::registry::Presence;
 pub use jiyu_core::server::Placement;
 use jiyu_core::table::{Entry, Key};
+use reftable::Head;
 
 pub fn place(cwd: &Path) -> Placement {
     let dir = canonical(cwd);
@@ -100,13 +103,20 @@ struct Found {
 fn worktree_of(dir: &Path) -> Option<Found> {
     let root = worktree_root(dir)?;
     let common = common_git_dir(&root).filter(|common| common.is_dir())?;
+    let head = checked_out(&root);
+    if head == CheckedOut::Unknown && uses_reftable(&common) {
+        return None;
+    }
     let repo_name = origin_url(&common)
         .as_deref()
         .and_then(repo_name_from_remote)
         .unwrap_or_else(|| main_worktree_name(&canonical(&common)));
     Some(Found {
         repo: repo_name,
-        branch: checked_out_branch(&root),
+        branch: match head {
+            CheckedOut::Branch(branch) => Some(branch),
+            CheckedOut::Detached | CheckedOut::Unknown => None,
+        },
         root,
     })
 }
@@ -142,7 +152,6 @@ fn owned(path: &Path) -> bool {
 const POINTER_LIMIT: u64 = 4 * 1024;
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const PACKED_REFS_LIMIT: u64 = 64 * 1024 * 1024;
-
 fn read_bounded(path: &Path, limit: u64) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read};
     use std::os::unix::fs::OpenOptionsExt;
@@ -166,13 +175,6 @@ fn read_bounded(path: &Path, limit: u64) -> std::io::Result<String> {
     Ok(text)
 }
 
-fn checked_out_branch(worktree: &Path) -> Option<String> {
-    match checked_out(worktree) {
-        CheckedOut::Branch(branch) => Some(branch),
-        CheckedOut::Detached | CheckedOut::Unknown => None,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckedOut {
     Branch(String),
@@ -184,18 +186,34 @@ pub fn checked_out(worktree: &Path) -> CheckedOut {
     let Some(git_dir) = git_dir(worktree) else {
         return CheckedOut::Unknown;
     };
-    let Ok(head) = read_bounded(&git_dir.join("HEAD"), POINTER_LIMIT) else {
-        return CheckedOut::Unknown;
+    let reference = if common_git_dir(worktree).is_some_and(|common| uses_reftable(&common)) {
+        match reftable::head(&git_dir.join("reftable")) {
+            Some(Head::Symbolic(reference)) => reference,
+            Some(Head::Detached) => return CheckedOut::Detached,
+            None => return CheckedOut::Unknown,
+        }
+    } else {
+        let Ok(head) = read_bounded(&git_dir.join("HEAD"), POINTER_LIMIT) else {
+            return CheckedOut::Unknown;
+        };
+        match head.trim().strip_prefix("ref:") {
+            Some(reference) => reference.trim().to_owned(),
+            None => return CheckedOut::Detached,
+        }
     };
-    let branch = head
-        .trim()
-        .strip_prefix("ref:")
-        .map(str::trim)
-        .and_then(|reference| reference.strip_prefix("refs/heads/"));
-    match branch {
+    match reference.strip_prefix("refs/heads/") {
         Some(branch) => CheckedOut::Branch(branch.to_owned()),
         None => CheckedOut::Detached,
     }
+}
+
+fn uses_reftable(common: &Path) -> bool {
+    config_value(
+        common,
+        |section| section.eq_ignore_ascii_case("extensions"),
+        "refstorage",
+    )
+    .is_some_and(|storage| storage.eq_ignore_ascii_case("reftable"))
 }
 
 /// The config is read as the plain INI it almost always is. A repository
@@ -203,23 +221,28 @@ pub fn checked_out(worktree: &Path) -> CheckedOut {
 /// in a conditional include — reads as having no remote, and the repository
 /// is named after its directory instead.
 fn origin_url(common: &Path) -> Option<String> {
+    config_value(
+        common,
+        |section| matches!(section, "remote \"origin\"" | "remote 'origin'" | "remote.origin"),
+        "url",
+    )
+}
+
+fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) -> Option<String> {
     let config = read_bounded(&common.join("config"), CONFIG_LIMIT).ok()?;
-    let mut in_origin = false;
+    let mut in_section = false;
     for line in config.lines() {
         let line = line.trim();
         if line.starts_with('#') || line.starts_with(';') {
             continue;
         }
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            in_origin = matches!(
-                section.trim(),
-                "remote \"origin\"" | "remote 'origin'" | "remote.origin"
-            );
+            in_section = wanted(section.trim());
             continue;
         }
-        if in_origin
+        if in_section
             && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "url"
+            && key.trim().eq_ignore_ascii_case(wanted_key)
         {
             return Some(value.trim().to_owned());
         }

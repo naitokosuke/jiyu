@@ -719,6 +719,7 @@ dependencies = [
  "thiserror",
  "time",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]
@@ -736,6 +737,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror",
+ "x509-parser",
 ]
 
 [[package]]
@@ -749,14 +751,19 @@ dependencies = [
  "hyper-util",
  "jiyu-core",
  "jiyu-pki",
+ "jiyu-platform",
+ "libc",
  "proptest",
  "rcgen",
  "rustls",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tower-service",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

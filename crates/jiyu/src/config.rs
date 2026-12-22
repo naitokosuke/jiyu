@@ -679,6 +679,24 @@ mod tests {
             )
         );
         assert_eq!(
+            with_origin(toml, "", "fix-cart_api", origin).as_deref(),
+            Some("[rewrite.fix-cart_api]\norigin = \"http://localhost:3000\"\n"),
+            "a name TOML takes bare is written bare"
+        );
+        assert_eq!(
+            with_origin(
+                toml,
+                "[services]\nweb = 5173\n[rewrite.api]\nreferer = \"x\"\n",
+                "api",
+                origin
+            )
+            .as_deref(),
+            Some(
+                "[services]\nweb = 5173\n[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n"
+            ),
+            "a table without an origin gets one under its header"
+        );
+        assert_eq!(
             with_origin(toml, "rewrite = { api = { origin = \"x\" } }\n", "api", origin),
             None,
             "written in a way a line cannot be added to"
@@ -689,6 +707,51 @@ mod tests {
         let read = project_settings(json, &written);
         assert_eq!(read.rewrite["api"].origin.as_deref(), Some(origin));
         assert_eq!(read.services["web"], 5173);
+    }
+
+    #[test]
+    fn an_origin_goes_under_a_rewrite_table_that_has_none_yet() {
+        assert_eq!(
+            with_origin(
+                Path::new("jiyu.toml"),
+                "[rewrite.api]\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n",
+                "api",
+                "http://localhost:3000"
+            )
+            .as_deref(),
+            Some(
+                "[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_json_config_that_is_empty_gets_the_origin_and_one_of_another_shape_is_left_alone() {
+        let json = Path::new("jiyu.json");
+        let origin = "http://localhost:3000";
+        let written = with_origin(json, "  \n", "api", origin).unwrap();
+        assert_eq!(
+            project_settings(json, &written).rewrite["api"].origin.as_deref(),
+            Some(origin)
+        );
+
+        for theirs in [
+            "[]",
+            "{\"rewrite\": []}",
+            "{\"rewrite\": {\"api\": 1}}",
+            "{\"services\": ",
+        ] {
+            assert_eq!(with_origin(json, theirs, "api", origin), None, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn a_project_config_that_does_not_parse_declares_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jiyu.toml"), "[services]\nweb = \"five\"\n").unwrap();
+        let config = project_config(dir.path());
+        assert!(config.services.is_empty());
+        assert!(config.dev_commands.is_empty());
     }
 
     #[test]
