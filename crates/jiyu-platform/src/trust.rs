@@ -148,7 +148,7 @@ fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
         let hash = before
             .lines()
             .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-            .last()?
+            .next_back()?
             .trim();
         (!hash.is_empty()).then_some((hash, certificate.trim()))
     })
