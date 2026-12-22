@@ -286,3 +286,66 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::fmt::Write as _;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn fields() -> impl Strategy<Value = Vec<(String, String)>> {
+        prop::collection::vec(("[A-Za-z-]{1,14}", "[!-~]([ -~]{0,18}[!-~])?"), 0..6)
+    }
+
+    fn head(status: u16, fields: &[(String, String)]) -> String {
+        let mut head = format!("HTTP/1.1 {status} Whatever");
+        for (name, value) in fields {
+            let _ = write!(head, "\r\n{name}:  {value} ");
+        }
+        head
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_header_is_read_by_its_name_in_any_case(
+            status in any::<u16>(),
+            fields in fields(),
+            wanted in "[A-Za-z-]{1,14}",
+        ) {
+            let head = head(status, &fields);
+            prop_assert_eq!(status_of(&head), Some(status));
+            let first = fields
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&wanted))
+                .map(|(_, value)| value.as_str());
+            prop_assert_eq!(header(&head, &wanted.to_ascii_uppercase()), first);
+        }
+
+        #[test]
+        fn a_redirect_somewhere_is_a_page_and_a_404_never_is(
+            status in 300u16..400,
+            fields in fields(),
+            location in "[!-~]{1,20}",
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut redirect = vec![("Location".to_owned(), location)];
+            redirect.extend(fields.iter().cloned());
+            prop_assert_eq!(verdict(status, &head(status, &redirect), &body), Answer::Page);
+            prop_assert_eq!(verdict(404, &head(404, &fields), &body), Answer::NoPage { status: 404 });
+        }
+
+        #[test]
+        fn any_answer_is_judged_without_panicking(
+            head in "(\\PC|\\r\\n){0,80}",
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            if let Some(status) = status_of(&head) {
+                let _ = verdict(status, &head, &body);
+            }
+        }
+    }
+}
