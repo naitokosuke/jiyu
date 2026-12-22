@@ -29,7 +29,7 @@ pub enum Command {
         #[arg(long)]
         all: bool,
         /// Print JSON
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         json: bool,
     },
     /// Open the URL of the dev server in the current worktree in the browser
@@ -48,7 +48,7 @@ pub enum Command {
         #[arg(long)]
         fix: bool,
         /// With --fix, accept every recommended fix without asking
-        #[arg(long)]
+        #[arg(long, requires = "fix")]
         yes: bool,
     },
     /// Set up this machine once: trust the CA and start jiyu at login
@@ -69,7 +69,7 @@ pub enum Command {
         /// The port; without it, the one tied here
         port: Option<u16>,
         /// Untie every port tied to this directory
-        #[arg(long)]
+        #[arg(long, conflicts_with = "port")]
         all: bool,
     },
     /// Show the ports held for unified origins and what uses them
@@ -123,7 +123,7 @@ pub enum Command {
     CaEnv {
         /// zsh, bash, or fish; the login shell by default
         #[arg(long)]
-        shell: Option<String>,
+        shell: Option<crate::ssr::Shell>,
     },
     /// Run a command with the CA variables for SSR runtimes set
     Run {
