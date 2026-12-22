@@ -93,4 +93,26 @@ mod tests {
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["-g", "https://main.shop.localhost"]);
     }
+
+    #[test]
+    fn opens_in_front_when_asked_to() {
+        let command = foreground_command("https://main.shop.localhost");
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["https://main.shop.localhost"]);
+    }
+
+    #[test]
+    fn a_command_that_fails_is_named_in_the_error() {
+        let err = run(Command::new("/usr/bin/false")).unwrap_err();
+        assert!(err.to_string().starts_with("/usr/bin/false exited with"), "{err}");
+        run(Command::new("/usr/bin/true")).unwrap();
+    }
+
+    #[test]
+    fn a_clipboard_command_that_fails_is_named_in_the_error() {
+        let err = pipe_into("/usr/bin/false", &[], "https://main.shop.localhost").unwrap_err();
+        assert!(err.to_string().starts_with("/usr/bin/false exited with"), "{err}");
+        pipe_into("/bin/cat", &[], "https://main.shop.localhost").unwrap();
+    }
 }
