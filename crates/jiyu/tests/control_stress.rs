@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use jiyu::client;
 use jiyu::daemon::{Api, ControlServer, Own};
-use jiyu_api::{Event, PortChange};
+use jiyu_api::{Event, PortChange, Streamed};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Table;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -162,8 +162,10 @@ async fn many_clients_at_once_are_all_answered_and_agree() {
             let path = daemon.path.clone();
             tokio::spawn(async move {
                 let mut received = Vec::new();
-                client::events(&path, |event| {
-                    if matches!(&event, Event::Stopped { url } if url.starts_with("https://stress-")) {
+                client::events(&path, |streamed| {
+                    if let Streamed::Event(event) = streamed
+                        && matches!(&event, Event::Stopped { url } if url.starts_with("https://stress-"))
+                    {
                         received.push(event);
                     }
                     received.len() < SENT
@@ -352,7 +354,7 @@ async fn a_client_gone_mid_event_stream_is_let_go() {
     events.send(stopped(999)).unwrap();
     assert_eq!(
         within("the new watcher", reader).await.unwrap(),
-        Some(stopped(999))
+        Some(Streamed::Event(stopped(999)))
     );
     well_behaved_clients_are_answered(&daemon.path).await;
     daemon.stop().await;
