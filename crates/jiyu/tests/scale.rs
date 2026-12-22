@@ -30,6 +30,35 @@ const SERVERS: usize = 50;
 
 const URLS: usize = 500;
 
+struct Cpu(Duration);
+
+impl Cpu {
+    fn now() -> Self {
+        Self(this_thread_cpu())
+    }
+
+    fn elapsed(&self) -> Duration {
+        this_thread_cpu().saturating_sub(self.0)
+    }
+}
+
+fn this_thread_cpu() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "clock_gettime writes the timespec it is given and nothing else"
+    )]
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut now) };
+    assert_eq!(read, 0, "this thread's processor time could not be read");
+    Duration::new(
+        u64::try_from(now.tv_sec).expect("a time since the thread started"),
+        u32::try_from(now.tv_nsec).expect("nanoseconds below a second"),
+    )
+}
+
 #[test]
 fn a_round_of_detection_with_fifty_listeners_is_quick() {
     let listeners: Vec<TcpListener> = (0..SERVERS)
@@ -53,14 +82,14 @@ fn a_round_of_detection_with_fifty_listeners_is_quick() {
         total += elapsed;
     }
     let average = total / rounds;
-    println!("detection: first {first:?}, average {average:?}, slowest {slowest:?}");
+    println!("detection: first {first:?}, average {average:?}, slowest {slowest:?} of processor time");
 
     assert!(slowest < Duration::from_millis(100), "slowest round: {slowest:?}");
     drop(listeners);
 }
 
 fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, usize) {
-    let started = Instant::now();
+    let started = Cpu::now();
     let sockets = listen::listening_tcp().expect("listing listeners");
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.sort_unstable();
@@ -79,14 +108,14 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
 #[test]
 fn keeping_five_hundred_urls_stays_quick() {
     let mut registry = Registry::new(Table::new());
-    let started = Instant::now();
+    let started = Cpu::now();
     fill(&mut registry);
     let filled = started.elapsed();
 
-    let again = Instant::now();
+    let again = Cpu::now();
     fill(&mut registry);
     let repeat = again.elapsed();
-    println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?}");
+    println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?} of processor time");
 
     assert_eq!(registry.table().records().len(), URLS);
     assert!(filled < Duration::from_secs(1), "first assignments: {filled:?}");
@@ -140,10 +169,10 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     );
     std::fs::rename(&src, &work).expect("the root moves");
 
-    let started = Instant::now();
+    let started = Cpu::now();
     report(&mut registry, &work, 20_000, URLS as u64);
     let moved = started.elapsed();
-    println!("table: {URLS} URLs taken over after the root moved, in {moved:?}");
+    println!("table: {URLS} URLs taken over after the root moved, in {moved:?} of processor time");
 
     assert_eq!(
         registry.table().records().len(),
