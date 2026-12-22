@@ -64,8 +64,10 @@ jobs:
             harnesses: >-
               --harness unified::verification::under_matches_whole_segments_only
               --harness unified::verification::applies_is_any_prefix_covering_the_path
+          - group: path-longest
+            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
           - group: path-forward
-            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins_and_the_rest_follows
+            harnesses: --harness forward::verification::the_rest_after_the_prefix_follows_the_upstream
           - group: path-rewrite
             harnesses: --harness rewrite::verification::a_name_s_forwards_choose_as_its_own_config_says
     name: prove (${{ matrix.group }})

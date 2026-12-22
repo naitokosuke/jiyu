@@ -29,12 +29,7 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
         Some((path, query)) => (path, Some(query)),
         None => (path_and_query, None),
     };
-    let (prefix, upstream) = forwards
-        .iter()
-        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
-        .filter(|(prefix, _)| under(path, prefix))
-        .max_by_key(|(prefix, _)| prefix.len())?;
+    let (prefix, upstream) = longest(forwards, path)?;
     let Some(base) = base(upstream) else {
         return Some(Forward::NotAUrl(upstream));
     };
@@ -47,6 +42,15 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
         url.push_str(query);
     }
     Some(Forward::To(url))
+}
+
+fn longest<'a>(forwards: &'a BTreeMap<String, String>, path: &str) -> Option<(&'a str, &'a str)> {
+    forwards
+        .iter()
+        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream.as_str()))
+        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
+        .filter(|(prefix, _)| under(path, prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
 }
 
 /// The upstream without the slash at its end, when it is a URL a request
@@ -94,16 +98,21 @@ pub(crate) mod verification {
         }
     }
 
-    pub(crate) fn any_forwards() -> BTreeMap<String, String> {
-        let mut forwards = BTreeMap::new();
-        forwards.insert(any_text(PREFIX).to_owned(), UPSTREAM.to_owned());
-        forwards.insert(any_text(PREFIX).to_owned(), UPSTREAM.to_owned());
-        forwards
+    pub(crate) fn any_forward() -> BTreeMap<String, String> {
+        BTreeMap::from([(any_text(PREFIX).to_owned(), UPSTREAM.to_owned())])
     }
 
     fn candidate(path: &[u8], prefix: &str) -> bool {
         let prefix = trimmed(prefix.as_bytes());
         (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
+    }
+
+    fn longest_candidate(forwards: &BTreeMap<String, String>, path: &[u8]) -> Option<usize> {
+        forwards
+            .keys()
+            .filter(|prefix| candidate(path, prefix))
+            .map(|prefix| trimmed(prefix.as_bytes()).len())
+            .max()
     }
 
     pub(crate) fn check(
@@ -112,12 +121,7 @@ pub(crate) mod verification {
         outcome: Option<Forward<'_>>,
     ) {
         let path = request.path.as_bytes();
-        let longest = forwards
-            .keys()
-            .filter(|prefix| candidate(path, prefix))
-            .map(|prefix| trimmed(prefix.as_bytes()).len())
-            .max();
-        let Some(longest) = longest else {
+        let Some(longest) = longest_candidate(forwards, path) else {
             assert!(outcome.is_none());
             return;
         };
@@ -134,9 +138,30 @@ pub(crate) mod verification {
     }
 
     #[kani::proof]
+    #[kani::unwind(5)]
+    fn the_longest_whole_segment_prefix_wins() {
+        let mut forwards = BTreeMap::new();
+        forwards.insert(any_text(PREFIX).to_owned(), "0".to_owned());
+        forwards.insert(any_text(PREFIX).to_owned(), "1".to_owned());
+        let path = any_text(PATH);
+
+        let chosen = longest(&forwards, path);
+
+        let Some(length) = longest_candidate(&forwards, path.as_bytes()) else {
+            assert!(chosen.is_none());
+            return;
+        };
+        let (prefix, upstream) = chosen.unwrap();
+        let (written, _) = forwards.iter().find(|(_, to)| to.as_str() == upstream).unwrap();
+        assert!(candidate(path.as_bytes(), written));
+        assert!(prefix.as_bytes() == trimmed(written.as_bytes()));
+        assert!(prefix.len() == length);
+    }
+
+    #[kani::proof]
     #[kani::unwind(16)]
-    fn the_longest_whole_segment_prefix_wins_and_the_rest_follows() {
-        let forwards = any_forwards();
+    fn the_rest_after_the_prefix_follows_the_upstream() {
+        let forwards = any_forward();
         let request = Request::any();
 
         check(&forwards, &request, target(&forwards, &request.path_and_query()));

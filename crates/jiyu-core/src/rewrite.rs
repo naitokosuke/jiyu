@@ -132,12 +132,12 @@ pub fn project_of(host: &str) -> Option<&str> {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::forward::verification::{Request, any_forwards, check};
+    use crate::forward::verification::{Request, any_forward, check};
 
     #[kani::proof]
     #[kani::unwind(16)]
     fn a_name_s_forwards_choose_as_its_own_config_says() {
-        let forwards = any_forwards();
+        let forwards = any_forward();
         let request = Request::any();
         let approved = ApprovedByHost::new(BTreeMap::from([(
             "a.localhost".to_owned(),
