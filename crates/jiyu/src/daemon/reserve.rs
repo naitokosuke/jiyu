@@ -19,6 +19,7 @@ use std::time::Duration;
 use jiyu_api::Taking;
 use jiyu_core::reserve::{Declaration, declared};
 use jiyu_core::view::{Holder, ReservedPort, Standing};
+use jiyu_platform::listen::ListeningSocket;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -36,6 +37,7 @@ pub struct Reservations {
     /// The proxy whose requests start the logins whose answers a held port
     /// receives (ADR 0020).
     proxy: Arc<jiyu_proxy::Proxy>,
+    list: List,
 }
 
 impl Default for Reservations {
@@ -56,7 +58,20 @@ impl Reservations {
         Self {
             rows: watch::Sender::new(rows),
             proxy,
+            list: system(),
         }
+    }
+
+    #[cfg(test)]
+    fn listing(mut self, list: List) -> Self {
+        self.list = list;
+        self
+    }
+
+    async fn listens(&self, port: u16, pid: u32) -> bool {
+        listed(&self.list)
+            .await
+            .is_ok_and(|sockets| listens(port, pid, &sockets))
     }
 
     pub fn rows(&self) -> Vec<ReservedPort> {
@@ -70,11 +85,13 @@ impl Reservations {
     /// read: a port found free is still not taken without `--take`.
     pub async fn now(&self) -> Vec<ReservedPort> {
         let mut rows = self.rows();
-        for row in &mut rows {
-            if !matches!(row.standing, Standing::Taken { .. }) {
-                continue;
-            }
-            row.standing = held_now(row.port, &loopbacks(row.port)).await;
+        let taken = |row: &ReservedPort| matches!(row.standing, Standing::Taken { .. });
+        if !rows.iter().any(taken) {
+            return rows;
+        }
+        let listed = listed(&self.list).await;
+        for row in rows.iter_mut().filter(|row| taken(row)) {
+            row.standing = standing(&listed, row.port, &loopbacks(row.port)).await;
         }
         rows
     }
@@ -103,18 +120,18 @@ impl Reservations {
             return Taking::Held;
         }
         if let Some(pid) = stop
-            && listens(port, pid)
+            && self.listens(port, pid).await
         {
             tracing::info!(port, pid, project = %row.project, "stopping the holder of a reserved port, as the user agreed");
             if let Err(err) = jiyu_platform::service::terminate(pid) {
                 tracing::warn!(port, pid, %err, "the holder of a reserved port could not be asked to stop");
             }
             let deadline = tokio::time::Instant::now() + STOP_WAIT;
-            while listens(port, pid) && tokio::time::Instant::now() < deadline {
+            while self.listens(port, pid).await && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
-        let (standing, taking) = match claim(port).await {
+        let (standing, taking) = match claim(&self.list, port).await {
             Ok(listeners) => {
                 self.serve(listeners, port, &row.project);
                 (Standing::Held, Taking::Held)
@@ -254,7 +271,7 @@ impl Reservations {
                 );
                 Standing::Lost { to }
             } else {
-                match claim(port).await {
+                match claim(&self.list, port).await {
                     Ok(listeners) => {
                         self.serve(listeners, port, &project);
                         Standing::Held
@@ -288,11 +305,21 @@ impl Reservations {
 /// interface (Node sets `SO_REUSEADDR`), and then every loopback connection
 /// meant for that server would reach jiyu instead — taking its traffic
 /// without the user's word (ADR 0008).
-async fn claim(port: u16) -> Result<Vec<TcpListener>, Option<Holder>> {
-    if let Some(by) = holder(port) {
+async fn claim(list: &List, port: u16) -> Result<Vec<TcpListener>, Option<Holder>> {
+    let sockets = match listed(list).await {
+        Ok(sockets) => sockets,
+        Err(err) => {
+            tracing::warn!(port, %err, "the listeners could not be listed; jiyu is not taking a port it could not check");
+            return Err(None);
+        }
+    };
+    if let Some(by) = holder(port, &sockets) {
         return Err(Some(by));
     }
-    bind(port).await.map_err(|_| holder(port))
+    match bind(port).await {
+        Ok(listeners) => Ok(listeners),
+        Err(_) => Err(listed(list).await.ok().and_then(|sockets| holder(port, &sockets))),
+    }
 }
 
 /// Both loopbacks or neither: a reservation on one of them leaves the
@@ -319,7 +346,18 @@ fn loopbacks(port: u16) -> [SocketAddr; 2] {
 /// connect to tell another user's process, which is not listed but
 /// answers, from a port nothing holds.
 pub async fn held_now(port: u16, addrs: &[SocketAddr]) -> Standing {
-    match holder(port) {
+    standing(&listed(&system()).await, port, addrs).await
+}
+
+async fn standing(listed: &Listed, port: u16, addrs: &[SocketAddr]) -> Standing {
+    let sockets = match listed {
+        Ok(sockets) => sockets,
+        Err(err) => {
+            tracing::warn!(port, %err, "the listeners could not be listed; whoever has this port is not known");
+            return Standing::Taken { by: None };
+        }
+    };
+    match holder(port, sockets) {
         Some(by) => Standing::Taken { by: Some(by) },
         None if super::retake::nothing_listens(addrs).await => Standing::Free,
         None => Standing::Taken { by: None },
@@ -329,27 +367,38 @@ pub async fn held_now(port: u16, addrs: &[SocketAddr]) -> Standing {
 /// Who has it instead. `None` for a process of another user, whose
 /// sockets macOS says nothing about without privilege, which is why the
 /// report says "could not see" rather than "nobody".
-fn holder(port: u16) -> Option<Holder> {
-    listening(port).next().map(|socket| Holder {
+fn holder(port: u16, sockets: &[ListeningSocket]) -> Option<Holder> {
+    listening(port, sockets).next().map(|socket| Holder {
         pid: socket.pid,
-        process_name: crate::doctor::ports::program(&socket),
+        process_name: crate::doctor::ports::program(socket),
     })
 }
 
 /// Whether `pid` is among the processes on the port, which may be several:
 /// a server that reloads by forking shares its socket with its workers.
-fn listens(port: u16, pid: u32) -> bool {
-    listening(port).any(|socket| socket.pid == pid)
+fn listens(port: u16, pid: u32, sockets: &[ListeningSocket]) -> bool {
+    listening(port, sockets).any(|socket| socket.pid == pid)
 }
 
-fn listening(port: u16) -> impl Iterator<Item = jiyu_platform::listen::ListeningSocket> {
-    jiyu_platform::listen::listening_tcp()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(move |socket| {
-            socket.addr.port() == port
-                && (socket.addr.ip().is_loopback() || socket.addr.ip().is_unspecified())
-        })
+fn listening(port: u16, sockets: &[ListeningSocket]) -> impl Iterator<Item = &ListeningSocket> {
+    sockets.iter().filter(move |socket| {
+        socket.addr.port() == port && (socket.addr.ip().is_loopback() || socket.addr.ip().is_unspecified())
+    })
+}
+
+type Listed = Result<Vec<ListeningSocket>, String>;
+
+type List = Arc<dyn Fn() -> Listed + Send + Sync>;
+
+fn system() -> List {
+    Arc::new(|| jiyu_platform::listen::listening_tcp().map_err(|err| err.to_string()))
+}
+
+async fn listed(list: &List) -> Listed {
+    let list = Arc::clone(list);
+    tokio::task::spawn_blocking(move || list())
+        .await
+        .unwrap_or_else(|err| Err(err.to_string()))
 }
 
 #[cfg(test)]
@@ -392,7 +441,7 @@ mod tests {
         let dev_server = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
         let port = dev_server.local_addr().unwrap().port();
 
-        let by = claim(port)
+        let by = claim(&system(), port)
             .await
             .expect_err("binding loopback beside it would take its loopback traffic");
         assert_eq!(by.map(|by| by.pid), Some(std::process::id()));
@@ -592,6 +641,68 @@ mod tests {
         assert_eq!(
             held(&reservations.rows()),
             BTreeMap::from([(3000, "admin".to_owned())])
+        );
+    }
+
+    fn failing() -> List {
+        Arc::new(|| Err("no listing".to_owned()))
+    }
+
+    #[tokio::test]
+    async fn a_port_whose_listeners_could_not_be_listed_is_not_taken() {
+        let dev_server = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        let port = dev_server.local_addr().unwrap().port();
+
+        assert_eq!(claim(&failing(), port).await.err(), Some(None));
+
+        let reservations = declared(port).listing(failing());
+        assert_eq!(reservations.take(port, None).await, Taking::InUse { by: None });
+        assert_eq!(reservations.rows()[0].standing, Standing::Taken { by: None });
+    }
+
+    #[tokio::test]
+    async fn a_failed_listing_is_never_a_free_port() {
+        assert_eq!(
+            standing(&Err("no listing".to_owned()), 1, &[]).await,
+            Standing::Taken { by: None }
+        );
+        assert_eq!(standing(&Ok(Vec::new()), 1, &[]).await, Standing::Free);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_listing_runs_off_the_runtime() {
+        let runtime = std::thread::current().id();
+        let list: List = Arc::new(move || {
+            assert_ne!(std::thread::current().id(), runtime);
+            Ok(Vec::new())
+        });
+        assert_eq!(listed(&list).await, Ok(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn the_rows_are_looked_up_with_one_listing() {
+        let dev_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = dev_server.local_addr().unwrap().port();
+        let listings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&listings);
+        let list: List = Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Vec::new())
+        });
+        let taken = |project: &str| ReservedPort {
+            port,
+            project: project.into(),
+            standing: Standing::Taken { by: None },
+        };
+        let reservations =
+            Reservations::new(vec![taken("shop"), taken("blog"), taken("admin")], no_proxy()).listing(list);
+
+        let rows = reservations.now().await;
+        assert_eq!(listings.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(
+            rows.iter()
+                .all(|row| row.standing == Standing::Taken { by: None }),
+            "{rows:?}"
         );
     }
 }
