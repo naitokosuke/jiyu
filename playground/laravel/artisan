@@ -1,10 +1,6 @@
 #!/usr/bin/env php
 <?php
 
-// Laravel's console entry point, as a generated application has it. It is
-// here for `php artisan serve`, which is how a Laravel dev server is
-// started and therefore what has to be checked.
-
 use Symfony\Component\Console\Input\ArgvInput;
 
 define('LARAVEL_START', microtime(true));
