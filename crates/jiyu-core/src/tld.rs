@@ -72,10 +72,20 @@ impl Serialize for Tld {
 }
 
 #[cfg(kani)]
-pub(crate) mod verification {
+mod verification {
     use super::*;
 
-    pub(crate) fn any_tld() -> Tld {
+    fn is_dns_label(label: &[u8]) -> bool {
+        !label.is_empty()
+            && label.len() <= crate::label::MAX_LABEL_LEN
+            && label
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            && label[0] != b'-'
+            && label[label.len() - 1] != b'-'
+    }
+
+    fn any_tld() -> Tld {
         let i: usize = kani::any();
         kani::assume(i < ALLOWED.len());
         Tld(ALLOWED[i])
@@ -87,7 +97,7 @@ pub(crate) mod verification {
         let tld = any_tld();
 
         assert!(ALLOWED.contains(&tld.as_str()));
-        assert!(crate::name::verification::is_dns_label(tld.as_str().as_bytes()));
+        assert!(is_dns_label(tld.as_str().as_bytes()));
         assert!(allowed(tld.as_str()) == Some(tld));
     }
 }

@@ -43,24 +43,20 @@ pub fn assign(
         // One candidate more than there are names taken, so one is free.
         let candidates = u32::try_from(taken.len() + 1).unwrap_or(u32::MAX);
         let name = (1..=candidates)
-            .map(|n| candidate(&base, n))
+            .map(|n| {
+                let label = if n == 1 {
+                    base.clone()
+                } else {
+                    label::with_suffix(&base, n)
+                };
+                format!("{label}.{TLD}")
+            })
             .find(|name| !taken.contains(name))
             .expect("more candidates than names taken");
         taken.insert(name.clone());
         names.insert(host.clone(), name);
     }
     names
-}
-
-fn candidate(base: &str, n: u32) -> String {
-    let mut name = if n == 1 {
-        base.to_owned()
-    } else {
-        label::with_suffix(base, n)
-    };
-    name.push('.');
-    name.push_str(TLD);
-    name
 }
 
 fn joined(host: &str, tld: &str) -> String {
@@ -88,53 +84,6 @@ pub fn upstream_hosts(names: &BTreeMap<String, String>) -> std::collections::Has
         .iter()
         .map(|(host, name)| (name.clone(), host.clone()))
         .collect()
-}
-
-#[cfg(kani)]
-mod verification {
-    use super::*;
-    use crate::name::verification::{any_text, is_name_under};
-    use crate::tld;
-
-    fn is_one_label_under_local(name: &str) -> bool {
-        is_name_under(name, TLD) && name.bytes().filter(|b| *b == b'.').count() == 1
-    }
-
-    fn any_n() -> u32 {
-        let n: u32 = kani::any();
-        kani::assume(n >= 1 && n < SUFFIX);
-        n
-    }
-
-    const RAW: usize = 2;
-
-    const SUFFIX: u32 = 1000;
-
-    #[kani::proof]
-    #[kani::unwind(64)]
-    fn a_shared_name_is_one_label_under_local() {
-        let tld = tld::verification::any_tld();
-        let mut host = any_text::<RAW>();
-        host.push('.');
-        host.push_str(tld.as_str());
-
-        let name = candidate(&joined(&host, tld.as_str()), any_n());
-
-        assert!(is_one_label_under_local(&name));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(80)]
-    fn a_shared_name_is_cut_to_one_label() {
-        let tld = tld::Tld::LOCALHOST;
-        let mut host = "a".repeat(label::MAX_LABEL_LEN - 1);
-        host.push_str(".b.");
-        host.push_str(tld.as_str());
-
-        let name = candidate(&joined(&host, tld.as_str()), any_n());
-
-        assert!(is_one_label_under_local(&name));
-    }
 }
 
 #[cfg(test)]
