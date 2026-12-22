@@ -49,9 +49,15 @@ pub async fn run(mut parts: Parts) {
         let servers = Arc::clone(&parts.servers.borrow());
         let approvals = Arc::clone(&parts.approvals.borrow());
         let declared = !targets(roots(&servers), &approvals).is_empty();
-        let check = jiyu_core::health::interception_held(cause(&err), declared);
+        let said = cause(&err);
+        let check = jiyu_core::health::interception_held(said.clone(), declared);
         if reported.as_ref() != Some(&check) {
-            tracing::warn!(%err, declared, "the browser `jiyu browser` starts has nowhere to send its HTTPS, so nothing is intercepted");
+            tracing::warn!(
+                port = crate::browser::PORT,
+                %err,
+                declared,
+                "{said}; `jiyu doctor` names what holds the port, and jiyu takes it once it is free"
+            );
             if !super::health::send(&parts.core, Item::Interception, check.clone()).await {
                 return;
             }
