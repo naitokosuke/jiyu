@@ -716,9 +716,11 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
             got
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-    file.write_all(b"four\nfive\n").unwrap();
+    while !follower.is_finished() {
+        file.write_all(b"four\nfive\n").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert_eq!(follower.await.unwrap(), ["four", "five"]);
 
     daemon.stop().await;
