@@ -91,8 +91,8 @@ fn stamp(roots: &[PathBuf]) -> Stamp {
     roots
         .iter()
         .map(|root| {
-            let path = crate::config::project_file(root).path?;
-            let meta = std::fs::metadata(path).ok()?;
+            let path = crate::projectfile::path(root)?;
+            let meta = std::fs::symlink_metadata(path).ok()?;
             Some((meta.len(), meta.modified().ok()?))
         })
         .collect()

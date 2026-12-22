@@ -276,6 +276,84 @@ mod tests {
         );
     }
 
+    async fn server_in_parts(parts: Vec<Vec<u8>>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                for part in &parts {
+                    let _ = stream.write_all(part).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        });
+        addr
+    }
+
+    fn turned_away_head() -> Vec<u8> {
+        b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n".to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_head_longer_than_one_read_is_read_to_its_end() {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session={}\r\nContent-Length: 2\r\n\r\nhi",
+            "a".repeat(16 * 1024)
+        );
+        let page = server_in_parts(vec![head.into_bytes()]).await;
+        assert_eq!(
+            shows_a_page(
+                page,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::Page
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_named_at_the_very_end_of_the_cap_is_recognized() {
+        let needle = b"server.allowedHosts";
+        let mut body = vec![b'x'; compat::MAX_BODY - needle.len()];
+        body.extend_from_slice(needle);
+        let (first, last) = body.split_at(compat::MAX_BODY - 8);
+        let turned =
+            server_in_parts(vec![[turned_away_head(), first.to_vec()].concat(), last.to_vec()]).await;
+        assert_eq!(
+            shows_a_page(
+                turned,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::Page
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_past_the_cap_is_read_to_recognize_a_rejection() {
+        let turned = server_in_parts(vec![
+            [turned_away_head(), vec![b'x'; compat::MAX_BODY]].concat(),
+            b"server.allowedHosts".to_vec(),
+        ])
+        .await;
+        assert_eq!(
+            shows_a_page(
+                turned,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::NoPage { status: 403 }
+        );
+    }
+
     #[tokio::test]
     async fn a_service_that_does_not_speak_http_is_silence() {
         let babble = server("+PONG\r\n").await;

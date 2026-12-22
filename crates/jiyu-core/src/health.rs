@@ -371,6 +371,16 @@ mod tests {
     }
 
     #[test]
+    fn turning_a_part_down_and_back_on_is_kept_as_the_users_choice() {
+        let mut health = Health::new(BTreeMap::new(), BTreeSet::from([Item::Autostart]));
+        assert_eq!(health.declined(), &BTreeSet::from([Item::Autostart]));
+        health.set_declined(&[Item::Trust], true);
+        assert_eq!(health.declined(), &BTreeSet::from([Item::Autostart, Item::Trust]));
+        health.set_declined(&[Item::Autostart], false);
+        assert_eq!(health.declined(), &BTreeSet::from([Item::Trust]));
+    }
+
+    #[test]
     fn a_declined_part_is_neither_announced_nor_pushed() {
         let mut health = Health::new(BTreeMap::new(), BTreeSet::from([Item::Autostart]));
         health.report(Item::Autostart, Check::Ok);

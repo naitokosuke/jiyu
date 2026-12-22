@@ -96,7 +96,7 @@ pub struct Saved {
 /// Writes `origin` as the `origin` of `[rewrite.<api>]` in the config at
 /// `root`, making a `jiyu.toml` when there is none.
 pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
-    let before = approval::read(root);
+    let before = approval::checked(root)?;
     let path = before
         .as_ref()
         .map_or_else(|| root.join("jiyu.toml"), |file| file.path.clone());
@@ -108,8 +108,8 @@ pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
             path.display()
         )
     })?;
-    std::fs::write(&path, written).with_context(|| format!("writing {}", path.display()))?;
-    let file = approval::read(root).context("the config just written cannot be read back")?;
+    crate::projectfile::write(&path, written.as_bytes())?;
+    let file = approval::checked(root)?.context("the config just written cannot be read back")?;
     Ok(Saved {
         file,
         before: before.map(|file| file.project.digest),
@@ -439,5 +439,29 @@ mod tests {
             "[rewrite.\"/api\"]\norigin = \"http://localhost:3000\"\n"
         );
         assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Approved);
+    }
+
+    #[test]
+    fn saving_never_writes_through_a_symlink_a_fifo_or_a_file_above_the_limit() {
+        use crate::projectfile::tests::{fifo, link_to, outside_secret, oversized};
+        let home = outside_secret();
+        let theirs = home.path().join("theirs.json");
+        std::fs::write(&theirs, "{}").unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        link_to(linked.path(), "jiyu.json", &theirs);
+        let dangling = tempfile::tempdir().unwrap();
+        link_to(dangling.path(), "jiyu.toml", &home.path().join("missing"));
+        let piped = tempfile::tempdir().unwrap();
+        fifo(&piped.path().join("jiyu.toml"));
+        let large = tempfile::tempdir().unwrap();
+        oversized(&large.path().join("jiyu.toml"));
+        for root in [&linked, &dangling, &piped, &large] {
+            let Err(err) = save(root.path(), "api", "http://localhost:3000") else {
+                panic!("saved through {}", root.path().display());
+            };
+            assert!(err.to_string().starts_with("jiyu does not read "), "{err:#}");
+        }
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "{}");
+        assert!(!home.path().join("missing").exists());
     }
 }

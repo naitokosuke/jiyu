@@ -269,10 +269,10 @@ pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>>
 const WEB_SERVICE: &str = "web";
 
 pub fn project_config(root: &Path) -> ProjectConfig {
-    let Located { path: Some(path), .. } = project_file(root) else {
+    let Some((path, bytes)) = crate::projectfile::load(root) else {
         return ProjectConfig::default();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = String::from_utf8(bytes) else {
         return ProjectConfig::default();
     };
     project_settings(&path, &text)
@@ -280,17 +280,24 @@ pub fn project_config(root: &Path) -> ProjectConfig {
 
 /// The defaults when the text does not read as a project config.
 pub fn project_settings(path: &Path, text: &str) -> ProjectConfig {
-    match parse::<ProjectConfig>(path, text) {
-        Ok(project) => project,
-        Err(err) => {
-            tracing::warn!(file = %path.display(), err = format!("{err:#}"), "the project config could not be read");
-            ProjectConfig::default()
-        }
-    }
+    let parsed = if is_json(path) {
+        serde_json::from_str(text).map_err(|err| (err.line(), err.column()))
+    } else {
+        toml::from_str(text).map_err(|err| line_and_column(text, err.span().map_or(0, |span| span.start)))
+    };
+    parsed.unwrap_or_else(|(line, column)| {
+        tracing::warn!(file = %path.display(), line, column, "the project config could not be read");
+        ProjectConfig::default()
+    })
 }
 
-pub(crate) fn project_file(root: &Path) -> Located {
-    located(root.join("jiyu.toml"), root.join("jiyu.json"))
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = text.get(..offset).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (
+        before.matches('\n').count() + 1,
+        before.get(line_start..).map_or(0, |l| l.chars().count()) + 1,
+    )
 }
 
 impl Default for Config {
@@ -491,11 +498,15 @@ pub fn registers_trust() -> bool {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
-    if path.extension().is_some_and(|e| e == "json") {
+    if is_json(path) {
         Ok(serde_json::from_str(text)?)
     } else {
         Ok(toml::from_str(text)?)
     }
+}
+
+fn is_json(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
 }
 
 /// The config as the daemon sees it, read again when the file changes.
@@ -677,6 +688,24 @@ mod tests {
             Some(
                 "[rewrite.api] # dev API\nreferer = \"x\"\norigin = \"http://localhost:3000\"\n[cors]\nallow = [\"api\"]\n"
             )
+        );
+        assert_eq!(
+            with_origin(toml, "", "fix-cart_api", origin).as_deref(),
+            Some("[rewrite.fix-cart_api]\norigin = \"http://localhost:3000\"\n"),
+            "a name TOML takes bare is written bare"
+        );
+        assert_eq!(
+            with_origin(
+                toml,
+                "[services]\nweb = 5173\n[rewrite.api]\nreferer = \"x\"\n",
+                "api",
+                origin
+            )
+            .as_deref(),
+            Some(
+                "[services]\nweb = 5173\n[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n"
+            ),
+            "a table without an origin gets one under its header"
         );
         assert_eq!(
             with_origin(toml, "rewrite = { api = { origin = \"x\" } }\n", "api", origin),
@@ -994,6 +1023,30 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(10);
         N.fetch_add(10, Ordering::Relaxed)
+    }
+
+    #[test]
+    fn the_detector_reads_no_project_config_through_a_symlink_a_fifo_or_above_the_limit() {
+        use crate::projectfile::tests::{fifo, link_to, oversized};
+        let elsewhere = tempfile::tempdir().unwrap();
+        let theirs = elsewhere.path().join("jiyu.toml");
+        std::fs::write(&theirs, "dev_commands = [\"make serve\"]\n").unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        link_to(linked.path(), "jiyu.toml", &theirs);
+        assert!(project_config(linked.path()).dev_commands.is_empty());
+        let piped = tempfile::tempdir().unwrap();
+        fifo(&piped.path().join("jiyu.toml"));
+        assert!(project_config(piped.path()).dev_commands.is_empty());
+        let large = tempfile::tempdir().unwrap();
+        oversized(&large.path().join("jiyu.toml"));
+        assert!(project_config(large.path()).dev_commands.is_empty());
+    }
+
+    #[test]
+    fn a_parse_error_is_placed_by_line_and_column() {
+        assert_eq!(line_and_column("a = 1\nsecret here\n", 6), (2, 1));
+        assert_eq!(line_and_column("a = 1\nb = é x\n", 13), (2, 7));
+        assert_eq!(line_and_column("x", 0), (1, 1));
     }
 }
 
