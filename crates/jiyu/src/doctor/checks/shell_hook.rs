@@ -122,4 +122,17 @@ mod tests {
         assert_eq!(finding.fix, Some(Fix::ShellHook));
         assert!(!finding.detail.contains("bashrcExtra"), "{}", finding.detail);
     }
+
+    #[test]
+    fn no_shell_to_hook_is_not_called_working() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let finding = hook_finding(home.path(), &files, &[], &state_for);
+        assert_eq!(finding.state, State::Failing);
+        assert_eq!(
+            finding.detail,
+            "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`"
+        );
+    }
 }

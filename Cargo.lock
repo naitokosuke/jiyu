@@ -718,6 +718,7 @@ dependencies = [
  "thiserror",
  "time",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]
@@ -735,6 +736,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror",
+ "x509-parser",
 ]
 
 [[package]]
