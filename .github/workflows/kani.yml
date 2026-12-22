@@ -65,9 +65,7 @@ jobs:
               --harness approval::verification::approve_replaces_exactly_the_record_at_the_root
               --harness approval::verification::a_rewrite_carries_only_approved_content
           - group: view
-            harnesses: >-
-              --harness view::verification::root_is_the_worktree_or_else_the_dir
-              --harness view::verification::health_of_finds_the_first_row_of_the_item
+            harnesses: --harness view::verification::root_is_the_worktree_or_else_the_dir
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1

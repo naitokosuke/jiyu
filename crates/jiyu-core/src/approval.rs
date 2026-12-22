@@ -406,6 +406,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(4)]
+    #[kani::solver(minisat)]
     fn approve_replaces_exactly_the_record_at_the_root() {
         let mut approvals = any_approvals();
         kani::assume(one_per_root(&approvals));
@@ -429,6 +430,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(4)]
+    #[kani::solver(minisat)]
     fn a_rewrite_carries_only_approved_content() {
         let mut approvals = any_approvals();
         kani::assume(one_per_root(&approvals));

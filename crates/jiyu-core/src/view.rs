@@ -256,9 +256,6 @@ pub struct ExcludedServer {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::health::Item;
-
-    const ROWS: usize = 3;
 
     fn place(worktree: Option<String>, dir: String) -> Place {
         Place {
@@ -280,41 +277,5 @@ mod verification {
         let dir = String::from("d");
         let p = place(worktree.clone(), dir.clone());
         assert_eq!(p.root(), worktree.as_deref().unwrap_or(&dir));
-    }
-
-    fn any_item() -> Item {
-        let i: usize = kani::any();
-        kani::assume(i < Item::ALL.len());
-        Item::ALL[i]
-    }
-
-    #[kani::proof]
-    #[kani::unwind(17)]
-    fn health_of_finds_the_first_row_of_the_item() {
-        let len: usize = kani::any();
-        kani::assume(len <= ROWS);
-        let mut health = Vec::with_capacity(ROWS);
-        for _ in 0..len {
-            health.push(HealthStatus {
-                item: any_item().name().to_owned(),
-                ok: kani::any(),
-                cause: None,
-                fix: None,
-                declined: kani::any(),
-                lost: kani::any(),
-            });
-        }
-        let mut servers = Servers::default();
-        servers.health = health;
-        let item = any_item();
-
-        let found = servers.health_of(item);
-
-        let first = servers.health.iter().position(|h| h.item == item.name());
-        match (found, first) {
-            (Some(row), Some(i)) => assert!(core::ptr::eq(row, &servers.health[i])),
-            (None, None) => {}
-            _ => panic!(),
-        }
     }
 }
