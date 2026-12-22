@@ -1019,6 +1019,43 @@ mod tests {
     }
 
     #[test]
+    fn no_shell_to_hook_is_not_called_working() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let finding = hook_finding(home.path(), &files, &[], &state_for);
+        assert_eq!(finding.state, State::Failing);
+        assert_eq!(
+            finding.detail,
+            "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`"
+        );
+    }
+
+    #[test]
+    fn the_daemons_resources_are_said_in_whole_megabytes() {
+        assert_eq!(resources(None), "");
+        let usage = jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.5,
+            resident_memory_bytes: 30 * 1024 * 1024 + 1,
+            peak_memory_bytes: 42 * 1024 * 1024 + 1024 * 1024 - 1,
+        };
+        assert_eq!(
+            resources(Some(usage)),
+            ", using 1.50% of a core since it started and holding 30 MB of the 50 MB it is \
+             allowed, 42 MB at its peak"
+        );
+        let older = jiyu_api::Usage {
+            resident_memory_bytes: 0,
+            ..usage
+        };
+        assert_eq!(
+            resources(Some(older)),
+            ", using 1.50% of a core since it started and holding 42 MB at its peak"
+        );
+    }
+
+    #[test]
     fn an_untrusted_root_says_how_to_trust_it_by_hand() {
         let root = std::path::Path::new("/data/ca/root.pem");
         let finding = trust_finding(false, true, true, root, State::Failing);
@@ -1601,5 +1638,18 @@ mod tests {
 
         let ok = interception_finding(Some(&interception_row(true, false)), None);
         assert_eq!(ok.state, State::Ok);
+    }
+
+    #[test]
+    fn a_freed_interception_port_says_jiyu_takes_it_rather_than_the_old_cause() {
+        let freed = interception_finding(
+            Some(&interception_row(false, false)),
+            Some(&jiyu_api::Standing::Free),
+        );
+        assert_eq!(freed.state, State::Failing);
+        assert_eq!(
+            freed.detail,
+            "port 8481 is free now, and jiyu takes it within seconds"
+        );
     }
 }
