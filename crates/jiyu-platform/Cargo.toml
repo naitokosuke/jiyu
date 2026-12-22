@@ -36,6 +36,7 @@ sysinfo.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+socket2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -155,16 +155,18 @@ mod macos {
         Some(SocketAddr::new(ip, port))
     }
 
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "each arm reads the slot its flag says is live; a dual-stack socket sets both flags and keeps `::` in the sixteen-byte slot"
+    )]
     fn local_addr(inet: &InSockinfo) -> Option<IpAddr> {
-        if inet.insi_vflag & INI_IPV4 != 0 {
-            // SAFETY: the flag says the four-byte slot is the live one.
-            let raw = unsafe { inet.insi_laddr.ina_46.i46a_addr4.s_addr };
-            return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
-        }
         if inet.insi_vflag & INI_IPV6 != 0 {
-            // SAFETY: the flag says the sixteen-byte slot is the live one.
             let raw = unsafe { inet.insi_laddr.ina_6.addr8 };
             return Some(IpAddr::V6(Ipv6Addr::from(raw)));
+        }
+        if inet.insi_vflag & INI_IPV4 != 0 {
+            let raw = unsafe { inet.insi_laddr.ina_46.i46a_addr4.s_addr };
+            return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
         }
         None
     }
