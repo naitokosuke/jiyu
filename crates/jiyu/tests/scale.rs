@@ -46,33 +46,66 @@ fn this_thread_cpu() -> Duration {
     jiyu_platform::usage::of_this_thread_cpu().expect("this thread's processor time")
 }
 
+const CHUNK: usize = URLS / 10;
+
+const GROWTH: u32 = 40;
+
+const FLAT: u32 = 5;
+
+const TRIES: usize = 3;
+
+const OURS: u32 = 2;
+
+fn cheapest(mut work: impl FnMut() -> Duration) -> Duration {
+    (0..TRIES).map(|_| work()).min().expect("tries")
+}
+
+thread_local! {
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn asked() -> usize {
+    ASKED.with(std::cell::Cell::take)
+}
+
+fn present(_: &jiyu_core::table::Key, _: &jiyu_core::table::Entry) -> jiyu_core::registry::Presence {
+    ASKED.with(|n| n.set(n.get() + 1));
+    jiyu_core::registry::Presence::Present
+}
+
+fn looked_up(key: &jiyu_core::table::Key, entry: &jiyu_core::table::Entry) -> jiyu_core::registry::Presence {
+    ASKED.with(|n| n.set(n.get() + 1));
+    jiyu_detect::git::presence(key, entry)
+}
+
 #[test]
-fn a_round_of_detection_with_fifty_listeners_is_quick() {
+fn fifty_listeners_add_little_to_a_round_of_detection() {
+    let _alone = alone();
+    let own_uid = jiyu_platform::current_uid();
+    let mut processes = Processes::new();
+    let _ = round(&mut processes, 0, own_uid);
+    let without = rounds(&mut processes, own_uid);
+
     let listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
-    let own_pid = 0;
-    let own_uid = jiyu_platform::current_uid();
-    let mut processes = Processes::new();
+    let (_, candidates) = round(&mut processes, 0, own_uid);
+    assert!(
+        candidates >= SERVERS,
+        "the listeners of this test are candidates: {candidates}"
+    );
+    let with = rounds(&mut processes, own_uid);
+    println!("detection: {without:?} of processor time, {with:?} with {SERVERS} listeners of this test's");
 
-    let (first, _) = round(&mut processes, own_pid, own_uid);
-    let mut slowest = Duration::ZERO;
-    let mut total = Duration::ZERO;
-    let rounds = 5;
-    for _ in 0..rounds {
-        let (elapsed, candidates) = round(&mut processes, own_pid, own_uid);
-        assert!(
-            candidates >= SERVERS,
-            "the listeners of this test are candidates: {candidates}"
-        );
-        slowest = slowest.max(elapsed);
-        total += elapsed;
-    }
-    let average = total / rounds;
-    println!("detection: first {first:?}, average {average:?}, slowest {slowest:?} of processor time");
-
-    assert!(slowest < Duration::from_millis(100), "slowest round: {slowest:?}");
+    assert!(
+        with < without * OURS,
+        "{SERVERS} listeners took a round from {without:?} to {with:?}"
+    );
     drop(listeners);
+}
+
+fn rounds(processes: &mut Processes, own_uid: u32) -> Duration {
+    cheapest(|| round(processes, 0, own_uid).0)
 }
 
 fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, usize) {
@@ -92,28 +125,91 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
     (started.elapsed(), candidates.len())
 }
 
-#[test]
-fn keeping_five_hundred_urls_stays_quick() {
-    let mut registry = Registry::new(Table::new());
-    let started = Cpu::now();
-    fill(&mut registry);
-    let filled = started.elapsed();
+#[derive(Clone)]
+struct Chunks(Vec<Duration>);
 
-    let again = Cpu::now();
-    fill(&mut registry);
-    let repeat = again.elapsed();
-    println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?} of processor time");
+impl Chunks {
+    fn total(&self) -> Duration {
+        self.0.iter().sum()
+    }
+
+    fn first(&self) -> Duration {
+        self.0[0]
+    }
+
+    fn last(&self) -> Duration {
+        self.0[self.0.len() - 1]
+    }
+
+    fn cheapest(runs: &[Self]) -> Self {
+        Self(
+            (0..runs[0].0.len())
+                .map(|i| runs.iter().map(|run| run.0[i]).min().expect("runs"))
+                .collect(),
+        )
+    }
+
+    fn grows_by_at_most(&self, factor: u32, what: &str) {
+        assert!(
+            self.last() < self.first() * factor,
+            "{what}: the first {CHUNK} URLs took {:?} and the last {CHUNK} {:?} of processor time",
+            self.first(),
+            self.last()
+        );
+    }
+}
+
+impl std::fmt::Display for Chunks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} ({:?} for the first {CHUNK}, {:?} for the last)",
+            self.total(),
+            self.first(),
+            self.last()
+        )
+    }
+}
+
+#[test]
+fn keeping_five_hundred_urls_costs_each_one_at_most_a_pass_over_the_table_and_asks_nothing() {
+    let runs: Vec<(Chunks, Chunks)> = (0..TRIES).map(|_| keep()).collect();
+    let filled = Chunks::cheapest(&runs.iter().map(|run| run.0.clone()).collect::<Vec<_>>());
+    let repeat = Chunks::cheapest(&runs.iter().map(|run| run.1.clone()).collect::<Vec<_>>());
+    println!("table: {URLS} first assignments {filled}, the same again {repeat} of processor time");
+
+    filled.grows_by_at_most(GROWTH, "first assignments");
+    repeat.grows_by_at_most(FLAT, "the same again");
+    assert!(
+        repeat.total() * 10 < filled.total(),
+        "assigning what is already assigned costs {:?}, beside {:?} the first time",
+        repeat.total(),
+        filled.total()
+    );
+}
+
+fn keep() -> (Chunks, Chunks) {
+    let mut registry = Registry::asking(Table::new(), present);
+    asked();
+    let filled = fill(&mut registry);
+    let repeat = fill(&mut registry);
 
     assert_eq!(registry.table().records().len(), URLS);
-    assert!(filled < Duration::from_secs(1), "first assignments: {filled:?}");
-    assert!(repeat < Duration::from_millis(100), "the same again: {repeat:?}");
+    assert_eq!(
+        asked(),
+        0,
+        "nothing moved, so no place was looked up on the file system"
+    );
+    (filled, repeat)
 }
 
-fn fill(registry: &mut Registry) {
-    report(registry, std::path::Path::new("/src"), 1000, 0);
+fn fill(registry: &mut Registry) -> Chunks {
+    report(registry, std::path::Path::new("/src"), 1000, 0)
 }
 
-fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since: u64) {
+fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since: u64) -> Chunks {
+    let mut chunks = Vec::new();
+    let mut started = Cpu::now();
     for i in 0..URLS {
         let id = ServerId {
             pid: u32::try_from(i).expect("fits") + pids_from,
@@ -135,11 +231,24 @@ fn report(registry: &mut Registry, root: &std::path::Path, pids_from: u32, since
                 since + i as u64,
             )
             .expect("room");
+        if (i + 1) % CHUNK == 0 {
+            chunks.push(started.elapsed());
+            started = Cpu::now();
+        }
     }
+    Chunks(chunks)
 }
 
 #[test]
-fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
+fn a_root_that_moved_keeps_five_hundred_urls_at_most_a_pass_over_the_table_each() {
+    let runs: Vec<Chunks> = (0..TRIES).map(|_| take_over()).collect();
+    let moved = Chunks::cheapest(&runs);
+    println!("table: {URLS} URLs taken over after the root moved in {moved} of processor time");
+
+    moved.grows_by_at_most(GROWTH, "after the root moved");
+}
+
+fn take_over() -> Chunks {
     let tmp = tempfile::tempdir().expect("a temporary directory");
     let src = tmp.path().join("src");
     let work = tmp.path().join("work");
@@ -150,16 +259,11 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     let mut before = Registry::new(Table::new());
     report(&mut before, &src, 1000, 0);
 
-    let mut registry = Registry::asking(
-        Table::from_records(before.table().records()),
-        jiyu_detect::git::presence,
-    );
+    let mut registry = Registry::asking(Table::from_records(before.table().records()), looked_up);
     std::fs::rename(&src, &work).expect("the root moves");
 
-    let started = Cpu::now();
-    report(&mut registry, &work, 20_000, URLS as u64);
-    let moved = started.elapsed();
-    println!("table: {URLS} URLs taken over after the root moved, in {moved:?} of processor time");
+    asked();
+    let moved = report(&mut registry, &work, 20_000, URLS as u64);
 
     assert_eq!(
         registry.table().records().len(),
@@ -170,7 +274,53 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
         registry.table().iter().all(|(_, entry)| entry.name == entry.base),
         "a URL earned a suffix against a row jiyu already knew was dead"
     );
-    assert!(moved < Duration::from_secs(1), "after the root moved: {moved:?}");
+    assert!(
+        asked() <= URLS,
+        "each URL looked up more than the one place it left"
+    );
+    moved
+}
+
+#[test]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
+fn the_sizes_the_requirements_name_take_little_processor_time() {
+    let _alone = alone();
+    let listeners: Vec<TcpListener> = (0..SERVERS)
+        .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
+        .collect();
+    let own_uid = jiyu_platform::current_uid();
+    let mut processes = Processes::new();
+    let _ = round(&mut processes, 0, own_uid);
+    let detection = (0..5)
+        .map(|_| round(&mut processes, 0, own_uid).0)
+        .max()
+        .expect("rounds");
+    drop(listeners);
+
+    let (filled, repeat) = keep();
+    let moved = take_over();
+    println!(
+        "at {SERVERS} servers and {URLS} URLs: the slowest round of detection {detection:?}, \
+         first assignments {filled}, the same again {repeat}, after the root moved {moved} \
+         of processor time"
+    );
+
+    assert!(
+        detection < Duration::from_millis(100),
+        "slowest round: {detection:?}"
+    );
+    assert!(
+        filled.total() < Duration::from_secs(1),
+        "first assignments: {filled}"
+    );
+    assert!(
+        repeat.total() < Duration::from_millis(100),
+        "the same again: {repeat}"
+    );
+    assert!(
+        moved.total() < Duration::from_secs(1),
+        "after the root moved: {moved}"
+    );
 }
 
 fn placement(root: &std::path::Path, i: usize) -> Placement {
@@ -310,6 +460,7 @@ fn best_of_three(mut work: impl FnMut()) -> Duration {
 
 #[test]
 fn where_a_round_spends_its_time() {
+    let _alone = alone();
     let _listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
@@ -543,10 +694,14 @@ async fn floor(own_pid: u32) -> Floor {
     }
 }
 
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
-    static ONE_AT_A_TIME: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
     ONE_AT_A_TIME.lock().await
+}
+
+fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.blocking_lock()
 }
 
 #[tokio::test(flavor = "multi_thread")]
