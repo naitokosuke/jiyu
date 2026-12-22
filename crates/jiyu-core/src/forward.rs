@@ -29,7 +29,10 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
         Some((path, query)) => (path, Some(query)),
         None => (path_and_query, None),
     };
-    let (prefix, upstream) = longest(forwards, path)?;
+    let pairs = forwards
+        .iter()
+        .map(|(prefix, upstream)| (prefix.as_str(), upstream.as_str()));
+    let (prefix, upstream) = longest(pairs, path)?;
     let Some(base) = base(upstream) else {
         return Some(Forward::NotAUrl(upstream));
     };
@@ -48,10 +51,13 @@ fn sent(base: &str, rest: &str, query: Option<&str>) -> String {
     url
 }
 
-fn longest<'a>(forwards: &'a BTreeMap<String, String>, path: &str) -> Option<(&'a str, &'a str)> {
+fn longest<'a>(
+    forwards: impl IntoIterator<Item = (&'a str, &'a str)>,
+    path: &str,
+) -> Option<(&'a str, &'a str)> {
     forwards
-        .iter()
-        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream.as_str()))
+        .into_iter()
+        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
         .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
         .filter(|(prefix, _)| under(path, prefix))
         .max_by_key(|(prefix, _)| prefix.len())
@@ -88,44 +94,39 @@ mod verification {
         (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
     }
 
-    fn longest_candidate(forwards: &BTreeMap<String, String>, path: &[u8]) -> Option<usize> {
+    fn longest_candidate(forwards: &[(&str, &str)], path: &[u8]) -> Option<usize> {
         forwards
-            .keys()
-            .filter(|prefix| candidate(path, prefix))
-            .map(|prefix| trimmed(prefix.as_bytes()).len())
+            .iter()
+            .filter(|(prefix, _)| candidate(path, prefix))
+            .map(|(prefix, _)| trimmed(prefix.as_bytes()).len())
             .max()
     }
 
     #[kani::proof]
     #[kani::unwind(5)]
+    #[kani::solver(minisat)]
     fn the_longest_whole_segment_prefix_wins() {
-        let mut forwards = BTreeMap::new();
-        forwards.insert(any_text(PREFIX).to_owned(), "0".to_owned());
-        forwards.insert(any_text(PREFIX).to_owned(), "1".to_owned());
+        let forwards = [(any_text(PREFIX), "0"), (any_text(PREFIX), "1")];
         let path = any_text(PATH);
 
-        let chosen = longest(&forwards, path);
+        let chosen = longest(forwards, path);
 
         let Some(length) = longest_candidate(&forwards, path.as_bytes()) else {
             assert!(chosen.is_none());
             return;
         };
         let (prefix, upstream) = chosen.unwrap();
-        let (written, _) = forwards.iter().find(|(_, to)| to.as_str() == upstream).unwrap();
+        let (written, _) = forwards.iter().find(|(_, to)| *to == upstream).unwrap();
         assert!(candidate(path.as_bytes(), written));
         assert!(prefix.as_bytes() == trimmed(written.as_bytes()));
         assert!(prefix.len() == length);
     }
 
-    #[kani::proof]
-    #[kani::unwind(12)]
-    fn the_rest_after_the_cut_and_the_query_follow_the_base() {
+    fn follows(base: &str, with_path: bool) {
         let path = any_text(PATH);
         let cut: usize = kani::any();
         kani::assume(cut <= path.len());
         let rest = &path[cut..];
-        let with_path: bool = kani::any();
-        let base = if with_path { "http://h/0" } else { "http://h" };
         let query = if kani::any() { Some(any_text(PREFIX)) } else { None };
 
         let url = sent(base, rest, query);
@@ -144,6 +145,14 @@ mod verification {
             }
             None => assert!(end.is_empty()),
         }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn the_rest_after_the_cut_and_the_query_follow_the_base() {
+        follows("http://h/0", true);
+        follows("http://h", false);
     }
 }
 

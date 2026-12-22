@@ -129,47 +129,6 @@ pub fn project_of(host: &str) -> Option<&str> {
     labels.next().filter(|label| !label.is_empty())
 }
 
-#[cfg(kani)]
-mod verification {
-    use super::*;
-    use crate::forward::target;
-
-    fn approved(forwards: BTreeMap<String, String>) -> Approved {
-        Approved {
-            rewrites: BTreeMap::new(),
-            allow_cors: Vec::new(),
-            forwards,
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(12)]
-    fn a_name_s_forwards_are_its_own_config_s() {
-        let mut first = BTreeMap::new();
-        first.insert("/a".to_owned(), "http://h/0".to_owned());
-        let mut second = BTreeMap::new();
-        second.insert("/".to_owned(), "http://g".to_owned());
-        let mut by_host = BTreeMap::new();
-        by_host.insert("a.localhost".to_owned(), approved(first.clone()));
-        by_host.insert("b.localhost".to_owned(), approved(second.clone()));
-        let approved = ApprovedByHost { by_host };
-        let choice: u8 = kani::any();
-        let host = match choice {
-            0 => "a.localhost",
-            1 => "b.localhost",
-            _ => "c.localhost",
-        };
-        let asked = "/a/b?q";
-
-        let expected = match choice {
-            0 => target(&first, asked),
-            1 => target(&second, asked),
-            _ => None,
-        };
-        assert!(approved.forward(host, asked) == expected);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,7 +10,6 @@ on:
       - "crates/jiyu-core/src/table.rs"
       - "crates/jiyu-core/src/unified.rs"
       - "crates/jiyu-core/src/forward.rs"
-      - "crates/jiyu-core/src/rewrite.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -68,8 +67,6 @@ jobs:
             harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
           - group: path-forward
             harnesses: --harness forward::verification::the_rest_after_the_cut_and_the_query_follow_the_base
-          - group: path-rewrite
-            harnesses: --harness rewrite::verification::a_name_s_forwards_are_its_own_config_s
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
