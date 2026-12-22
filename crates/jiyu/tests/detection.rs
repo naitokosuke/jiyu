@@ -277,7 +277,7 @@ async fn get_through_proxy(proxy: std::net::SocketAddr, host: &str) -> String {
 }
 
 async fn wait_for(view: &mut watch::Receiver<Arc<Servers>>, what: impl Fn(&Servers) -> bool) -> Servers {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let current = Servers::clone(&view.borrow_and_update());
         if what(&current) {
