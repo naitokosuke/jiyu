@@ -84,6 +84,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,
             DaemonCommand::Stop => jiyu::init::stop(),
+            DaemonCommand::Status => jiyu::daemon_status::run().await,
             DaemonCommand::Reload => jiyu::init::reload().await,
         },
         Command::NotificationPermission { request } => jiyu::notifications::permission_command(request),

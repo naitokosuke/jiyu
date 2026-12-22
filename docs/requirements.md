@@ -941,7 +941,7 @@ URL の割り当てと撤去、縮退の発生と解消を、起きた順に追�
 `jiyu doctor` は縮退として示しますが、通知せず、直すよう促しません。
 `jiyu trust` で、再び信頼させることができます。
 
-### jiyu daemon run / start / stop
+### jiyu daemon run / start / stop / status
 
 常駐デーモンを起動、または停止します。
 停止しても自動起動の登録は解除しないため、次のログイン時には再び起動します。
@@ -951,6 +951,10 @@ jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` を�
 `jiyu daemon run` は、自動起動を登録せずに、デーモンをその場で前面で動かします。
 これは、`jiyu init` で自動起動を断った利用者が jiyu を使うための経路です。
 `jiyu init` は、自動起動を断られたその場でこの経路を案内します。
+
+`jiyu daemon status` は、デーモンが動いているかどうかを 1 行で示します。
+動いていれば、ログイン時の起動か手での起動か、pid、バージョン、ログの場所を示します。
+動いていなければ、起動する方法を示し、失敗を返します。
 
 ### jiyu port [--take <port>]
 
