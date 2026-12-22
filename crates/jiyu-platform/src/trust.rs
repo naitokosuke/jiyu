@@ -589,3 +589,58 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+
+    fn pem() -> impl Strategy<Value = String> {
+        "[A-Za-z0-9+/=]{1,40}".prop_map(|body| format!("{BEGIN}\n{body}\n{END}"))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn every_certificate_is_found_whatever_surrounds_it(
+            blocks in prop::collection::vec(("[a-z :\n]{0,12}", pem()), 0..4),
+            tail in "[a-z :\n]{0,12}",
+        ) {
+            let text: String = blocks
+                .iter()
+                .flat_map(|(before, pem)| [before.as_str(), pem.as_str()])
+                .chain([tail.as_str()])
+                .collect();
+            let found: Vec<&str> = certificates(&text).collect();
+            let written: Vec<&str> = blocks.iter().map(|(_, pem)| pem.as_str()).collect();
+            prop_assert_eq!(found, written);
+        }
+
+        #[test]
+        fn a_certificate_is_in_a_bundle_once_however_often_it_is_added(
+            blocks in prop::collection::vec(pem(), 0..4),
+        ) {
+            let text = blocks.join("\n");
+            let mut once = Anchors::default();
+            once.extend(&text);
+            let mut twice = Anchors::default();
+            twice.extend(&text);
+            twice.extend(&text.replace('\n', "\r\n"));
+            prop_assert_eq!(once.pem, twice.pem);
+        }
+
+        #[test]
+        fn any_keychain_output_gives_only_blocks_that_begin_as_certificates(
+            text in "(\\PC|\\n|-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----){0,40}",
+        ) {
+            for certificate in certificates(&text) {
+                prop_assert!(certificate.starts_with(BEGIN));
+            }
+        }
+    }
+}
