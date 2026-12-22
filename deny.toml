@@ -1,8 +1,4 @@
-# cargo-deny: advisories, licenses, duplicate crates, and sources of the
-# dependencies. `cargo xtask ci` runs `cargo deny check`.
-
 [graph]
-# jiyu runs on macOS and Linux; Windows-only crates do not count.
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -11,12 +7,9 @@ targets = [
 ]
 
 [advisories]
-# Every RustSec advisory fails the check, including unmaintained crates,
-# unless it is listed here with the reason it does not apply.
 ignore = []
 
 [licenses]
-# Permissive licenses only; jiyu ships as a single binary.
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -30,12 +23,9 @@ allow = [
 confidence-threshold = 0.9
 
 [licenses.private]
-# jiyu's own crates are not published.
 ignore = true
 
 [bans]
-# Two versions of one crate cost build time, not correctness; they are shown
-# but do not fail.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
