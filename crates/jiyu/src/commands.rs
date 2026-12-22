@@ -185,21 +185,45 @@ async fn wait_for_url(port: u16) -> Waited {
     }
 }
 
-pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
-    let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
-    // An agent that reads this URL would hold one that reaches nothing, so
-    // it gets the reason and a failure instead (#106).
-    if let Some(blocked) = cli::unreachable(&servers) {
-        eprintln!("{}", blocked.with_cause);
-        return Ok(ExitCode::FAILURE);
-    }
+const URL_UNAVAILABLE: u8 = 3;
+const URL_NOT_HERE: u8 = 4;
+const URL_AMBIGUOUS: u8 = 5;
+
+pub async fn url(all: bool, wait: Option<u64>) -> anyhow::Result<ExitCode> {
+    let socket = jiyu_platform::paths::control_socket()?;
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
-    match cli::url(&servers, &here, all) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait.unwrap_or(0));
+    loop {
+        let servers = match client::servers(&socket).await {
+            Ok(servers) => servers,
+            Err(err) if err.is::<client::NoAnswer>() => {
+                eprintln!("Error: {:?}", crate::silence::explained(err));
+                return Ok(ExitCode::from(URL_UNAVAILABLE));
+            }
+            Err(err) => return Err(err),
+        };
+        // An agent that reads this URL would hold one that reaches nothing, so
+        // it gets the reason and a failure instead (#106).
+        if let Some(blocked) = cli::unreachable(&servers) {
+            eprintln!("{}", blocked.with_cause);
+            return Ok(ExitCode::from(URL_UNAVAILABLE));
+        }
+        let choice = cli::url(&servers, &here, all);
+        let waits = matches!(choice, UrlChoice::Nothing | UrlChoice::StoppedOnly(_));
+        if !waits || std::time::Instant::now() >= deadline {
+            return Ok(said_url(choice));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
+fn said_url(choice: UrlChoice) -> ExitCode {
+    match choice {
         UrlChoice::Urls(urls) => {
             for url in urls {
                 println!("{url}");
             }
-            Ok(ExitCode::SUCCESS)
+            ExitCode::SUCCESS
         }
         UrlChoice::StoppedOnly(urls) => {
             // One of them is this directory's own whenever anything is
@@ -212,18 +236,18 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
             };
             eprintln!("No dev server is running here. {kept}");
             print_urls(&urls);
-            Ok(ExitCode::FAILURE)
+            ExitCode::from(URL_NOT_HERE)
         }
         UrlChoice::Ambiguous(urls) => {
             eprintln!("Several dev servers run here; run this in one's directory, or pass --all:");
             print_urls(&urls);
-            Ok(ExitCode::FAILURE)
+            ExitCode::from(URL_AMBIGUOUS)
         }
         UrlChoice::Nothing => {
             eprintln!(
                 "No dev server is running here. Start one here, or run `jiyu ls` to see what runs elsewhere."
             );
-            Ok(ExitCode::FAILURE)
+            ExitCode::from(URL_NOT_HERE)
         }
     }
 }

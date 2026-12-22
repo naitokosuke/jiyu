@@ -59,7 +59,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Ls { all, json } => commands::ls(all, json).await,
         Command::Open => commands::open().await,
         Command::Watch => commands::watch().await,
-        Command::Url { all } => commands::url(all).await,
+        Command::Url { all, wait } => commands::url(all, wait).await,
         Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
         Command::Init { yes } => jiyu::init::init(yes).await,
         Command::Setup => jiyu::setup::setup().await,
