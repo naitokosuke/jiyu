@@ -795,7 +795,6 @@ mod tests {
         write(
             &dir.path().join(INTERMEDIATE_KEY_FILE),
             key.serialize_pem().as_bytes(),
-            0o600,
         )
         .unwrap();
         fs::write(dir.path().join(INTERMEDIATE_FILE), "not a certificate").unwrap();
