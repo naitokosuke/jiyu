@@ -22,10 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       # Installs the Rust in rust-toolchain.toml, and caches the build.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.12
+      - uses: taiki-e/install-action@v2.91.4
         with:
           tool: cargo-deny
       - run: cargo xtask ci
@@ -43,7 +43,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
       - run: cargo xtask measure
@@ -54,10 +54,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.12
+      - uses: taiki-e/install-action@v2.91.4
         with:
           tool: cargo-deny
       - run: cargo xtask ci
@@ -87,7 +87,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: nightly
           components: miri, rust-src

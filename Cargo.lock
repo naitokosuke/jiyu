@@ -675,7 +675,9 @@ name = "jiyu-api"
 version = "0.1.1"
 dependencies = [
  "jiyu-core",
+ "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -716,6 +718,7 @@ dependencies = [
  "thiserror",
  "time",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]
@@ -729,9 +732,11 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
+ "proptest",
  "sysinfo",
  "tempfile",
  "thiserror",
+ "x509-parser",
 ]
 
 [[package]]
@@ -745,13 +750,19 @@ dependencies = [
  "hyper-util",
  "jiyu-core",
  "jiyu-pki",
+ "jiyu-platform",
+ "libc",
+ "proptest",
  "rcgen",
  "rustls",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tower-service",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

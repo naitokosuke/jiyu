@@ -49,11 +49,11 @@ jobs:
           else
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         if: steps.changed.outputs.skip != 'true'
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.12
+      - uses: taiki-e/install-action@v2.91.4
         if: steps.changed.outputs.skip != 'true'
         with:
           tool: cargo-mutants

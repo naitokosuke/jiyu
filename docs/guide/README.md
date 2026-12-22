@@ -46,5 +46,6 @@ SSR のサーバー側から自分の URL を呼んでも、証明書の検証�
 
 ## 動作環境
 
-jiyu は macOS と Linux で動きます。
+jiyu が URL を割り当てるのは、macOS だけです。
+Linux はビルドとテストの対象で、URL は割り当てません。
 Windows と WSL2 には対応していません。

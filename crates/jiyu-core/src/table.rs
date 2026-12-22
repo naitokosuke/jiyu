@@ -205,7 +205,10 @@ pub struct Full;
 
 impl fmt::Display for Full {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the name table is full of running servers")
+        f.write_str(
+            "every row of the name table is held by a running dev server; stop one you no longer use, \
+             and the next server to start gets its row",
+        )
     }
 }
 
@@ -942,6 +945,18 @@ mod tests {
         assert_eq!(b, Err(Full));
         assert_eq!(table.len(), 1);
         assert!(table.get(&key("a", "/src/shop", 0)).is_some());
+        let said = Full.to_string();
+        assert!(said.contains("stop one you no longer use"), "{said}");
+        table.stop(&key("a", "/src/shop", 0), 3);
+        let b = table.assign(key("b", "/src/shop", 0), &base("b", None), None, 4);
+        assert!(b.is_ok(), "the row a stopped server held is the next server's");
+    }
+
+    #[test]
+    fn a_default_table_is_an_empty_one() {
+        let table: Table = Table::default();
+        assert!(table.is_empty());
+        assert!(table.records().is_empty());
     }
 
     #[test]
