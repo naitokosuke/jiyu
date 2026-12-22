@@ -2,8 +2,9 @@
 //! loses its running state when it exits.
 #![allow(clippy::print_stdout, reason = "the measurement's timings are the point")]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -17,9 +18,10 @@ use jiyu_core::table::{DEFAULT_LIMIT, Table};
 use tokio::sync::watch;
 
 const SERVE_ENV: &str = "JIYU_TEST_SERVE_HTTP";
-const SERVE_PORT: &str = "JIYU_TEST_SERVE_PORT";
+const SERVE_HANDED: &str = "JIYU_TEST_SERVE_HANDED";
+const SERVE_CHOSEN: &str = "JIYU_TEST_SERVE_CHOSEN";
+const SERVE_COUNT: &str = "JIYU_TEST_SERVE_COUNT";
 const SERVE_DELAY: &str = "JIYU_TEST_SERVE_DELAY";
-const SERVE_PORTS: &str = "JIYU_TEST_SERVE_PORTS";
 const SERVE_STAGGER: &str = "JIYU_TEST_SERVE_STAGGER";
 const SERVE_DEAF: &str = "JIYU_TEST_SERVE_DEAF";
 const SERVE_BELOW: &str = "JIYU_TEST_SERVE_BELOW";
@@ -31,15 +33,14 @@ fn helper_http_server() {
     if std::env::var_os(SERVE_ENV).is_none() {
         return;
     }
-    let port: u16 = std::env::var(SERVE_PORT)
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(0);
     let deaf: u64 = std::env::var(SERVE_DEAF)
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let ports = std::env::var(SERVE_PORTS).unwrap_or_default();
+    let count: usize = std::env::var(SERVE_COUNT)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let stagger = Duration::from_millis(
         std::env::var(SERVE_STAGGER)
             .ok()
@@ -54,7 +55,6 @@ fn helper_http_server() {
             .args(["--exact", "helper_http_server", "--nocapture"])
             .env_remove(SERVE_BELOW)
             .current_dir(below)
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
@@ -77,25 +77,48 @@ fn helper_http_server() {
         std::process::exit(0);
     });
 
-    if !ports.is_empty() {
-        let serving: Vec<_> = ports
-            .split(',')
-            .map(|port| {
-                let port: u16 = port.parse().unwrap();
-                let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                let thread = std::thread::spawn(move || answer_http(&listener, 0));
-                std::thread::sleep(stagger);
-                thread
-            })
-            .collect();
-        for thread in serving {
-            let _ = thread.join();
-        }
+    if std::env::var_os(SERVE_HANDED).is_some() {
+        answer_http(&handed_down(), deaf);
         return;
     }
+    let chosen = std::env::var_os(SERVE_CHOSEN).is_some();
+    let serving: Vec<_> = (0..count)
+        .map(|_| {
+            let listener = if chosen {
+                chosen_port()
+            } else {
+                TcpListener::bind(("127.0.0.1", 0)).unwrap()
+            };
+            println!("{}", listener.local_addr().unwrap().port());
+            let thread = std::thread::spawn(move || answer_http(&listener, deaf));
+            std::thread::sleep(stagger);
+            thread
+        })
+        .collect();
+    for thread in serving {
+        let _ = thread.join();
+    }
+}
 
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    answer_http(&listener, deaf);
+fn handed_down() -> TcpListener {
+    let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+    let socket = tokio::net::TcpSocket::from_std_stream(std::net::TcpStream::from(fd));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let _inside = runtime.enter();
+    let listener = socket.listen(128).unwrap().into_std().unwrap();
+    listener.set_nonblocking(false).unwrap();
+    listener
+}
+
+fn chosen_port() -> TcpListener {
+    let from = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
+    (from..32_768)
+        .chain(20_000..from)
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("a free port below the ephemeral ranges")
 }
 
 fn answer_http(listener: &TcpListener, mut deaf: u64) {
@@ -136,31 +159,70 @@ fn spawn_server(cwd: &Path) -> Helper {
     helper(&mut Command::new(std::env::current_exe().unwrap()), cwd)
 }
 
+fn helper(command: &mut Command, cwd: &Path) -> Helper {
+    spawned(command.stdout(Stdio::null()), cwd)
+}
+
 /// Never with the mark `jiyu run` leaves, even when the tests themselves run
 /// under it: the user's own daemon reads that mark too, and would give every
 /// helper a URL (#233). A test's detector finds the helpers because
 /// [`registering_the_helper`] names them, which the user's daemon does not.
-fn helper(command: &mut Command, cwd: &Path) -> Helper {
+fn spawned(command: &mut Command, cwd: &Path) -> Helper {
     Helper(
         command
             .args(["--exact", "helper_http_server", "--nocapture"])
             .env_remove(jiyu_platform::listen::RUN_MARKER)
             .env(SERVE_ENV, "1")
             .current_dir(cwd)
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     )
 }
 
-fn spawn_server_serving_below(cwd: &Path, below: &Path, port: u16) -> Helper {
+fn reporting(command: &mut Command, cwd: &Path) -> Helper {
+    spawned(command.stdout(Stdio::piped()), cwd)
+}
+
+async fn ports_reported(server: &mut Helper, count: usize) -> Vec<(u16, Instant)> {
+    let out = BufReader::new(server.0.stdout.take().expect("a helper that reports its ports"));
+    let ports: Vec<(u16, Instant)> = tokio::task::spawn_blocking(move || {
+        out.lines()
+            .map_while(Result::ok)
+            .filter_map(|line| line.parse().ok())
+            .map(|port| (port, Instant::now()))
+            .take(count)
+            .collect()
+    })
+    .await
+    .unwrap();
+    assert_eq!(ports.len(), count, "the helper reported {ports:?}");
+    ports
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_server_serving_below(cwd: &Path, below: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .env(SERVE_BELOW, below)
-        .env(SERVE_PORT, port.to_string())
-        .arg(STARTS_THE_SERVER);
+    command.env(SERVE_BELOW, below).arg(STARTS_THE_SERVER);
     helper(&mut command, cwd)
+}
+
+fn bound() -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    socket
+}
+
+fn port_of(socket: &tokio::net::TcpSocket) -> u16 {
+    socket.local_addr().unwrap().port()
+}
+
+fn helper_on(command: &mut Command, cwd: &Path, socket: tokio::net::TcpSocket) -> Helper {
+    let handed = socket.as_fd().try_clone_to_owned().unwrap();
+    drop(socket);
+    helper(command.env(SERVE_HANDED, "1").stdin(handed), cwd)
 }
 
 const STARTS_THE_SERVER: &str = "--test-threads=1";
@@ -266,15 +328,9 @@ async fn a_server_in_a_worktree_gets_its_url_and_stops() {
     let proxy = jiyu_proxy::Proxy::new(handles.routes.clone());
     tokio::spawn(jiyu_proxy::serve(proxy_listener, Arc::new(proxy)));
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut server = helper(
-        Command::new(std::env::current_exe().unwrap()).env(SERVE_PORT, port.to_string()),
-        &root,
-    );
+    let socket = bound();
+    let port = port_of(&socket);
+    let mut server = helper_on(&mut Command::new(std::env::current_exe().unwrap()), &root, socket);
     let pid = server.id();
     let started = Instant::now();
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
@@ -414,16 +470,12 @@ async fn binds_late_and_is_found_at_once(order: Order) {
         detector();
     }
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = helper(
-        Command::new(std::env::current_exe().unwrap())
-            .env(SERVE_PORT, port.to_string())
-            .env(SERVE_DELAY, "6"),
+    let socket = bound();
+    let port = port_of(&socket);
+    let server = helper_on(
+        Command::new(std::env::current_exe().unwrap()).env(SERVE_DELAY, "6"),
         &root,
+        socket,
     );
     let pid = server.id();
     if matches!(order, Order::ServerFirst) {
@@ -480,16 +532,12 @@ async fn a_server_that_drops_connections_while_it_starts_still_gets_its_url() {
         held(),
     ));
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = helper(
-        Command::new(std::env::current_exe().unwrap())
-            .env(SERVE_PORT, port.to_string())
-            .env(SERVE_DEAF, "4"),
+    let socket = bound();
+    let port = port_of(&socket);
+    let server = helper_on(
+        Command::new(std::env::current_exe().unwrap()).env(SERVE_DEAF, "4"),
         &root,
+        socket,
     );
     let pid = server.id();
 
@@ -504,11 +552,8 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let name = repo_name("declared");
     let root = tmp.path().join(&name);
     std::fs::create_dir(&root).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let socket = bound();
+    let port = port_of(&socket);
     std::fs::write(
         root.join("jiyu.toml"),
         format!("[services]\napi = {port}\nweb = 5173\n"),
@@ -522,10 +567,7 @@ async fn a_project_declares_the_label_of_each_of_its_servers() {
     let config = registering_the_helper(tmp.path());
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    let _server = helper(
-        Command::new(std::env::current_exe().unwrap()).env(SERVE_PORT, port.to_string()),
-        &root,
-    );
+    let _server = helper_on(&mut Command::new(std::env::current_exe().unwrap()), &root, socket);
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
@@ -541,11 +583,8 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let socket = bound();
+    let port = port_of(&socket);
     let mut tied = jiyu::registered::Ports::default();
     tied.add(port, std::fs::canonicalize(&root).unwrap());
     let handles = state::spawn_with(
@@ -565,10 +604,7 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         held(),
     ));
 
-    let _server = helper(
-        Command::new(std::env::current_exe().unwrap()).env(SERVE_PORT, port.to_string()),
-        &root,
-    );
+    let _server = helper_on(&mut Command::new(std::env::current_exe().unwrap()), &root, socket);
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
@@ -823,23 +859,18 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
 
     // `php artisan serve` listens on a port it chose, below the command;
     // one the OS picked would be internal to the command (#274).
-    let port = chosen_port();
-    let _server = spawn_server_serving_below(&project, &project.join("public"), port);
+    let mut server = reporting(
+        Command::new(std::env::current_exe().unwrap())
+            .env(SERVE_BELOW, project.join("public"))
+            .env(SERVE_CHOSEN, "1")
+            .arg(STARTS_THE_SERVER),
+        &project,
+    );
+    let port = ports_reported(&mut server, 1).await[0].0;
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.port == port)).await;
     let running = servers.running.iter().find(|r| r.port == port).unwrap();
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
-}
-
-/// A free port outside the ranges macOS and Linux pick from for port 0, so
-/// no other test's listener can be handed it between this check and the
-/// helper's bind.
-fn chosen_port() -> u16 {
-    let from = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
-    (from..32_768)
-        .chain(20_000..from)
-        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port below the ephemeral ranges")
 }
 
 /// `wrangler dev` listens on ports the OS picked in the processes it starts
@@ -873,7 +904,7 @@ async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     // Port 0: the helper below the command binds whatever the OS gives it.
-    let _server = spawn_server_serving_below(&root, &root, 0);
+    let _server = spawn_server_serving_below(&root, &root);
 
     // Other dev servers on the machine are seen too, so this one is told
     // by the command that started it.
@@ -899,11 +930,8 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     git(&root, &["init", "-q"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let socket = bound();
+    let port = port_of(&socket);
     let marks = jiyu::runmark::Marks::in_dir(tmp.path().join("run-marks"));
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
@@ -916,15 +944,15 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
         held(),
     ));
 
-    let server = helper(
+    let server = helper_on(
         Command::new(std::env::current_exe().unwrap())
-            .env(SERVE_PORT, port.to_string())
             .env(
                 SERVE_TITLE,
                 format!("puma 8.0.2 (tcp://127.0.0.1:{port}) [rails]"),
             )
             .env(SERVE_DELAY, "1"),
         &root,
+        socket,
     );
     let pid = server.id();
     marks.mark(pid, "ruby server.rb").unwrap();
@@ -1006,7 +1034,7 @@ async fn urls_arrive_within_the_requirement_at_size() {
     });
 
     let started = Instant::now();
-    let standing = spawn_ports(&root, &free_ports(SERVERS), Duration::ZERO);
+    let standing = spawn_ports(&root, SERVERS, Duration::ZERO);
     let load = standing.id();
     let gave_up = Instant::now() + Duration::from_secs(60);
     loop {
@@ -1029,21 +1057,9 @@ async fn urls_arrive_within_the_requirement_at_size() {
 
     let sampling = Instant::now();
     let scans_before = detector::counts::taken().0;
-    let ports = free_ports(SAMPLES);
-    let sampled = spawn_ports(&root, &ports, STAGGER);
-
-    let mut ready = Vec::new();
-    for &port in &ports {
-        let gave_up = Instant::now() + Duration::from_secs(30);
-        loop {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                ready.push(Instant::now());
-                break;
-            }
-            assert!(Instant::now() < gave_up, "the helper never took port {port}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
+    let mut sampled = spawn_ports(&root, SAMPLES, STAGGER);
+    let (ports, ready): (Vec<u16>, Vec<Instant>) =
+        ports_reported(&mut sampled, SAMPLES).await.into_iter().unzip();
     let gave_up = Instant::now() + Duration::from_secs(30);
     let took: Vec<Duration> = loop {
         let took: Vec<Duration> = {
@@ -1169,18 +1185,10 @@ fn stopped_urls(registry: &mut Registry, count: usize) {
     }
 }
 
-fn free_ports(count: usize) -> Vec<u16> {
-    let held: Vec<TcpListener> = (0..count)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    held.iter().map(|l| l.local_addr().unwrap().port()).collect()
-}
-
-fn spawn_ports(cwd: &Path, ports: &[u16], stagger: Duration) -> Helper {
-    let list: Vec<String> = ports.iter().map(u16::to_string).collect();
-    helper(
+fn spawn_ports(cwd: &Path, count: usize, stagger: Duration) -> Helper {
+    reporting(
         Command::new(std::env::current_exe().unwrap())
-            .env(SERVE_PORTS, list.join(","))
+            .env(SERVE_COUNT, count.to_string())
             .env(SERVE_STAGGER, stagger.as_millis().to_string()),
         cwd,
     )
