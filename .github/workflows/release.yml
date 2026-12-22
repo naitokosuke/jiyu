@@ -1,8 +1,5 @@
 name: Release
 
-# Builds the binary install.sh downloads, on a pushed tag `v<version>`
-# whose version is the workspace's. Nothing else starts it, so the macOS
-# runner below is billed per release and not per push.
 on:
   push:
     tags: ["v*"]
@@ -15,11 +12,6 @@ env:
 
 jobs:
   release:
-    # A macOS runner, billed at ten times the Linux rate on a private
-    # repository, because the binary has to be built for macOS and cannot
-    # be cross-built from Linux: aws-lc-rs builds C for the target and wants
-    # an Apple SDK (#182). Apple Silicon only, the one architecture jiyu has
-    # been checked on (docs/requirements.md, 互換性).
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7.0.1

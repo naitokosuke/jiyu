@@ -27,10 +27,6 @@ curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | 
 インストールスクリプトはシェルの設定ファイルを変更しません。
 置いた場所が `PATH` に無ければ、そのことを伝えます。
 
-リポジトリが private の間は、この URL が応答しません。
-その間は、clone したリポジトリの中で `sh install.sh` を実行してください。
-このとき、バイナリは GitHub CLI (`gh`) で取得します。
-
 ただし、リリースはまだ一つも無く、Homebrew の formula も用意していません。
 現在は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドしたものを使ってください。
 Intel の Mac 向けのバイナリは配布しないため、Intel の Mac でもソースからビルドします。

@@ -373,12 +373,7 @@ jiyu は単一の実行可能バイナリとして配布し、外部依存の事
 リリースは、Cargo.toml の版と同じ `v<版>` のタグを push すると、`.github/workflows/release.yml` が作成します。
 binary は、macOS のランナーでビルドします。
 `ring` と `aws-lc-rs` が対象の環境向けに C をビルドするため、Linux からのクロスビルドはできません ([#182](https://github.com/naitokosuke/jiyu/issues/182))。
-macOS のランナーは、private のリポジトリでは Linux の約 10 倍の料金がかかります。
-ただし、このワークフローは push ごとではなく、リリースごとにしか動きません。
 
-リポジトリが private の間は、リリースの URL が誰にも応答しません。
-そのため、インストールスクリプトが binary を取得できるのは、GitHub CLI (`gh`) でリポジトリにアクセスできる人だけです。
-誰でも導入できるようになるのは、リポジトリを public にしたときです。
 リリースは、まだ一つも作成していません。
 現在 jiyu を入手する方法は、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドすることだけです。
 
@@ -415,20 +410,10 @@ ADR 0006 は Linux の経路として systemd の socket unit と setcap を挙�
 Linux を URL を割り当てる環境にするには、上に挙げたものを揃える必要があります。
 この作業は、[機能の段階](#機能の段階)の初期スコープに含めません。
 
-CI (GitHub Actions) が実行するのは `ubuntu-latest` の 2 ジョブで、どちらも Linux の上で動きます。
-一つは `cargo xtask ci` を実行するジョブで、これにより Linux をビルドとテストの対象として保ちます。
-このジョブで確認できるのは、OS に依存しない部分です。
-具体的には、名前の決め方、URL の表、プロキシ、制御 API、設定、CA の生成と、Linux でも動く検知です。
-
-もう一つは、`jiyu-platform` を `aarch64-apple-darwin` 向けに型検査するだけのジョブで、何も実行しません。
-`#[cfg(target_os = "macos")]` の側 (launchd、キーチェーン、Secure Enclave、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定) は、このジョブでコンパイルされます。
-Mac のランナーを借りずに済むのは、このクレートの依存が最後まで Rust だからです。
-ワークスペースの残りは、`aws-lc-rs` に依存しています。
-`aws-lc-rs` は対象向けに C をビルドするため Apple SDK を要しますが、Linux のランナーはこれを持っていません。
-
-したがって、`crates/jiyu` にある macOS の分岐と、macOS で実行するテストを最初にコンパイルするのは、いまも Mac での `cargo xtask ci` です。
-macOS のランナーを置かないのは、費用のためです。
-非公開リポジトリでは Linux の 10 倍で課金され、このリポジトリが CI を実行する回数ではプランに含まれる分を超えます。
+CI (GitHub Actions) は、`cargo xtask ci` を `ubuntu-latest` と `macos-latest` (Apple Silicon) の両方で実行します。
+Linux のジョブは、Linux をビルドとテストの対象として保ちます。
+macOS のジョブは、`#[cfg(target_os = "macos")]` の側 (launchd、キーチェーン、Secure Enclave、`/etc/resolver`、通知、app bundle、macOS の待ち受けの読み取り、常駐量の測定) をコンパイルし、macOS でだけ動くテストを実行します。
+リポジトリは public であり、macOS のランナーにも料金はかかりません。
 
 ### 使用ポート
 
