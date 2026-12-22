@@ -751,6 +751,55 @@ mod tests {
         assert_eq!(logins(&seen), (vec!["main-1", "fix-2"], vec!["fix-2"]));
     }
 
+    fn everything_held() -> Vec<HashMap<String, String>> {
+        let event = |fields: &[(&str, &str)]| -> HashMap<String, String> {
+            fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let mut seen = Vec::new();
+        for worktree in WORKTREES {
+            let state = format!("{worktree}-1");
+            let cookie = format!("probe={worktree}");
+            seen.extend([
+                event(&[
+                    ("event", "session"),
+                    ("worktree", worktree),
+                    ("origin", UNIFIED),
+                    ("referer", &format!("{UNIFIED}/")),
+                ]),
+                event(&[("event", "me"), ("worktree", worktree), ("cookie", &cookie)]),
+                event(&[("event", "report"), ("worktree", worktree), ("seen", UNIFIED)]),
+                event(&[("event", "authorize"), ("state", &state)]),
+                event(&[("event", "callback"), ("worktree", worktree), ("state", &state)]),
+            ]);
+        }
+        seen
+    }
+
+    #[test]
+    fn the_probe_passes_only_when_every_requirement_held_in_every_worktree() {
+        assert!(report(&everything_held()));
+        assert!(!report(&[]));
+        let broken: [(&str, &str, &str); 5] = [
+            ("session", "origin", "https://fix.jiyu-probe.localhost"),
+            ("session", "referer", "https://fix.jiyu-probe.localhost/"),
+            ("me", "cookie", "probe=main"),
+            ("report", "seen", "nothing"),
+            ("callback", "state", "main-1"),
+        ];
+        for (kind, field, value) in broken {
+            let mut seen = everything_held();
+            let event = seen
+                .iter_mut()
+                .find(|e| e["event"] == kind && e.get("worktree").is_some_and(|w| w == "fix"))
+                .unwrap();
+            event.insert(field.to_owned(), value.to_owned());
+            assert!(!report(&seen), "{kind} {field} {value}");
+        }
+    }
+
     #[test]
     fn events_read_back_as_written() {
         let dir = std::env::temp_dir().join(format!("jiyu-probe-test-{}", std::process::id()));
