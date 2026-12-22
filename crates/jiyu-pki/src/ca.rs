@@ -57,7 +57,25 @@ pub enum CaError {
 /// intermediate's key is made in the Secure Enclave where there is one, and
 /// what is written is then a blob only this Mac's enclave can use.
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
-    make(dir, ROOT_NAME, name_constraints(tlds), &permitted_list(tlds))
+    make(
+        dir,
+        ROOT_NAME,
+        name_constraints(tlds),
+        &permitted_list(tlds),
+        &CaKey::generate()?,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
+    let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
+    make(
+        dir,
+        ROOT_NAME,
+        name_constraints(tlds),
+        &permitted_list(tlds),
+        &key,
+    )
 }
 
 /// The CA for the names shared on the local network (ADR 0034), made the
@@ -79,6 +97,7 @@ pub fn generate_network(dir: &Path) -> Result<(), CaError> {
         NETWORK_ROOT_NAME,
         constraints,
         &format!("dns:{NETWORK_TLD}\n"),
+        &CaKey::generate()?,
     )
 }
 
@@ -91,24 +110,29 @@ pub fn generate_browser(dir: &Path) -> Result<(), CaError> {
         permitted_subtrees: Vec::new(),
         excluded_subtrees: Vec::new(),
     };
-    make(dir, BROWSER_ROOT_NAME, none, "")
+    make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
 }
 
-fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &str) -> Result<(), CaError> {
+fn make(
+    dir: &Path,
+    root_name: &str,
+    constraints: NameConstraints,
+    permitted: &str,
+    intermediate_key: &CaKey,
+) -> Result<(), CaError> {
     let now = OffsetDateTime::now_utc();
 
     let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
     let root = root_params.self_signed(&root_key)?;
 
-    let intermediate_key = CaKey::generate()?;
     let intermediate_params = ca_params(INTERMEDIATE_NAME, 0, constraints, now);
     let intermediate =
-        intermediate_params.signed_by(&intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
+        intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
 
     jiyu_platform::private::create_dir(dir).map_err(at(dir))?;
-    match &intermediate_key {
+    match intermediate_key {
         CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob())?,
         CaKey::File(key) => write(&dir.join(INTERMEDIATE_KEY_FILE), key.serialize_pem().as_bytes())?,
     }
