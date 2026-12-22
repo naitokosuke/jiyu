@@ -675,7 +675,9 @@ name = "jiyu-api"
 version = "0.1.0"
 dependencies = [
  "jiyu-core",
+ "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
