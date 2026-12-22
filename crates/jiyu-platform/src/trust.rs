@@ -60,8 +60,7 @@ pub fn register(certificate: &[u8]) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported("jiyu's root CA".to_owned()));
     }
-    let handed_over = handed_over(certificate)?;
-    let status = register_command(handed_over.path()).status()?;
+    let status = crate::feed(&mut registration(), certificate)?;
     if status.success() {
         Ok(())
     } else {
@@ -154,16 +153,11 @@ fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn handed_over(certificate: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
-    use std::io::Write as _;
-    let mut file = tempfile::Builder::new()
-        .prefix("jiyu-root-")
-        .suffix(".pem")
-        .tempfile()?;
-    file.write_all(certificate)?;
-    file.flush()?;
-    Ok(file)
+fn registration() -> Command {
+    register_command(Path::new(STDIN))
 }
+
+const STDIN: &str = "/dev/stdin";
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
@@ -437,18 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn the_root_handed_to_security_is_a_private_copy_of_the_checked_bytes() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let file = handed_over(b"checked").unwrap();
-        assert_eq!(std::fs::read(file.path()).unwrap(), b"checked");
-        assert_eq!(
-            std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let path = file.path().to_owned();
-        assert_ne!(path, handed_over(b"checked").unwrap().path());
-        drop(file);
-        assert!(!path.exists());
+    fn the_checked_root_reaches_security_on_a_pipe_rather_than_in_a_file() {
+        let args = crate::args(&registration());
+        assert!(args.contains(&"add-trusted-cert".to_owned()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some(STDIN));
     }
 
     #[test]
