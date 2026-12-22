@@ -16,7 +16,7 @@ jiyu-platform.workspace = true
 jiyu-proxy.workspace = true
 rustls.workspace = true
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "aws-lc-rs", "tls12"] }
-# Already built for rustls; here for the digest of a project config (ADR 0031).
+# Already built for rustls; here for the release signature (ADR 0046).
 aws-lc-rs = "1"
 
 anyhow.workspace = true

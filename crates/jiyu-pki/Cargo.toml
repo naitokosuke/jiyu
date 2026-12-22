@@ -11,7 +11,8 @@ workspace = true
 base64 = "0.23"
 jiyu-platform.workspace = true
 rcgen.workspace = true
-# Already built for rustls; here for the pin of the browser's CA (ADR 0039).
+# Already built for rustls; here for the pin of the browser's CA (ADR 0039)
+# and the SHA-256 of outbound::sha256_hex.
 aws-lc-rs = "1"
 rustls.workspace = true
 thiserror.workspace = true

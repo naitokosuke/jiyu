@@ -34,6 +34,30 @@ jobs:
           archive=jiyu-aarch64-apple-darwin.tar.gz
           tar -C target/aarch64-apple-darwin/release -czf "dist/$archive" jiyu
           (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: Sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.JIYU_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::the JIYU_RELEASE_SIGNING_KEY secret is not set; jiyu self-update refuses an unsigned release"
+            exit 1
+          fi
+          brew list openssl@3 > /dev/null 2>&1 || brew install openssl@3
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
+          key="$RUNNER_TEMP/release-key.pem"
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
+          public=$("$openssl" pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
+          if ! grep -q "const RELEASE_KEY: &str = \"$public\";" crates/jiyu/src/update.rs; then
+            rm -f "$key"
+            echo "::error::the signing key's public half $public is not RELEASE_KEY in crates/jiyu/src/update.rs"
+            exit 1
+          fi
+          archive=jiyu-aarch64-apple-darwin.tar.gz
+          sum=$(shasum -a 256 "dist/$archive" | cut -d ' ' -f 1)
+          printf 'jiyu release %s %s %s' "$GITHUB_REF_NAME" "$archive" "$sum" > "$RUNNER_TEMP/message"
+          "$openssl" pkeyutl -sign -rawin -inkey "$key" -in "$RUNNER_TEMP/message" -out "dist/$archive.sig"
+          "$openssl" pkeyutl -verify -rawin -inkey "$key" -in "$RUNNER_TEMP/message" -sigfile "dist/$archive.sig"
+          rm -f "$key"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
