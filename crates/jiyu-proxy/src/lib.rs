@@ -6,6 +6,8 @@ pub mod cors;
 pub mod forward;
 pub mod guide;
 pub mod intercept;
+#[cfg(test)]
+mod logged;
 pub mod owner;
 pub mod routes;
 
