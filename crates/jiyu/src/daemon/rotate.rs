@@ -26,14 +26,14 @@ use std::time::Duration;
 /// passes the limit by minutes rather than by days.
 const CHECK_INTERVAL: Duration = Duration::from_mins(5);
 
-pub async fn watch(path: PathBuf, config: Arc<crate::config::Live>) {
+pub async fn watch(path: PathBuf, config: crate::config::Watched) {
     let mut tick = tokio::time::interval(CHECK_INTERVAL);
     loop {
         tick.tick().await;
         // Read at every check rather than once at the start, as the rest of
         // the daemon follows the settings file, so that a limit the user
         // lowers takes effect without a restart.
-        let limit = config.get().logs.max_size.bytes();
+        let limit = config.borrow().logs.max_size.bytes();
         let log = path.clone();
         match tokio::task::spawn_blocking(move || rotate_if_large(&log, limit)).await {
             Ok(Ok(Some(bytes))) => tracing::info!(bytes, "rotated the daemon's log"),
@@ -170,8 +170,7 @@ mod tests {
     fn the_limit_comes_from_the_settings() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), "[logs]\nmax_size = \"2 KB\"\n").unwrap();
-        let config = crate::config::Live::new(dir.path().to_owned());
-        let limit = config.get().logs.max_size.bytes();
+        let limit = crate::config::load(dir.path()).unwrap().logs.max_size.bytes();
 
         let path = dir.path().join("daemon.log");
         std::fs::write(&path, "x".repeat(1536)).unwrap();

@@ -227,7 +227,7 @@ fn helper_on(command: &mut Command, cwd: &Path, socket: tokio::net::TcpSocket) -
 
 const STARTS_THE_SERVER: &str = "--test-threads=1";
 
-fn registering_the_helper(tmp: &Path) -> Arc<jiyu::config::Live> {
+fn registering_the_helper(tmp: &Path) -> jiyu::config::Watched {
     let dir = tmp.join("config");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -238,7 +238,7 @@ fn registering_the_helper(tmp: &Path) -> Arc<jiyu::config::Live> {
         ),
     )
     .unwrap();
-    Arc::new(jiyu::config::Live::new(dir))
+    jiyu::config::read_once(&dir)
 }
 
 fn no_marks() -> jiyu::runmark::Marks {
@@ -425,7 +425,7 @@ fn started_in_a_worktree(
     git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(config_dir.to_owned()));
+    let config = jiyu::config::read_once(config_dir);
     tokio::spawn(detector::run(handles.tx, config, ties, no_marks(), held()));
     let server = spawn_server(root);
     (view, server)
@@ -595,7 +595,7 @@ async fn a_port_tied_to_a_directory_gets_a_url_whatever_started_it() {
         jiyu::tld::Tld::LOCALHOST,
     );
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    let config = jiyu::config::read_once(&tmp.path().join("config"));
     tokio::spawn(detector::run(
         handles.tx,
         config,
@@ -646,7 +646,7 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
 
     let users = state::spawn(Registry::new(Table::new()), Health::default());
     let mut users_view = users.view.clone();
-    let users_config = Arc::new(jiyu::config::Live::new(tmp.path().join("users-config")));
+    let users_config = jiyu::config::read_once(&tmp.path().join("users-config"));
     tokio::spawn(detector::run(
         users.tx,
         users_config,
@@ -731,7 +731,7 @@ async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: 
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
     let server = spawn_server(&root);
     let pid = server.id();
@@ -854,7 +854,7 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     // `php artisan serve` listens on a port it chose, below the command;
@@ -900,7 +900,7 @@ async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(config_dir));
+    let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     // Port 0: the helper below the command binds whatever the OS gives it.
@@ -935,7 +935,7 @@ async fn a_server_that_renamed_itself_still_gets_a_url_from_jiyu_run() {
     let marks = jiyu::runmark::Marks::in_dir(tmp.path().join("run-marks"));
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    let config = jiyu::config::read_once(&tmp.path().join("config"));
     tokio::spawn(detector::run(
         handles.tx,
         config,
@@ -976,7 +976,7 @@ async fn a_server_that_renamed_itself_is_listed_as_not_saying_what_it_ran() {
 
     let handles = state::spawn(Registry::new(Table::new()), Health::default());
     let mut view = handles.view.clone();
-    let config = Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    let config = jiyu::config::read_once(&tmp.path().join("config"));
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
     let server = helper(

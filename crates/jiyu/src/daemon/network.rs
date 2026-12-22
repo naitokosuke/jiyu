@@ -44,7 +44,7 @@ pub const ADDRS: [&str; 2] = ["0.0.0.0:80", "0.0.0.0:443"];
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
 
 pub struct Parts {
-    pub config: Arc<crate::config::Live>,
+    pub config: crate::config::Watched,
     pub routes: SharedRoutes,
     /// The TLD the routes are under, which the shared names leave out.
     pub tld: crate::tld::Tld,
@@ -60,7 +60,7 @@ pub struct Parts {
 /// Ends with the core.
 pub async fn run(parts: Parts) {
     let Parts {
-        config,
+        mut config,
         routes,
         tld,
         core,
@@ -86,8 +86,10 @@ pub async fn run(parts: Parts) {
                     return;
                 }
             }
+            Ok(()) = config.changed() => {}
         }
-        let check = if config.get().lan {
+        let lan = config.borrow_and_update().lan;
+        let check = if lan {
             let started = match serving.take() {
                 Some(serving) => Ok(serving),
                 None => Serving::start(&ca_dir, &addrs).await,
@@ -448,7 +450,7 @@ mod tests {
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
         let task = tokio::spawn(run(Parts {
-            config: Arc::new(crate::config::Live::new(dir.path().to_owned())),
+            config: crate::config::read_once(dir.path()),
             routes: jiyu_proxy::routes::shared(table()),
             tld: crate::tld::Tld::default(),
             core,
