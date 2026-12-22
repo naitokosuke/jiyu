@@ -60,10 +60,12 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
-          - group: reserve-ports
+          - group: reserve
+            harnesses: --harness reserve::verification::settle_keeps_the_invariant
+          - group: ports-add
+            harnesses: --harness ports::verification::add_keeps_the_invariant
+          - group: ports-remove
             harnesses: >-
-              --harness reserve::verification::settle_keeps_the_invariant
-              --harness ports::verification::add_keeps_the_invariant
               --harness ports::verification::remove_keeps_the_invariant_and_frees_what_it_held
               --harness ports::verification::remove_all_in_keeps_the_invariant_and_frees_what_it_held
           - group: registry-up

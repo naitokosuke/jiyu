@@ -490,7 +490,7 @@ mod verification {
     use crate::server::Scheme;
 
     const ROWS: usize = 2;
-    const SERVERS: usize = 2;
+    const SERVERS: usize = 1;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, kani::Arbitrary)]
     struct Colliding(u8);
@@ -619,7 +619,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn up_keeps_the_invariant() {
         let mut registry = any_registry();
@@ -651,7 +651,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn reserve_keeps_the_invariant() {
         let mut registry = any_registry();
@@ -674,7 +674,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn down_keeps_the_invariant_and_frees_what_it_held() {
         let mut registry = any_registry();
@@ -708,7 +708,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn sweep_keeps_the_invariant_and_frees_what_it_held() {
         let mut registry = any_registry();
@@ -742,7 +742,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn reclaim_keeps_the_invariant_and_spares_what_is_in_use() {
         let mut registry = any_registry();

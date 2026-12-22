@@ -48,8 +48,8 @@ impl<D: PartialEq> Ports<D> {
             let was = std::mem::replace(&mut entry.dir, dir);
             return (was != entry.dir).then_some(was);
         }
-        self.ports.push(Entry { port, dir });
-        self.ports.sort_by_key(|entry| entry.port);
+        let at = self.ports.partition_point(|entry| entry.port < port);
+        self.ports.insert(at, Entry { port, dir });
         None
     }
 
