@@ -211,12 +211,7 @@ async fn watch_resolution(
     }
 }
 
-async fn resolution(
-    dns_error: Option<&str>,
-    tld: Tld,
-    routes: &RouteHub,
-    ask: Ask,
-) -> Option<Check> {
+async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Option<Check> {
     if resolves(ask, tld).await? {
         return Some(Check::Ok);
     }
@@ -444,7 +439,10 @@ mod tests {
         fn yes(_: Tld) -> bool {
             true
         }
-        assert_eq!(resolution(None, Tld::LOCALHOST, &no_names(), yes).await, Some(Check::Ok));
+        assert_eq!(
+            resolution(None, Tld::LOCALHOST, &no_names(), yes).await,
+            Some(Check::Ok)
+        );
         assert_eq!(
             resolution(Some("Address already in use"), Tld::LOCALHOST, &no_names(), yes).await,
             Some(Check::Ok)
@@ -457,7 +455,10 @@ mod tests {
             static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
         }
-        assert_eq!(resolution(None, Tld::LOCALHOST, &no_names(), flicker).await, Some(Check::Ok));
+        assert_eq!(
+            resolution(None, Tld::LOCALHOST, &no_names(), flicker).await,
+            Some(Check::Ok)
+        );
     }
 
     #[tokio::test(start_paused = true)]
