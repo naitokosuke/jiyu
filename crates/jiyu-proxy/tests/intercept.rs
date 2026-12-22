@@ -192,6 +192,27 @@ async fn text(res: Response<Incoming>) -> String {
 }
 
 #[tokio::test]
+async fn a_websocket_the_domain_does_not_switch_to_gets_its_ordinary_answer() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+
+    let handshake = Request::get("/socket")
+        .header("host", "localhost")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(handshake).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "origin=(none)\nreferer=(none)\n");
+}
+
+#[tokio::test]
 async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinned_origin() {
     let setup = setup(true).await;
     let (stream, head) = connect(&setup).await;
