@@ -17,6 +17,9 @@ on:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/unified.rs"
+      - "crates/jiyu-core/src/forward.rs"
+      - "crates/jiyu-core/src/rewrite.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -66,6 +69,14 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: path-under
+            harnesses: >-
+              --harness unified::verification::under_matches_whole_segments_only
+              --harness unified::verification::applies_is_any_prefix_covering_the_path
+          - group: path-forward
+            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins_and_the_rest_follows
+          - group: path-rewrite
+            harnesses: --harness rewrite::verification::a_name_s_forwards_choose_as_its_own_config_says
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1

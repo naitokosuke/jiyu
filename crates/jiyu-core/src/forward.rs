@@ -70,6 +70,84 @@ pub fn origin(url: &str) -> &str {
     &url[..scheme.len() + 3 + authority.len()]
 }
 
+#[cfg(kani)]
+pub(crate) mod verification {
+    use super::*;
+    use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
+
+    const UPSTREAMS: [&str; 2] = ["http://h/0", "http://h/1"];
+    const QUERY: &str = "?q";
+
+    pub(crate) struct Request {
+        path: &'static str,
+    }
+
+    impl Request {
+        pub(crate) fn any() -> Self {
+            Request { path: any_text(PATH) }
+        }
+
+        pub(crate) fn path_and_query(&self) -> String {
+            let mut asked = self.path.to_owned();
+            asked.push_str(QUERY);
+            asked
+        }
+    }
+
+    pub(crate) fn any_forwards() -> BTreeMap<String, String> {
+        let mut forwards = BTreeMap::new();
+        for upstream in UPSTREAMS {
+            forwards.insert(any_text(PREFIX).to_owned(), upstream.to_owned());
+        }
+        forwards
+    }
+
+    fn candidate(path: &[u8], prefix: &str) -> bool {
+        let prefix = trimmed(prefix.as_bytes());
+        (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
+    }
+
+    pub(crate) fn check(
+        forwards: &BTreeMap<String, String>,
+        request: &Request,
+        outcome: Option<Forward<'_>>,
+    ) {
+        let path = request.path.as_bytes();
+        let longest = forwards
+            .keys()
+            .filter(|prefix| candidate(path, prefix))
+            .map(|prefix| trimmed(prefix.as_bytes()).len())
+            .max();
+        let Some(longest) = longest else {
+            assert!(outcome.is_none());
+            return;
+        };
+        let Some(Forward::To(url)) = outcome else {
+            panic!("a covered path is forwarded");
+        };
+        let (prefix, upstream) = forwards
+            .iter()
+            .find(|(_, upstream)| url.starts_with(upstream.as_str()))
+            .unwrap();
+        assert!(candidate(path, prefix));
+        let chosen = trimmed(prefix.as_bytes()).len();
+        assert!(chosen == longest);
+        let sent = &url.as_bytes()[upstream.len()..];
+        let rest = &path[chosen..];
+        assert!(sent.len() >= rest.len() && &sent[..rest.len()] == rest);
+        assert!(&sent[rest.len()..] == QUERY.as_bytes());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn the_longest_whole_segment_prefix_wins_and_the_rest_follows() {
+        let forwards = any_forwards();
+        let request = Request::any();
+
+        check(&forwards, &request, target(&forwards, &request.path_and_query()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
