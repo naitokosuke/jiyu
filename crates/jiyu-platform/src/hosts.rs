@@ -10,10 +10,9 @@
 //! nothing.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-use crate::TEE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostsError {
@@ -29,6 +28,8 @@ pub enum HostsError {
     Refused(&'static str, std::process::ExitStatus),
     #[error("{0:?} is not a host name, so jiyu will not write it into the hosts file")]
     NotAName(String),
+    #[error("{0} kept changing while jiyu was writing it, so jiyu left it as it was; run the command again")]
+    KeptChanging(PathBuf),
 }
 
 pub const PATH: &str = "/etc/hosts";
@@ -38,6 +39,37 @@ pub const MARK: &str = "# added by jiyu hosts add";
 /// Both loopbacks, because the proxy listens on both and which one a
 /// client asks for first depends on how it asks (ADR 0003).
 const ADDRESSES: [&str; 2] = ["127.0.0.1", "::1"];
+
+const SUDO: &str = "/usr/bin/sudo";
+
+const SH: &str = "/bin/sh";
+
+const CHANGED: i32 = 3;
+
+const ATTEMPTS: usize = 5;
+
+const REPLACE: &str = r#"set -eu
+hosts=$1
+expected=$2
+tmp=$(mktemp "$hosts.jiyu.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 130' HUP INT TERM
+if [ -e "$hosts" ]; then cp -p "$hosts" "$tmp"; else chmod 644 "$tmp"; fi
+cat > "$tmp"
+sync
+if [ -e "$hosts" ]; then
+  cmp -s "$expected" "$hosts" || exit 3
+elif [ -s "$expected" ]; then
+  exit 3
+fi
+mv -f "$tmp" "$hosts"
+"#;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Replaced {
+    Done,
+    Changed,
+}
 
 pub struct HostsFile {
     path: PathBuf,
@@ -74,33 +106,31 @@ impl HostsFile {
         if let Some(bad) = names.iter().find(|name| !crate::resolver::is_domain(name)) {
             return Err(HostsError::NotAName(bad.clone()));
         }
-        let text = self.read()?;
-        let have = registered(&text);
-        let new: Vec<&String> = names.iter().filter(|name| !have.contains(*name)).collect();
-        if new.is_empty() {
-            return Ok(());
-        }
-        let mut text = text;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        for name in new {
-            text.push_str(&lines(name));
-        }
-        self.write(&text)
+        self.update(|text| with_names(text, names))
     }
 
     /// Takes out every line jiyu added, and only those.
     pub fn remove(&self) -> Result<(), HostsError> {
-        let text = self.read()?;
-        if registered(&text).is_empty() {
+        self.update(without_jiyus)
+    }
+
+    fn update(&self, edit: impl Fn(&str) -> Option<String>) -> Result<(), HostsError> {
+        if edit(&self.read()?).is_none() {
             return Ok(());
         }
-        let kept: String = text
-            .split_inclusive('\n')
-            .filter(|line| !is_jiyus(line))
-            .collect();
-        self.write(&kept)
+        if self.as_root {
+            Self::authenticate()?;
+        }
+        for _ in 0..ATTEMPTS {
+            let text = self.read()?;
+            let Some(edited) = edit(&text) else {
+                return Ok(());
+            };
+            if self.replace(&text, &edited)? == Replaced::Done {
+                return Ok(());
+            }
+        }
+        Err(HostsError::KeptChanging(self.path.clone()))
     }
 
     fn read(&self) -> Result<String, HostsError> {
@@ -111,20 +141,52 @@ impl HostsFile {
         }
     }
 
-    /// `tee` rather than a redirection, so that no shell sees the names:
-    /// the contents go over its standard input, and the one argument is the
-    /// path.
-    fn write(&self, text: &str) -> Result<(), HostsError> {
-        if !self.as_root {
-            return std::fs::write(&self.path, text).map_err(|err| HostsError::Write(self.path.clone(), err));
-        }
-        let status = crate::feed(&mut write_command(&self.path), text.as_bytes())
-            .map_err(|err| HostsError::Spawn(TEE, err))?;
+    fn authenticate() -> Result<(), HostsError> {
+        let status = Command::new(SUDO)
+            .arg("-v")
+            .status()
+            .map_err(|err| HostsError::Spawn(SUDO, err))?;
         if status.success() {
             Ok(())
         } else {
-            Err(HostsError::Refused(TEE, status))
+            Err(HostsError::Refused("-v", status))
         }
+    }
+
+    fn replace(&self, expected: &str, text: &str) -> Result<Replaced, HostsError> {
+        let write_error = |err| HostsError::Write(self.path.clone(), err);
+        let mut original = tempfile::NamedTempFile::new().map_err(write_error)?;
+        original
+            .write_all(expected.as_bytes())
+            .and_then(|()| original.flush())
+            .map_err(write_error)?;
+        let status = crate::feed(&mut self.replace_command(original.path()), text.as_bytes())
+            .map_err(|err| HostsError::Spawn(SH, err))?;
+        match status.code() {
+            Some(0) => Ok(Replaced::Done),
+            Some(CHANGED) => Ok(Replaced::Changed),
+            _ if self.as_root => Err(HostsError::Refused(SH, status)),
+            _ => Err(write_error(std::io::Error::other(format!(
+                "{SH} exited with {status}"
+            )))),
+        }
+    }
+
+    fn replace_command(&self, expected: &Path) -> Command {
+        let mut command = if self.as_root {
+            let mut sudo = Command::new(SUDO);
+            sudo.arg(SH);
+            sudo
+        } else {
+            Command::new(SH)
+        };
+        command
+            .arg("-c")
+            .arg(REPLACE)
+            .arg("jiyu-hosts")
+            .arg(&self.path)
+            .arg(expected);
+        command
     }
 }
 
@@ -133,6 +195,33 @@ impl HostsFile {
 pub fn lines(name: &str) -> String {
     let [v4, v6] = ADDRESSES;
     format!("{v4}\t{name}\t{MARK}\n{v6}\t{name}\t{MARK}\n")
+}
+
+fn with_names(text: &str, names: &BTreeSet<String>) -> Option<String> {
+    let have = registered(text);
+    let new: Vec<&String> = names.iter().filter(|name| !have.contains(*name)).collect();
+    if new.is_empty() {
+        return None;
+    }
+    let mut text = text.to_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for name in new {
+        text.push_str(&lines(name));
+    }
+    Some(text)
+}
+
+fn without_jiyus(text: &str) -> Option<String> {
+    if registered(text).is_empty() {
+        return None;
+    }
+    Some(
+        text.split_inclusive('\n')
+            .filter(|line| !is_jiyus(line))
+            .collect(),
+    )
 }
 
 fn is_jiyus(line: &str) -> bool {
@@ -153,12 +242,11 @@ fn registered(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn write_command(path: &Path) -> Command {
-    crate::sudo_tee(path)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     const THEIRS: &str = "##\n# Host Database\n##\n127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1             localhost\n";
@@ -176,6 +264,21 @@ mod tests {
 
     fn text(hosts: &HostsFile) -> String {
         std::fs::read_to_string(hosts.path()).expect("reading the hosts file")
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut entries: Vec<String> = std::fs::read_dir(dir)
+            .expect("listing the directory")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        entries.sort();
+        entries
     }
 
     #[test]
@@ -204,6 +307,41 @@ mod tests {
         hosts.remove().expect("removing");
         assert_eq!(text(&hosts), THEIRS);
         assert!(hosts.registered().expect("reading").is_empty());
+    }
+
+    #[test]
+    fn adding_keeps_every_other_line_and_is_idempotent() {
+        let wanted = names(&["main.shop.localhost"]);
+        let added = with_names(THEIRS, &wanted).expect("a name to add");
+        assert_eq!(added, format!("{THEIRS}{}", lines("main.shop.localhost")));
+        assert_eq!(with_names(&added, &wanted), None);
+        assert_eq!(with_names(THEIRS, &BTreeSet::new()), None);
+    }
+
+    #[test]
+    fn a_name_the_user_wrote_without_the_mark_is_not_jiyus() {
+        let theirs = "127.0.0.1 main.shop.localhost\n";
+        let added = with_names(theirs, &names(&["main.shop.localhost"])).expect("jiyu's own line");
+        assert!(added.starts_with(theirs), "{added}");
+        assert_eq!(without_jiyus(theirs), None);
+        assert_eq!(without_jiyus(&added).as_deref(), Some(theirs));
+    }
+
+    #[test]
+    fn removing_takes_every_marked_line_and_only_those() {
+        let mixed = format!(
+            "{}127.0.0.1 a.localhost # added by jiyu hosts add, said the user\n{THEIRS}{}127.0.0.1\tb.localhost\t{MARK}  \n",
+            lines("main.shop.localhost"),
+            lines("main.shop.localhost"),
+        );
+        let kept = without_jiyus(&mixed).expect("lines to remove");
+        assert_eq!(
+            kept,
+            format!("127.0.0.1 a.localhost # added by jiyu hosts add, said the user\n{THEIRS}")
+        );
+        assert_eq!(without_jiyus(&kept), None);
+        assert_eq!(without_jiyus(THEIRS), None);
+        assert_eq!(without_jiyus(""), None);
     }
 
     #[test]
@@ -243,10 +381,104 @@ mod tests {
     }
 
     #[test]
-    fn writes_the_system_file_as_root() {
-        let command = write_command(Path::new(PATH));
-        assert_eq!(command.get_program(), "/usr/bin/sudo");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["/usr/bin/tee", "/etc/hosts"]);
+    fn replacing_swaps_the_whole_file_in_and_keeps_its_mode() {
+        let (dir, hosts) = file(THEIRS);
+        std::fs::set_permissions(hosts.path(), std::fs::Permissions::from_mode(0o640))
+            .expect("setting the mode");
+
+        let replaced = hosts.replace(THEIRS, "new\n").expect("replacing");
+        assert_eq!(replaced, Replaced::Done);
+        assert_eq!(text(&hosts), "new\n");
+        let mode = std::fs::metadata(hosts.path())
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert_eq!(entries(dir.path()), ["hosts"]);
+    }
+
+    #[test]
+    fn replacing_a_file_that_changed_since_it_was_read_leaves_it_alone() {
+        let (dir, hosts) = file(THEIRS);
+        let theirs_now = format!("{THEIRS}10.0.0.1\tvpn.corp\n");
+        std::fs::write(hosts.path(), &theirs_now).expect("another tool writing");
+
+        let replaced = hosts.replace(THEIRS, "new\n").expect("replacing");
+        assert_eq!(replaced, Replaced::Changed);
+        assert_eq!(text(&hosts), theirs_now);
+        assert_eq!(entries(dir.path()), ["hosts"]);
+    }
+
+    #[test]
+    fn replacing_a_missing_file_creates_it_readable_by_everyone() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path().join("hosts"));
+        assert_eq!(hosts.replace("", "new\n").expect("replacing"), Replaced::Done);
+        assert_eq!(text(&hosts), "new\n");
+        let mode = std::fs::metadata(hosts.path())
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o644);
+
+        let gone = HostsFile::at(dir.path().join("gone"));
+        assert_eq!(
+            gone.replace("old\n", "new\n").expect("replacing"),
+            Replaced::Changed
+        );
+        assert!(!gone.path().exists());
+    }
+
+    #[test]
+    fn an_edit_made_between_reading_and_writing_survives() {
+        let (_dir, hosts) = file(THEIRS);
+        let vpn = "10.0.0.1\tvpn.corp\n";
+        let calls = Cell::new(0);
+        let wanted = names(&["main.shop.localhost"]);
+
+        hosts
+            .update(|text| {
+                let edited = with_names(text, &wanted);
+                calls.set(calls.get() + 1);
+                if calls.get() == 2 {
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(hosts.path())
+                        .expect("opening the hosts file");
+                    file.write_all(vpn.as_bytes()).expect("another tool writing");
+                }
+                edited
+            })
+            .expect("adding");
+
+        let now = text(&hosts);
+        assert!(now.starts_with(&format!("{THEIRS}{vpn}")), "{now}");
+        assert!(now.ends_with(&lines("main.shop.localhost")), "{now}");
+    }
+
+    #[test]
+    fn a_file_that_never_stops_changing_is_left_as_it_was() {
+        let (_dir, hosts) = file(THEIRS);
+        let writes = Cell::new(0);
+        let refused = hosts
+            .update(|text| {
+                writes.set(writes.get() + 1);
+                std::fs::write(hosts.path(), format!("{THEIRS}# {}\n", writes.get()))
+                    .expect("another tool writing");
+                Some(format!("{text}{}", lines("main.shop.localhost")))
+            })
+            .expect_err("the file kept changing");
+        assert!(matches!(refused, HostsError::KeptChanging(_)), "{refused}");
+        assert!(!text(&hosts).contains(MARK), "{}", text(&hosts));
+    }
+
+    #[test]
+    fn writes_the_system_file_as_root_in_one_step() {
+        let command = HostsFile::system().replace_command(Path::new("/tmp/expected"));
+        assert_eq!(command.get_program(), SUDO);
+        let args = crate::args(&command);
+        assert_eq!(args[..2], [SH, "-c"]);
+        assert_eq!(args[2], REPLACE);
+        assert_eq!(args[3..], ["jiyu-hosts", PATH, "/tmp/expected"]);
     }
 }
