@@ -84,8 +84,9 @@ impl Default for Timeouts {
 
 pub struct Proxy {
     routes: SharedRoutes,
-    http: Client<HttpConnector, Body>,
-    https: Client<HttpsConnector<HttpConnector>, Body>,
+    http: Client<crate::owner::Checked, Body>,
+    https: Client<HttpsConnector<crate::owner::Checked>, Body>,
+    owners: crate::owner::Slot,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -129,6 +130,8 @@ impl Proxy {
         connector.set_nodelay(true);
         connector.set_connect_timeout(Some(timeouts.connect));
         connector.enforce_http(false);
+        let owners = crate::owner::Slot::default();
+        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
             .https_only()
@@ -139,6 +142,7 @@ impl Proxy {
             routes,
             http: Client::builder(executor.clone()).build(connector),
             https: Client::builder(executor).build(tls),
+            owners,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -162,6 +166,12 @@ impl Proxy {
     #[must_use]
     pub fn trusting(mut self, roots: crate::intercept::Roots) -> Self {
         self.outside = outside::Outside::trusting(roots);
+        self
+    }
+
+    #[must_use]
+    pub fn checking_owners(self, check: crate::owner::OwnerCheck) -> Self {
+        let _ = self.owners.set(check);
         self
     }
 

@@ -748,9 +748,11 @@ dependencies = [
  "rcgen",
  "rustls",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tower-service",
  "tracing",
 ]
 
