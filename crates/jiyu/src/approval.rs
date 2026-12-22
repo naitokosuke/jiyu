@@ -35,17 +35,24 @@ pub fn root(dir: &Path) -> PathBuf {
 
 /// `None` when the project has no config file, which asks for no approval.
 pub fn read(root: &Path) -> Option<ProjectFile> {
-    let path = crate::config::project_file(root).path?;
-    let bytes = std::fs::read(&path).ok()?;
-    Some(ProjectFile {
+    let (path, bytes) = crate::projectfile::load(root)?;
+    Some(file_of(root, path, &bytes))
+}
+
+pub fn checked(root: &Path) -> Result<Option<ProjectFile>, crate::projectfile::Refused> {
+    Ok(crate::projectfile::read(root)?.map(|(path, bytes)| file_of(root, path, &bytes)))
+}
+
+fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
+    ProjectFile {
         project: Project {
             root: root.to_owned(),
             repository: jiyu_detect::git::repository(root),
-            digest: digest(&bytes),
+            digest: digest(bytes),
         },
-        text: String::from_utf8_lossy(&bytes).into_owned(),
+        text: String::from_utf8_lossy(bytes).into_owned(),
         path,
-    })
+    }
 }
 
 /// The project's config, when the user approved it as it reads now.
