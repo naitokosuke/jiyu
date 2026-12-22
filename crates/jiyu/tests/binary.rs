@@ -545,6 +545,10 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
         .unwrap_or_else(|| panic!("{ran:?}"));
     assert!(daemon.starts_with('✗'), "{ran:?}");
     assert!(ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+    let clients = ran.stdout.find("Clients").unwrap_or_else(|| panic!("{ran:?}"));
+    assert!(ran.stdout.find("Daemon").is_some_and(|at| at < clients), "{ran:?}");
+    assert!(ran.stdout.find("Config").is_some_and(|at| at > clients), "{ran:?}");
+    assert!(!ran.stderr.contains("asking"), "no progress line off a terminal\n{ran:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,6 +13,8 @@ mod shell_hook;
 mod tld;
 mod trust;
 
+use std::io::IsTerminal;
+
 use jiyu_core::health::Item;
 use jiyu_platform::service;
 
@@ -33,7 +35,7 @@ use shell_hook::{runtimes_finding, shell_hook_finding};
 use tld::tld_finding;
 use trust::{trust_finding, turned_off_trust_finding};
 
-pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
+pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
     let mut declined = Choices::load()?.declined;
     let registers = crate::config::registers_trust();
     if !registers {
@@ -44,7 +46,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         (false, true) => State::Declined,
         (false, false) => State::Failing,
     };
-    let mut findings = Vec::new();
+    let mut findings = Findings::new(live);
 
     let socket = jiyu_platform::paths::control_socket()?;
     let daemon = client::status(&socket).await.ok();
@@ -137,7 +139,15 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         turned_off_trust_finding()
     });
 
-    findings.push(clients_finding(tld, &home, &root, daemon.is_some(), trusted, &declined).await);
+    let asking = {
+        let (home, root, running, declined) = (home.clone(), root.clone(), daemon.is_some(), declined.clone());
+        tokio::spawn(async move { clients_finding(tld, &home, &root, running, trusted, &declined).await })
+    };
+    findings.wait(
+        "Clients",
+        format!("asking {}", crate::doctor::clients::names()),
+        asking,
+    );
     findings.push(shell_hook_finding(&home, &ssr::Files::locate()?, &state_for));
     if let Some(finding) = runtimes_finding(trusted) {
         findings.push(finding);
@@ -175,7 +185,86 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
         };
         findings.push(interception_finding(row, now.as_ref()));
     }
-    Ok(findings)
+    findings.finish().await
+}
+
+enum Slot {
+    Ready(Finding),
+    Waiting {
+        title: &'static str,
+        doing: String,
+        handle: tokio::task::JoinHandle<Finding>,
+    },
+}
+
+struct Findings {
+    slots: Vec<Slot>,
+    shown: usize,
+    live: bool,
+    progress: bool,
+}
+
+impl Findings {
+    fn new(live: bool) -> Self {
+        Self {
+            slots: Vec::new(),
+            shown: 0,
+            live,
+            progress: false,
+        }
+    }
+
+    fn push(&mut self, finding: Finding) {
+        self.slots.push(Slot::Ready(finding));
+        self.show();
+    }
+
+    fn extend(&mut self, findings: impl IntoIterator<Item = Finding>) {
+        for finding in findings {
+            self.push(finding);
+        }
+    }
+
+    fn wait(&mut self, title: &'static str, doing: String, handle: tokio::task::JoinHandle<Finding>) {
+        self.slots.push(Slot::Waiting { title, doing, handle });
+        self.show();
+    }
+
+    fn show(&mut self) {
+        while let Some(Slot::Ready(finding)) = self.slots.get(self.shown) {
+            if self.live {
+                print!("{}", super::report(std::slice::from_ref(finding)));
+            }
+            self.shown += 1;
+        }
+        if let Some(Slot::Waiting { title, doing, .. }) = self.slots.get(self.shown)
+            && self.live
+            && !self.progress
+            && std::io::stderr().is_terminal()
+        {
+            eprint!("… {title:<16} {doing}");
+            self.progress = true;
+        }
+    }
+
+    async fn finish(mut self) -> anyhow::Result<Vec<Finding>> {
+        while let Some(Slot::Waiting { handle, .. }) = self.slots.get_mut(self.shown) {
+            let finding = handle.await?;
+            if std::mem::take(&mut self.progress) {
+                eprint!("\r\x1b[2K");
+            }
+            self.slots[self.shown] = Slot::Ready(finding);
+            self.show();
+        }
+        Ok(self
+            .slots
+            .into_iter()
+            .filter_map(|slot| match slot {
+                Slot::Ready(finding) => Some(finding),
+                Slot::Waiting { .. } => None,
+            })
+            .collect())
+    }
 }
 
 /// A daemon from before the check answers without the row it reads, and a
@@ -217,5 +306,42 @@ fn running(url: &str) -> jiyu_api::RunningServer {
         pids: vec![1],
         port: 5173,
         process_name: "node".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(title: &'static str) -> Finding {
+        Finding {
+            title,
+            state: State::Ok,
+            detail: String::new(),
+            fix: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_check_keeps_its_place_among_the_quick_ones() {
+        let mut findings = Findings::new(false);
+        findings.push(named("Daemon"));
+        findings.wait(
+            "Clients",
+            "asking curl".to_owned(),
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                named("Clients")
+            }),
+        );
+        findings.wait(
+            "Quick",
+            "asking nobody".to_owned(),
+            tokio::spawn(async { named("Quick") }),
+        );
+        findings.push(named("Config"));
+        findings.extend([named("Name resolution")]);
+        let titles: Vec<_> = findings.finish().await.unwrap().into_iter().map(|f| f.title).collect();
+        assert_eq!(titles, ["Daemon", "Clients", "Quick", "Config", "Name resolution"]);
     }
 }

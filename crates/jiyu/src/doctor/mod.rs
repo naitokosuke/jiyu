@@ -68,16 +68,14 @@ pub enum Fix {
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
-    let findings = diagnose().await?;
-    print!("{}", report(&findings));
+    let findings = diagnose(true).await?;
 
     if fix {
         let ask = Asker::new(assume_yes);
         let agent_done = Cell::new(false);
         apply_all(&findings, &ask, |what| apply(what, &agent_done)).await?;
         println!();
-        let after = diagnose().await?;
-        print!("{}", report(&after));
+        let after = diagnose(true).await?;
         return Ok(exit_code(&after));
     }
     Ok(exit_code(&findings))
