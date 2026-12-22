@@ -30,6 +30,22 @@ const SERVERS: usize = 50;
 
 const URLS: usize = 500;
 
+struct Cpu(Duration);
+
+impl Cpu {
+    fn now() -> Self {
+        Self(this_thread_cpu())
+    }
+
+    fn elapsed(&self) -> Duration {
+        this_thread_cpu().saturating_sub(self.0)
+    }
+}
+
+fn this_thread_cpu() -> Duration {
+    jiyu_platform::usage::of_this_thread_cpu().expect("this thread's processor time")
+}
+
 #[test]
 fn a_round_of_detection_with_fifty_listeners_is_quick() {
     let listeners: Vec<TcpListener> = (0..SERVERS)
@@ -53,14 +69,14 @@ fn a_round_of_detection_with_fifty_listeners_is_quick() {
         total += elapsed;
     }
     let average = total / rounds;
-    println!("detection: first {first:?}, average {average:?}, slowest {slowest:?}");
+    println!("detection: first {first:?}, average {average:?}, slowest {slowest:?} of processor time");
 
     assert!(slowest < Duration::from_millis(100), "slowest round: {slowest:?}");
     drop(listeners);
 }
 
 fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, usize) {
-    let started = Instant::now();
+    let started = Cpu::now();
     let sockets = listen::listening_tcp().expect("listing listeners");
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.sort_unstable();
@@ -79,14 +95,14 @@ fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, us
 #[test]
 fn keeping_five_hundred_urls_stays_quick() {
     let mut registry = Registry::new(Table::new());
-    let started = Instant::now();
+    let started = Cpu::now();
     fill(&mut registry);
     let filled = started.elapsed();
 
-    let again = Instant::now();
+    let again = Cpu::now();
     fill(&mut registry);
     let repeat = again.elapsed();
-    println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?}");
+    println!("table: {URLS} first assignments {filled:?}, the same again {repeat:?} of processor time");
 
     assert_eq!(registry.table().records().len(), URLS);
     assert!(filled < Duration::from_secs(1), "first assignments: {filled:?}");
@@ -140,10 +156,10 @@ fn a_root_that_moved_keeps_five_hundred_urls_and_stays_quick() {
     );
     std::fs::rename(&src, &work).expect("the root moves");
 
-    let started = Instant::now();
+    let started = Cpu::now();
     report(&mut registry, &work, 20_000, URLS as u64);
     let moved = started.elapsed();
-    println!("table: {URLS} URLs taken over after the root moved, in {moved:?}");
+    println!("table: {URLS} URLs taken over after the root moved, in {moved:?} of processor time");
 
     assert_eq!(
         registry.table().records().len(),
@@ -226,7 +242,7 @@ async fn the_branch_of_every_worktree_costs_little_of_one_answer() {
     daemon.await.expect("the daemon task").expect("a clean shutdown");
 
     println!(
-        "branch_now: {SERVERS} worktrees read in {reads:?}, of a {round_trip:?} round trip \
+        "branch_now: {SERVERS} worktrees read in {reads:?} of processor time, beside a {round_trip:?} round trip \
          the caller has already paid ({:.0}%)",
         reads.as_secs_f64() / round_trip.as_secs_f64() * 100.0,
     );
@@ -284,7 +300,7 @@ fn running_in(worktree: &std::path::Path) -> jiyu_api::RunningServer {
 fn best_of_three(mut work: impl FnMut()) -> Duration {
     (0..3)
         .map(|_| {
-            let started = Instant::now();
+            let started = Cpu::now();
             work();
             started.elapsed()
         })

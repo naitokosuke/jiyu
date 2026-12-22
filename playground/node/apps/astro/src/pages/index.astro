@@ -1,20 +1,7 @@
 ---
-// Astro prerenders by default, which in dev still renders on every request
-// but hides the request from the page. This page reads the request, so it
-// asks to be rendered on demand — the same thing `output: 'server'` would do
-// for every page.
 export const prerender = false;
 
-// The frontmatter runs on the server, once per request, and nothing here
-// ships to the browser: an Astro page with no island has no client-side
-// render to disagree with, so the timestamp in the HTML is the whole story.
 const renderedAt = new Date().toISOString();
-// What the dev server was told the request was for. Through jiyu this is the
-// jiyu name and https; without jiyu it is localhost:4321 and http. Printing
-// it is how the host check is checked from the page itself.
-// `Astro.url` is here too because Astro builds it from whether Vite itself
-// has TLS rather than from x-forwarded-proto, so through jiyu it says http
-// on a page the browser is holding over https.
 const host = Astro.request.headers.get('host');
 const proto = Astro.request.headers.get('x-forwarded-proto') ?? '(none)';
 ---
