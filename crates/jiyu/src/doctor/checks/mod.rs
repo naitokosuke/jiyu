@@ -140,7 +140,8 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
     });
 
     let asking = {
-        let (home, root, running, declined) = (home.clone(), root.clone(), daemon.is_some(), declined.clone());
+        let running = daemon.is_some();
+        let (home, root, declined) = (home.clone(), root.clone(), declined.clone());
         tokio::spawn(async move { clients_finding(tld, &home, &root, running, trusted, &declined).await })
     };
     findings.wait(
@@ -341,7 +342,9 @@ mod tests {
         );
         findings.push(named("Config"));
         findings.extend([named("Name resolution")]);
-        let titles: Vec<_> = findings.finish().await.unwrap().into_iter().map(|f| f.title).collect();
-        assert_eq!(titles, ["Daemon", "Clients", "Quick", "Config", "Name resolution"]);
+        let found = findings.finish().await.unwrap();
+        let titles: Vec<_> = found.iter().map(|f| f.title).collect();
+        let order = ["Daemon", "Clients", "Quick", "Config", "Name resolution"];
+        assert_eq!(titles, order);
     }
 }
