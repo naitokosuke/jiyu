@@ -33,6 +33,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::accept::Patience;
 use crate::forward::{
     Body, Millis, Proxy, accept, empty, header_text, path_and_query, reflect_origin, server_config, splice,
     strip_hop_by_hop, text, wants_upgrade,
@@ -84,10 +85,9 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         upstream_tls: OnceCell::new(),
         announced: Mutex::new(HashSet::new()),
     });
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req| {
@@ -441,5 +441,61 @@ mod tests {
         );
         assert_eq!(target_of(&uri("[::1]:8443")), Some(("::1".to_owned(), 8443)));
         assert_eq!(target_of(&uri("/path")), None);
+    }
+
+    #[tokio::test]
+    async fn the_oss_cas_that_cannot_be_read_are_said_to_be_unreadable() {
+        let err = client_config(Arc::new(|| Err(io::Error::other("no keychain"))))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the OS's CAs could not be read: no keychain");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_with_no_certificate_in_it_leaves_nothing_to_check_against() {
+        let err = client_config(Arc::new(|| Ok("not a certificate".to_owned())))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "there are no CAs to check it against");
+    }
+
+    #[tokio::test]
+    async fn the_real_domains_are_spoken_to_in_http_1_1() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_connect_names_its_host_lowercased_and_its_port(
+            host in prop_oneof![
+                "[A-Za-z][A-Za-z0-9-]{0,9}(\\.[A-Za-z0-9-]{1,10}){0,3}",
+                Just("[::1]".to_owned()),
+                Just("127.0.0.1".to_owned()),
+            ],
+            port in any::<u16>(),
+        ) {
+            let uri: Uri = format!("{host}:{port}").parse().unwrap();
+            let expected = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+            prop_assert_eq!(target_of(&uri), Some((expected, port)));
+        }
+
+        #[test]
+        fn any_connect_target_is_read_without_panicking(target in "[ -~]{0,30}") {
+            if let Ok(uri) = target.parse::<Uri>() {
+                let _ = target_of(&uri);
+            }
+        }
     }
 }

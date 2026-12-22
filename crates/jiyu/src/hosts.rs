@@ -253,4 +253,36 @@ mod tests {
         remove_step(&unattended(), &hosts).expect("removing");
         assert_eq!(std::fs::read_to_string(&path).expect("reading"), theirs);
     }
+
+    #[test]
+    fn with_nothing_to_add_or_take_out_the_file_is_not_touched() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, "127.0.0.1 localhost\n").expect("writing the hosts file");
+        let hosts = HostsFile::at(&path);
+
+        add_step(&unattended(), &hosts, &BTreeSet::new()).expect("no names given out");
+        remove_step(&unattended(), &hosts).expect("no lines of jiyu's");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "127.0.0.1 localhost\n");
+
+        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("adding");
+        let written = std::fs::read_to_string(&path).unwrap();
+        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("every name is there");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert_ne!(written, "127.0.0.1 localhost\n");
+    }
+
+    #[test]
+    fn a_hosts_file_that_cannot_be_read_stops_the_step() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+        assert!(add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).is_err());
+        assert!(remove_step(&unattended(), &hosts).is_err());
+    }
+
+    #[test]
+    fn one_name_is_counted_as_one() {
+        assert_eq!(count(1), "1 name");
+        assert_eq!(count(3), "3 names");
+    }
 }

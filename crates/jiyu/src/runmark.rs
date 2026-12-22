@@ -85,10 +85,9 @@ impl Marks {
         let Some(started_at) = jiyu_platform::listen::started_at(pid) else {
             return Ok(());
         };
-        std::fs::create_dir_all(&self.dir)?;
         self.sweep();
         let mark = Mark { pid, started_at };
-        std::fs::write(self.dir.join(mark.file_name()), command)
+        jiyu_platform::private::write(&self.dir.join(mark.file_name()), command.as_bytes())
     }
 
     /// The mark of the `jiyu run` that started any of `pids` — the process
@@ -186,6 +185,15 @@ mod tests {
             return; // Marks are not left where they cannot be checked.
         }
         assert_eq!(marks.matching(&[std::process::id()]), Marks::of_this_process());
+        let mark = Mark {
+            pid: std::process::id(),
+            started_at: jiyu_platform::listen::started_at(std::process::id()).unwrap(),
+        };
+        let mode = |path: &Path| {
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions()) & 0o777
+        };
+        assert_eq!(mode(&marks.dir().join(mark.file_name())), 0o600);
+        assert_eq!(mode(marks.dir()), 0o700);
         assert!(
             marks.matching(&[1, std::process::id()]).is_some(),
             "an ancestor counts too"
@@ -213,5 +221,29 @@ mod tests {
         );
         marks.sweep();
         assert!(!marks.dir().join(stale.file_name()).exists(), "swept away");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_mark_is_read_back_from_its_file_name(pid in any::<u32>(), started_at in any::<u64>()) {
+            let mark = Mark { pid, started_at };
+            prop_assert_eq!(Mark::parse(&mark.file_name()), Some(mark));
+        }
+
+        #[test]
+        fn any_file_name_read_as_a_mark_is_that_marks_own(name in "\\PC{0,30}|[0-9]{1,10}-[0-9]{1,20}") {
+            if let Some(mark) = Mark::parse(&name) {
+                prop_assert_eq!(Mark::parse(&mark.file_name()), Some(mark));
+            }
+        }
     }
 }

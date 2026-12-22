@@ -11,6 +11,7 @@ pub mod commands;
 pub mod config;
 pub mod cors;
 pub mod daemon;
+pub mod daemon_status;
 pub mod doctor;
 pub mod hosts;
 pub mod init;

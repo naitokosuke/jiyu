@@ -285,4 +285,126 @@ mod tests {
             Answer::Silent
         );
     }
+
+    #[tokio::test]
+    async fn a_status_line_without_a_number_is_silence() {
+        let garbled = server("HTTP/1.1 OK\r\nContent-Type: text/html\r\n\r\nhi").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(garbled, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_port_nothing_listens_on_is_silence() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(addr, Scheme::Http, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_speak_tls_is_silence_over_https() {
+        let plain = server("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi").await;
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            shows_a_page(plain, Scheme::Https, "web.main.shop.localhost", limit).await,
+            Answer::Silent
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_whose_body_never_ends_is_judged_on_what_arrived() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\n")
+                .await;
+            let filler = vec![b'x'; compat::MAX_BODY + 4096];
+            let _ = stream.write_all(&filler).await;
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::NoPage { status: 403 }
+        );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use std::fmt::Write as _;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn fields() -> impl Strategy<Value = Vec<(String, String)>> {
+        prop::collection::vec(("[A-Za-z-]{1,14}", "[!-~]([ -~]{0,18}[!-~])?"), 0..6)
+    }
+
+    fn head(status: u16, fields: &[(String, String)]) -> String {
+        let mut head = format!("HTTP/1.1 {status} Whatever");
+        for (name, value) in fields {
+            let _ = write!(head, "\r\n{name}:  {value} ");
+        }
+        head
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_header_is_read_by_its_name_in_any_case(
+            status in any::<u16>(),
+            fields in fields(),
+            wanted in "[A-Za-z-]{1,14}",
+        ) {
+            let head = head(status, &fields);
+            prop_assert_eq!(status_of(&head), Some(status));
+            let first = fields
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&wanted))
+                .map(|(_, value)| value.as_str());
+            prop_assert_eq!(header(&head, &wanted.to_ascii_uppercase()), first);
+        }
+
+        #[test]
+        fn a_redirect_somewhere_is_a_page_and_a_404_never_is(
+            status in 300u16..400,
+            fields in fields(),
+            location in "[!-~]{1,20}",
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut redirect = vec![("Location".to_owned(), location)];
+            redirect.extend(fields.iter().cloned());
+            prop_assert_eq!(verdict(status, &head(status, &redirect), &body), Answer::Page);
+            prop_assert_eq!(verdict(404, &head(404, &fields), &body), Answer::NoPage { status: 404 });
+        }
+
+        #[test]
+        fn any_answer_is_judged_without_panicking(
+            head in "(\\PC|\\r\\n){0,80}",
+            body in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            if let Some(status) = status_of(&head) {
+                let _ = verdict(status, &head, &body);
+            }
+        }
+    }
 }

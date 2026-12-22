@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
 
+use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::routes::{Route, SharedRoutes};
@@ -84,8 +85,9 @@ impl Default for Timeouts {
 
 pub struct Proxy {
     routes: SharedRoutes,
-    http: Client<HttpConnector, Body>,
-    https: Client<HttpsConnector<HttpConnector>, Body>,
+    http: Client<crate::owner::Checked, Body>,
+    https: Client<HttpsConnector<crate::owner::Checked>, Body>,
+    owners: crate::owner::Slot,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -129,6 +131,8 @@ impl Proxy {
         connector.set_nodelay(true);
         connector.set_connect_timeout(Some(timeouts.connect));
         connector.enforce_http(false);
+        let owners = crate::owner::Slot::default();
+        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
             .https_only()
@@ -139,6 +143,7 @@ impl Proxy {
             routes,
             http: Client::builder(executor.clone()).build(connector),
             https: Client::builder(executor).build(tls),
+            owners,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -162,6 +167,12 @@ impl Proxy {
     #[must_use]
     pub fn trusting(mut self, roots: crate::intercept::Roots) -> Self {
         self.outside = outside::Outside::trusting(roots);
+        self
+    }
+
+    #[must_use]
+    pub fn checking_owners(self, check: crate::owner::OwnerCheck) -> Self {
+        let _ = self.owners.set(check);
         self
     }
 
@@ -467,10 +478,9 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let proxy = proxy.clone();
         tokio::spawn(serve_connection(
             stream,
@@ -512,10 +522,9 @@ async fn answer_each<F>(listener: TcpListener, answer: F)
 where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let answer = answer.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
@@ -568,10 +577,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &mut patience).await;
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
@@ -599,17 +607,21 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     }
 }
 
-pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
-    match listener.accept().await {
-        Ok((stream, peer)) => {
-            let _ = stream.set_nodelay(true);
-            Some((stream, peer))
-        }
-        Err(err) => {
-            tracing::warn!(%err, "accepting a connection failed");
-            None
-        }
-    }
+pub(crate) async fn accept(
+    listener: &TcpListener,
+    patience: &mut Patience,
+) -> (tokio::net::TcpStream, SocketAddr) {
+    let (stream, peer) = patience
+        .accept(
+            || listener.accept(),
+            || match listener.local_addr() {
+                Ok(addr) => addr.to_string(),
+                Err(err) => format!("an address that cannot be read ({err})"),
+            },
+        )
+        .await;
+    let _ = stream.set_nodelay(true);
+    (stream, peer)
 }
 
 async fn serve_connection(
