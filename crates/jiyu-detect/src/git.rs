@@ -152,7 +152,14 @@ fn owned(path: &Path) -> bool {
 const POINTER_LIMIT: u64 = 4 * 1024;
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const PACKED_REFS_LIMIT: u64 = 64 * 1024 * 1024;
+const REFTABLE_LIMIT: u64 = 64 * 1024 * 1024;
+
 fn read_bounded(path: &Path, limit: u64) -> std::io::Result<String> {
+    String::from_utf8(read_bounded_bytes(path, limit)?)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+fn read_bounded_bytes(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -167,12 +174,12 @@ fn read_bounded(path: &Path, limit: u64) -> std::io::Result<String> {
     if metadata.len() > limit {
         return Err(Error::new(ErrorKind::FileTooLarge, "too large"));
     }
-    let mut text = String::new();
-    file.take(limit + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > limit {
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(Error::new(ErrorKind::FileTooLarge, "too large"));
     }
-    Ok(text)
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
