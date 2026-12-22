@@ -276,7 +276,9 @@ mod verification {
     fn any_url() -> String {
         let text = any_text();
         if kani::any() {
-            format!("https://{text}")
+            let mut url = String::from("https://");
+            url.push_str(&text);
+            url
         } else {
             text
         }
@@ -293,8 +295,8 @@ mod verification {
 
     fn stripped(url: &str, host: &str) {
         match url.strip_prefix("https://") {
-            Some(rest) => assert_eq!(host, rest),
-            None => assert_eq!(host, url),
+            Some(rest) => assert!(host == rest),
+            None => assert!(host == url),
         }
         assert!(url.ends_with(host));
         assert!(!url.starts_with("https://") || host.len() + "https://".len() == url.len());
