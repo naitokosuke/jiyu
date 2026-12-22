@@ -74,7 +74,10 @@ pub struct PeerOwners {
 
 impl PeerOwners {
     pub fn owner(&self, local: SocketAddr, peer: SocketAddr) -> Option<u32> {
-        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let found = owner_of_peer(local, peer, last.get(&peer).copied());
         match found {
             Some(pid) => last.insert(peer, pid),
@@ -1080,7 +1083,11 @@ mod tests {
         drop(listener);
         let free = SocketAddr::from(([127, 0, 0, 1], peer.port()));
         let elsewhere = SocketAddr::from(([127, 0, 0, 1], local.port().wrapping_add(1)));
-        assert_eq!(owner_of_peer(elsewhere, free, own), None, "nobody listens there now");
+        assert_eq!(
+            owner_of_peer(elsewhere, free, own),
+            None,
+            "nobody listens there now"
+        );
     }
 
     #[test]
