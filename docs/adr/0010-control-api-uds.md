@@ -38,6 +38,11 @@ HTTP と JSON を Unix ドメインソケット上で提供する構成につい
 
 ## 帰結
 
+デーモンは、接続を受け付けるたびに接続元の UID を読み取ります (macOS では `getpeereid`、Linux では `SO_PEERCRED`)。
+読み取りには tokio の `UnixStream::peer_cred` を使い、`unsafe` を書かずに済ませます。
+UID が自分と異なる接続や、UID を読み取れない接続は、HTTP を処理する前に切断し、ログに警告を残します。
+これにより、ディレクトリの権限が緩められた場合や、ホームディレクトリが共有された場合でも、ほかのユーザーはデーモンを操作できません。
+
 macOS では、LaunchAgent は app bundle の中の実行ファイルをデーモンとして起動します ([ADR 0019](0019-macos-app-bundle.md))。
 
 macOS 15 以降、LaunchAgent として起動したデーモンは、ローカルネットワークの許可を自動では得られません。
