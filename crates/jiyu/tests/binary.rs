@@ -333,7 +333,11 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         assert_eq!(ran.code, Some(1), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
-        assert!(ran.stderr.contains("jiyu doctor"), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("Run `jiyu init`"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            !ran.stderr.contains("jiyu doctor --fix"),
+            "jiyu {args:?}\n{ran:?}"
+        );
         assert!(ran.stderr.starts_with("error: "), "jiyu {args:?}\n{ran:?}");
         assert!(!ran.stderr.contains("Caused by"), "jiyu {args:?}\n{ran:?}");
         assert!(!ran.stderr.contains("os error"), "jiyu {args:?}\n{ran:?}");
@@ -363,7 +367,8 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
     let browser = machine.jiyu(&["browser"]);
     assert_eq!(browser.code, Some(1), "{browser:?}");
     assert!(browser.stderr.starts_with("error: "), "{browser:?}");
-    assert!(browser.stderr.contains("jiyu daemon start"), "{browser:?}");
+    assert!(browser.stderr.contains("Run `jiyu init`"), "{browser:?}");
+    assert!(logs.stderr.contains("Run `jiyu init`"), "{logs:?}");
 }
 
 #[test]
@@ -574,13 +579,37 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
     let machine = Machine::new();
     let ran = machine.jiyu(&["doctor"]);
     assert_eq!(ran.code, Some(1), "nothing runs, which is a failure\n{ran:?}");
-    let daemon = ran
-        .stdout
-        .lines()
-        .find(|line| line.contains("Daemon"))
-        .unwrap_or_else(|| panic!("{ran:?}"));
-    assert!(daemon.starts_with('✗'), "{ran:?}");
-    assert!(ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+    let first = ran.stdout.lines().next().unwrap_or_default();
+    assert!(first.contains("Run `jiyu init`"), "{ran:?}");
+    assert!(ran.stdout.lines().any(|line| line.contains("Daemon")), "{ran:?}");
+    assert!(!ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+    assert!(!ran.stdout.contains("add-trusted-cert"), "{ran:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_machine_that_declined_start_at_login_is_sent_to_doctor_fix() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.data()).unwrap();
+    std::fs::write(
+        machine.data().join("choices.json"),
+        r#"{"declined":["autostart","standard-ports"]}"#,
+    )
+    .unwrap();
+
+    let ls = machine.jiyu(&["ls"]);
+    assert_eq!(ls.code, Some(1), "{ls:?}");
+    assert!(ls.stderr.contains("turned down starting jiyu at login"), "{ls:?}");
+    assert!(ls.stderr.contains("no ports 80 and 443"), "{ls:?}");
+    assert!(ls.stderr.contains("jiyu doctor --fix"), "{ls:?}");
+
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(!doctor.stdout.contains("Run `jiyu init`"), "{doctor:?}");
+    assert!(doctor.stdout.contains("jiyu doctor --fix"), "{doctor:?}");
+    let at = |title: &str| doctor.stdout.find(title).unwrap_or_else(|| panic!("{doctor:?}"));
+    assert!(at("Daemon") < at("Clients"), "{doctor:?}");
+    assert!(at("Clients") < at("Config"), "{doctor:?}");
+    assert!(!doctor.stderr.contains("asking"), "{doctor:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

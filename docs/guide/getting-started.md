@@ -56,9 +56,11 @@ jiyu init
 OS の認可ダイアログが出る項目では、出ることを事前に知らせます。
 自動起動と標準ポートは、一つの質問でまとめて尋ねます。
 これを断ると、`jiyu init` はそこで終わり、デスクトップ通知の準備はしません。
-そのときは、`jiyu daemon run` でデーモンを起動します。
+launchd から起動されないデーモンは標準ポート 80 と 443 を持てないため、この状態の jiyu は URL を一つも割り当てません。
+`jiyu init` は、断られたその場でそのことを伝えます。
+あとから有効にするときは、`jiyu doctor --fix` を実行するか、`jiyu init` をもう一度実行してください。
 
-項目を断っても、jiyu を使うことはできます。
+ほかの項目は、断っても jiyu を使うことができます。
 たとえば認証局の登録を断ると、ブラウザは警告を経由して URL を開くことになります。
 それでも、URL の割り当てはそのまま動きます。
 断った項目は `jiyu doctor` に表示され、あとから `jiyu doctor --fix` で有効にすることができます。
@@ -97,7 +99,20 @@ Safari、curl、SSR から届かない状態は `jiyu doctor` に表示され、
 代わりに、割り当てた URL を `jiyu init` の最後に一覧で示します。
 
 あとは普段どおり開発サーバーを起動してください。
+数秒で URL が割り当てられ、ページを表示する開発サーバーなら、ブラウザが手前に出ないまま新しいタブでその URL を開きます。
+通知を許可していれば、あわせてデスクトップ通知も出ます。
+割り当てた URL は `jiyu ls` で一覧でき、プロジェクトのディレクトリで `jiyu open` を実行すると、そのプロジェクトの URL を開けます。
+`jiyu init` は、最後にこのことを次のように示します。
+
+```text
+That's all. Start a dev server as usual; within a few seconds jiyu gives it a URL and opens it in a background browser tab, with a notification.
+`jiyu ls` lists the URLs, and `jiyu open` opens the one for the project you are in.
+Restart terminals that were already open, so SSR in them trusts jiyu's CA.
+```
+
 シェルの設定ファイルへの追記は、次に開くターミナルから効きます。
+すでに開いているターミナルで起動した開発サーバーの SSR は jiyu の認証局を信頼しないため、そのターミナルは開き直してください。
+`jiyu init` が追記したときは、最後の行でもこのことを繰り返します。
 
 ## 更新する
 
