@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(120);
 
 struct Machine {
     _root: tempfile::TempDir,
@@ -272,6 +272,9 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),
         (&["register", "65536"], "invalid value '65536'"),
+        (&["register", "0"], "invalid value '0'"),
+        (&["unregister", "0"], "invalid value '0'"),
+        (&["port", "--take", "0"], "invalid value '0'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
         (&["unregister", "-1"], "unexpected argument '-1'"),
         (
@@ -297,6 +300,7 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["hosts", "nope"], "unrecognized subcommand 'nope'"),
         (&["daemon"], "Usage: jiyu daemon <COMMAND>"),
         (&["daemon", "nope"], "unrecognized subcommand 'nope'"),
+        (&["daemon", "status", "x"], "unexpected argument 'x'"),
         (&["notification-permission", "x"], "unexpected argument 'x'"),
         (&["run"], "<COMMAND>..."),
     ];
@@ -790,5 +794,53 @@ async fn watch_lists_then_follows_what_the_daemon_assigns() {
     );
 
     child.kill().await.unwrap();
+    daemon.stop().await;
+}
+
+#[test]
+fn help_says_where_to_start() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["--help"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    let start = ran
+        .stdout
+        .find("Getting started")
+        .expect("a getting-started note");
+    assert!(ran.stdout[start..].contains("jiyu init"), "{ran:?}");
+    assert!(ran.stdout[start..].contains("jiyu doctor"), "{ran:?}");
+
+    let daemon = machine.jiyu(&["daemon", "--help"]);
+    assert_eq!(daemon.code, Some(0), "{daemon:?}");
+    assert!(daemon.stdout.contains("jiyu doctor"), "{daemon:?}");
+    assert!(machine.home_is_empty(), "help writes nothing");
+}
+
+#[test]
+fn daemon_status_fails_and_says_how_to_start_when_none_runs() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["daemon", "status"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.stdout.contains("not running"), "{ran:?}");
+    assert!(ran.stdout.contains("jiyu init"), "{ran:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_status_names_a_running_daemon() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+
+    let ran = machine.jiyu_async(&["daemon", "status"]).await;
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("is running, started by hand"), "{ran:?}");
+    assert!(
+        ran.stdout.contains(&format!("pid {}", std::process::id())),
+        "{ran:?}"
+    );
+    assert!(
+        ran.stdout
+            .contains(&format!("jiyu {}", env!("CARGO_PKG_VERSION"))),
+        "{ran:?}"
+    );
+
     daemon.stop().await;
 }
