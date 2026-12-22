@@ -56,11 +56,12 @@ pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     Ok(status.success())
 }
 
-pub fn register(root: &Path) -> Result<(), TrustError> {
+pub fn register(certificate: &[u8]) -> Result<(), TrustError> {
     if !is_supported() {
-        return Err(TrustError::Unsupported(root.display().to_string()));
+        return Err(TrustError::Unsupported("jiyu's root CA".to_owned()));
     }
-    let status = register_command(root).status()?;
+    let handed_over = handed_over(certificate)?;
+    let status = register_command(handed_over.path()).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -118,14 +119,44 @@ pub fn installed(common_name: &str) -> Vec<String> {
     let Ok(output) = find_command(common_name).output() else {
         return Vec::new();
     };
-    // Which stream `security` prints the fingerprints on has moved between
-    // releases, so both are read.
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-        .map(|hash| hash.trim().to_owned())
+    named_exactly(&String::from_utf8_lossy(&output.stdout), common_name)
+}
+
+fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
+    certificates(printed)
+        .filter_map(|block| x509_parser::pem::parse_x509_pem(block.as_bytes()).ok())
+        .filter(|(_, pem)| {
+            pem.parse_x509().is_ok_and(|certificate| {
+                let names: Vec<_> = certificate
+                    .subject()
+                    .iter_common_name()
+                    .map(|name| name.as_str().ok())
+                    .collect();
+                names == [Some(common_name)]
+            })
+        })
+        .map(|(_, pem)| sha1(&pem.contents))
         .collect()
+}
+
+fn sha1(der: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, der);
+    digest.as_ref().iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02X}");
+        hex
+    })
+}
+
+fn handed_over(certificate: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let mut file = tempfile::Builder::new()
+        .prefix("jiyu-root-")
+        .suffix(".pem")
+        .tempfile()?;
+    file.write_all(certificate)?;
+    file.flush()?;
+    Ok(file)
 }
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
@@ -302,7 +333,7 @@ fn find_command(common_name: &str) -> Command {
     let mut command = Command::new("/usr/bin/security");
     command
         .arg("find-certificate")
-        .args(["-a", "-c", common_name, "-Z"])
+        .args(["-a", "-c", common_name, "-p"])
         .arg(SYSTEM_KEYCHAIN);
     command
 }
@@ -363,25 +394,67 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_fingerprints_security_prints() {
+    fn takes_only_the_certificates_named_exactly_so() {
         assert_eq!(
             find_command("jiyu Local Root CA").get_program(),
             "/usr/bin/security"
         );
-        let printed = "SHA-1 hash: BA1C9A11B01516E6990E8EB0CFBDADB83424822E\n\
-                       SHA-256 hash: 0000\n   SHA-1 hash: EFD8B0158DF60AC19209AFA90BDBE65209A24C5E\n";
-        let found: Vec<String> = printed
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-            .map(|hash| hash.trim().to_owned())
-            .collect();
-        assert_eq!(
-            found,
-            [
-                "BA1C9A11B01516E6990E8EB0CFBDADB83424822E",
-                "EFD8B0158DF60AC19209AFA90BDBE65209A24C5E"
-            ]
+        let named = |common_name: &str| {
+            let mut params = rcgen::CertificateParams::default();
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, common_name);
+            let key = rcgen::KeyPair::generate().unwrap();
+            let certificate = params.self_signed(&key).unwrap();
+            (certificate.pem(), sha1(certificate.der()))
+        };
+        let (ours, our_hash) = named("jiyu Local Root CA");
+        let (older, older_hash) = named("jiyu Local Root CA");
+        let (longer, _) = named("jiyu Local Root CA by someone else");
+        let (inside, _) = named("Not the jiyu Local Root CA");
+        let printed = format!(
+            "SHA-256 hash: 00\nSHA-1 hash: 00\n{longer}SHA-1 hash: 00\n{ours}{inside}SHA-1 hash: 00\n{older}"
         );
+        assert_eq!(
+            named_exactly(&printed, "jiyu Local Root CA"),
+            [our_hash, older_hash]
+        );
+        assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
+        assert_eq!(sha1(b""), "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "reads this machine's keychains"]
+    fn the_fingerprint_is_the_one_security_deletes_by() {
+        let output = Command::new("/usr/bin/security")
+            .args(["find-certificate", "-c", "ISRG Root X1", "-Z", "-p"])
+            .arg(SYSTEM_ROOTS_KEYCHAIN)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let hash = printed
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert_eq!(named_exactly(&printed, "ISRG Root X1"), [hash]);
+    }
+
+    #[test]
+    fn the_root_handed_to_security_is_a_private_copy_of_the_checked_bytes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = handed_over(b"checked").unwrap();
+        assert_eq!(std::fs::read(file.path()).unwrap(), b"checked");
+        assert_eq!(
+            std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let path = file.path().to_owned();
+        assert_ne!(path, handed_over(b"checked").unwrap().path());
+        drop(file);
+        assert!(!path.exists());
     }
 
     #[test]
