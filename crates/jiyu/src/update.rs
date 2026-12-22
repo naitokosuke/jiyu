@@ -56,7 +56,12 @@ pub async fn run() -> anyhow::Result<ExitCode> {
 
     println!("Downloading jiyu {latest}");
     let by_hand = format!("nothing was changed; {RELEASES}/tag/{latest} has the release to install by hand");
-    let archive = fetch(&client, &format!("{RELEASES}/download/{latest}/{ARCHIVE}"), ARCHIVE_LIMIT).await?;
+    let archive = fetch(
+        &client,
+        &format!("{RELEASES}/download/{latest}/{ARCHIVE}"),
+        ARCHIVE_LIMIT,
+    )
+    .await?;
     let signature = fetch(
         &client,
         &format!("{RELEASES}/download/{latest}/{ARCHIVE}.sig"),
@@ -104,7 +109,10 @@ fn tag_from_location(location: &str) -> Option<&str> {
 }
 
 fn signed_message(tag: &str, archive: &[u8]) -> String {
-    format!("jiyu release {tag} {ARCHIVE} {}", jiyu_pki::outbound::sha256_hex(archive))
+    format!(
+        "jiyu release {tag} {ARCHIVE} {}",
+        jiyu_pki::outbound::sha256_hex(archive)
+    )
 }
 
 fn verify(key: &str, tag: &str, archive: &[u8], signature: &[u8]) -> Result<(), &'static str> {
@@ -315,7 +323,9 @@ mod tests {
     fn the_signed_message_names_the_tag_the_archive_and_its_digest() {
         assert_eq!(
             signed_message("v0.2.0", b"abc"),
-            format!("jiyu release v0.2.0 {ARCHIVE} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            format!(
+                "jiyu release v0.2.0 {ARCHIVE} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            )
         );
     }
 
@@ -361,9 +371,15 @@ mod tests {
     #[test]
     fn only_github_release_hosts_over_https_are_followed() {
         let uri = |text: &str| text.parse::<Uri>().unwrap();
-        assert!(is_release_host(&uri(&format!("{RELEASES}/download/v0.2.0/{ARCHIVE}"))));
-        assert!(is_release_host(&uri("https://release-assets.githubusercontent.com/x?y=z")));
-        assert!(is_release_host(&uri("https://objects.githubusercontent.com:443/x")));
+        assert!(is_release_host(&uri(&format!(
+            "{RELEASES}/download/v0.2.0/{ARCHIVE}"
+        ))));
+        assert!(is_release_host(&uri(
+            "https://release-assets.githubusercontent.com/x?y=z"
+        )));
+        assert!(is_release_host(&uri(
+            "https://objects.githubusercontent.com:443/x"
+        )));
         assert!(!is_release_host(&uri("http://github.com/x")));
         assert!(!is_release_host(&uri("https://github.com:8443/x")));
         assert!(!is_release_host(&uri("https://github.com.example.com/x")));
@@ -374,7 +390,10 @@ mod tests {
     #[tokio::test]
     async fn a_body_up_to_the_limit_is_read() {
         let body = http_body_util::Full::new(Bytes::from_static(b"12345678"));
-        assert_eq!(read_capped(body, 8).await.unwrap(), Bytes::from_static(b"12345678"));
+        assert_eq!(
+            read_capped(body, 8).await.unwrap(),
+            Bytes::from_static(b"12345678")
+        );
     }
 
     #[tokio::test]
@@ -438,7 +457,8 @@ mod tests {
 
         assert!(err.to_string().contains("not a regular file"), "{err}");
         assert_eq!(std::fs::read(&binary).unwrap(), b"old");
-        assert!(!std::fs::symlink_metadata(&binary).unwrap().file_type().is_symlink());
+        let kind = std::fs::symlink_metadata(&binary).unwrap().file_type();
+        assert!(kind.is_file());
         assert_eq!(std::fs::read(&target).unwrap(), b"outside");
         assert_eq!(
             std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
