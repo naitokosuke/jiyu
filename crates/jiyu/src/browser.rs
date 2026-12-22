@@ -42,7 +42,6 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
             "The browser sends its HTTPS through the jiyu daemon, which is not running. {}",
             crate::silence::Cause::read().say()
         ));
-        );
         return Ok(ExitCode::FAILURE);
     };
     let Some(proxy) = status.browser_proxy else {
