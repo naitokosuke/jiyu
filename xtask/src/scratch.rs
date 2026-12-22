@@ -78,10 +78,14 @@ impl Scratch {
         use std::os::unix::fs::PermissionsExt;
         let log = self.path("bin/log");
         self.write(
-            "bin/cargo",
+            "bin/cargo.sh",
             &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()),
         );
+        let source = self.path("bin/cargo.sh");
         let cargo = self.path("bin/cargo");
+        let _ = std::fs::remove_file(&cargo);
+        let copied = Command::new("cp").arg(&source).arg(&cargo).status().unwrap();
+        assert!(copied.success(), "cp {} {}", source.display(), cargo.display());
         std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
         cargo.to_string_lossy().into_owned()
     }
