@@ -292,6 +292,7 @@ mod tests {
 
 #[cfg(test)]
 mod properties {
+    use jiyu_api::Event;
     use proptest::prelude::*;
 
     use super::*;
