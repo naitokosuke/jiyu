@@ -217,6 +217,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+        assert!(matches!(hosts.registered(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
     fn a_name_that_could_carry_a_line_of_its_own_is_refused() {
         let (_dir, hosts) = file(THEIRS);
         for bad in [
