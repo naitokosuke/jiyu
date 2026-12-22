@@ -260,7 +260,7 @@ impl Reservations {
                     port,
                     %project,
                     holder = %to,
-                    "two projects declare this unified origin; the one declared first holds it"
+                    "two projects declare this unified origin; the one declared first holds it, so give the other another port in the `origin` of its `[unified_origin]`"
                 );
                 Standing::Lost { to }
             } else {
@@ -274,7 +274,7 @@ impl Reservations {
                             port,
                             %project,
                             pid = by.as_ref().map(|h| h.pid),
-                            "the port of this project's unified origin is taken; jiyu is not taking it"
+                            "the port of this project's unified origin is taken; jiyu is not taking it until `jiyu port --take {port}` says to"
                         );
                         Standing::Taken { by }
                     }
