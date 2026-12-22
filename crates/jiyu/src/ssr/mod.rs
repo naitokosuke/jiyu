@@ -508,7 +508,10 @@ mod tests {
                 record(None, "/tmp/site"),
             ])
             .unwrap();
-        assert_eq!(fs::read_to_string(&files.repos).unwrap(), "/src/shop\n/tmp/site\n");
+        assert_eq!(
+            fs::read_to_string(&files.repos).unwrap(),
+            "/src/shop\n/tmp/site\n"
+        );
         assert!(files.assigned_url_in(Path::new("/src/shop/apps/web")));
     }
 
