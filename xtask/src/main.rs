@@ -1,10 +1,4 @@
 //! Project tasks, run with `cargo xtask <task>`.
-//!
-//! `cargo xtask ci` runs the checks GitHub Actions runs, so they can be run
-//! on a Mac too: GitHub Actions only has Linux, because its macOS runners
-//! cost too much for this project. `cargo xtask measure` is its second
-//! job, the measurements. Its third type-checks the macOS arms from there,
-//! which on a Mac the lint check below already covers.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,

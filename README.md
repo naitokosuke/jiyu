@@ -36,7 +36,7 @@ Linux builds and passes the tests, but has no way to take ports 80 and 443, so i
 
 It ships as a single binary for Apple Silicon, installed by `install.sh` from a GitHub release; a Homebrew formula is to follow
 No release has been made yet, so today you build it from the source with the Rust pinned in `rust-toolchain.toml`
-Once there is one, this installs it to `~/.local/bin` without touching your shell profile (while the repository is private this URL does not answer: run `sh install.sh` in a clone instead, which fetches the release with the GitHub CLI):
+Once there is one, this installs it to `~/.local/bin` without touching your shell profile:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
@@ -45,12 +45,11 @@ curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | 
 ## Development
 
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
-`cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the billed `mutants` job
+`cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the `mutants` job after the push
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
 `cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, squash merges included, with their branches; it leaves locked ones, ones with changes, and detached ones alone
 The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
-GitHub Actions runs them on Linux, and type-checks `jiyu-platform` for Apple Silicon so that a macOS-only compile error fails there rather than on the next person's Mac
-It still runs nothing on macOS, so run `cargo xtask ci` on a Mac before pushing changes that touch macOS
+GitHub Actions runs `cargo xtask ci` on both Linux and macOS (Apple Silicon)
 
 ## Documents
 
