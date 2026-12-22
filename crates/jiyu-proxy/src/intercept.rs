@@ -32,11 +32,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::limits::{Slots, accept, http1_builder};
 use crate::forward::{
     Body, Millis, Proxy, empty, header_text, path_and_query, reflect_origin, server_config, splice,
     strip_hop_by_hop, text, wants_upgrade,
 };
+use crate::limits::{Slots, accept, http1_builder};
 
 /// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

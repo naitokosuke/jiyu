@@ -50,7 +50,10 @@ async fn a_request_head_over_about_400_kib_is_answered_431() {
 
     let cookie = format!("Cookie: a={}\r\n", "x".repeat(256 * 1024));
     let answer = answer_to(proxy, &get(&cookie)).await;
-    assert!(answer.starts_with("HTTP/1.1 200"), "a 256 KiB cookie is carried: {answer}");
+    assert!(
+        answer.starts_with("HTTP/1.1 200"),
+        "a 256 KiB cookie is carried: {answer}"
+    );
 
     let cookie = format!("Cookie: a={}\r\n", "x".repeat(512 * 1024));
     let answer = answer_to(proxy, &get(&cookie)).await;
@@ -60,7 +63,7 @@ async fn a_request_head_over_about_400_kib_is_answered_431() {
 #[tokio::test]
 async fn more_than_a_hundred_header_fields_are_answered_431() {
     let proxy = proxy_limited(Limits::default()).await;
-    let fields: String = (0..101).map(|n| format!("X-Field-{n}: {n}\r\n")).collect();
+    let fields: String = "X-Field: x\r\n".repeat(101);
     let answer = answer_to(proxy, &get(&fields)).await;
     assert!(answer.starts_with("HTTP/1.1 431"), "{answer}");
 }
@@ -122,7 +125,11 @@ async fn an_upgraded_connection_keeps_its_place_until_it_closes() {
     socket.write_all(head.as_bytes()).await.unwrap();
     let mut buf = [0u8; 1024];
     let n = socket.read(&mut buf).await.unwrap();
-    assert!(buf[..n].starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&buf[..n]));
+    assert!(
+        buf[..n].starts_with(b"HTTP/1.1 101"),
+        "{}",
+        String::from_utf8_lossy(&buf[..n])
+    );
 
     let mut second = TcpStream::connect(proxy).await.unwrap();
     second.write_all(get("").as_bytes()).await.unwrap();

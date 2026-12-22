@@ -791,7 +791,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let _ = stream.write_all(request).await;
         let mut answer = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
         String::from_utf8_lossy(&answer).into_owned()
     }
 
@@ -814,7 +815,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let socket = tmp.path().join("run/jiyu.sock");
         let mut stream = served(ControlServer::bind(&socket).await.unwrap(), &socket).await;
-        let fields: String = (0..101).map(|n| format!("X-Field-{n}: {n}\r\n")).collect();
+        let fields: String = "X-Field: x\r\n".repeat(101);
         let request = format!("GET {STATUS_PATH} HTTP/1.1\r\nHost: jiyu\r\n{fields}\r\n");
         let answer = answer_to(&mut stream, request.as_bytes()).await;
         assert!(answer.starts_with("HTTP/1.1 431"), "{answer}");
@@ -841,13 +842,22 @@ mod tests {
         let first = served(server, &socket).await;
         let mut second = UnixStream::connect(&socket).await.unwrap();
         second
-            .write_all(format!("GET {STATUS_PATH} HTTP/1.1\r\nHost: jiyu\r\nConnection: close\r\n\r\n").as_bytes())
+            .write_all(
+                format!("GET {STATUS_PATH} HTTP/1.1\r\nHost: jiyu\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
             .await
             .unwrap();
         let mut answer = Vec::new();
-        let waited =
-            tokio::time::timeout(std::time::Duration::from_millis(300), second.read_to_end(&mut answer)).await;
-        assert!(waited.is_err(), "answered past the limit: {}", String::from_utf8_lossy(&answer));
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            second.read_to_end(&mut answer),
+        )
+        .await;
+        assert!(
+            waited.is_err(),
+            "answered past the limit: {}",
+            String::from_utf8_lossy(&answer)
+        );
         drop(first);
         let answer = answer_to(&mut second, b"").await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");

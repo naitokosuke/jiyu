@@ -189,7 +189,10 @@ async fn an_http2_request_head_over_64_kib_is_answered_431() {
         .await
         .unwrap();
     tokio::spawn(conn);
-    for (size, expected) in [(60 * 1024, StatusCode::OK), (64 * 1024, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)] {
+    for (size, expected) in [
+        (60 * 1024, StatusCode::OK),
+        (64 * 1024, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE),
+    ] {
         let req = Request::get(format!("https://{HOST_NAME}/echo"))
             .version(Version::HTTP_2)
             .header("cookie", format!("a={}", "x".repeat(size)))
