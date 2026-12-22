@@ -5,7 +5,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::Request;
 use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::TokioIo;
-use jiyu_api::{EVENTS_PATH, Event, LAGGED_EVENT, SERVERS_PATH, STATUS_PATH, Servers, Status, Streamed};
+use jiyu_api::{EVENTS_PATH, LAGGED_EVENT, SERVERS_PATH, STATUS_PATH, Servers, Status, Streamed};
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
@@ -238,6 +238,7 @@ async fn request(socket: &Path, path: &str) -> anyhow::Result<hyper::Response<In
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiyu_api::Event;
 
     #[test]
     fn reads_events_and_skips_keep_alives() {
