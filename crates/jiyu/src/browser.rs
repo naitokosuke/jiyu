@@ -39,8 +39,8 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let Ok(status) = crate::client::status(&socket).await else {
         eprintln!(
-            "The browser sends its HTTPS through the jiyu daemon, which is not running; \
-             `jiyu daemon start` starts it."
+            "The browser sends its HTTPS through the jiyu daemon, which is not running.\n{}",
+            crate::silence::Cause::read().say()
         );
         return Ok(ExitCode::FAILURE);
     };
