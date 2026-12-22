@@ -1,0 +1,125 @@
+use std::fmt::Write as _;
+
+use jiyu_core::health::Item;
+
+use crate::doctor::{Finding, Fix, State};
+use crate::ssr;
+
+/// A startup file another tool manages is one `--fix` cannot write either,
+/// so for that shell the line to add is said here rather than offered as a
+/// fix that would only say it again (#329).
+pub(super) fn shell_hook_finding(
+    home: &std::path::Path,
+    files: &ssr::Files,
+    state_for: &impl Fn(bool, Item) -> State,
+) -> Finding {
+    hook_finding(home, files, &ssr::shells_in_use(home), state_for)
+}
+
+fn hook_finding(
+    home: &std::path::Path,
+    files: &ssr::Files,
+    shells: &[ssr::Shell],
+    state_for: &impl Fn(bool, Item) -> State,
+) -> Finding {
+    let (installed, missing): (Vec<&ssr::Shell>, Vec<&ssr::Shell>) =
+        shells.iter().partition(|s| ssr::is_installed(home, **s));
+    let names = |shells: &[&ssr::Shell]| shells.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ");
+    let ok = !shells.is_empty() && missing.is_empty();
+    let managed: Vec<_> = missing
+        .iter()
+        .filter_map(|shell| ssr::managed(home, **shell).map(|target| (**shell, target)))
+        .collect();
+    let detail = if shells.is_empty() {
+        "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`".to_owned()
+    } else if ok {
+        format!("set by the hook in {}", names(&installed))
+    } else {
+        let mut detail = format!(
+            "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
+            names(&missing)
+        );
+        for (shell, target) in &managed {
+            let _ = write!(
+                detail,
+                "\n{} lives in {}, so another tool manages it; add this line to its source \
+                 (with home-manager, to {}):\n  {}",
+                ssr::startup_file(home, *shell).display(),
+                target.display(),
+                shell.home_manager_option(),
+                ssr::startup_line(files, *shell),
+            );
+        }
+        detail
+    };
+    Finding {
+        title: "SSR trust",
+        state: state_for(ok, Item::ShellHook),
+        detail,
+        fix: (missing.len() > managed.len()).then_some(Fix::ShellHook),
+    }
+}
+
+pub(super) fn runtimes_finding(trusted: bool) -> Option<Finding> {
+    let runtimes = ssr::runtimes(trusted);
+    if runtimes.is_empty() {
+        return None;
+    }
+    let problems: Vec<&str> = runtimes.iter().filter_map(|r| r.problem.as_deref()).collect();
+    Some(if problems.is_empty() {
+        let names: Vec<String> = runtimes
+            .iter()
+            .map(|r| format!("{} {}", r.name, r.version))
+            .collect();
+        Finding {
+            title: "SSR runtimes",
+            state: State::Ok,
+            detail: format!("{}: the CA variables reach them", names.join(", ")),
+            fix: None,
+        }
+    } else {
+        Finding {
+            title: "SSR runtimes",
+            state: State::Failing,
+            detail: problems.join("; "),
+            fix: None,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_startup_file_another_tool_manages_gets_the_line_rather_than_the_fix() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        let store = home.path().join("store-zshenv");
+        std::fs::write(&store, "export EDITOR=vi\n").unwrap();
+        std::os::unix::fs::symlink(&store, home.path().join(".zshenv")).unwrap();
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+
+        let finding = hook_finding(home.path(), &files, &[ssr::Shell::Zsh], &state_for);
+        assert_eq!(finding.state, State::Failing);
+        assert_eq!(finding.fix, None, "--fix cannot write a managed file either");
+        assert!(
+            finding.detail.contains("programs.zsh.envExtra"),
+            "{}",
+            finding.detail
+        );
+        assert!(finding.detail.contains(ssr::MARKER), "{}", finding.detail);
+        assert!(finding.detail.contains("store-zshenv"), "{}", finding.detail);
+
+        // A shell whose file jiyu can write keeps the fix, and gets no line.
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Zsh, ssr::Shell::Bash],
+            &state_for,
+        );
+        assert_eq!(finding.fix, Some(Fix::ShellHook));
+        assert!(!finding.detail.contains("bashrcExtra"), "{}", finding.detail);
+    }
+}
