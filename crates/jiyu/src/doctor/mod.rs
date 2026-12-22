@@ -130,11 +130,15 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     match what {
         Fix::Trust => {
             crate::choices::record(&[Item::Trust], false).await?;
-            let root = jiyu_pki::ca::root_path(&ca::dir()?);
+            let dir = ca::dir()?;
+            let root = jiyu_pki::ca::root_path(&dir);
             // Reported rather than raised: an OS that refuses the keychain
             // has not broken anything jiyu can fix here, and the way to do
             // it by hand is what is left to say (requirements: 縮退と修復).
-            print!("{}", ca::report(&ca::register(&root), &root));
+            print!(
+                "{}",
+                ca::report(&checked_and_registered(&dir, crate::tld::current(), &root), &root)
+            );
         }
         Fix::Agent if !agent_done.get() => {
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
@@ -203,6 +207,20 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn checked_and_registered(
+    dir: &std::path::Path,
+    tld: crate::tld::Tld,
+    root: &std::path::Path,
+) -> ca::Trusted {
+    match ca::checked(dir, tld) {
+        Ok(checked) => {
+            println!("  jiyu's root CA can only vouch for {}.", checked.scope().said());
+            ca::register(&checked, root)
+        }
+        Err(rejected) => rejected,
+    }
+}
+
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
     if jiyu_platform::service::is_loaded() {
         let _ = crate::init::stop()?;
@@ -232,7 +250,7 @@ fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
     ca::replace(&dir, tld, trusts)?;
     if trusts {
         let root = jiyu_pki::ca::root_path(&dir);
-        print!("{}", ca::report(&ca::register(&root), &root));
+        print!("{}", ca::report(&checked_and_registered(&dir, tld, &root), &root));
     }
     let port = crate::daemon::dns::PORT;
     if jiyu_platform::resolver::points_at(old.as_str(), port) {
@@ -355,6 +373,35 @@ mod tests {
                 Fix::Notifications
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn only_failing_or_declined_findings_with_a_fix_are_offered_one() {
+        let findings = [
+            finding(State::Ok, Some(Fix::Trust)),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+            finding(State::Failing, None),
+            finding(State::Declined, None),
+        ];
+        let tried = std::cell::RefCell::new(Vec::new());
+        apply_all(&findings, &Asker { assume_yes: true }, |what| {
+            tried.borrow_mut().push(what);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(tried.into_inner().is_empty());
+    }
+
+    #[test]
+    fn working_and_unknown_items_are_marked_and_offered_nothing() {
+        let findings = [
+            finding(State::Ok, None),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+        ];
+        let out = report(&findings);
+        assert_eq!(out, "✓ Trust            detail\n? Trust            detail\n");
+        assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
     }
 
     #[test]

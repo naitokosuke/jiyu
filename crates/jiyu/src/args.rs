@@ -10,7 +10,11 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "jiyu",
     version,
-    about = "Stable, named HTTPS URLs for every dev server you run"
+    about = "Stable, named HTTPS URLs for every dev server you run",
+    after_help = "Getting started:\n  \
+        1. Run `jiyu init` once on this machine.\n  \
+        2. Start your dev servers as usual; `jiyu ls` and `jiyu open` show their URLs.\n  \
+        3. When something does not work, `jiyu doctor` says what and how to fix it."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -53,16 +57,18 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Show this project's jiyu.toml and approve it
+    #[command(about = "Approve this project's jiyu.toml; not part of setting up the machine")]
     Setup,
     /// Tie a port to this directory, for a dev server jiyu cannot see by itself
     Register {
         /// The port; without it, the ties made so far are listed
+        #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
     },
     /// Untie a port from this directory
     Unregister {
         /// The port; without it, the one tied here
+        #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
         /// Untie every port tied to this directory
         #[arg(long, conflicts_with = "port")]
@@ -71,7 +77,7 @@ pub enum Command {
     /// Show the ports held for unified origins and what uses them
     Port {
         /// Take this port from the process listening on it, after asking
-        #[arg(long, value_name = "PORT")]
+        #[arg(long, value_name = "PORT", value_parser = dev_server_port())]
         take: Option<u16>,
     },
     /// Start a browser of jiyu's own, where the API domains an approved
@@ -132,7 +138,10 @@ pub enum Command {
         #[command(subcommand)]
         command: HostsCommand,
     },
-    /// Manage the resident daemon
+    #[command(
+        about = "Manage the resident daemon",
+        after_help = "`jiyu daemon status` says whether it runs; `jiyu doctor` checks it along with everything else."
+    )]
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
@@ -162,8 +171,14 @@ pub enum DaemonCommand {
     Start,
     /// Stop the daemon; it still starts at the next login
     Stop,
+    #[command(about = "Say whether the daemon runs, how it was started, its pid, version and log")]
+    Status,
     /// Load the `LaunchAgent` again, so launchd opens ports 80 and 443 for
     /// the daemon it starts; run by launchd for the daemon itself
     #[command(hide = true)]
     Reload,
+}
+
+fn dev_server_port() -> clap::builder::RangedI64ValueParser<u16> {
+    clap::value_parser!(u16).range(1..)
 }

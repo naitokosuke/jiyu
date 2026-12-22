@@ -258,6 +258,18 @@ mod tests {
     }
 
     #[test]
+    fn a_port_another_user_holds_is_said_to_be_theirs() {
+        let servers = Servers {
+            reserved: vec![row(4000, "docs", Standing::Taken { by: None })],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 4000  docs  used by a process of another user, not by jiyu\n"
+        );
+    }
+
+    #[test]
     fn nothing_declared_says_how_to_declare_one() {
         assert!(list(&Servers::default()).contains("[projects.<name>.rewrite] origin"));
     }
