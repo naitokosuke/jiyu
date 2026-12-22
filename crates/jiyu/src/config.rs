@@ -710,6 +710,51 @@ mod tests {
     }
 
     #[test]
+    fn an_origin_goes_under_a_rewrite_table_that_has_none_yet() {
+        assert_eq!(
+            with_origin(
+                Path::new("jiyu.toml"),
+                "[rewrite.api]\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n",
+                "api",
+                "http://localhost:3000"
+            )
+            .as_deref(),
+            Some(
+                "[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_json_config_that_is_empty_gets_the_origin_and_one_of_another_shape_is_left_alone() {
+        let json = Path::new("jiyu.json");
+        let origin = "http://localhost:3000";
+        let written = with_origin(json, "  \n", "api", origin).unwrap();
+        assert_eq!(
+            project_settings(json, &written).rewrite["api"].origin.as_deref(),
+            Some(origin)
+        );
+
+        for theirs in [
+            "[]",
+            "{\"rewrite\": []}",
+            "{\"rewrite\": {\"api\": 1}}",
+            "{\"services\": ",
+        ] {
+            assert_eq!(with_origin(json, theirs, "api", origin), None, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn a_project_config_that_does_not_parse_declares_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jiyu.toml"), "[services]\nweb = \"five\"\n").unwrap();
+        let config = project_config(dir.path());
+        assert!(config.services.is_empty());
+        assert!(config.dev_commands.is_empty());
+    }
+
+    #[test]
     fn a_project_that_declares_nothing_names_nothing() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(service_label(&project_config(dir.path()), 5173), None);

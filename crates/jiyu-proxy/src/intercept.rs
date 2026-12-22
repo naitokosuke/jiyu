@@ -442,6 +442,84 @@ mod tests {
         assert_eq!(target_of(&uri("[::1]:8443")), Some(("::1".to_owned(), 8443)));
         assert_eq!(target_of(&uri("/path")), None);
     }
+
+    fn state(ca_dir: &std::path::Path) -> State {
+        State {
+            proxy: Arc::new(Proxy::new(crate::routes::shared(crate::Routes::default()))),
+            parts: Intercept {
+                is_target: Box::new(|_| true),
+                ca_dir: ca_dir.to_owned(),
+                upstream_roots: Arc::new(|| Ok(String::new())),
+            },
+            leaves: Mutex::new(None),
+            unreadable_ca_said: AtomicBool::new(false),
+            upstream_tls: OnceCell::new(),
+            announced: Mutex::new(HashSet::new()),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_ca_leaves_the_domain_to_a_tunnel_and_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let said = |state: &State| {
+            crate::logged::lines_about("the browser's CA cannot be read", || {
+                assert!(state.leaf_for("api.example.com").is_none());
+            })
+        };
+
+        assert_eq!(said(&state), 1);
+        assert_eq!(said(&state), 0);
+    }
+
+    #[test]
+    fn each_domain_keeps_its_certificate_while_others_are_issued() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+
+        let api = state.leaf_for("api.example.com").expect("a certificate");
+        let auth = state.leaf_for("auth.example.com").expect("a certificate");
+        assert!(!Arc::ptr_eq(&api, &auth));
+        let again = state.leaf_for("api.example.com").expect("a certificate");
+        assert!(Arc::ptr_eq(&api, &again), "the one issued before is kept");
+    }
+
+    #[test]
+    fn a_domain_is_announced_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let announced = crate::logged::lines_about("intercepting this domain", || {
+            state.announce("api.example.com");
+            state.announce("api.example.com");
+            state.announce("auth.example.com");
+        });
+        assert_eq!(announced, 2);
+    }
+
+    #[tokio::test]
+    async fn the_oss_cas_that_cannot_be_read_are_said_to_be_unreadable() {
+        let err = client_config(Arc::new(|| Err(io::Error::other("no keychain"))))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the OS's CAs could not be read: no keychain");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_with_no_certificate_in_it_leaves_nothing_to_check_against() {
+        let err = client_config(Arc::new(|| Ok("not a certificate".to_owned())))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "there are no CAs to check it against");
+    }
+
+    #[tokio::test]
+    async fn the_real_domains_are_spoken_to_in_http_1_1() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
 }
 
 #[cfg(test)]

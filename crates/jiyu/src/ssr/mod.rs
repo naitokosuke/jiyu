@@ -198,12 +198,8 @@ pub fn repo_roots(records: &[Record]) -> Vec<PathBuf> {
 }
 
 fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
-    let dir = path.parent().expect("the file has a directory");
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    jiyu_platform::private::write(path, text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn quote(path: &Path, shell: Shell) -> String {
@@ -625,6 +621,22 @@ mod tests {
         assert!(!files.assigned_url_in(Path::new("/src/shop-2")));
         assert!(!files.assigned_url_in(Path::new("/src")));
         assert!(!files.assigned_url_in(Path::new("/elsewhere")));
+    }
+
+    #[test]
+    fn the_files_jiyu_keeps_for_the_shell_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        files.write_repos(&[]).unwrap();
+        files.write_hooks().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&files.dir), 0o700);
+        assert_eq!(mode(&files.repos), 0o600);
+        for shell in Shell::ALL {
+            assert_eq!(mode(&files.hook(shell)), 0o600, "{}", shell.name());
+        }
     }
 
     #[test]

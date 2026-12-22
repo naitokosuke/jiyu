@@ -118,15 +118,26 @@ mod tests {
     }
 
     #[test]
-    fn a_freed_interception_port_says_jiyu_takes_it_rather_than_the_old_cause() {
-        let freed = interception_finding(
+    fn an_interception_port_freed_since_says_jiyu_takes_it_and_otherwise_the_daemons_cause() {
+        let free = interception_finding(
             Some(&interception_row(false, false)),
             Some(&jiyu_api::Standing::Free),
         );
-        assert_eq!(freed.state, State::Failing);
+        assert_eq!(free.state, State::Failing);
         assert_eq!(
-            freed.detail,
+            free.detail,
             "port 8481 is free now, and jiyu takes it within seconds"
         );
+
+        let unasked = interception_finding(Some(&interception_row(false, false)), None);
+        assert_eq!(unasked.detail, "port 8481 is held by another program");
+    }
+
+    #[test]
+    fn a_daemon_without_the_interception_row_is_older_than_this_jiyu() {
+        let older = interception_finding(None, None);
+        assert_eq!(older.state, State::Unknown);
+        assert_eq!(older.fix, Some(crate::doctor::Fix::RestartDaemon));
+        assert!(older.detail.contains("older than this jiyu"), "{}", older.detail);
     }
 }
