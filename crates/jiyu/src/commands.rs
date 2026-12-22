@@ -321,16 +321,21 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
 
+    let checked = match crate::ca::checked(&dir, crate::tld::current()) {
+        Ok(checked) => checked,
+        Err(rejected) => {
+            print!("{}", crate::ca::report(&rejected, &root));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
-    println!(
-        "It can only vouch for {}.",
-        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
-    );
+    println!("It can only vouch for {}.", checked.scope().said());
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     // This command is the user asking for the trust directly, so a refusal
     // is its own failure and says so in the exit code — while still handing
     // over what to do by hand, which is what a `?` here never did (#186).
-    let outcome = crate::ca::register(&root);
+    let outcome = crate::ca::register(&checked, &root);
     print!("{}", crate::ca::report(&outcome, &root));
     if outcome.is_trusted() {
         println!("Browsers now accept jiyu's HTTPS URLs without a warning.");
@@ -380,7 +385,13 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         crate::report::error(crate::report::said(&err));
         return Ok(ExitCode::FAILURE);
     }
-    let outcome = crate::ca::register(&root);
+    let outcome = match crate::ca::checked(dir, tld) {
+        Ok(checked) => {
+            println!("The new CA can only vouch for {}.", checked.scope().said());
+            crate::ca::register(&checked, &root)
+        }
+        Err(rejected) => rejected,
+    };
     print!("{}", crate::ca::report(&outcome, &root));
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
@@ -562,7 +573,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     loop {
         tokio::select! {
             event = events.recv() => match event {
-                Some(event) => println!("{}", cli::watch_event_line(&event, &mut picks)),
+                Some(streamed) => print!("{}", watch_output(&streamed, &socket, &mut picks).await?),
                 None => break,
             },
             line = lines.recv(), if reading => match line {
@@ -580,6 +591,24 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
         "The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.",
     );
     Ok(ExitCode::FAILURE)
+}
+
+pub async fn watch_output(
+    streamed: &jiyu_api::Streamed,
+    socket: &std::path::Path,
+    picks: &mut cli::Picks,
+) -> anyhow::Result<String> {
+    match streamed {
+        jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", cli::watch_event_line(event, picks))),
+        jiyu_api::Streamed::Lagged(lagged) => {
+            let servers = servers_of(socket).await?;
+            Ok(format!(
+                "{}\n{}",
+                cli::lagged_line(*lagged),
+                cli::watch_list(&servers, picks)
+            ))
+        }
+    }
 }
 
 async fn pick(

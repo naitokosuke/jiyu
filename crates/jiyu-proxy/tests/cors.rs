@@ -340,6 +340,14 @@ async fn an_approved_allowance_answers_the_preflight_and_lets_the_page_read_the_
         "the request itself is not changed"
     );
     assert!(fixture.proxy.cors().now().is_empty());
+
+    let (status, headers) = exchange(fixture.addr, fetch("/api/refuses")).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "only a preflight is answered for the API"
+    );
+    assert_eq!(header(&headers, "access-control-allow-origin"), Some(PAGE));
 }
 
 #[tokio::test]

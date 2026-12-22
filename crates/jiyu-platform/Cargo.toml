@@ -34,6 +34,7 @@ libc.workspace = true
 
 sysinfo.workspace = true
 thiserror.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
 proptest.workspace = true

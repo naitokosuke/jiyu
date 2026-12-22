@@ -98,11 +98,11 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     }
     let root = jiyu_pki::ca::root_path(&ca_dir);
     let trusted = jiyu_pki::ca::exists(&ca_dir) && jiyu_platform::trust::is_trusted(&root)?;
-    let narrow = jiyu_pki::ca::permits_only(&ca_dir, &[tld.as_str()]);
+    let wider = trust::wider_scope(&ca_dir, tld);
     findings.push(if trusted || registers {
         trust_finding(
             trusted,
-            narrow,
+            wider.as_deref(),
             jiyu_platform::trust::is_supported(),
             &root,
             state_for(trusted, Item::Trust),

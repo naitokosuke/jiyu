@@ -217,6 +217,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+        assert!(matches!(hosts.registered(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
     fn a_name_that_could_carry_a_line_of_its_own_is_refused() {
         let (_dir, hosts) = file(THEIRS);
         for bad in [
@@ -229,6 +236,30 @@ mod tests {
             assert!(matches!(refused, HostsError::NotAName(_)), "{refused}");
         }
         assert_eq!(text(&hosts), THEIRS);
+    }
+
+    #[test]
+    fn a_hosts_file_that_cannot_be_read_is_named_and_nothing_is_written() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+
+        let err = hosts.registered().unwrap_err();
+        assert!(
+            matches!(&err, HostsError::Read(path, _) if path == dir.path()),
+            "{err}"
+        );
+        assert!(matches!(
+            hosts.add(&names(&["main.shop.localhost"])),
+            Err(HostsError::Read(..))
+        ));
+        assert!(matches!(hosts.remove(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
+    fn a_missing_hosts_file_holds_no_names() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path().join("hosts"));
+        assert!(hosts.registered().unwrap().is_empty());
     }
 
     #[test]
