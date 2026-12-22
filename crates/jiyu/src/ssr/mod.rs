@@ -409,8 +409,12 @@ async fn name_this_run(command: String) -> Option<jiyu_api::Reserved> {
         // config that reads the variable will otherwise fail further on
         // and blame itself.
         Ok(Err(err)) => {
+            let why = match err.downcast_ref::<crate::client::NoAnswer>() {
+                Some(no_answer) => format!("no jiyu daemon answers at {}", no_answer.socket().display()),
+                None => crate::report::said(&err),
+            };
             warn(&format!(
-                "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
+                "no {URL_VAR} for this run ({why}); `jiyu doctor` tells what is wrong"
             ));
             None
         }
