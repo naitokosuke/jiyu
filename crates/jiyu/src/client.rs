@@ -5,7 +5,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::Request;
 use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::TokioIo;
-use jiyu_api::{EVENTS_PATH, Event, SERVERS_PATH, STATUS_PATH, Servers, Status};
+use jiyu_api::{EVENTS_PATH, LAGGED_EVENT, SERVERS_PATH, STATUS_PATH, Servers, Status, Streamed};
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
@@ -63,8 +63,8 @@ pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyh
     Ok(())
 }
 
-pub async fn events(socket: &Path, on_event: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
-    stream(socket, EVENTS_PATH, on_event).await
+pub async fn events(socket: &Path, on_event: impl FnMut(Streamed) -> bool) -> anyhow::Result<()> {
+    stream(socket, EVENTS_PATH, read_events, on_event).await
 }
 
 pub async fn log(socket: &Path, lines: usize) -> anyhow::Result<jiyu_api::Log> {
@@ -72,12 +72,13 @@ pub async fn log(socket: &Path, lines: usize) -> anyhow::Result<jiyu_api::Log> {
 }
 
 pub async fn follow_log(socket: &Path, on_line: impl FnMut(String) -> bool) -> anyhow::Result<()> {
-    stream(socket, jiyu_api::LOG_FOLLOW_PATH, on_line).await
+    stream(socket, jiyu_api::LOG_FOLLOW_PATH, parse_sse_block, on_line).await
 }
 
-async fn stream<T: DeserializeOwned>(
+async fn stream<T>(
     socket: &Path,
     path: &str,
+    read: fn(&str) -> Vec<T>,
     mut on_item: impl FnMut(T) -> bool,
 ) -> anyhow::Result<()> {
     let mut body = request(socket, path).await?.into_body();
@@ -87,7 +88,7 @@ async fn stream<T: DeserializeOwned>(
         pending.push_str(&String::from_utf8_lossy(&data));
         while let Some(end) = pending.find("\n\n") {
             let block: String = pending.drain(..end + 2).collect();
-            for item in parse_sse_block(&block) {
+            for item in read(&block) {
                 if !on_item(item) {
                     return Ok(());
                 }
@@ -95,6 +96,18 @@ async fn stream<T: DeserializeOwned>(
         }
     }
     Ok(())
+}
+
+fn read_events(block: &str) -> Vec<Streamed> {
+    let lagged = block
+        .lines()
+        .filter_map(|line| line.strip_prefix("event:"))
+        .any(|name| name.trim() == LAGGED_EVENT);
+    if lagged {
+        parse_sse_block(block).into_iter().map(Streamed::Lagged).collect()
+    } else {
+        parse_sse_block(block).into_iter().map(Streamed::Event).collect()
+    }
 }
 
 fn parse_sse_block<T: DeserializeOwned>(block: &str) -> Vec<T> {
@@ -229,6 +242,7 @@ async fn request(socket: &Path, path: &str) -> anyhow::Result<hyper::Response<In
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiyu_api::Event;
 
     #[test]
     fn reads_events_and_skips_keep_alives() {
@@ -240,6 +254,20 @@ mod tests {
             }]
         );
         assert!(parse_sse_block::<Event>(":\n\n").is_empty());
+    }
+
+    #[test]
+    fn tells_a_lagged_stream_from_an_event() {
+        assert_eq!(
+            read_events("event: lagged\ndata: {\"missed\":7}\n\n"),
+            [Streamed::Lagged(jiyu_api::Lagged { missed: 7 })]
+        );
+        assert_eq!(
+            read_events("data: {\"kind\":\"reclaimed\",\"url\":\"https://main.shop.localhost\"}\n\n"),
+            [Streamed::Event(Event::Reclaimed {
+                url: "https://main.shop.localhost".into()
+            })]
+        );
     }
 
     #[test]
@@ -259,5 +287,52 @@ mod tests {
     fn a_failing_daemon_points_at_its_log() {
         let said = answered(hyper::StatusCode::INTERNAL_SERVER_ERROR, STATUS_PATH).to_string();
         assert!(said.contains("`jiyu logs`"), "{said}");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use jiyu_api::Event;
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn event() -> impl Strategy<Value = Event> {
+        prop_oneof![
+            ("\\PC{0,20}", any::<bool>()).prop_map(|(url, first)| Event::Assigned { url, first }),
+            "\\PC{0,20}".prop_map(|url| Event::Stopped { url }),
+            "\\PC{0,20}".prop_map(|url| Event::Reclaimed { url }),
+            ("\\PC{0,10}", "\\PC{0,20}").prop_map(|(item, cause)| Event::Problem { item, cause }),
+            "\\PC{0,10}".prop_map(|item| Event::Recovered { item }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn every_event_sent_is_read_and_comments_between_them_are_skipped(
+            events in prop::collection::vec((event(), proptest::option::of(": [ -~]{0,10}"), any::<bool>()), 0..5),
+        ) {
+            let mut block = String::new();
+            for (event, comment, spaced) in &events {
+                if let Some(comment) = comment {
+                    block.push_str(comment);
+                    block.push('\n');
+                }
+                block.push_str(if *spaced { "data: " } else { "data:" });
+                block.push_str(&serde_json::to_string(event).unwrap());
+                block.push('\n');
+            }
+            block.push('\n');
+            let sent: Vec<Event> = events.into_iter().map(|(event, _, _)| event).collect();
+            prop_assert_eq!(parse_sse_block::<Event>(&block), sent);
+        }
+
+        #[test]
+        fn any_block_is_read_without_panicking(block in "(\\PC|\\n){0,80}") {
+            let _ = parse_sse_block::<Event>(&block);
+            let _ = parse_sse_block::<String>(&block);
+        }
     }
 }

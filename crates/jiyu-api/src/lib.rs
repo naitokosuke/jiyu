@@ -57,6 +57,19 @@ pub use jiyu_core::view::{
     TiedPort, UpgradeRefused,
 };
 
+pub const LAGGED_EVENT: &str = "lagged";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lagged {
+    pub missed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Streamed {
+    Event(Event),
+    Lagged(Lagged),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub daemon_version: String,
@@ -85,5 +98,121 @@ impl Usage {
             return 0.0;
         }
         self.cpu_seconds / self.uptime_seconds * 100.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jiyu_core::approval::Project;
+    use jiyu_core::health::Item;
+    use jiyu_core::table::Process;
+    use proptest::prelude::*;
+    use serde::de::DeserializeOwned;
+
+    use super::*;
+
+    fn path() -> impl Strategy<Value = PathBuf> {
+        "\\PC{0,24}".prop_map(PathBuf::from)
+    }
+
+    fn port_change() -> impl Strategy<Value = PortChange> {
+        prop_oneof![
+            (any::<u16>(), path()).prop_map(|(port, dir)| PortChange::Tie { port, dir }),
+            any::<u16>().prop_map(|port| PortChange::Untie { port }),
+            path().prop_map(|dir| PortChange::UntieAll { dir }),
+        ]
+    }
+
+    fn choice_change() -> impl Strategy<Value = ChoiceChange> {
+        (
+            proptest::collection::vec(proptest::sample::select(Item::ALL.to_vec()), 0..4),
+            any::<bool>(),
+        )
+            .prop_map(|(items, declined)| ChoiceChange { items, declined })
+    }
+
+    fn reserve() -> impl Strategy<Value = Reserve> {
+        (any::<u32>(), any::<u64>(), path(), "\\PC{0,30}").prop_map(|(pid, started_at, dir, command)| {
+            Reserve {
+                process: Process { pid, started_at },
+                dir,
+                command,
+            }
+        })
+    }
+
+    fn approve() -> impl Strategy<Value = Approve> {
+        (
+            path(),
+            proptest::option::of(path()),
+            "[0-9a-f]{0,64}",
+            proptest::option::of("[0-9a-f]{64}"),
+        )
+            .prop_map(|(root, repository, digest, rewritten_from)| Approve {
+                project: Project {
+                    root,
+                    repository,
+                    digest,
+                },
+                rewritten_from,
+            })
+    }
+
+    fn take() -> impl Strategy<Value = Take> {
+        (any::<u16>(), proptest::option::of(any::<u32>())).prop_map(|(port, stop)| Take { port, stop })
+    }
+
+    fn round_trips<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
+        request: &T,
+    ) -> Result<(), TestCaseError> {
+        let body = serde_json::to_vec(request).unwrap();
+        prop_assert_eq!(&serde_json::from_slice::<T>(&body).unwrap(), request);
+        Ok(())
+    }
+
+    fn decodes_without_panicking(body: &[u8]) {
+        let _ = serde_json::from_slice::<PortChange>(body);
+        let _ = serde_json::from_slice::<ChoiceChange>(body);
+        let _ = serde_json::from_slice::<Reserve>(body);
+        let _ = serde_json::from_slice::<Approve>(body);
+        let _ = serde_json::from_slice::<Take>(body);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+        #[test]
+        fn every_request_the_cli_sends_is_decoded_as_it_was_sent(
+            port_change in port_change(),
+            choice_change in choice_change(),
+            reserve in reserve(),
+            approve in approve(),
+            take in take(),
+        ) {
+            round_trips(&port_change)?;
+            round_trips(&choice_change)?;
+            round_trips(&reserve)?;
+            round_trips(&approve)?;
+            round_trips(&take)?;
+        }
+
+        #[test]
+        fn any_body_is_decoded_or_refused_without_panicking(body in proptest::collection::vec(any::<u8>(), 0..128)) {
+            decodes_without_panicking(&body);
+        }
+
+        #[test]
+        fn a_request_cut_short_or_with_a_field_changed_is_decoded_or_refused(
+            reserve in reserve(),
+            cut in any::<proptest::sample::Index>(),
+            replacement in "\\PC{0,8}",
+        ) {
+            let body = serde_json::to_string(&reserve).unwrap();
+            let at = body.char_indices().map(|(i, _)| i).nth(cut.index(body.chars().count())).unwrap_or(0);
+            decodes_without_panicking(&body.as_bytes()[..at]);
+            decodes_without_panicking(format!("{}{replacement}{}", &body[..at], &body[at..]).as_bytes());
+        }
     }
 }

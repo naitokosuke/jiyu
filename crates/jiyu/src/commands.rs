@@ -258,9 +258,10 @@ pub fn ca_cert(lan: bool) -> anyhow::Result<ExitCode> {
 /// output: the output is `eval`ed, and a user who ran the command
 /// deliberately in a repository jiyu has not named yet would otherwise be
 /// left to work out why Python still refuses the certificate (#187).
-pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
-    let name = shell.or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
-    let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
+pub fn ca_env(shell: Option<Shell>) -> anyhow::Result<ExitCode> {
+    let shell = shell
+        .or_else(|| Shell::from_name(&std::env::var("SHELL").unwrap_or_default()))
+        .unwrap_or(Shell::Bash);
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
     let here = std::env::current_dir().unwrap_or_default();
@@ -561,7 +562,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     loop {
         tokio::select! {
             event = events.recv() => match event {
-                Some(event) => println!("{}", cli::watch_event_line(&event, &mut picks)),
+                Some(streamed) => print!("{}", watch_output(&streamed, &socket, &mut picks).await?),
                 None => break,
             },
             line = lines.recv(), if reading => match line {
@@ -579,6 +580,24 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
         "The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.",
     );
     Ok(ExitCode::FAILURE)
+}
+
+pub async fn watch_output(
+    streamed: &jiyu_api::Streamed,
+    socket: &std::path::Path,
+    picks: &mut cli::Picks,
+) -> anyhow::Result<String> {
+    match streamed {
+        jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", cli::watch_event_line(event, picks))),
+        jiyu_api::Streamed::Lagged(lagged) => {
+            let servers = servers_of(socket).await?;
+            Ok(format!(
+                "{}\n{}",
+                cli::lagged_line(*lagged),
+                cli::watch_list(&servers, picks)
+            ))
+        }
+    }
 }
 
 async fn pick(

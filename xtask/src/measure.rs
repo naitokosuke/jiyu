@@ -22,7 +22,7 @@ pub(crate) fn output() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/measurements.tsv")
 }
 
-pub(crate) fn run(cargo: &str, check: &Check) -> ExitCode {
+pub(crate) fn run(cargo: &str, check: &Check, path: &Path) -> ExitCode {
     let started = Instant::now();
     eprintln!("==> {}: cargo {}", check.name, check.args.join(" "));
     let mut child = match Command::new(cargo)
@@ -44,9 +44,8 @@ pub(crate) fn run(cargo: &str, check: &Check) -> ExitCode {
         }
     }
     let status = child.wait();
-    let path = output();
     if let Some(dir) = path.parent()
-        && let Err(err) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, to_tsv(&measured)))
+        && let Err(err) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(path, to_tsv(&measured)))
     {
         eprintln!("✗ could not write {}: {err}", path.display());
         return ExitCode::FAILURE;
