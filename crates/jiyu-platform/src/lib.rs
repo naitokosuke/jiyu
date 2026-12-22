@@ -132,3 +132,23 @@ mod tests {
         assert!(!super::escape_xml("/a/R&D/jiyu").contains("R&D"));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn escaped_text_holds_no_markup_and_reads_back_as_it_was(
+            text in "(\\PC|&lt;|&gt;|&amp;|[&<>]){0,30}",
+        ) {
+            let escaped = escape_xml(&text);
+            prop_assert!(!escaped.contains(['<', '>']));
+            prop_assert_eq!(unescape_xml(&escaped), text);
+        }
+    }
+}

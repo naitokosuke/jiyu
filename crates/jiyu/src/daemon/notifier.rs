@@ -70,8 +70,15 @@ impl Told {
         }
         let (path, notified) = (self.path.clone(), self.notified.clone());
         let saved = tokio::task::spawn_blocking(move || crate::store::write_json(&path, &notified)).await;
-        if !matches!(saved, Ok(Ok(()))) {
-            tracing::warn!("saving which CORS refusals were told failed");
+        match saved {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(
+                %err,
+                "saving which CORS refusals were told failed, so the next daemon may tell them again"
+            ),
+            Err(err) => {
+                tracing::warn!(%err, file = %self.path.display(), "saving which CORS refusals were told panicked");
+            }
         }
         true
     }
