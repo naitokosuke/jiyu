@@ -254,7 +254,10 @@ async fn browse(daemon: &Daemon, host: &str) {
         .unwrap();
         tokio::spawn(conn);
         for _ in 0..2 {
-            let req = Request::get("/").header(HOST, host).body(Empty::<Bytes>::new()).unwrap();
+            let req = Request::get("/")
+                .header(HOST, host)
+                .body(Empty::<Bytes>::new())
+                .unwrap();
             let res = sender.send_request(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "plain HTTP to {host}");
             res.into_body().collect().await.unwrap();
@@ -284,7 +287,11 @@ async fn browse(daemon: &Daemon, host: &str) {
             .body(Empty::<Bytes>::new())
             .unwrap();
         let res = sender.send_request(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS, "WebSocket to {host}");
+        assert_eq!(
+            res.status(),
+            StatusCode::SWITCHING_PROTOCOLS,
+            "WebSocket to {host}"
+        );
         let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
         io.write_all(b"ping").await.unwrap();
         let mut echoed = [0u8; 4];
@@ -476,7 +483,12 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-async fn a_round(daemon: &Daemon, view: &mut watch::Receiver<Arc<Servers>>, repos: &[PathBuf], ports: &[u16]) {
+async fn a_round(
+    daemon: &Daemon,
+    view: &mut watch::Receiver<Arc<Servers>>,
+    repos: &[PathBuf],
+    ports: &[u16],
+) {
     let watchers: Vec<_> = (0..WATCHERS)
         .map(|_| {
             let socket = daemon.socket.clone();
