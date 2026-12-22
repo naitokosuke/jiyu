@@ -1,8 +1,5 @@
 <?php
 
-// Laravel's front controller, as a generated application has it. Everything
-// worth reading is in `bootstrap/app.php`.
-
 use Illuminate\Http\Request;
 
 define('LARAVEL_START', microtime(true));
