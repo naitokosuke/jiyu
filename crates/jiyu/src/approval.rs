@@ -219,7 +219,11 @@ mod tests {
                 };
                 let length = head
                     .lines()
-                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::to_owned))
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(str::to_owned)
+                    })
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 if body.len() >= length || n == 0 {
@@ -227,7 +231,9 @@ mod tests {
                 }
             }
             stream
-                .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
                 .await
                 .unwrap();
         })
