@@ -42,10 +42,10 @@ pub const LEAF_LIFETIME: Duration = Duration::days(7);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaError {
-    #[error("no CA in {0}")]
+    #[error("no CA in {0}; `jiyu init` creates one")]
     Missing(PathBuf),
-    #[error("reading or writing the CA failed: {0}")]
-    Io(#[from] io::Error),
+    #[error("reading or writing {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
     #[error("creating a certificate failed: {0}")]
     Certificate(#[from] rcgen::Error),
     #[error("the CA files in {dir} are unusable: {reason}")]
@@ -58,7 +58,25 @@ pub enum CaError {
 /// intermediate's key is made in the Secure Enclave where there is one, and
 /// what is written is then a blob only this Mac's enclave can use.
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
-    make(dir, ROOT_NAME, name_constraints(tlds), &permitted_list(tlds))
+    make(
+        dir,
+        ROOT_NAME,
+        name_constraints(tlds),
+        &permitted_list(tlds),
+        &CaKey::generate()?,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
+    let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
+    make(
+        dir,
+        ROOT_NAME,
+        name_constraints(tlds),
+        &permitted_list(tlds),
+        &key,
+    )
 }
 
 /// The CA for the names shared on the local network (ADR 0034), made the
@@ -80,6 +98,7 @@ pub fn generate_network(dir: &Path) -> Result<(), CaError> {
         NETWORK_ROOT_NAME,
         constraints,
         &format!("dns:{NETWORK_TLD}\n"),
+        &CaKey::generate()?,
     )
 }
 
@@ -92,25 +111,30 @@ pub fn generate_browser(dir: &Path) -> Result<(), CaError> {
         permitted_subtrees: Vec::new(),
         excluded_subtrees: Vec::new(),
     };
-    make(dir, BROWSER_ROOT_NAME, none, "")
+    make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
 }
 
-fn make(dir: &Path, root_name: &str, constraints: NameConstraints, permitted: &str) -> Result<(), CaError> {
+fn make(
+    dir: &Path,
+    root_name: &str,
+    constraints: NameConstraints,
+    permitted: &str,
+    intermediate_key: &CaKey,
+) -> Result<(), CaError> {
     let now = OffsetDateTime::now_utc();
 
     let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
     let root = root_params.self_signed(&root_key)?;
 
-    let intermediate_key = CaKey::generate()?;
     let intermediate_params = ca_params(INTERMEDIATE_NAME, 0, constraints, now);
     let intermediate =
-        intermediate_params.signed_by(&intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
+        intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
 
-    fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    match &intermediate_key {
+    fs::create_dir_all(dir).map_err(at(dir))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(at(dir))?;
+    match intermediate_key {
         CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob(), 0o600)?,
         CaKey::File(key) => write(
             &dir.join(INTERMEDIATE_KEY_FILE),
@@ -228,11 +252,12 @@ impl CaKey {
         };
         let enclave = dir.join(INTERMEDIATE_ENCLAVE_FILE);
         if enclave.is_file() {
-            let key =
-                jiyu_platform::enclave::load(&fs::read(enclave)?).map_err(|e| invalid(e.to_string()))?;
+            let key = jiyu_platform::enclave::load(&fs::read(&enclave).map_err(at(&enclave))?)
+                .map_err(|e| invalid(e.to_string()))?;
             return Ok(Self::Enclave(key));
         }
-        let pem = fs::read_to_string(dir.join(INTERMEDIATE_KEY_FILE))?;
+        let key_file = dir.join(INTERMEDIATE_KEY_FILE);
+        let pem = fs::read_to_string(&key_file).map_err(at(&key_file))?;
         let key = KeyPair::from_pem(&pem).map_err(|e| invalid(e.to_string()))?;
         Ok(Self::File(Box::new(key)))
     }
@@ -414,7 +439,16 @@ fn name_constraints(tlds: &[&str]) -> NameConstraints {
     }
 }
 
-fn write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+fn at(path: &Path) -> impl FnOnce(io::Error) -> CaError {
+    let path = path.to_owned();
+    move |source| CaError::Io { path, source }
+}
+
+fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), CaError> {
+    write_file(path, bytes, mode).map_err(at(path))
+}
+
+fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut file = File::options()
         .write(true)
         .create(true)
@@ -662,7 +696,22 @@ mod tests {
     #[test]
     fn loading_without_a_ca_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(Authority::load(dir.path()), Err(CaError::Missing(_))));
+        let Err(err) = Authority::load(dir.path()) else {
+            panic!("an empty directory loaded as a CA");
+        };
+        assert!(matches!(err, CaError::Missing(_)), "{err}");
+        assert!(err.to_string().contains("`jiyu init`"), "{err}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "").unwrap();
+        let Err(err) = Authority::load(dir.path()) else {
+            panic!("a CA without its key loaded");
+        };
+        let said = err.to_string();
+        assert!(said.contains(INTERMEDIATE_KEY_FILE), "{said}");
     }
 
     #[test]
