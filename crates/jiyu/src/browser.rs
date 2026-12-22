@@ -38,19 +38,20 @@ pub fn ca_dir() -> anyhow::Result<PathBuf> {
 pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let Ok(status) = crate::client::status(&socket).await else {
-        eprintln!(
-            "The browser sends its HTTPS through the jiyu daemon, which is not running.\n{}",
+        crate::report::error(format_args!(
+            "The browser sends its HTTPS through the jiyu daemon, which is not running. {}",
             crate::silence::Cause::read().say()
+        ));
         );
         return Ok(ExitCode::FAILURE);
     };
     let Some(proxy) = status.browser_proxy else {
-        eprintln!(
+        crate::report::error(format!(
             "The running daemon does not listen on {} for the browser: another program holds it, \
              or the daemon is older than this jiyu. `jiyu doctor` says which, and names the \
              program; once it lets go, jiyu takes the port within seconds.",
             proxy_addr()
-        );
+        ));
         return Ok(ExitCode::FAILURE);
     };
     let url = match url {
@@ -73,7 +74,7 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Err(said) => {
-            eprintln!("{said}");
+            crate::report::error(said);
             Ok(ExitCode::FAILURE)
         }
     }

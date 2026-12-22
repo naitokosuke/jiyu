@@ -9,7 +9,7 @@ use anyhow::Context;
 use super::{ADDING, Files, MARKER, REPLACING, SAVED_PREFIX, Shell, quote};
 
 pub fn startup_line(files: &Files, shell: Shell) -> String {
-    let hook = quote(&files.hook(shell));
+    let hook = quote(&files.hook(shell), shell);
     match shell {
         Shell::Fish => format!("test -r {hook}; and source {hook} {MARKER}"),
         Shell::Zsh | Shell::Bash => format!("[ -r {hook} ] && . {hook} {MARKER}"),
@@ -34,9 +34,9 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// entry for a TLD nothing answers costs a name lookup nobody makes,
 /// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
-    let root = quote(&files.root);
-    let bundle = quote(&files.bundle);
-    let repos = quote(&files.repos);
+    let root = quote(&files.root, shell);
+    let bundle = quote(&files.bundle, shell);
+    let repos = quote(&files.repos, shell);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
     let bypass = super::proxy::entry(crate::tld::current().as_str());
