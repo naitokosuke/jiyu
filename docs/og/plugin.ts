@@ -1,4 +1,3 @@
-// Draws an Open Graph image for every page ox-content wrote, with void/image, and points the page's meta tags at it
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -25,7 +24,6 @@ interface Page {
 const root = import.meta.dirname;
 const cacheDir = path.join(root, "../node_modules/.cache/og");
 
-// The Miniflare that Void renders images with locally, which also gives the worker its BROWSER binding
 interface Miniflare {
   dispatchFetch(url: string, init: RequestInit): Promise<Response>;
   dispose(): Promise<void>;
@@ -43,7 +41,6 @@ export function ogImages(options: Options): Plugin {
   return {
     name: "jiyu-og-images",
     apply: "build",
-    // ox-content writes the pages in its own closeBundle
     closeBundle: {
       order: "post",
       sequential: true,
@@ -90,7 +87,6 @@ async function readPages({ outDir, siteUrl, siteName }: Options): Promise<Page[]
     titles.set(file, pageTitle(html, siteName));
   }
   const lead = leadParagraph(htmls.get("index.html") ?? "") ?? "";
-  // The home card carries only the first sentence of the lead
   const tagline = text(lead.split("\n")[0]);
   const host = new URL(siteUrl).host;
   return files.map((file) => {
@@ -204,10 +200,8 @@ async function drawImage(mf: Miniflare, worker: string, page: Page, outDir: stri
   await writeFile(file, png);
 }
 
-// Printable ASCII, for the host and the sample URL in the mono face
 const ascii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => i + 32));
 
-// A Google Fonts subset holding only the characters the card draws, as base64
 async function font(family: string, characters: string): Promise<string> {
   const text = encodeURIComponent([...new Set(characters)].join(""));
   const css = await fetchOk(`https://fonts.googleapis.com/css2?family=${family}&text=${text}`);
@@ -256,7 +250,6 @@ function withMeta(page: Page, { siteUrl, siteName }: Options): string {
       ),
     ],
   ];
-  // ox-content writes descriptions only from frontmatter, which these pages do not have
   if (!page.html.includes(`<meta name="description"`)) {
     edits.push([
       "</title>",
