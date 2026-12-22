@@ -1,0 +1,335 @@
+//! Listing TCP listeners and inspecting the processes behind them.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ListeningSocket {
+    pub pid: u32,
+    pub process_name: String,
+    pub executable: String,
+    pub addr: SocketAddr,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("listing listening sockets failed: {0}")]
+pub struct ListError(String);
+
+pub fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(macos::listening_tcp())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux::listening_tcp()
+    }
+}
+
+pub fn processes_of_this_user() -> Option<Vec<u32>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(
+            macos::pids_of_this_user()
+                .iter()
+                .map(|pid| pid.unsigned_abs())
+                .collect(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+pub fn activity_summary(watched: &[u32]) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos::activity_summary(watched))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = watched;
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    clippy::struct_field_names,
+    dead_code,
+    reason = "the structs are the header's, field for field, so that the ones jiyu reads sit where the kernel writes them"
+)]
+mod macos;
+
+#[cfg(not(target_os = "macos"))]
+mod linux;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub uid: Option<u32>,
+    pub cwd: Option<PathBuf>,
+    /// When it started, as [`started_at`] reads it, so that this process
+    /// can be told from a later one wearing the same pid; `None` where the
+    /// platform cannot say.
+    pub started_at: Option<u64>,
+}
+
+/// The environment variable `jiyu run` sets, which its children inherit
+/// (ADR 0023).
+pub const RUN_MARKER: &str = "JIYU_RUN";
+
+/// How far up the process tree to read. A dev server is a few levels below
+/// the shell that started it.
+const MAX_ANCESTORS: usize = 16;
+
+/// When a process started, in microseconds since the epoch, as the kernel
+/// took it down at fork.
+///
+/// It survives `exec`, so it still names the process after `jiyu run` has
+/// replaced itself with the command it was given, and it tells a process
+/// apart from a later one that happens to have the same pid (#127).
+///
+/// `None` where it is not implemented, which means a mark left by
+/// `jiyu run` cannot be checked and is not believed.
+pub fn started_at(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::bsd_info(i32::try_from(pid).ok()?).map(|info| macos::started_at(&info))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lineage {
+    /// The process itself first, then its ancestors. A process that does
+    /// not say what it ran is left out, except an ancestor that wrote a
+    /// title over its command line, which is there as its title's words.
+    pub commands: Vec<Vec<String>>,
+    /// The pid each of `commands` was read from, in the same order, so that
+    /// the ancestor a registered command matched can be asked where it
+    /// runs — which is where the user started the server (#147).
+    pub command_pids: Vec<u32>,
+    /// The process itself first, then its ancestors, whether or not each
+    /// said what it ran. What a mark from `jiyu run` is looked up by.
+    pub pids: Vec<u32>,
+    pub marked: bool,
+    /// The process wrote a title of its own over the region that held its
+    /// command line, so there is nothing left to read; this is the title
+    /// (#127). Puma does this, and Unicorn, gunicorn and Sidekiq with it.
+    pub renamed: Option<String>,
+}
+
+pub struct Processes {
+    system: System,
+}
+
+impl Default for Processes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A process table with nothing read into it yet. `sysinfo` fails this only
+/// on a platform it does not support, and macOS and Linux, the only ones jiyu
+/// builds for, are not that.
+fn empty_system() -> System {
+    System::new().expect("sysinfo supports macOS and Linux")
+}
+
+impl Processes {
+    pub fn new() -> Self {
+        Self {
+            system: empty_system(),
+        }
+    }
+
+    /// Reads the owner and working directory of `pids`. Processes that have
+    /// exited are missing from the result.
+    pub fn inspect(&mut self, pids: &[u32]) -> HashMap<u32, ProcessInfo> {
+        let pids: Vec<Pid> = pids.iter().map(|&pid| Pid::from_u32(pid)).collect();
+        let kind = ProcessRefreshKind::nothing()
+            .with_user(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always);
+        // A table of its own for every call. One kept across scans answers
+        // for a pid with what it read the last time that pid was asked
+        // about, and a pid comes round again: the daemon would then name a
+        // dev server after another process's directory
+        // (docs/design/README.md, 観測の写真).
+        let mut system = empty_system();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
+        pids.iter()
+            .filter_map(|pid| {
+                let process = system.process(*pid)?;
+                let info = ProcessInfo {
+                    uid: process.user_id().map(|uid| **uid),
+                    cwd: process.cwd().map(PathBuf::from),
+                    // The kernel's own microsecond, not the seconds
+                    // `sysinfo` reports: it is what names one process and
+                    // no other (#127, #135).
+                    started_at: started_at(pid.as_u32()),
+                };
+                Some((pid.as_u32(), info))
+            })
+            .collect()
+    }
+
+    /// Reads the command line of `pid` and of its ancestors, and whether it
+    /// runs under `jiyu run`.
+    ///
+    /// Only the marker is read from the environment; the rest of a process's
+    /// environment may hold secrets and is not kept.
+    ///
+    /// macOS reads this from the kernel itself, so that the arguments are
+    /// counted the way the kernel counts them (see `macos::parse_proc_args`);
+    /// the buffers `sysinfo` keeps are for [`Processes::inspect`] there.
+    pub fn lineage(&mut self, pid: u32) -> Lineage {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = &mut self.system;
+            macos::lineage(pid)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            linux::lineage(&mut self.system, pid)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_socket_this_process_listens_on() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sockets = listening_tcp().unwrap();
+        let ours = sockets
+            .iter()
+            .find(|s| s.addr == addr)
+            .expect("own listener is listed");
+        assert_eq!(ours.pid, std::process::id());
+    }
+
+    #[test]
+    fn the_summary_changes_when_a_watched_process_opens_a_listener() {
+        let watched = [std::process::id()];
+        let Some(before) = activity_summary(&watched) else {
+            return; // Not implemented on this OS; the daemon lists every time.
+        };
+        // Only the change is asserted: tests run side by side in one
+        // process, so another test may have moved the summary already.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_ne!(
+            Some(before),
+            activity_summary(&watched),
+            "a new listener in a watched process changes the summary"
+        );
+        drop(listener);
+    }
+
+    #[test]
+    fn a_process_the_summary_was_not_given_does_not_change_it() {
+        if activity_summary(&[]).is_none() {
+            return; // Not implemented on this OS; the daemon lists every time.
+        }
+        // The watched process is a `sleep`, not this one: the tests of this
+        // crate run side by side in one process and open sockets of their
+        // own, which would move a summary taken over it.
+        let mut watched_child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let watched = [watched_child.id()];
+        let before = activity_summary(&watched);
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_eq!(
+            before,
+            activity_summary(&watched),
+            "a process that is not watched does not change the summary"
+        );
+        other.kill().unwrap();
+        other.wait().unwrap();
+        watched_child.kill().unwrap();
+        watched_child.wait().unwrap();
+    }
+
+    #[test]
+    fn reads_the_command_lines_of_this_process_and_its_ancestors() {
+        let lineage = Processes::new().lineage(std::process::id());
+        let own = lineage.commands.first().expect("the process itself is read");
+        assert!(
+            own[0].contains("jiyu_platform") || own[0].contains("deps"),
+            "the test binary names itself: {own:?}"
+        );
+        assert!(
+            lineage.commands.len() > 1,
+            "the test runner is an ancestor: {:?}",
+            lineage.commands
+        );
+        // The marker is only set by `jiyu run`.
+        assert!(!lineage.marked);
+    }
+
+    const IDLE: &str = "JIYU_TEST_IDLE";
+
+    #[test]
+    fn helper_idle() {
+        if std::env::var_os(IDLE).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+
+    /// The process does not listen, so no daemon on this machine takes it
+    /// for a dev server (#233).
+    #[test]
+    fn reads_the_marker_a_process_was_started_with() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "listen::tests::helper_idle"])
+            .env(IDLE, "1")
+            .env(RUN_MARKER, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // `spawn` returns once the exec has closed the child's descriptors,
+        // which on Linux is before the new image's arguments and environment
+        // can be read: until then the child reads as this test binary with
+        // no arguments and no marker.
+        let mut processes = Processes::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lineage = loop {
+            let lineage = processes.lineage(child.id());
+            let execed = lineage
+                .commands
+                .first()
+                .is_some_and(|command| command.iter().any(|word| word == "--exact"));
+            if execed || std::time::Instant::now() > deadline {
+                break lineage;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(lineage.marked, "{:?}", lineage.commands.first());
+    }
+
+    #[test]
+    fn reads_the_owner_and_working_directory_of_this_process() {
+        let pid = std::process::id();
+        let info = Processes::new().inspect(&[pid]).remove(&pid).unwrap();
+        assert_eq!(info.uid, Some(crate::current_uid()));
+        assert_eq!(info.cwd, Some(std::env::current_dir().unwrap()));
+    }
+}
