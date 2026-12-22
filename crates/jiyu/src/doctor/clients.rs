@@ -94,6 +94,10 @@ pub struct Surroundings {
     pub tld: &'static str,
 }
 
+pub fn names() -> String {
+    CLIENTS.iter().map(|c| c.name).collect::<Vec<_>>().join(", ")
+}
+
 pub fn variables_set_here() -> Vec<&'static str> {
     CLIENTS
         .iter()
