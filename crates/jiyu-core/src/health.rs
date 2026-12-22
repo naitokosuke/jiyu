@@ -230,9 +230,74 @@ impl Health {
     pub fn report(&mut self, item: Item, check: Check) -> Option<Notice> {
         let declined = self.declined.contains(&item);
         let history = self.history.entry(item).or_default();
-        let (status, notice) = transition(item, history, declined, check);
+        let (status, notice) = Self::transition(item, history, declined, check);
         self.current.insert(item, status);
         notice
+    }
+
+    fn transition(
+        item: Item,
+        history: &mut History,
+        declined: bool,
+        check: Check,
+    ) -> (Status, Option<Notice>) {
+        match check {
+            Check::Ok => {
+                *history = History {
+                    was_ok: true,
+                    notified: false,
+                };
+                (
+                    Status {
+                        item,
+                        ok: true,
+                        cause: None,
+                        fix: None,
+                        declined,
+                        lost: false,
+                    },
+                    None,
+                )
+            }
+            Check::Failing { cause } => {
+                let lost = history.was_ok && !declined;
+                let notice = (lost && !history.notified).then(|| Notice {
+                    item,
+                    cause: cause.clone(),
+                });
+                if notice.is_some() {
+                    history.notified = true;
+                }
+                let fix = (!declined).then(|| item.fix().to_owned());
+                (
+                    Status {
+                        item,
+                        ok: false,
+                        cause: Some(cause),
+                        fix,
+                        declined,
+                        lost,
+                    },
+                    notice,
+                )
+            }
+            Check::TurnedOff { cause } => {
+                // What the setting kept out never worked meanwhile, so
+                // taking the setting away does not announce it as lost.
+                *history = History::default();
+                (
+                    Status {
+                        item,
+                        ok: false,
+                        cause: Some(cause),
+                        fix: None,
+                        declined: true,
+                        lost: false,
+                    },
+                    None,
+                )
+            }
+        }
     }
 
     pub fn is_ok(&self, item: Item) -> Option<bool> {
@@ -251,66 +316,6 @@ impl Health {
             .filter(|s| !s.ok && !s.declined)
             .cloned()
             .collect()
-    }
-}
-
-fn transition(item: Item, history: &mut History, declined: bool, check: Check) -> (Status, Option<Notice>) {
-    match check {
-        Check::Ok => {
-            *history = History {
-                was_ok: true,
-                notified: false,
-            };
-            (
-                Status {
-                    item,
-                    ok: true,
-                    cause: None,
-                    fix: None,
-                    declined,
-                    lost: false,
-                },
-                None,
-            )
-        }
-        Check::Failing { cause } => {
-            let lost = history.was_ok && !declined;
-            let notice = (lost && !history.notified).then(|| Notice {
-                item,
-                cause: cause.clone(),
-            });
-            if notice.is_some() {
-                history.notified = true;
-            }
-            let fix = (!declined).then(|| item.fix().to_owned());
-            (
-                Status {
-                    item,
-                    ok: false,
-                    cause: Some(cause),
-                    fix,
-                    declined,
-                    lost,
-                },
-                notice,
-            )
-        }
-        Check::TurnedOff { cause } => {
-            // What the setting kept out never worked meanwhile, so
-            // taking the setting away does not announce it as lost.
-            *history = History::default();
-            (
-                Status {
-                    item,
-                    ok: false,
-                    cause: Some(cause),
-                    fix: None,
-                    declined: true,
-                    lost: false,
-                },
-                None,
-            )
-        }
     }
 }
 
@@ -511,7 +516,7 @@ mod verification {
         let check = any_check();
 
         let mut after = before;
-        let (status, notice) = transition(item, &mut after, declined, check.clone());
+        let (status, notice) = Health::transition(item, &mut after, declined, check.clone());
 
         assert_eq!(status.item, item);
         match check {
@@ -552,8 +557,8 @@ mod verification {
         let mut history = any_history();
         let declined: bool = kani::any();
 
-        let (_, first) = transition(item, &mut history, declined, any_check());
-        let (_, second) = transition(
+        let (_, first) = Health::transition(item, &mut history, declined, any_check());
+        let (_, second) = Health::transition(
             item,
             &mut history,
             declined,
@@ -576,11 +581,11 @@ mod verification {
                 Check::Ok
             }
         };
-        let (mut now, _) = transition(item, &mut history, kani::any(), check());
+        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check());
         let declined: bool = kani::any();
 
         now.redecline(history.was_ok, declined);
-        let (then, _) = transition(item, &mut history.clone(), declined, check());
+        let (then, _) = Health::transition(item, &mut history.clone(), declined, check());
 
         assert_eq!(now.declined, then.declined);
         assert_eq!(now.ok, then.ok);
