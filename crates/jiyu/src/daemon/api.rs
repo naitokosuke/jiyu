@@ -124,7 +124,8 @@ impl ControlServer {
 
         let listener =
             UnixListener::bind(path).with_context(|| format!("binding control socket {}", path.display()))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("making the control socket {} private", path.display()))?;
         Ok(Self {
             listener,
             path: path.to_owned(),
@@ -169,7 +170,9 @@ impl ControlServer {
             });
         }
         match fs::remove_file(&self.path) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.into()),
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("removing the control socket {}", self.path.display()))
+            }
             _ => Ok(()),
         }
     }
