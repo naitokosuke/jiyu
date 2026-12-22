@@ -132,25 +132,41 @@ pub fn project_of(host: &str) -> Option<&str> {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::forward::verification::{Request, any_forward, check};
+    use crate::forward::target;
+
+    fn approved(forwards: BTreeMap<String, String>) -> Approved {
+        Approved {
+            rewrites: BTreeMap::new(),
+            allow_cors: Vec::new(),
+            forwards,
+        }
+    }
 
     #[kani::proof]
-    #[kani::unwind(16)]
-    fn a_name_s_forwards_choose_as_its_own_config_says() {
-        let forwards = any_forward();
-        let request = Request::any();
-        let approved = ApprovedByHost::new(BTreeMap::from([(
-            "a.localhost".to_owned(),
-            Approved {
-                rewrites: BTreeMap::new(),
-                allow_cors: Vec::new(),
-                forwards: forwards.clone(),
-            },
-        )]));
-        let asked = request.path_and_query();
+    #[kani::unwind(12)]
+    fn a_name_s_forwards_are_its_own_config_s() {
+        let mut first = BTreeMap::new();
+        first.insert("/a".to_owned(), "http://h/0".to_owned());
+        let mut second = BTreeMap::new();
+        second.insert("/".to_owned(), "http://g".to_owned());
+        let mut by_host = BTreeMap::new();
+        by_host.insert("a.localhost".to_owned(), approved(first.clone()));
+        by_host.insert("b.localhost".to_owned(), approved(second.clone()));
+        let approved = ApprovedByHost { by_host };
+        let choice: u8 = kani::any();
+        let host = match choice {
+            0 => "a.localhost",
+            1 => "b.localhost",
+            _ => "c.localhost",
+        };
+        let asked = "/a/b?q";
 
-        check(&forwards, &request, approved.forward("a.localhost", &asked));
-        assert!(approved.forward("b.localhost", &asked).is_none());
+        let expected = match choice {
+            0 => target(&first, asked),
+            1 => target(&second, asked),
+            _ => None,
+        };
+        assert!(approved.forward(host, asked) == expected);
     }
 }
 

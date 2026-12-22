@@ -67,9 +67,9 @@ jobs:
           - group: path-longest
             harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
           - group: path-forward
-            harnesses: --harness forward::verification::the_rest_after_the_prefix_follows_the_upstream
+            harnesses: --harness forward::verification::the_rest_after_the_cut_and_the_query_follow_the_base
           - group: path-rewrite
-            harnesses: --harness rewrite::verification::a_name_s_forwards_choose_as_its_own_config_says
+            harnesses: --harness rewrite::verification::a_name_s_forwards_are_its_own_config_s
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1

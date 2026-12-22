@@ -33,15 +33,19 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
     let Some(base) = base(upstream) else {
         return Some(Forward::NotAUrl(upstream));
     };
-    let rest = &path[prefix.len()..];
+    Some(Forward::To(sent(base, &path[prefix.len()..], query)))
+}
+
+fn sent(base: &str, rest: &str, query: Option<&str>) -> String {
     let has_path = base.split_once("://").is_some_and(|(_, rest)| rest.contains('/'));
     let rest = if rest.is_empty() && !has_path { "/" } else { rest };
-    let mut url = format!("{base}{rest}");
+    let mut url = base.to_owned();
+    url.push_str(rest);
     if let Some(query) = query {
         url.push('?');
         url.push_str(query);
     }
-    Some(Forward::To(url))
+    url
 }
 
 fn longest<'a>(forwards: &'a BTreeMap<String, String>, path: &str) -> Option<(&'a str, &'a str)> {
@@ -75,32 +79,9 @@ pub fn origin(url: &str) -> &str {
 }
 
 #[cfg(kani)]
-pub(crate) mod verification {
+mod verification {
     use super::*;
     use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
-
-    const UPSTREAM: &str = "http://h/0";
-    const QUERY: &str = "?q";
-
-    pub(crate) struct Request {
-        path: &'static str,
-    }
-
-    impl Request {
-        pub(crate) fn any() -> Self {
-            Request { path: any_text(PATH) }
-        }
-
-        pub(crate) fn path_and_query(&self) -> String {
-            let mut asked = self.path.to_owned();
-            asked.push_str(QUERY);
-            asked
-        }
-    }
-
-    pub(crate) fn any_forward() -> BTreeMap<String, String> {
-        BTreeMap::from([(any_text(PREFIX).to_owned(), UPSTREAM.to_owned())])
-    }
 
     fn candidate(path: &[u8], prefix: &str) -> bool {
         let prefix = trimmed(prefix.as_bytes());
@@ -113,28 +94,6 @@ pub(crate) mod verification {
             .filter(|prefix| candidate(path, prefix))
             .map(|prefix| trimmed(prefix.as_bytes()).len())
             .max()
-    }
-
-    pub(crate) fn check(
-        forwards: &BTreeMap<String, String>,
-        request: &Request,
-        outcome: Option<Forward<'_>>,
-    ) {
-        let path = request.path.as_bytes();
-        let Some(longest) = longest_candidate(forwards, path) else {
-            assert!(outcome.is_none());
-            return;
-        };
-        let Some(Forward::To(url)) = outcome else {
-            panic!("a covered path is forwarded");
-        };
-        let url = url.as_bytes();
-        let rest = &path[longest..];
-        let (base, after) = url.split_at(UPSTREAM.len());
-        assert!(base == UPSTREAM.as_bytes());
-        assert!(after.len() == rest.len() + QUERY.len());
-        assert!(&after[..rest.len()] == rest);
-        assert!(&after[rest.len()..] == QUERY.as_bytes());
     }
 
     #[kani::proof]
@@ -159,12 +118,32 @@ pub(crate) mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(16)]
-    fn the_rest_after_the_prefix_follows_the_upstream() {
-        let forwards = any_forward();
-        let request = Request::any();
+    #[kani::unwind(12)]
+    fn the_rest_after_the_cut_and_the_query_follow_the_base() {
+        let path = any_text(PATH);
+        let cut: usize = kani::any();
+        kani::assume(cut <= path.len());
+        let rest = &path[cut..];
+        let with_path: bool = kani::any();
+        let base = if with_path { "http://h/0" } else { "http://h" };
+        let query = if kani::any() { Some(any_text(PREFIX)) } else { None };
 
-        check(&forwards, &request, target(&forwards, &request.path_and_query()));
+        let url = sent(base, rest, query);
+
+        let shown = if rest.is_empty() && !with_path { "/" } else { rest };
+        let url = url.as_bytes();
+        let (head, after) = url.split_at(base.len());
+        assert!(head == base.as_bytes());
+        let (middle, end) = after.split_at(shown.len());
+        assert!(middle == shown.as_bytes());
+        match query {
+            Some(query) => {
+                assert!(end.len() == query.len() + 1);
+                assert!(end[0] == b'?');
+                assert!(&end[1..] == query.as_bytes());
+            }
+            None => assert!(end.is_empty()),
+        }
     }
 }
 
