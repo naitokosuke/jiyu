@@ -85,10 +85,9 @@ impl Marks {
         let Some(started_at) = jiyu_platform::listen::started_at(pid) else {
             return Ok(());
         };
-        std::fs::create_dir_all(&self.dir)?;
         self.sweep();
         let mark = Mark { pid, started_at };
-        std::fs::write(self.dir.join(mark.file_name()), command)
+        jiyu_platform::private::write(&self.dir.join(mark.file_name()), command.as_bytes())
     }
 
     /// The mark of the `jiyu run` that started any of `pids` — the process
@@ -186,6 +185,15 @@ mod tests {
             return; // Marks are not left where they cannot be checked.
         }
         assert_eq!(marks.matching(&[std::process::id()]), Marks::of_this_process());
+        let mark = Mark {
+            pid: std::process::id(),
+            started_at: jiyu_platform::listen::started_at(std::process::id()).unwrap(),
+        };
+        let mode = |path: &Path| {
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions()) & 0o777
+        };
+        assert_eq!(mode(&marks.dir().join(mark.file_name())), 0o600);
+        assert_eq!(mode(marks.dir()), 0o700);
         assert!(
             marks.matching(&[1, std::process::id()]).is_some(),
             "an ancestor counts too"
