@@ -18,7 +18,6 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderMap, HeaderName};
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
@@ -33,10 +32,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::accept::Patience;
 use crate::forward::{
-    Body, Millis, Proxy, accept, empty, header_text, path_and_query, reflect_origin, server_config, splice,
+    Body, Millis, Proxy, empty, header_text, path_and_query, reflect_origin, server_config, splice,
     strip_hop_by_hop, text, wants_upgrade,
 };
+use crate::limits::{Slots, accept, http1_builder};
 
 /// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -84,17 +85,18 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         upstream_tls: OnceCell::new(),
         announced: Mutex::new(HashSet::new()),
     });
+    let limits = state.proxy.limits;
+    let slots = Slots::new(&limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req| {
                 let state = state.clone();
                 async move { Ok::<_, Infallible>(state.connect(req).await) }
             });
-            if let Err(err) = http1::Builder::new()
+            if let Err(err) = http1_builder(&limits)
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades()
                 .await
@@ -225,13 +227,14 @@ impl State {
             Err(_) => return tracing::debug!(%host, "the browser's TLS handshake timed out"),
         };
         let upstream: Arc<Upstream> = Arc::new(tokio::sync::Mutex::new(None));
+        let builder = http1_builder(&self.proxy.limits);
         let service = service_fn(move |req| {
             let state = self.clone();
             let host = host.clone();
             let upstream = upstream.clone();
             async move { Ok::<_, Infallible>(state.carry(req, &host, port, &upstream).await) }
         });
-        if let Err(err) = http1::Builder::new()
+        if let Err(err) = builder
             .serve_connection(TokioIo::new(tls), service)
             .with_upgrades()
             .await
@@ -441,5 +444,115 @@ mod tests {
         );
         assert_eq!(target_of(&uri("[::1]:8443")), Some(("::1".to_owned(), 8443)));
         assert_eq!(target_of(&uri("/path")), None);
+    }
+
+    fn state(ca_dir: &std::path::Path) -> State {
+        State {
+            proxy: Arc::new(Proxy::new(crate::routes::shared(crate::Routes::default()))),
+            parts: Intercept {
+                is_target: Box::new(|_| true),
+                ca_dir: ca_dir.to_owned(),
+                upstream_roots: Arc::new(|| Ok(String::new())),
+            },
+            leaves: Mutex::new(None),
+            unreadable_ca_said: AtomicBool::new(false),
+            upstream_tls: OnceCell::new(),
+            announced: Mutex::new(HashSet::new()),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_ca_leaves_the_domain_to_a_tunnel_and_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let said = |state: &State| {
+            crate::logged::lines_about("the browser's CA cannot be read", || {
+                assert!(state.leaf_for("api.example.com").is_none());
+            })
+        };
+
+        assert_eq!(said(&state), 1);
+        assert_eq!(said(&state), 0);
+    }
+
+    #[test]
+    fn each_domain_keeps_its_certificate_while_others_are_issued() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+
+        let api = state.leaf_for("api.example.com").expect("a certificate");
+        let auth = state.leaf_for("auth.example.com").expect("a certificate");
+        assert!(!Arc::ptr_eq(&api, &auth));
+        let again = state.leaf_for("api.example.com").expect("a certificate");
+        assert!(Arc::ptr_eq(&api, &again), "the one issued before is kept");
+    }
+
+    #[test]
+    fn a_domain_is_announced_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let announced = crate::logged::lines_about("intercepting this domain", || {
+            state.announce("api.example.com");
+            state.announce("api.example.com");
+            state.announce("auth.example.com");
+        });
+        assert_eq!(announced, 2);
+    }
+
+    #[tokio::test]
+    async fn the_oss_cas_that_cannot_be_read_are_said_to_be_unreadable() {
+        let err = client_config(Arc::new(|| Err(io::Error::other("no keychain"))))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the OS's CAs could not be read: no keychain");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_with_no_certificate_in_it_leaves_nothing_to_check_against() {
+        let err = client_config(Arc::new(|| Ok("not a certificate".to_owned())))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "there are no CAs to check it against");
+    }
+
+    #[tokio::test]
+    async fn the_real_domains_are_spoken_to_in_http_1_1() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_connect_names_its_host_lowercased_and_its_port(
+            host in prop_oneof![
+                "[A-Za-z][A-Za-z0-9-]{0,9}(\\.[A-Za-z0-9-]{1,10}){0,3}",
+                Just("[::1]".to_owned()),
+                Just("127.0.0.1".to_owned()),
+            ],
+            port in any::<u16>(),
+        ) {
+            let uri: Uri = format!("{host}:{port}").parse().unwrap();
+            let expected = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+            prop_assert_eq!(target_of(&uri), Some((expected, port)));
+        }
+
+        #[test]
+        fn any_connect_target_is_read_without_panicking(target in "[ -~]{0,30}") {
+            if let Ok(uri) = target.parse::<Uri>() {
+                let _ = target_of(&uri);
+            }
+        }
     }
 }

@@ -42,9 +42,22 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         trusted: trust::is_trusted(&root).unwrap_or(false),
         registers: crate::config::registers_trust(),
     };
-    let step = trust_step(&mut std::io::stdout(), &ask, &root, store, &mut || {
-        ca::register(&root)
-    })?;
+    let checked = ca::checked(&dir, crate::tld::current());
+    let scope = checked
+        .as_ref()
+        .map(|checked| checked.scope().said())
+        .map_err(Clone::clone);
+    let step = trust_step(
+        &mut std::io::stdout(),
+        &ask,
+        &root,
+        store,
+        scope,
+        &mut || match &checked {
+            Ok(checked) => ca::register(checked, &root),
+            Err(rejected) => rejected.clone(),
+        },
+    )?;
     if let Some(declined) = step.declined {
         Choices::set(&[Item::Trust], declined)?;
     }
@@ -131,6 +144,7 @@ fn trust_step(
     ask: &Asker,
     root: &Path,
     store: TrustStore,
+    scope: Result<String, ca::Trusted>,
     register: &mut dyn FnMut() -> ca::Trusted,
 ) -> anyhow::Result<TrustStep> {
     if store.trusted {
@@ -160,7 +174,17 @@ fn trust_step(
             declined: None,
         });
     }
-    if !ask.yes(&trust_question())? {
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(rejected) => {
+            write!(out, "{}", ca::report(&rejected, root))?;
+            return Ok(TrustStep {
+                trusted: false,
+                declined: Some(false),
+            });
+        }
+    };
+    if !ask.yes(&trust_question(&scope))? {
         // Remembered, so jiyu shows it as your choice and does not push you to fix it.
         writeln!(
             out,
@@ -193,11 +217,10 @@ fn trust_step(
 /// reading further: `ca/permitted` is written before the prompt but nobody
 /// sees it until afterwards, so the prompt is the only account of the
 /// mitigation ADR 0015 relies on (requirements: 権限境界, 既知の制約とリスク).
-fn trust_question() -> String {
+fn trust_question(scope: &str) -> String {
     format!(
-        "Trust jiyu's root CA in the System keychain? It can only vouch for {}. \
-         sudo will ask for your password.",
-        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
+        "Trust jiyu's root CA in the System keychain? It can only vouch for {scope}. \
+         sudo will ask for your password."
     )
 }
 
@@ -594,6 +617,7 @@ mod tests {
     use super::*;
 
     const ROOT: &str = "/data/ca/root.pem";
+    const SCOPE: &str = "names under .localhost and for the loopback addresses";
 
     fn unattended() -> Asker {
         Asker { assume_yes: true }
@@ -602,10 +626,17 @@ mod tests {
     fn run_step(ask: &Asker, store: TrustStore, outcome: &ca::Trusted) -> (TrustStep, String, usize) {
         let mut said = Vec::new();
         let mut asked = 0;
-        let step = trust_step(&mut said, ask, Path::new(ROOT), store, &mut || {
-            asked += 1;
-            outcome.clone()
-        })
+        let step = trust_step(
+            &mut said,
+            ask,
+            Path::new(ROOT),
+            store,
+            Ok(SCOPE.to_owned()),
+            &mut || {
+                asked += 1;
+                outcome.clone()
+            },
+        )
         .expect("the setup carries on");
         (step, String::from_utf8(said).expect("the report is text"), asked)
     }
@@ -711,12 +742,38 @@ mod tests {
     }
 
     #[test]
+    fn a_root_jiyu_did_not_make_is_never_put_to_the_user_or_to_sudo() {
+        let store = TrustStore {
+            supported: true,
+            trusted: false,
+            registers: true,
+        };
+        let rejected = ca::Trusted::Rejected("the root has no name constraints".to_owned());
+        let mut said = Vec::new();
+        let step = trust_step(
+            &mut said,
+            &unattended(),
+            Path::new(ROOT),
+            store,
+            Err(rejected),
+            &mut || panic!("a rejected root reached the registration"),
+        )
+        .expect("the setup carries on");
+        let said = String::from_utf8(said).unwrap();
+        assert!(!step.trusted);
+        assert_eq!(step.declined, Some(false));
+        assert!(said.contains("no name constraints"), "{said}");
+        assert!(!said.contains("add-trusted-cert"), "{said}");
+    }
+
+    #[test]
     fn the_trust_prompt_offers_nothing_the_ca_cannot_vouch_for() {
         let dir = tempfile::tempdir().unwrap();
         jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
         let permitted = jiyu_pki::ca::permitted(dir.path()).expect("a new CA writes down its scope");
 
-        let question = trust_question();
+        let checked = ca::checked(dir.path(), crate::tld::Tld::LOCALHOST).expect("jiyu's own root");
+        let question = trust_question(&checked.scope().said());
         let names: Vec<&str> = question
             .split_whitespace()
             .map(|word| word.trim_end_matches(['.', ',']))
