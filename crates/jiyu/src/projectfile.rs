@@ -1,0 +1,213 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+pub const LIMIT: u64 = 64 * 1024;
+
+const NAMES: [&str; 2] = ["jiyu.toml", "jiyu.json"];
+
+#[derive(Debug)]
+pub enum Reason {
+    Symlink,
+    NotRegular,
+    TooLarge,
+    Io(io::Error),
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Symlink => f.write_str("it is a symbolic link, and jiyu reads a project config only from a regular file"),
+            Self::NotRegular => f.write_str("it is not a regular file"),
+            Self::TooLarge => write!(f, "it is larger than {} KiB, the most jiyu reads of a project config", LIMIT / 1024),
+            Self::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl From<io::Error> for Reason {
+    fn from(err: io::Error) -> Self {
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            Self::Symlink
+        } else {
+            Self::Io(err)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Refused {
+    pub path: PathBuf,
+    pub reason: Reason,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "jiyu does not read {}: {}", self.path.display(), self.reason)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+pub fn path(root: &Path) -> Option<PathBuf> {
+    NAMES
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.symlink_metadata().is_ok())
+}
+
+pub fn read(root: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, Refused> {
+    let Some(path) = path(root) else {
+        return Ok(None);
+    };
+    match read_file(&path) {
+        Ok(bytes) => Ok(Some((path, bytes))),
+        Err(reason) => Err(Refused { path, reason }),
+    }
+}
+
+pub fn load(root: &Path) -> Option<(PathBuf, Vec<u8>)> {
+    read(root)
+        .inspect_err(|refused| {
+            tracing::warn!(
+                file = %refused.path.display(),
+                reason = %refused.reason,
+                "the project config is not read"
+            );
+        })
+        .ok()
+        .flatten()
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, Reason> {
+    let file = open(path, OpenOptions::new().read(true))?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Reason::TooLarge);
+    }
+    Ok(bytes)
+}
+
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
+    let written = open(path, OpenOptions::new().write(true).create(true)).and_then(|mut file| {
+        file.set_len(0)?;
+        file.write_all(bytes)?;
+        Ok(())
+    });
+    written.map_err(|reason| Refused {
+        path: path.to_owned(),
+        reason,
+    })
+}
+
+fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
+    let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Reason::NotRegular);
+    }
+    if meta.len() > LIMIT {
+        return Err(Reason::TooLarge);
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn outside_secret() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("credentials"), "aws_secret_access_key = hunter2\n").unwrap();
+        home
+    }
+
+    pub(crate) fn link_to(root: &Path, name: &str, target: &Path) {
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+    }
+
+    pub(crate) fn fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(status.success());
+    }
+
+    pub(crate) fn oversized(path: &Path) {
+        std::fs::write(path, "#".repeat(usize::try_from(LIMIT).unwrap() + 1)).unwrap();
+    }
+
+    #[test]
+    fn a_regular_file_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("jiyu.toml"), "[services]\n").unwrap();
+        let (path, bytes) = read(root.path()).unwrap().unwrap();
+        assert_eq!(path, root.path().join("jiyu.toml"));
+        assert_eq!(bytes, b"[services]\n");
+        assert!(read(tempfile::tempdir().unwrap().path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_symlink_out_of_the_worktree_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let home = outside_secret();
+        link_to(root.path(), "jiyu.toml", &home.path().join("credentials"));
+        let refused = read(root.path()).unwrap_err();
+        assert!(matches!(refused.reason, Reason::Symlink), "{refused}");
+        assert!(!refused.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_refused_rather_than_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("jiyu.json"), "{}").unwrap();
+        link_to(root.path(), "jiyu.toml", Path::new("/nonexistent/jiyu"));
+        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::Symlink));
+    }
+
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let root = tempfile::tempdir().unwrap();
+        fifo(&root.path().join("jiyu.toml"));
+        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::NotRegular));
+    }
+
+    #[test]
+    fn a_directory_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("jiyu.toml")).unwrap();
+        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::NotRegular));
+    }
+
+    #[test]
+    fn a_file_above_the_limit_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        oversized(&root.path().join("jiyu.toml"));
+        assert!(matches!(read(root.path()).unwrap_err().reason, Reason::TooLarge));
+        std::fs::write(root.path().join("jiyu.toml"), "#".repeat(usize::try_from(LIMIT).unwrap())).unwrap();
+        assert!(read(root.path()).is_ok(), "the limit itself is allowed");
+    }
+
+    #[test]
+    fn writing_never_follows_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let home = outside_secret();
+        let target = home.path().join("credentials");
+        link_to(root.path(), "jiyu.toml", &target);
+        let refused = write(&root.path().join("jiyu.toml"), b"[rewrite]\n").unwrap_err();
+        assert!(matches!(refused.reason, Reason::Symlink));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "aws_secret_access_key = hunter2\n"
+        );
+    }
+
+    #[test]
+    fn writing_replaces_a_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "a much longer old content\n").unwrap();
+        write(&path, b"new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+}
