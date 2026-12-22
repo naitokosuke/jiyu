@@ -258,6 +258,36 @@ mod tests {
         assert_ne!(digest(&one).unwrap(), digest(&other).unwrap());
     }
 
+    #[test]
+    fn the_digest_is_the_length_and_fnv_1a() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        for (bytes, expected) in [
+            (&b""[..], "0-cbf29ce484222325"),
+            (b"a", "1-af63dc4c8601ec8c"),
+            (b"foobar", "6-85944171f73967e8"),
+        ] {
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(digest(&file).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_plist_that_cannot_be_read_is_an_error_not_a_missing_source() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Contents/Info.plist")).unwrap();
+        assert!(source(dir.path()).is_err());
+    }
+
+    #[test]
+    fn removing_a_directory_already_gone_is_fine_and_other_failures_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        remove_dir_if_exists(&dir.path().join("gone")).unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(remove_dir_if_exists(&file).is_err());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn builds_a_signed_bundle_and_replaces_it() {
