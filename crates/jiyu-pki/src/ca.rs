@@ -675,4 +675,31 @@ mod tests {
         assert!(exists(dir.path()));
         assert!(root_path(dir.path()).is_file());
     }
+
+    #[test]
+    fn a_fresh_leaf_is_still_good_and_one_at_its_expiry_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leaf = authority(&dir).issue("main.shop.localhost").unwrap();
+        assert!(leaf.still_good());
+        leaf.not_after = OffsetDateTime::now_utc();
+        assert!(!leaf.still_good());
+    }
+
+    #[test]
+    fn removing_takes_every_file_and_can_be_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+        remove(dir.path()).unwrap();
+        assert!(!exists(dir.path()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        remove(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_removed_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(INTERMEDIATE_FILE)).unwrap();
+        let (file, _) = remove(dir.path()).unwrap_err();
+        assert_eq!(file, INTERMEDIATE_FILE);
+    }
 }
