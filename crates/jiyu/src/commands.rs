@@ -59,7 +59,9 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     let change = match (port, all) {
         (Some(port), _) => {
             if before.get(port).is_none() {
-                eprintln!("Port {port} is not tied to any directory.");
+                eprintln!(
+                    "Port {port} is not tied to any directory; `jiyu register` lists the ports that are."
+                );
                 return Ok(ExitCode::FAILURE);
             }
             jiyu_api::PortChange::Untie { port }
@@ -67,7 +69,10 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
         (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
         (None, false) => match here_now.as_slice() {
             [] => {
-                eprintln!("No port is tied to {}.", dir.display());
+                eprintln!(
+                    "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
+                    dir.display()
+                );
                 return Ok(ExitCode::FAILURE);
             }
             [only] => jiyu_api::PortChange::Untie { port: *only },
@@ -192,7 +197,9 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::FAILURE)
         }
         UrlChoice::Nothing => {
-            eprintln!("No dev server is running here.");
+            eprintln!(
+                "No dev server is running here. Start one here, or run `jiyu ls` to see what runs elsewhere."
+            );
             Ok(ExitCode::FAILURE)
         }
     }
@@ -214,7 +221,10 @@ pub fn ca_cert(lan: bool) -> anyhow::Result<ExitCode> {
         crate::ca::ensure(&dir, crate::tld::current())?;
         dir
     };
-    print!("{}", std::fs::read_to_string(jiyu_pki::ca::root_path(&dir))?);
+    let root = jiyu_pki::ca::root_path(&dir);
+    let pem =
+        std::fs::read_to_string(&root).map_err(|err| anyhow::anyhow!("reading {}: {err}", root.display()))?;
+    print!("{pem}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -542,7 +552,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
         }
     }
     stream.await??;
-    eprintln!("The jiyu daemon closed the connection.");
+    eprintln!("The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.");
     Ok(ExitCode::FAILURE)
 }
 

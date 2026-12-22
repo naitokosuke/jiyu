@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PathError {
-    #[error("the home directory could not be determined")]
+    #[error("the home directory could not be determined; set HOME to it")]
     NoHome,
-    #[error("the control socket path {path} is {len} bytes, over the limit of {limit} bytes")]
+    #[error(
+        "the control socket path {path} is {len} bytes, over the limit of {limit} bytes for a Unix \
+         socket; jiyu keeps it under the home directory, so it needs a home directory with a shorter path"
+    )]
     SocketPathTooLong { path: PathBuf, len: usize, limit: usize },
 }
 
@@ -133,7 +136,12 @@ mod tests {
     #[test]
     fn rejects_paths_over_the_limit() {
         let long = PathBuf::from(format!("/{}", "a".repeat(SOCKET_PATH_LIMIT)));
-        assert!(check_socket_path(&long).is_err());
+        let said = check_socket_path(&long).unwrap_err().to_string();
+        assert!(
+            said.contains(&format!("over the limit of {SOCKET_PATH_LIMIT} bytes")),
+            "{said}"
+        );
+        assert!(said.contains("home directory"), "{said}");
         let fits = PathBuf::from(format!("/{}", "a".repeat(SOCKET_PATH_LIMIT - 1)));
         assert!(check_socket_path(&fits).is_ok());
     }

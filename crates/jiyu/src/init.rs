@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use jiyu_platform::notify::Permission;
 use jiyu_platform::service::{self, Agent, Ports};
 use jiyu_platform::trust;
@@ -376,9 +377,10 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
 /// (`jiyu::daemon::retake`).
 pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Result<Ports> {
     let plist = service::plist_path(home);
-    std::fs::create_dir_all(plist.parent().expect("the plist has a directory"))?;
+    let agents = plist.parent().expect("the plist has a directory");
+    std::fs::create_dir_all(agents).with_context(|| format!("creating {}", agents.display()))?;
     let state = jiyu_platform::paths::state_dir()?;
-    std::fs::create_dir_all(&state)?;
+    std::fs::create_dir_all(&state).with_context(|| format!("creating {}", state.display()))?;
     let log = crate::logs::path()?;
 
     if service::is_loaded() {
@@ -392,7 +394,7 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
             log: log.clone(),
             environment: environment(),
         };
-        std::fs::write(&plist, agent.plist())?;
+        std::fs::write(&plist, agent.plist()).with_context(|| format!("writing {}", plist.display()))?;
         match service::bootstrap(&plist)? {
             Ok(()) => {
                 wait_for_daemon(socket).await?;
@@ -416,7 +418,10 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
             }
         }
     }
-    anyhow::bail!("launchd refused to load {}: {last_error}", plist.display())
+    anyhow::bail!(
+        "launchd refused to load {}: {last_error}; `jiyu doctor` checks what is in the way",
+        plist.display()
+    )
 }
 
 /// It does not clear the record of starts. `jiyu init`, `jiyu daemon start`
@@ -426,7 +431,9 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
 pub async fn reload() -> anyhow::Result<ExitCode> {
     let home = crate::home()?;
     if !service::plist_path(&home).exists() {
-        anyhow::bail!("jiyu is not set up to start at login; there is no LaunchAgent to load again");
+        anyhow::bail!(
+            "jiyu is not set up to start at login; there is no LaunchAgent to load again. Run `jiyu init`."
+        );
     }
     let socket = jiyu_platform::paths::control_socket()?;
     // The binary launchd must run is the one launchd is running here: the
@@ -473,7 +480,9 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         ),
     }
     if let Err(err) = service::bootstrap(&plist)? {
-        anyhow::bail!("launchd refused to start jiyu: {err}");
+        anyhow::bail!(
+            "launchd refused to start jiyu: {err}; `jiyu doctor --fix` loads the LaunchAgent again"
+        );
     }
     wait_for_daemon(&socket).await?;
     println!("The jiyu daemon is running.");
@@ -505,7 +514,7 @@ fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result
     if let Err(err) = refused
         && still_loaded
     {
-        anyhow::bail!("launchd refused to stop jiyu: {err}");
+        anyhow::bail!("launchd refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job");
     }
     Ok(())
 }
@@ -519,7 +528,12 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let log = crate::logs::path()?;
-    anyhow::bail!("the jiyu daemon did not start; see {}", log.display())
+    anyhow::bail!(
+        "the jiyu daemon did not answer within {} seconds of starting; `jiyu logs` shows what it wrote ({}), \
+         and `jiyu doctor` checks the rest",
+        START_TIMEOUT.as_secs(),
+        log.display()
+    )
 }
 
 pub(crate) fn environment() -> Vec<(String, String)> {

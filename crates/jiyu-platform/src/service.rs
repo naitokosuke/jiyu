@@ -251,7 +251,12 @@ fn loaded(label: &str) -> bool {
 }
 
 fn run(command: &mut Command) -> io::Result<Result<(), String>> {
-    let output = command.output()?;
+    let output = command.output().map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("running {}: {err}", command.get_program().display()),
+        )
+    })?;
     Ok(if output.status.success() {
         Ok(())
     } else {
