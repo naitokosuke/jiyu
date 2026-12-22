@@ -37,14 +37,29 @@ pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     })
     .await?;
     println!("Port {port} is tied to {}.", dir.display());
-    match wait_for_url(port).await {
-        Some(url) => println!("{url}"),
-        None => println!(
+    println!("{}", waited_said(port, &wait_for_url(port).await));
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Waited {
+    Url(String),
+    NothingListens,
+    NoDaemon(String),
+}
+
+fn waited_said(port: u16, waited: &Waited) -> String {
+    match waited {
+        Waited::Url(url) => url.clone(),
+        Waited::NothingListens => format!(
             "Nothing listens on {port} yet. Its URL appears when something does; \
              `jiyu url` prints it."
         ),
+        Waited::NoDaemon(cause) => format!(
+            "The tie is saved, but the jiyu daemon is not running, so port {port} gets no URL \
+             until it starts.\n{cause}"
+        ),
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
@@ -146,17 +161,25 @@ fn here() -> anyhow::Result<std::path::PathBuf> {
     Ok(std::fs::canonicalize(&dir).unwrap_or(dir))
 }
 
-async fn wait_for_url(port: u16) -> Option<String> {
-    let socket = jiyu_platform::paths::control_socket().ok()?;
+async fn wait_for_url(port: u16) -> Waited {
+    let Ok(socket) = jiyu_platform::paths::control_socket() else {
+        return Waited::NothingListens;
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
-        if let Ok(servers) = client::servers(&socket).await
-            && let Some(server) = servers.running.iter().find(|s| s.port == port)
-        {
-            return Some(server.url.clone());
+        match client::servers(&socket).await {
+            Ok(servers) => {
+                if let Some(server) = servers.running.iter().find(|s| s.port == port) {
+                    return Waited::Url(server.url.clone());
+                }
+            }
+            Err(err) if err.is::<client::NoAnswer>() => {
+                return Waited::NoDaemon(crate::silence::Cause::read().say());
+            }
+            Err(_) => {}
         }
         if std::time::Instant::now() >= deadline {
-            return None;
+            return Waited::NothingListens;
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
@@ -628,6 +651,29 @@ mod tests {
             }],
             ..Servers::default()
         }
+    }
+
+    #[test]
+    fn a_tie_made_without_a_daemon_says_so_rather_than_that_nothing_listens() {
+        let cause = crate::silence::Cause::NeverInstalled.say();
+        let said = waited_said(4000, &Waited::NoDaemon(cause.clone()));
+        assert!(said.contains("The tie is saved"), "{said}");
+        assert!(said.contains("daemon is not running"), "{said}");
+        assert!(said.contains("port 4000"), "{said}");
+        assert!(said.ends_with(&cause), "{said}");
+        assert!(!said.contains("Nothing listens"), "{said}");
+        let said = waited_said(4000, &Waited::NothingListens);
+        assert!(said.starts_with("Nothing listens on 4000 yet"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_socket_nobody_answers_ends_the_wait_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("jiyu.sock");
+        let started = std::time::Instant::now();
+        let err = client::servers(&socket).await.unwrap_err();
+        assert!(err.is::<client::NoAnswer>(), "{err:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
