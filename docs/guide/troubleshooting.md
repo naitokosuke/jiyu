@@ -205,17 +205,17 @@ OS 自身のプロキシ設定 (システム設定のプロキシ) は、jiyu �
 
 ## デーモンにつながらない
 
-デーモンにつながらないことには、`jiyu doctor` ではなく、`jiyu ls`、`jiyu url`、`jiyu watch` を実行したときに気付くことになります。
-そのため、この三つのコマンドは、デーモンにつながらなかったときに、つながらない理由と `jiyu doctor --fix` をその場で示します。
+デーモンにつながらないことには、`jiyu doctor` ではなく、`jiyu ls`、`jiyu url`、`jiyu watch` などを実行したときに気付くことになります。
+そのため、デーモンに尋ねるコマンドは、デーモンにつながらなかったときに、つながらない理由と `jiyu doctor --fix` をその場で示します。
+`jiyu ls`、`jiyu url`、`jiyu open`、`jiyu watch`、`jiyu port`、`jiyu cors`、`jiyu logs`、`jiyu hosts add`、`jiyu register <port>` が、そのコマンドです。
 
 ```
 $ jiyu url
-Error: The daemon started 3 times in 20 seconds and launchd has stopped restarting it; `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.
-
-Caused by:
-    0: connecting to the jiyu daemon at /Users/you/.local/state/jiyu/run/jiyu.sock
-    1: No such file or directory (os error 2)
+error: No jiyu daemon answers at /Users/you/.local/state/jiyu/run/jiyu.sock. The daemon started 3 times in 20 seconds and launchd has stopped restarting it; `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.
 ```
+
+jiyu のエラーは、どのコマンドでも `error:` で始まり、何が起きたかと次に何をすればよいかを示します。
+原因をさらにたどるときは、`JIYU_DEBUG=1 jiyu url` のように実行すると、エラーの連鎖をすべて表示します。
 
 示す状態は次の三つで、それぞれ直し方が異なります。
 
@@ -262,6 +262,71 @@ jiyu logs
 デーモンを手で止めるには、`jiyu daemon stop` を使います。
 自動起動の登録は解除されず、次のログイン時に再び起動します。
 
+## デーモンが起動しない
+
+`jiyu init`、`jiyu daemon start`、`jiyu doctor --fix` は、デーモンを起動したあと、10 秒のあいだ答えを待ちます。
+答えなければ、次のように示して失敗します。
+
+```
+error: the jiyu daemon did not answer within 10 seconds of starting; `jiyu logs` shows what it wrote (/Users/you/.local/state/jiyu/daemon.log), and `jiyu doctor` checks the rest
+```
+
+起動できなかった理由は、デーモンがログに書いています。
+`jiyu logs` でデーモンに尋ねられないときは、示されたファイルを直接開いてください。
+
+launchd が job の読み込みや起動を拒んだ場合は、launchd が返した理由を示します。
+続けて、`jiyu doctor` か `jiyu doctor --fix` を案内します。
+`jiyu daemon start` が `jiyu init` の実行を促した場合は、自動起動をまだ登録していません。
+`jiyu init` を実行してください。
+
+`jiyu daemon run` が次のように示して失敗した場合は、別のデーモンがすでに動いています。
+
+```
+error: another jiyu daemon is already running on /Users/you/.local/state/jiyu/run/jiyu.sock; stop it with `jiyu daemon stop`, or with Ctrl-C where `jiyu daemon run` is running, before starting another
+```
+
+デーモンは一つのマシンに一つだけ動きます。
+launchd が起動したものは `jiyu daemon stop` で、`jiyu daemon run` で起動したものはその端末の Ctrl-C で止めてから、起動し直してください。
+
+## デーモンが要求を受け付けない
+
+デーモンには届いたのに、要求が受け付けられないことがあります。
+そのときは、次のように、要求したパスとデーモンの答えを示します。
+
+```
+error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be another version of jiyu than this one: `jiyu doctor` compares the two, and `jiyu doctor --fix` restarts it
+```
+
+よくある原因は、動いているデーモンが手元の jiyu と別の版であることです。
+デーモンは自分の起動元のバイナリが入れ替わると自分で入れ替わりますが、別の場所に入れた jiyu を実行した場合などは入れ替わりません。
+`jiyu doctor` の `Daemon binary` の行が二つの版を示し、`jiyu doctor --fix` がデーモンを起動し直します。
+
+`500 Internal Server Error` のように、デーモン自身が失敗したことを示す答えの場合は、`jiyu logs` を案内します。
+
+## sudo を求める操作が失敗した
+
+`/etc/resolver` と `/etc/hosts` への書き込みと削除には、sudo を使います。
+パスワードを入力しなかったり、間違えたりすると、次のように示して失敗します。
+
+```
+error: `sudo /usr/bin/tee` did not succeed (exit status: 1); sudo needs your password here, so run the command again to retry
+```
+
+同じコマンドをもう一度実行して、パスワードを入力してください。
+Root CA の登録が失敗した場合は、jiyu は手で登録する手順を示し、そのほかの設定を続けます ([導入と撤去](getting-started.md#jiyu-init-を実行する))。
+
+## jiyu run がコマンドを起動できない
+
+`jiyu run -- <command>` に渡したコマンドが見つからなければ、次のように示して失敗します。
+
+```
+error: running pnpx: there is no such command; check its spelling, and that it is installed and on PATH
+```
+
+コマンド名の綴りと、そのコマンドを導入してあるか、`PATH` の通った場所にあるかを確認してください。
+`jiyu run` は、`--` のあとの最初の語をコマンドとして、シェルを介さずに起動します。
+そのため、シェルのエイリアスや関数は使えません。
+
 ## 何が起きたかを追う
 
 デーモンが何をしたかは、次のコマンドで追うことができます。
@@ -274,6 +339,7 @@ jiyu logs -f
 既定では末尾の 200 行を表示し、`-n` で行数を変え、`-f` で続きを追います。
 ログの実体は `~/.local/state/jiyu/daemon.log` です。
 デーモンは launchd の下で動くため、ログはここに溜まります。
+ログには色付けの制御文字を含めないため、`grep` での検索やファイルへの保存、不具合の報告にそのまま使えます。
 
 記録しているのは、検知のイベント (URL の割り当てと停止、回収)、待ち受けの取得、設定の読み取りの失敗、通知の結果です。
 プロキシが運べなかったリクエストと、開発サーバーがエラーで答えたリクエストも、そのつど一行ずつ出ます。

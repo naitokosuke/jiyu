@@ -206,12 +206,15 @@ fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn quote(path: &Path) -> String {
-    quoted(&path.to_string_lossy())
+fn quote(path: &Path, shell: Shell) -> String {
+    quoted(&path.to_string_lossy(), shell)
 }
 
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+fn quoted(text: &str, shell: Shell) -> String {
+    match shell {
+        Shell::Fish => format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'")),
+        Shell::Zsh | Shell::Bash => format!("'{}'", text.replace('\'', r"'\''")),
+    }
 }
 
 pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String {
@@ -222,8 +225,8 @@ pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String 
     for change in changes.iter().cloned().chain(bypassed) {
         let name = &change.name;
         let _ = match (change.value, shell) {
-            (Some(value), Shell::Fish) => writeln!(out, "set -gx {name} {}", quoted(&value)),
-            (Some(value), _) => writeln!(out, "export {name}={}", quoted(&value)),
+            (Some(value), Shell::Fish) => writeln!(out, "set -gx {name} {}", quoted(&value, shell)),
+            (Some(value), _) => writeln!(out, "export {name}={}", quoted(&value, shell)),
             (None, Shell::Fish) => writeln!(out, "set -e {name}"),
             (None, _) => writeln!(out, "unset {name}"),
         };
@@ -274,7 +277,16 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
     let ca = files.changes(assigned, |name| std::env::var(name).ok());
     apply(&mut child, &child_env(bypass.as_deref(), named.as_ref(), ca));
     let err = child.exec();
-    Err(err).with_context(|| format!("running {program}"))
+    Err(not_run(program, err))
+}
+
+fn not_run(program: &str, err: std::io::Error) -> anyhow::Error {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return anyhow::anyhow!(
+            "running {program}: there is no such command; check its spelling, and that it is installed and on PATH"
+        );
+    }
+    anyhow::Error::new(err).context(format!("running {program}"))
 }
 
 /// 起動への非介在 states this as a closed list, so it is assembled in one
@@ -400,8 +412,12 @@ async fn name_this_run(command: String) -> Option<jiyu_api::Reserved> {
         // config that reads the variable will otherwise fail further on
         // and blame itself.
         Ok(Err(err)) => {
+            let why = match err.downcast_ref::<crate::client::NoAnswer>() {
+                Some(no_answer) => format!("no jiyu daemon answers at {}", no_answer.socket().display()),
+                None => crate::report::said(&err),
+            };
             warn(&format!(
-                "no {URL_VAR} for this run ({err:#}); `jiyu doctor` tells what is wrong"
+                "no {URL_VAR} for this run ({why}); `jiyu doctor` tells what is wrong"
             ));
             None
         }
@@ -426,6 +442,24 @@ mod tests {
     use jiyu_core::table::{Entry, Holders, Key, Place};
 
     use super::*;
+
+    #[test]
+    fn a_command_that_is_not_there_is_named() {
+        let said = format!(
+            "{:#}",
+            not_run("pnpx", std::io::Error::from(std::io::ErrorKind::NotFound))
+        );
+        assert!(said.starts_with("running pnpx: "), "{said}");
+        assert!(said.contains("on PATH"), "{said}");
+        let said = format!(
+            "{:#}",
+            not_run(
+                "./dev",
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+            )
+        );
+        assert!(said.starts_with("running ./dev: "), "{said}");
+    }
     fn record(worktree: Option<&str>, dir: &str) -> Record {
         let name = Origin::Plain { dir: "x".into() }.base_name();
         Record {

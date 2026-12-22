@@ -107,7 +107,7 @@ impl ControlServer {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                bail!("another jiyu daemon is already running on {}", path.display());
+                bail!(already_running(path));
             }
             Err(fs::TryLockError::Error(err)) => {
                 return Err(err).with_context(|| format!("locking {}", lock_path.display()));
@@ -117,7 +117,7 @@ impl ControlServer {
         // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
-                bail!("another jiyu daemon is already running on {}", path.display());
+                bail!(already_running(path));
             }
             fs::remove_file(path).with_context(|| format!("removing stale socket {}", path.display()))?;
         }
@@ -154,11 +154,15 @@ impl ControlServer {
             // permissions already keep others out, and this holds even if
             // they are loosened.
             let peer = stream.peer_cred().ok().map(|cred| cred.uid());
+            if !peer_allowed(peer, jiyu_platform::current_uid()) {
+                tracing::warn!(?peer, "refused a control connection from another user");
+                continue;
+            }
             let api = api.clone();
             tokio::spawn(async move {
                 let service = service_fn(move |req| {
                     let api = api.clone();
-                    async move { Ok::<_, Infallible>(answer(&api, peer, req).await) }
+                    async move { Ok::<_, Infallible>(answer(&api, req).await) }
                 });
                 if let Err(err) = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -175,10 +179,11 @@ impl ControlServer {
     }
 }
 
-async fn answer(api: &Api, peer: Option<u32>, req: Request<Incoming>) -> Response<Body> {
-    if peer != Some(jiyu_platform::current_uid()) {
-        return empty(StatusCode::FORBIDDEN);
-    }
+fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
+    peer == Some(own)
+}
+
+async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
     match (req.method(), req.uri().path()) {
         (&Method::GET, STATUS_PATH) => json(&Status {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -583,12 +588,25 @@ pub fn mark_start() {
 
 fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let meta = fs::metadata(dir)?;
+    let meta = fs::metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
     if meta.uid() != jiyu_platform::current_uid() {
-        bail!("{} is owned by another user", dir.display());
+        bail!(
+            "{} is owned by another user, so jiyu will not keep its control socket there; \
+             `chown` it to yourself or remove it",
+            dir.display()
+        );
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("making {} private", dir.display()))?;
     Ok(())
+}
+
+fn already_running(socket: &Path) -> String {
+    format!(
+        "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
+         or with Ctrl-C where `jiyu daemon run` is running, before starting another",
+        socket.display()
+    )
 }
 
 pub async fn shutdown_signal() {
@@ -734,5 +752,28 @@ mod tests {
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
         std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+    }
+
+    #[test]
+    fn only_the_daemons_own_user_may_connect() {
+        let own = jiyu_platform::current_uid();
+        assert!(peer_allowed(Some(own), own));
+        assert!(!peer_allowed(Some(own.wrapping_add(1)), own));
+        assert!(!peer_allowed(Some(0), 501));
+        assert!(!peer_allowed(None, own));
+    }
+
+    #[tokio::test]
+    async fn a_second_daemon_is_told_how_to_stop_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let _first = ControlServer::bind(&socket).await.unwrap();
+        let Err(err) = ControlServer::bind(&socket).await else {
+            panic!("a second daemon bound the same socket");
+        };
+        let said = format!("{err:#}");
+        assert!(said.contains("already running on"), "{said}");
+        assert!(said.contains("run/jiyu.sock"), "{said}");
+        assert!(said.contains("`jiyu daemon stop`"), "{said}");
     }
 }

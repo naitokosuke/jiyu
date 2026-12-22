@@ -38,19 +38,19 @@ pub fn ca_dir() -> anyhow::Result<PathBuf> {
 pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let Ok(status) = crate::client::status(&socket).await else {
-        eprintln!(
+        crate::report::error(
             "The browser sends its HTTPS through the jiyu daemon, which is not running; \
-             `jiyu daemon start` starts it."
+             `jiyu daemon start` starts it.",
         );
         return Ok(ExitCode::FAILURE);
     };
     let Some(proxy) = status.browser_proxy else {
-        eprintln!(
+        crate::report::error(format!(
             "The running daemon does not listen on {} for the browser: another program holds it, \
              or the daemon is older than this jiyu. `jiyu doctor` says which, and names the \
              program; once it lets go, jiyu takes the port within seconds.",
             proxy_addr()
-        );
+        ));
         return Ok(ExitCode::FAILURE);
     };
     let url = match url {
@@ -73,7 +73,7 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Err(said) => {
-            eprintln!("{said}");
+            crate::report::error(said);
             Ok(ExitCode::FAILURE)
         }
     }
@@ -110,7 +110,7 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
         return Err(format!(
             "jiyu browser starts {}, and none of them is in /Applications or ~/Applications. \
              Safari and Firefox cannot be started with a profile, a proxy and a CA of their own, \
-             so interception works in none of them.",
+             so interception works in none of them. Install one of them and run `jiyu browser` again.",
             or_list(&CHROMIUM)
         ));
     };
@@ -282,5 +282,13 @@ mod tests {
         assert!(profile_dir().unwrap().starts_with(&data));
         assert!(ca_dir().unwrap().starts_with(&data));
         assert_ne!(ca_dir().unwrap(), crate::ca::dir().unwrap());
+    }
+
+    #[test]
+    fn without_a_browser_it_says_which_to_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = start(&Fake::default(), &launch(dir.path())).unwrap_err();
+        assert!(said.contains("Google Chrome"), "{said}");
+        assert!(said.contains("run `jiyu browser` again"), "{said}");
     }
 }
