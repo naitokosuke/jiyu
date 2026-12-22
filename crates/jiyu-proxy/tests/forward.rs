@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{HOST_NAME, body_text, dev_server, dev_server_https};
+use common::{HOST_NAME, body_text, dev_server, dev_server_https, dev_server_on};
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
@@ -451,17 +451,16 @@ async fn stopped_dev_server_is_a_bad_gateway() {
 #[tokio::test]
 async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
     // A port nothing listens on yet, so the first request is refused.
-    let addr = {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        taken.local_addr().unwrap()
-    };
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
     let proxy = proxy_to(http(addr)).await;
 
     let refused = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
 
     // The same address, listening again — as the same process would.
-    let served = dev_server(&addr.to_string()).await;
+    let (served, _) = dev_server_on(socket.listen(1024).unwrap());
     assert_eq!(served, addr);
 
     let answered = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;

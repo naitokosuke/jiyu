@@ -32,7 +32,10 @@ pub(crate) async fn dev_server(bind: &str) -> SocketAddr {
 /// The same dev server, counting the connections it accepted, which tells
 /// whether the proxy opens one per request or keeps them.
 pub(crate) async fn dev_server_counting(bind: &str) -> (SocketAddr, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind(bind).await.unwrap();
+    dev_server_on(TcpListener::bind(bind).await.unwrap())
+}
+
+pub(crate) fn dev_server_on(listener: TcpListener) -> (SocketAddr, Arc<AtomicUsize>) {
     let addr = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicUsize::new(0));
     let counter = accepted.clone();
