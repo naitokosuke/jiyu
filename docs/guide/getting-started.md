@@ -27,7 +27,13 @@ curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | 
 インストールスクリプトはシェルの設定ファイルを変更しません。
 置いた場所が `PATH` に無ければ、そのことを伝えます。
 
-Homebrew の formula は、まだ用意していません。
+Homebrew では、このリポジトリを tap として追加してから導入します。
+
+```sh
+brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
+brew install naitokosuke/jiyu/jiyu
+```
+
 Intel の Mac 向けのバイナリは配布しないため、Intel の Mac では、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドしてください。
 
 ## jiyu init を実行する

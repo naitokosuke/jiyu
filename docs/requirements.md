@@ -355,9 +355,8 @@ TLD を置き換えていて ([ADR](adr/0002-default-tld-localhost.md))、jiyu �
 jiyu は単一の実行可能バイナリとして配布し、外部依存の事前インストールを要しません ([ADR](adr/0001-pure-rust-single-binary.md))。
 一部の機能が外部コマンドを要する場合も、そのコマンドが無いことは機能の縮退にとどめます。
 
-導入経路は Homebrew とインストールスクリプトの二つとし、インストールスクリプトを先に用意します ([#210](https://github.com/naitokosuke/jiyu/issues/210))。
-どちらの経路も、同じリリースの binary を要します。
-インストールスクリプトはそれだけで足りますが、Homebrew はさらに tap を要するため、インストールスクリプトを先に用意します。
+導入経路は Homebrew とインストールスクリプトの二つです ([#210](https://github.com/naitokosuke/jiyu/issues/210))。
+どちらの経路も、同じリリースの binary を導入します。
 
 インストールスクリプトは、リポジトリの直下にある `install.sh` です。
 このスクリプトは GitHub のリリースから Apple Silicon 向けの binary を取得し、SHA-256 を照合して、既定では `~/.local/bin` に配置します。
@@ -379,7 +378,11 @@ binary は、macOS のランナーでビルドします。
 
 最初のリリースは v0.1.0 です。
 
-Homebrew の formula は、まだ用意していません。
+Homebrew の formula は、このリポジトリの `Formula/jiyu.rb` です。
+別の tap のリポジトリは作らず、`brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu` でこのリポジトリを tap にします。
+formula はリリースの binary をそのまま導入し、Apple Silicon の macOS だけを対象とします。
+リリースを公開したあと、formula の URL と SHA-256 をその版へ更新する PR を出します。
+CI は、PR ごとに macOS のランナーでこの tap から導入し、`brew test` と `brew audit` を実行します。
 
 ### 動作環境
 
