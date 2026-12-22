@@ -606,6 +606,10 @@ fn a_machine_that_declined_start_at_login_is_sent_to_doctor_fix() {
     let doctor = machine.jiyu(&["doctor"]);
     assert!(!doctor.stdout.contains("Run `jiyu init`"), "{doctor:?}");
     assert!(doctor.stdout.contains("jiyu doctor --fix"), "{doctor:?}");
+    let at = |title: &str| doctor.stdout.find(title).unwrap_or_else(|| panic!("{doctor:?}"));
+    assert!(at("Daemon") < at("Clients"), "{doctor:?}");
+    assert!(at("Clients") < at("Config"), "{doctor:?}");
+    assert!(!doctor.stderr.contains("asking"), "{doctor:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
