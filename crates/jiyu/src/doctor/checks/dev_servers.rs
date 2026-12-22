@@ -18,12 +18,17 @@ pub(super) fn host_check_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
         .iter()
         .filter_map(|server| {
             let check = server.rejected.as_ref()?;
+            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            let change = jiyu_core::compat::by_framework(&check.framework).map_or_else(
+                || format!("change {}", check.file),
+                |known| known.change_for(host),
+            );
             Some(Finding {
                 title: "Host check",
                 state: State::Failing,
                 detail: format!(
-                    "{}'s host check turned {} away; add \".localhost\" to {}:\n{}",
-                    check.framework, server.url, check.file, check.diff
+                    "{}'s host check turned {} away; {change}:\n{}",
+                    check.framework, server.url, check.diff
                 ),
                 fix: None,
             })
@@ -102,6 +107,86 @@ mod tests {
         assert!(detail.contains("https://main.shop.localhost"), "{detail}");
         assert!(detail.contains("vite.config.ts"), "{detail}");
         assert!(detail.contains("allowedHosts: [..., '.localhost']"), "{detail}");
+    }
+
+    #[test]
+    fn the_host_check_line_says_what_its_diff_does_for_every_framework_and_tld() {
+        for known in jiyu_core::compat::KNOWN {
+            for host in ["main.shop.localhost", "main.shop.test"] {
+                let mut server = running(&format!("https://{host}"));
+                server.rejected = Some(jiyu_api::HostCheck {
+                    framework: known.framework.to_owned(),
+                    file: known.file.to_owned(),
+                    diff: known.diff_for(host),
+                });
+                let servers = jiyu_api::Servers {
+                    running: vec![server],
+                    ..jiyu_api::Servers::default()
+                };
+                let findings = host_check_findings(&servers);
+                let (line, diff) = findings[0]
+                    .detail
+                    .split_once('\n')
+                    .expect("a diff under the line");
+                assert_eq!(diff, known.diff_for(host));
+                let entry = known.entry_for(host);
+                assert!(
+                    line.ends_with(&format!(
+                        "; add `{entry}` to `{}` in {}:",
+                        known.setting, known.file
+                    )),
+                    "{line}"
+                );
+                let added = diff.lines().find(|l| l.starts_with('+')).expect("an added line");
+                assert!(added.contains(&entry), "{entry} in {added}");
+                if host == "main.shop.test" {
+                    assert!(!line.contains(".localhost"), "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rails_host_check_line_names_the_regex_in_config_hosts() {
+        let host = "web.main.shop.test";
+        let rails = jiyu_core::compat::by_framework("Rails").expect("Rails is known");
+        let mut server = running(&format!("https://{host}"));
+        server.rejected = Some(jiyu_api::HostCheck {
+            framework: rails.framework.to_owned(),
+            file: rails.file.to_owned(),
+            diff: rails.diff_for(host),
+        });
+        let servers = jiyu_api::Servers {
+            running: vec![server],
+            ..jiyu_api::Servers::default()
+        };
+        let detail = &host_check_findings(&servers)[0].detail;
+        assert!(
+            detail.starts_with(
+                "Rails's host check turned https://web.main.shop.test away; add `/.*\\.test/` to \
+                 `config.hosts` in config/environments/development.rb:\n"
+            ),
+            "{detail}"
+        );
+        assert!(
+            detail.ends_with("+  config.hosts << /.*\\.test/\n end"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_framework_this_build_does_not_know_is_pointed_at_its_file() {
+        let mut servers = jiyu_api::Servers {
+            running: vec![running("https://main.shop.localhost")],
+            ..jiyu_api::Servers::default()
+        };
+        servers.running[0].rejected = Some(jiyu_api::HostCheck {
+            framework: "Next.js".into(),
+            file: "next.config.js".into(),
+            diff: "+  allowedDevOrigins: ['*.localhost'],".into(),
+        });
+        let detail = &host_check_findings(&servers)[0].detail;
+        assert!(detail.contains("away; change next.config.js:\n"), "{detail}");
     }
 
     #[test]
