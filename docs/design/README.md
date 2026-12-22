@@ -631,6 +631,12 @@ Cargo のワークスペースとし、次の crate に分けます。
 名前表の不変条件や縮退の表示の規則が、そうした規則に当たります。
 プロキシと PKI は外部の crate (hyper、rustls、rcgen) への依存が大きく、分けておけばコアの検証の構築を軽くすることができます。
 
+`unsafe` を書いてよいのは `jiyu-platform` だけです。
+ワークスペースの lint で `unsafe_code` を `forbid` にし、ほかの crate はテストと `xtask` も含めてこれを引き継ぎます。
+`jiyu-platform` は、この一行を除いた同じ lint を自分の `Cargo.toml` に持ち、両者が揃っていることを `crates/jiyu-platform/tests/lints.rs` が確かめます。
+テストに OS の呼び出しが要るとき (検知のテストでプロセスの名前を書き換えるなど) も、`jiyu-platform` の安全な関数を通します。
+FFI の確認と miri の対象を、この crate の中に閉じ込めるためです。
+
 ### `jiyu` の中のモジュール
 
 `jiyu` の中は、デーモンの部品と CLI の部品に分けます。

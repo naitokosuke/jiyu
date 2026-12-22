@@ -1,10 +1,8 @@
-// Runs in workerd: Miniflare gives it the BROWSER binding that void/image renders with
 import { html } from "void/html";
 import { withRuntimeEnv } from "void/_env";
 import { renderOgImage } from "void/image";
 import { mono, serif, type Card, type CardRequest } from "./fonts.ts";
 
-// The paper theme's light palette (@ox-content/theme-paper and the default colors)
 const ink = "#131a30";
 const muted = "#4f607b";
 const primary = "#4f6fae";
@@ -80,8 +78,6 @@ const style = html`<style>
     -webkit-line-clamp: 3;
     overflow: hidden;
   }
-  /* A full-width opening bracket draws in the right half of its square; pull it back by the
-     empty half, as the font's halt feature would, which the Google Fonts subsets lack */
   .open {
     margin-inline-start: -0.5em;
   }
@@ -127,8 +123,6 @@ const style = html`<style>
   }
 </style>`;
 
-// The character before the bracket gives the half back, so only a bracket that starts a line
-// moves: if the line breaks there, the margin is left at the end of the line above
 function title(text: string) {
   return text
     .split(/(.?[（「『【〔［｛〈《])/u)
@@ -170,7 +164,6 @@ function render(card: Card) {
 export default {
   async fetch(request: Request, env: unknown): Promise<Response> {
     const { card, fonts } = (await request.json()) as CardRequest;
-    // Void's own handlers give void/image the env; this bare worker hands it the BROWSER binding itself
     const png = await withRuntimeEnv(env, () =>
       renderOgImage(render(card), {
         lang: "ja",
