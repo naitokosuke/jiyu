@@ -497,3 +497,35 @@ mod tests {
         assert_eq!(announced, 2);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_connect_names_its_host_lowercased_and_its_port(
+            host in prop_oneof![
+                "[A-Za-z][A-Za-z0-9-]{0,9}(\\.[A-Za-z0-9-]{1,10}){0,3}",
+                Just("[::1]".to_owned()),
+                Just("127.0.0.1".to_owned()),
+            ],
+            port in any::<u16>(),
+        ) {
+            let uri: Uri = format!("{host}:{port}").parse().unwrap();
+            let expected = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+            prop_assert_eq!(target_of(&uri), Some((expected, port)));
+        }
+
+        #[test]
+        fn any_connect_target_is_read_without_panicking(target in "[ -~]{0,30}") {
+            if let Ok(uri) = target.parse::<Uri>() {
+                let _ = target_of(&uri);
+            }
+        }
+    }
+}
