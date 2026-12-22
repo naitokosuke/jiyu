@@ -81,6 +81,101 @@ pub fn repo_name_from_remote(url: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+#[cfg(kani)]
+pub(crate) mod verification {
+    use super::*;
+    use crate::label::MAX_LABEL_LEN;
+    use crate::tld;
+
+    const MAX_NAME_LEN: usize = 253;
+
+    pub(crate) fn is_dns_label(label: &[u8]) -> bool {
+        !label.is_empty()
+            && label.len() <= MAX_LABEL_LEN
+            && label
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            && label[0] != b'-'
+            && label[label.len() - 1] != b'-'
+    }
+
+    pub(crate) fn is_name_under(host: &str, tld: &str) -> bool {
+        host.len() <= MAX_NAME_LEN
+            && host
+                .strip_suffix(tld)
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some()
+            && host.as_bytes().split(|b| *b == b'.').all(is_dns_label)
+    }
+
+    pub(crate) fn any_text<const N: usize>() -> String {
+        let bytes: [u8; N] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= N);
+        bytes[..len]
+            .iter()
+            .map(|b| {
+                kani::assume(b.is_ascii());
+                char::from(*b)
+            })
+            .collect()
+    }
+
+    fn any_suffixed(name: Name) -> Name {
+        let n: u32 = kani::any();
+        kani::assume(n < SUFFIX);
+        if kani::any() { name.with_suffix(n) } else { name }
+    }
+
+    const RAW: usize = 3;
+
+    const SUFFIX: u32 = 1000;
+
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn host_is_a_name_under_the_tld() {
+        let origin = if kani::any() {
+            Origin::Git {
+                repo: any_text::<RAW>(),
+                branch: kani::any::<bool>().then(any_text::<RAW>),
+                worktree_dir: any_text::<RAW>(),
+                subdir: kani::any::<bool>().then(any_text::<RAW>),
+            }
+        } else {
+            Origin::Plain {
+                dir: any_text::<RAW>(),
+            }
+        };
+        let tld = tld::verification::any_tld();
+
+        let host = any_suffixed(origin.base_name()).host(tld.as_str());
+
+        assert!(is_name_under(&host, tld.as_str()));
+    }
+
+    fn long_text() -> String {
+        let len: usize = kani::any();
+        kani::assume(len >= MAX_LABEL_LEN - 1 && len <= MAX_LABEL_LEN + 1);
+        "a".repeat(len)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(210)]
+    fn host_of_the_longest_labels_fits() {
+        let origin = Origin::Git {
+            repo: long_text(),
+            branch: Some(long_text()),
+            worktree_dir: String::new(),
+            subdir: Some(long_text()),
+        };
+        let tld = tld::verification::any_tld();
+
+        let host = any_suffixed(origin.base_name()).host(tld.as_str());
+
+        assert!(is_name_under(&host, tld.as_str()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
