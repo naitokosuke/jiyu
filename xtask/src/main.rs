@@ -5,6 +5,7 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
+mod measure;
 mod mutants;
 mod probe;
 mod prune;
@@ -73,7 +74,7 @@ const CI: &[Check] = &[
 /// 99th percentile (#113), the idle measurement the processor share
 /// (#139). What they still judge on any machine is judged there too, so
 /// a failure here is the change and not the load.
-const MEASURE: &[Check] = &[Check {
+const MEASURE: Check = Check {
     name: "measurements",
     args: &[
         "test",
@@ -84,13 +85,17 @@ const MEASURE: &[Check] = &[Check {
         "--nocapture",
     ],
     needs: None,
-}];
+};
 
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     match task.as_deref() {
         Some("ci") => run("ci", CI),
-        Some("measure") => run("measure", MEASURE),
+        Some("measure") => {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            measure::run(&cargo, &MEASURE)
+        }
+        Some("measure-compare") => measure::compare(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("mutants") => {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
             if !has_subcommand(&cargo, "mutants") {
@@ -104,13 +109,18 @@ fn main() -> ExitCode {
         Some("prune-worktrees") => prune::run(),
         Some("probe-dev") => probe::dev(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
-            eprintln!("usage: cargo xtask <ci | measure | mutants | probe | prune-worktrees>");
+            eprintln!(
+                "usage: cargo xtask <ci | measure | measure-compare | mutants | probe | prune-worktrees>"
+            );
             eprintln!();
             eprintln!(
                 "  ci         run the checks GitHub Actions runs: format, lint, test, and dependencies"
             );
             eprintln!(
-                "  measure    run the measurements behind the requirements' numbers, in a release build"
+                "  measure    run the measurements behind the requirements' numbers, in a release build, into target/measurements.tsv"
+            );
+            eprintln!(
+                "  measure-compare  print a Markdown table of two measure runs' measurements.tsv, main's first"
             );
             eprintln!(
                 "  mutants    run the pull request's mutation testing on what changed against origin/main"

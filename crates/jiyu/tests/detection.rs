@@ -1079,6 +1079,11 @@ async fn urls_arrive_within_the_requirement_at_size() {
         took.len(),
     );
     println!(
+        "measured: URL arrival, median = {:.1} ms",
+        median.as_secs_f64() * 1e3
+    );
+    println!("measured: URL arrival, p95 = {:.1} ms", p95.as_secs_f64() * 1e3);
+    println!(
         "  the loop scanned every {cadence:?} while this ran, of the {:?} it may stretch to; the \
          {SERVERS} standing dev servers took {standing_took:?} to have their URLs; the clock \
          stops at the announcement, one channel send from the notification",

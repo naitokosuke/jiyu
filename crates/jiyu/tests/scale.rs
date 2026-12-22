@@ -382,6 +382,10 @@ async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
         watched.len(),
         cost / rounds,
     );
+    println!(
+        "measured: activity summary, per round = {:.1} µs",
+        (cost / rounds).as_secs_f64() * 1e6
+    );
     assert!(
         cost / rounds < listing,
         "the summary is only worth taking while it is cheaper than listing"
@@ -430,6 +434,7 @@ async fn idle_detection_stays_under_the_processor_target() {
     let cpu = after.cpu.saturating_sub(before.cpu);
     let share = cpu.as_secs_f64() / watched.as_secs_f64() * 100.0;
     println!("idle detection: {cpu:?} of processor time in {watched:?} ({share:.2}% of one core)");
+    println!("measured: idle detection, processor share = {share:.3} %");
     println!(
         "  the cheap path was taken in {} of {scans} scans; the work itself costs this machine \
          {:.2}% of a core before and {:.2}% after, with {} and {} changes to what is listening",
@@ -590,6 +595,14 @@ async fn the_state_at_size_stays_within_the_memory_target() {
         megabytes(empty),
         megabytes(usage.peak_memory),
         names.len(),
+    );
+    println!(
+        "measured: memory at size, resident = {} MB",
+        megabytes(usage.resident_memory)
+    );
+    println!(
+        "measured: memory at size, peak = {} MB",
+        megabytes(usage.peak_memory)
     );
     println!(
         "  this is the test process and not a daemon: no test starts one. What an idle daemon \
