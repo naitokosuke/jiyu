@@ -68,7 +68,12 @@ pub enum Fix {
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
-    let findings = diagnose(true).await?;
+    let before = !fix && before_init().await;
+    let findings = diagnose(!before).await?;
+    if before {
+        print!("{}", report_before_init(&findings));
+        return Ok(exit_code(&findings));
+    }
 
     if fix {
         let ask = Asker::new(assume_yes);
@@ -286,6 +291,28 @@ pub fn report(findings: &[Finding]) -> String {
     out
 }
 
+async fn before_init() -> bool {
+    let answers = match jiyu_platform::paths::control_socket() {
+        Ok(socket) => crate::client::status(&socket).await.is_ok(),
+        Err(_) => false,
+    };
+    !answers && crate::silence::never_set_up()
+}
+
+fn report_before_init(findings: &[Finding]) -> String {
+    let mut out = format!("{}\n\n", crate::silence::NOT_SET_UP);
+    for f in findings {
+        let mark = match f.state {
+            State::Ok => "✓",
+            State::Failing | State::Unknown => "·",
+            State::Declined => "-",
+        };
+        let first = f.detail.lines().next().unwrap_or_default();
+        let _ = writeln!(out, "{mark} {:<16} {first}", f.title);
+    }
+    out
+}
+
 fn exit_code(findings: &[Finding]) -> ExitCode {
     if findings.iter().any(|f| f.state == State::Failing) {
         ExitCode::FAILURE
@@ -382,6 +409,26 @@ mod tests {
         assert!(out.starts_with("✗ Trust"));
         assert!(out.contains("fix: jiyu doctor --fix"));
         assert_eq!(exit_code(&[finding(State::Failing, None)]), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn a_machine_never_set_up_is_sent_to_init_without_the_steps_by_hand() {
+        let findings = [Finding {
+            title: "Trust",
+            state: State::Failing,
+            detail: "browsers and curl warn about jiyu's certificates\n  /usr/bin/sudo /usr/bin/security add-trusted-cert".into(),
+            fix: Some(Fix::Trust),
+        }];
+        let out = report_before_init(&findings);
+        assert!(
+            out.lines()
+                .next()
+                .is_some_and(|line| line.contains("`jiyu init`")),
+            "{out}"
+        );
+        assert!(out.contains("browsers and curl warn"), "{out}");
+        assert!(!out.contains("add-trusted-cert"), "{out}");
+        assert!(!out.contains("doctor --fix"), "{out}");
     }
 
     #[test]
