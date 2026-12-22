@@ -262,3 +262,56 @@ mod tests {
         assert_eq!(left.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_release_tag_is_read_as_its_version(
+            major in any::<u64>(),
+            minor in any::<u64>(),
+            patch in any::<u64>(),
+            v in any::<bool>(),
+        ) {
+            let tag = format!("{}{major}.{minor}.{patch}", if v { "v" } else { "" });
+            prop_assert_eq!(version_of(&tag), Some((major, minor, patch)));
+            let location = format!("https://github.com/naitokosuke/jiyu/releases/tag/{tag}");
+            prop_assert_eq!(tag_from_location(&location), Some(tag.as_str()));
+        }
+
+        #[test]
+        fn any_tag_read_as_a_version_is_written_by_that_version(tag in "\\PC{0,20}|v?[0-9]{1,3}(\\.[0-9]{1,3}){1,4}") {
+            if let Some((major, minor, patch)) = version_of(&tag) {
+                prop_assert_eq!(tag.trim_start_matches('v').split('.').count(), 3);
+                prop_assert_eq!(version_of(&format!("v{major}.{minor}.{patch}")), Some((major, minor, patch)));
+            }
+        }
+
+        #[test]
+        fn any_redirect_names_one_tag_or_none(location in "\\PC{0,40}(/releases/tag/\\PC{0,10})?") {
+            if let Some(tag) = tag_from_location(&location) {
+                prop_assert!(!tag.is_empty());
+                prop_assert!(!tag.contains('/'));
+            }
+        }
+
+        #[test]
+        fn a_checksum_file_matches_only_the_archive_it_was_written_for(
+            archive in prop::collection::vec(any::<u8>(), 0..64),
+            other in prop::collection::vec(any::<u8>(), 0..64),
+            upper in any::<bool>(),
+        ) {
+            let digest = crate::approval::digest(&archive);
+            let digest = if upper { digest.to_ascii_uppercase() } else { digest };
+            let file = format!("{digest}  jiyu-aarch64-apple-darwin.tar.gz\n");
+            prop_assert!(checksum_matches(&file, &archive));
+            prop_assert_eq!(checksum_matches(&file, &other), archive == other);
+        }
+    }
+}
