@@ -85,6 +85,7 @@ fn fifty_listeners_add_little_to_a_round_of_detection() {
     let mut processes = Processes::new();
     let _ = round(&mut processes, 0, own_uid);
     let without = rounds(&mut processes, own_uid);
+    let before = listening();
 
     let listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
@@ -95,13 +96,22 @@ fn fifty_listeners_add_little_to_a_round_of_detection() {
         "the listeners of this test are candidates: {candidates}"
     );
     let with = rounds(&mut processes, own_uid);
-    println!("detection: {without:?} of processor time, {with:?} with {SERVERS} listeners of this test's");
+    let after = listening();
+    println!(
+        "detection: {without:?} of processor time for {before} listening sockets, {with:?} for {after} with {SERVERS} of this test's"
+    );
 
+    let added = with.saturating_sub(without);
     assert!(
-        with < without * OURS,
-        "{SERVERS} listeners took a round from {without:?} to {with:?}"
+        added * before < without * after.saturating_sub(before) * OURS,
+        "{SERVERS} listeners added {added:?} to a round of {without:?} over {before} sockets ({after} with them)"
     );
     drop(listeners);
+}
+
+fn listening() -> u32 {
+    let sockets = listen::listening_tcp().expect("listing listeners").len();
+    u32::try_from(sockets.max(1)).expect("a count of sockets")
 }
 
 fn rounds(processes: &mut Processes, own_uid: u32) -> Duration {
