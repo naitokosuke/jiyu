@@ -1064,6 +1064,15 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_leaf_is_still_good_and_one_at_its_expiry_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leaf = authority(&dir).issue("main.shop.localhost").unwrap();
+        assert!(leaf.still_good());
+        leaf.not_after = OffsetDateTime::now_utc();
+        assert!(!leaf.still_good());
+    }
+
+    #[test]
     fn a_scope_of_no_names_is_the_loopback_addresses_alone() {
         assert_eq!(permitted_scope(&[]), "the loopback addresses");
         assert_eq!(

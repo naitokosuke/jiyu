@@ -300,6 +300,13 @@ mod tests {
     }
 
     #[test]
+    fn debug_names_the_tld_and_keeps_the_authority_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolver(&dir);
+        assert_eq!(format!("{r:?}"), r#"Resolver { tld: "localhost", .. }"#);
+    }
+
+    #[test]
     fn unassigned_names_get_a_leaf_that_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
         let r = resolver(&dir);
