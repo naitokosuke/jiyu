@@ -350,6 +350,12 @@ pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
     }
 }
 
+pub fn lagged_line(lagged: jiyu_api::Lagged) -> String {
+    let missed = lagged.missed;
+    let events = if missed == 1 { "event" } else { "events" };
+    format!("Fell behind and missed {missed} {events}; the list as it is now:")
+}
+
 pub fn event_line(event: &jiyu_api::Event) -> String {
     use jiyu_api::Event;
     match event {
@@ -953,6 +959,44 @@ mod tests {
             }),
             "! trust: untrusted"
         );
+        assert_eq!(
+            event_line(&Event::Reclaimed { url: url() }),
+            "x https://main.shop.localhost  (removed: its worktree, branch, or directory is gone)"
+        );
+        assert_eq!(
+            event_line(&Event::Recovered { item: "trust".into() }),
+            "✓ trust works again"
+        );
+    }
+
+    #[test]
+    fn an_open_command_without_a_number_asks_for_help() {
+        assert_eq!(watch_command("o"), Some(WatchCommand::Help));
+        assert_eq!(watch_command("ofirst"), Some(WatchCommand::Help));
+        assert_eq!(watch_command("-1"), Some(WatchCommand::Help));
+    }
+
+    #[test]
+    fn sharing_on_no_network_says_so() {
+        let line = shared_line(&jiyu_api::Network::default(), 0);
+        assert_eq!(
+            line,
+            "Shared on the local network, but this machine is on none right now"
+        );
+    }
+
+    #[test]
+    fn a_port_another_user_holds_points_at_doctor() {
+        let servers = Servers {
+            reserved: vec![reserved(4000, "docs", jiyu_api::Standing::Taken { by: None })],
+            ..Servers::default()
+        };
+        let out = ls(&servers, false);
+        assert!(
+            out.contains("port 4000 for `docs` belongs to another user on this machine"),
+            "{out}"
+        );
+        assert!(out.contains("run `jiyu doctor`"), "{out}");
     }
 
     #[test]

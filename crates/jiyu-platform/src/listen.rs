@@ -67,6 +67,61 @@ pub fn activity_summary(watched: &[u32]) -> Option<u64> {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct PeerOwners {
+    last: std::sync::Mutex<HashMap<SocketAddr, u32>>,
+}
+
+impl PeerOwners {
+    pub fn owner(&self, local: SocketAddr, peer: SocketAddr) -> Option<u32> {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = owner_of_peer(local, peer, last.get(&peer).copied());
+        match found {
+            Some(pid) => last.insert(peer, pid),
+            None => last.remove(&peer),
+        };
+        found
+    }
+}
+
+pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let serves = |pid: i32| macos::serves_peer(pid, local, peer);
+        if let Some(hinted) = hint.and_then(|pid| i32::try_from(pid).ok())
+            && macos::owned_by_this_user(hinted)
+            && serves(hinted)
+        {
+            return u32::try_from(hinted).ok();
+        }
+        macos::pids_of_this_user()
+            .into_iter()
+            .find(|pid| serves(*pid))
+            .and_then(|pid| u32::try_from(pid).ok())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (local, hint);
+        let pids: Vec<u32> = listening_tcp()
+            .ok()?
+            .into_iter()
+            .filter(|socket| covers(socket.addr, peer))
+            .map(|socket| socket.pid)
+            .collect();
+        let uid = crate::current_uid();
+        let owners = Processes::new().inspect(&pids);
+        pids.into_iter()
+            .find(|pid| owners.get(pid).and_then(|info| info.uid) == Some(uid))
+    }
+}
+
+fn covers(listening: SocketAddr, peer: SocketAddr) -> bool {
+    listening.port() == peer.port() && (listening.ip() == peer.ip() || listening.ip().is_unspecified())
+}
+
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::struct_field_names,
@@ -127,6 +182,41 @@ mod macos {
     }
 
     fn listening_addr(pid: i32, fd: i32) -> Option<SocketAddr> {
+        let tcp = tcp_socket(pid, fd)?;
+        if tcp.tcpsi_state != LISTEN {
+            return None;
+        }
+        let inet = tcp.tcpsi_ini;
+        end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr)
+    }
+
+    pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr) -> bool {
+        socket_fds(pid)
+            .iter()
+            .filter_map(|fd| tcp_socket(pid, *fd))
+            .any(|tcp| {
+                let inet = tcp.tcpsi_ini;
+                let Some(here) = end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr) else {
+                    return false;
+                };
+                if tcp.tcpsi_state == LISTEN {
+                    return super::covers(here, peer);
+                }
+                here == peer && end(inet.insi_vflag, inet.insi_fport, &inet.insi_faddr) == Some(local)
+            })
+    }
+
+    pub(super) fn owned_by_this_user(pid: i32) -> bool {
+        bsd_info(pid).is_some_and(|info| info.pbi_uid == crate::current_uid())
+    }
+
+    fn end(vflag: u8, raw_port: c_int, addr: &InAddr46) -> Option<SocketAddr> {
+        let port = u16::from_be(u16::try_from(raw_port & 0xffff).ok()?);
+        let ip = local_addr(vflag, addr)?;
+        Some(SocketAddr::new(ip, port))
+    }
+
+    fn tcp_socket(pid: i32, fd: i32) -> Option<TcpSockinfo> {
         // SAFETY: socket_fdinfo is plain data, so zeroes are a valid value.
         let mut info = unsafe { std::mem::zeroed::<SocketFdInfo>() };
         let size = c_int::try_from(size_of::<SocketFdInfo>()).ok()?;
@@ -144,26 +234,18 @@ mod macos {
             return None;
         }
         // SAFETY: `soi_kind` says the TCP arm of the union is the live one.
-        let tcp = unsafe { info.psi.soi_proto.pri_tcp };
-        if tcp.tcpsi_state != LISTEN {
-            return None;
-        }
-        let inet = tcp.tcpsi_ini;
-        // The port sits in the low half of an int, as it goes on the wire.
-        let port = u16::from_be(u16::try_from(inet.insi_lport & 0xffff).ok()?);
-        let ip = local_addr(&inet)?;
-        Some(SocketAddr::new(ip, port))
+        Some(unsafe { info.psi.soi_proto.pri_tcp })
     }
 
-    fn local_addr(inet: &InSockinfo) -> Option<IpAddr> {
-        if inet.insi_vflag & INI_IPV4 != 0 {
+    fn local_addr(vflag: u8, addr: &InAddr46) -> Option<IpAddr> {
+        if vflag & INI_IPV4 != 0 {
             // SAFETY: the flag says the four-byte slot is the live one.
-            let raw = unsafe { inet.insi_laddr.ina_46.i46a_addr4.s_addr };
+            let raw = unsafe { addr.ina_46.i46a_addr4.s_addr };
             return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
         }
-        if inet.insi_vflag & INI_IPV6 != 0 {
+        if vflag & INI_IPV6 != 0 {
             // SAFETY: the flag says the sixteen-byte slot is the live one.
-            let raw = unsafe { inet.insi_laddr.ina_6.addr8 };
+            let raw = unsafe { addr.ina_6.addr8 };
             return Some(IpAddr::V6(Ipv6Addr::from(raw)));
         }
         None
@@ -613,6 +695,63 @@ mod macos {
     }
 
     #[cfg(test)]
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn word() -> impl Strategy<Value = String> {
+            "[ -~]{1,12}"
+        }
+
+        fn answer(argc: usize, exec_path: &str, padding: usize, strings: &[String]) -> Vec<u8> {
+            let mut buf = c_int::try_from(argc).unwrap().to_ne_bytes().to_vec();
+            buf.extend_from_slice(exec_path.as_bytes());
+            buf.resize(buf.len() + 1 + padding, 0);
+            for word in strings {
+                buf.extend_from_slice(word.as_bytes());
+                buf.push(0);
+            }
+            buf
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+            #[test]
+            fn a_command_line_and_its_marker_are_read_as_the_kernel_wrote_them(
+                exec_path in "[a-z/]{0,16}",
+                padding in 0usize..8,
+                argv in prop::collection::vec(word(), 1..5),
+                environment in prop::collection::vec("[A-Z_]{1,8}=[ -~]{0,8}", 0..4),
+                marked in any::<bool>(),
+            ) {
+                let mut strings = argv.clone();
+                strings.extend(environment.iter().cloned());
+                if marked {
+                    strings.push(format!("{RUN_MARKER}=1"));
+                }
+                strings.extend([String::new(), format!("{RUN_MARKER}=dyld")]);
+                let buf = answer(argv.len(), &exec_path, padding, &strings);
+                let marked = marked || environment.iter().any(|entry| entry.split('=').next() == Some(RUN_MARKER));
+                prop_assert_eq!(parse_proc_args(&buf), Arguments::Read { argv, marked });
+            }
+
+            #[test]
+            fn any_answer_from_the_kernel_is_read_without_panicking(
+                buf in prop::collection::vec(any::<u8>(), 0..96),
+                argc in prop_oneof![Just(None), any::<c_int>().prop_map(Some)],
+            ) {
+                let mut buf = buf;
+                if let Some(argc) = argc {
+                    buf.splice(..buf.len().min(size_of::<c_int>()), argc.to_ne_bytes());
+                }
+                let _ = parse_proc_args(&buf);
+            }
+        }
+    }
+
+    #[cfg(test)]
     mod tests {
         use super::*;
 
@@ -980,6 +1119,43 @@ impl Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_far_end_of_a_connection_to_this_process_is_this_process() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = listener.local_addr().unwrap();
+        let stream = std::net::TcpStream::connect(peer).unwrap();
+        let local = stream.local_addr().unwrap();
+        let own = Some(std::process::id());
+
+        assert_eq!(owner_of_peer(local, peer, None), own, "before accept");
+        let (_accepted, _) = listener.accept().unwrap();
+        assert_eq!(owner_of_peer(local, peer, None), own, "after accept");
+        assert_eq!(owner_of_peer(local, peer, Some(1)), own, "a wrong hint");
+
+        let owners = PeerOwners::default();
+        assert_eq!(owners.owner(local, peer), own);
+        assert_eq!(owners.owner(local, peer), own, "from the hint");
+
+        drop(listener);
+        let free = SocketAddr::from(([127, 0, 0, 1], peer.port()));
+        let elsewhere = SocketAddr::from(([127, 0, 0, 1], local.port().wrapping_add(1)));
+        assert_eq!(
+            owner_of_peer(elsewhere, free, own),
+            None,
+            "nobody listens there now"
+        );
+    }
+
+    #[test]
+    fn a_listener_covers_its_own_address_and_any_on_its_port() {
+        let peer: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        assert!(covers(peer, peer));
+        assert!(covers("0.0.0.0:3000".parse().unwrap(), peer));
+        assert!(covers("[::]:3000".parse().unwrap(), peer));
+        assert!(!covers("[::1]:3000".parse().unwrap(), peer));
+        assert!(!covers("127.0.0.1:3001".parse().unwrap(), peer));
+    }
 
     #[test]
     fn finds_a_socket_this_process_listens_on() {

@@ -601,6 +601,16 @@ mod tests {
     }
 
     #[test]
+    fn ties_sent_over_the_api_come_back_as_the_same_entries() {
+        let mut ports = Ports::default();
+        ports.add(3000, PathBuf::from("/src/shop"));
+        ports.add(8080, PathBuf::from("/src/blog"));
+
+        let back: Vec<crate::ports::Entry> = tied(&ports).into_iter().map(Into::into).collect();
+        assert_eq!(back, ports.ports);
+    }
+
+    #[test]
     fn every_name_ends_in_the_tld_the_core_was_given() {
         let mut state = state().with_tld("test".parse().unwrap());
         let mut log = Log::default();

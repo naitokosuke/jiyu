@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
 
+use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::limits::{Limits, Slots, accept, auto_builder};
@@ -84,8 +85,9 @@ impl Default for Timeouts {
 
 pub struct Proxy {
     routes: SharedRoutes,
-    http: Client<HttpConnector, Body>,
-    https: Client<HttpsConnector<HttpConnector>, Body>,
+    http: Client<crate::owner::Checked, Body>,
+    https: Client<HttpsConnector<crate::owner::Checked>, Body>,
+    owners: crate::owner::Slot,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -130,6 +132,8 @@ impl Proxy {
         connector.set_nodelay(true);
         connector.set_connect_timeout(Some(timeouts.connect));
         connector.enforce_http(false);
+        let owners = crate::owner::Slot::default();
+        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
             .https_only()
@@ -140,6 +144,7 @@ impl Proxy {
             routes,
             http: Client::builder(executor.clone()).build(connector),
             https: Client::builder(executor).build(tls),
+            owners,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -170,6 +175,12 @@ impl Proxy {
     #[must_use]
     pub fn limited(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    #[must_use]
+    pub fn checking_owners(self, check: crate::owner::OwnerCheck) -> Self {
+        let _ = self.owners.set(check);
         self
     }
 
@@ -476,10 +487,9 @@ struct Conn {
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
     let slots = Slots::new(&proxy.limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener, &slots).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
         tokio::spawn(serve_connection(
             stream,
@@ -523,10 +533,9 @@ where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
     let slots = Slots::new(&limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener, &slots).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let answer = answer.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
@@ -582,10 +591,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
     let slots = Slots::new(&proxy.limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener, &slots).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {

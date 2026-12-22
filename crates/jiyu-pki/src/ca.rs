@@ -1,10 +1,9 @@
 //! The machine's CA: a name-constrained root and intermediate (ADR 0015),
 //! and leaf certificates issued by the intermediate (ADR 0004).
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -132,20 +131,15 @@ fn make(
         intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
 
-    fs::create_dir_all(dir).map_err(at(dir))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(at(dir))?;
+    jiyu_platform::private::create_dir(dir).map_err(at(dir))?;
     match intermediate_key {
-        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob(), 0o600)?,
-        CaKey::File(key) => write(
-            &dir.join(INTERMEDIATE_KEY_FILE),
-            key.serialize_pem().as_bytes(),
-            0o600,
-        )?,
+        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob())?,
+        CaKey::File(key) => write(&dir.join(INTERMEDIATE_KEY_FILE), key.serialize_pem().as_bytes())?,
     }
-    write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes(), 0o644)?;
-    write(&dir.join(PERMITTED_FILE), permitted.as_bytes(), 0o644)?;
+    write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes())?;
+    write(&dir.join(PERMITTED_FILE), permitted.as_bytes())?;
     // Written last: its presence means the CA is complete.
-    write(&dir.join(ROOT_FILE), root.pem().as_bytes(), 0o644)?;
+    write(&dir.join(ROOT_FILE), root.pem().as_bytes())?;
     Ok(())
 }
 
@@ -280,7 +274,10 @@ impl rcgen::SigningKey for CaKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
         match self {
             Self::Enclave(key) => key.sign(message).map_err(|err| {
-                tracing::error!(%err, "the Secure Enclave did not sign");
+                tracing::error!(
+                    %err,
+                    "the Secure Enclave did not sign with the CA's key, so no certificate is issued; `jiyu trust --renew` makes a new CA"
+                );
                 rcgen::Error::RemoteKeyError
             }),
             Self::File(key) => key.sign(message),
@@ -444,19 +441,8 @@ fn at(path: &Path) -> impl FnOnce(io::Error) -> CaError {
     move |source| CaError::Io { path, source }
 }
 
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), CaError> {
-    write_file(path, bytes, mode).map_err(at(path))
-}
-
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+fn write(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
+    jiyu_platform::private::write(path, bytes).map_err(at(path))
 }
 
 #[cfg(test)]
@@ -632,7 +618,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_intermediate_key_is_written_and_it_is_private() {
+    fn only_the_intermediate_key_is_written_and_every_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         generate(dir.path(), &["localhost"]).unwrap();
         let mut files: Vec<String> = fs::read_dir(dir.path())
@@ -650,7 +638,9 @@ mod tests {
         assert_eq!(files, expected);
 
         let mode = |name: &str| fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(key_file), 0o600);
+        for file in expected {
+            assert_eq!(mode(file), 0o600, "{file}");
+        }
         assert_eq!(
             fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
             0o700
@@ -682,11 +672,10 @@ mod tests {
         write(
             &dir.path().join(INTERMEDIATE_KEY_FILE),
             key.serialize_pem().as_bytes(),
-            0o600,
         )
         .unwrap();
-        write(&dir.path().join(INTERMEDIATE_FILE), root.pem().as_bytes(), 0o644).unwrap();
-        write(&dir.path().join(ROOT_FILE), root.pem().as_bytes(), 0o644).unwrap();
+        write(&dir.path().join(INTERMEDIATE_FILE), root.pem().as_bytes()).unwrap();
+        write(&dir.path().join(ROOT_FILE), root.pem().as_bytes()).unwrap();
         assert!(!key_in_enclave(dir.path()));
         let ca = Authority::load(dir.path()).unwrap();
         assert_eq!(ca.spki, key.subject_public_key_info());
@@ -723,5 +712,104 @@ mod tests {
         generate(dir.path(), &["localhost"]).unwrap();
         assert!(exists(dir.path()));
         assert!(root_path(dir.path()).is_file());
+    }
+
+    #[test]
+    fn a_scope_of_no_names_is_the_loopback_addresses_alone() {
+        assert_eq!(permitted_scope(&[]), "the loopback addresses");
+        assert_eq!(
+            permitted_scope(&["localhost"]),
+            "names under .localhost and for the loopback addresses"
+        );
+        assert_eq!(
+            permitted_scope(&["localhost", "test", "dev"]),
+            "names under .localhost, .test and .dev and for the loopback addresses"
+        );
+    }
+
+    #[test]
+    fn removing_the_ca_takes_every_file_and_can_be_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+
+        remove(dir.path()).unwrap();
+        assert!(!exists(dir.path()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        remove(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_removed_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(INTERMEDIATE_FILE)).unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_FILE).join("x"), "").unwrap();
+
+        let (file, err) = remove(dir.path()).unwrap_err();
+        assert_eq!(file, INTERMEDIATE_FILE);
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_damaged_key_makes_the_ca_unusable_rather_than_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_KEY_FILE), "not a key").unwrap();
+
+        let err = Authority::load(dir.path()).err().unwrap();
+        assert!(
+            matches!(&err, CaError::Invalid { dir: d, .. } if d == dir.path()),
+            "{err}"
+        );
+        assert!(err.to_string().starts_with("the CA files in "), "{err}");
+    }
+
+    #[test]
+    fn a_damaged_enclave_key_makes_the_ca_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), "not a wrapped key").unwrap();
+
+        assert!(matches!(
+            Authority::load(dir.path()),
+            Err(CaError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn a_ca_with_its_key_file_gone_says_what_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+
+        let err = Authority::load(dir.path()).err().unwrap();
+        assert!(
+            matches!(&err, CaError::Io { path, .. } if *path == dir.path().join(INTERMEDIATE_KEY_FILE)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_damaged_certificate_beside_a_good_key_makes_the_ca_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        write(
+            &dir.path().join(INTERMEDIATE_KEY_FILE),
+            key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_FILE), "not a certificate").unwrap();
+        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+
+        assert!(matches!(
+            Authority::load(dir.path()),
+            Err(CaError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn a_leaf_just_issued_is_still_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let leaf = authority(&dir).issue("main.shop.localhost").unwrap();
+        assert!(leaf.still_good());
     }
 }

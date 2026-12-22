@@ -12,9 +12,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
+use crate::accept::Patience;
 
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -39,19 +39,28 @@ impl Slots {
     }
 }
 
-pub(crate) async fn accept(listener: &TcpListener, slots: &Slots) -> Option<(Held, SocketAddr)> {
-    let slot = slots.0.clone().acquire_owned().await.ok()?;
-    match listener.accept().await {
-        Ok((stream, peer)) => {
-            let _ = stream.set_nodelay(true);
-            Some((Held { stream, _slot: slot }, peer))
-        }
-        Err(err) => {
-            tracing::warn!(%err, "accepting a connection failed");
-            tokio::time::sleep(ACCEPT_BACKOFF).await;
-            None
-        }
-    }
+pub(crate) async fn accept(
+    listener: &TcpListener,
+    slots: &Slots,
+    patience: &mut Patience,
+) -> (Held, SocketAddr) {
+    let slot = slots
+        .0
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("the connection slots are never closed");
+    let (stream, peer) = patience
+        .accept(
+            || listener.accept(),
+            || match listener.local_addr() {
+                Ok(addr) => addr.to_string(),
+                Err(err) => format!("an address that cannot be read ({err})"),
+            },
+        )
+        .await;
+    let _ = stream.set_nodelay(true);
+    (Held { stream, _slot: slot }, peer)
 }
 
 pub(crate) fn auto_builder(limits: &Limits) -> auto::Builder<TokioExecutor> {

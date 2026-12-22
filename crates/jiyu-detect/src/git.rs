@@ -98,7 +98,7 @@ struct Found {
 
 fn worktree_of(dir: &Path) -> Option<Found> {
     let root = worktree_root(dir)?;
-    let common = common_git_dir(&root)?;
+    let common = common_git_dir(&root).filter(|common| common.is_dir())?;
     let repo_name = origin_url(&common)
         .as_deref()
         .and_then(repo_name_from_remote)
