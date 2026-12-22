@@ -235,7 +235,10 @@ mod tests {
         let hosts = HostsFile::at(dir.path());
 
         let err = hosts.registered().unwrap_err();
-        assert!(matches!(&err, HostsError::Read(path, _) if path == dir.path()), "{err}");
+        assert!(
+            matches!(&err, HostsError::Read(path, _) if path == dir.path()),
+            "{err}"
+        );
         assert!(matches!(
             hosts.add(&names(&["main.shop.localhost"])),
             Err(HostsError::Read(..))

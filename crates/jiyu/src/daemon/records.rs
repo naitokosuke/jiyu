@@ -172,7 +172,9 @@ mod tests {
             assert_eq!(seen.recv().await, Some(value));
         }
         drop(publish);
-        saving.await.expect("the saving loop ends when nothing publishes any more");
+        saving
+            .await
+            .expect("the saving loop ends when nothing publishes any more");
         assert_eq!(seen.recv().await, None);
     }
 }

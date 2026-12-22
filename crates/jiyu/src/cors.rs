@@ -323,7 +323,10 @@ mod tests {
             root_of(&servers, "main.shop.localhost"),
             Some(PathBuf::from("/src/shop"))
         );
-        assert_eq!(root_of(&servers, "blog.localhost"), Some(PathBuf::from("/src/blog")));
+        assert_eq!(
+            root_of(&servers, "blog.localhost"),
+            Some(PathBuf::from("/src/blog"))
+        );
         assert_eq!(root_of(&servers, "gone.localhost"), None);
     }
 
@@ -336,7 +339,10 @@ mod tests {
 
         let err = save(root.path(), "api", "http://localhost:3000").err().unwrap();
         let said = format!("{err:#}");
-        assert!(said.contains("is written in a way jiyu cannot add a line to"), "{said}");
+        assert!(
+            said.contains("is written in a way jiyu cannot add a line to"),
+            "{said}"
+        );
         assert!(
             said.contains("write `origin = \"http://localhost:3000\"` under `[rewrite.api]`"),
             "{said}"
@@ -357,11 +363,17 @@ mod tests {
             ),
             "{approved}"
         );
-        assert!(approved.ends_with("It takes effect within a few seconds."), "{approved}");
+        assert!(
+            approved.ends_with("It takes effect within a few seconds."),
+            "{approved}"
+        );
 
         for standing in [Standing::Changed, Standing::Unapproved] {
             let unapproved = said(&saved, &refusal, "http://localhost:3000", standing);
-            assert!(unapproved.ends_with("run `jiyu setup` there to approve it."), "{unapproved}");
+            assert!(
+                unapproved.ends_with("run `jiyu setup` there to approve it."),
+                "{unapproved}"
+            );
         }
     }
 

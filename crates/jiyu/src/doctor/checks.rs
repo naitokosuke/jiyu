@@ -1610,7 +1610,10 @@ mod tests {
             Some(&jiyu_api::Standing::Free),
         );
         assert_eq!(free.state, State::Failing);
-        assert_eq!(free.detail, "port 8481 is free now, and jiyu takes it within seconds");
+        assert_eq!(
+            free.detail,
+            "port 8481 is free now, and jiyu takes it within seconds"
+        );
 
         let unasked = interception_finding(Some(&interception_row(false, false)), None);
         assert_eq!(unasked.detail, "port 8481 is held by another program");
@@ -1644,7 +1647,11 @@ mod tests {
         };
         let finding = network_finding(true, Some(&servers));
         assert_eq!(finding.state, State::Unknown);
-        assert!(finding.detail.contains("has not read `lan = true` yet"), "{}", finding.detail);
+        assert!(
+            finding.detail.contains("has not read `lan = true` yet"),
+            "{}",
+            finding.detail
+        );
 
         let shared = jiyu_api::Servers {
             health: vec![network_row(true, None)],

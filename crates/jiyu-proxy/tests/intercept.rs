@@ -84,7 +84,7 @@ struct Setup {
     browser_root: CertificateDer<'static>,
     api_port: u16,
     api_cert: CertificateDer<'static>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 async fn setup(intercepted: bool) -> Setup {
@@ -136,7 +136,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
         browser_root,
         api_port,
         api_cert,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -358,19 +358,24 @@ async fn a_domain_that_cannot_be_reached_is_answered_with_a_bad_gateway_naming_i
     drop(closed);
     let mut stream = TcpStream::connect(setup.intercept).await.unwrap();
     stream
-        .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").as_bytes())
+        .write_all(
+            format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
         .await
         .unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
-    assert!(answer.contains(&format!("{target} could not be reached")), "{answer}");
+    assert!(
+        answer.contains(&format!("{target} could not be reached")),
+        "{answer}"
+    );
 }
 
 #[tokio::test]
 async fn a_declared_domain_is_left_to_a_tunnel_while_the_browsers_ca_cannot_be_read() {
     let setup = setup(true).await;
-    ca::remove(setup._dir.path()).unwrap();
+    ca::remove(setup.dir.path()).unwrap();
     for _ in 0..2 {
         let (stream, head) = connect(&setup).await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");

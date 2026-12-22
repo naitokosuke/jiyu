@@ -334,7 +334,13 @@ mod tests {
             std::future::pending::<()>().await;
         });
         assert_eq!(
-            shows_a_page(addr, Scheme::Http, "web.main.shop.localhost", Duration::from_secs(5)).await,
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
             Answer::NoPage { status: 403 }
         );
     }

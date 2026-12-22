@@ -719,7 +719,10 @@ mod tests {
         fs::write(dir.path().join(INTERMEDIATE_KEY_FILE), "not a key").unwrap();
 
         let err = Authority::load(dir.path()).err().unwrap();
-        assert!(matches!(&err, CaError::Invalid { dir: d, .. } if d == dir.path()), "{err}");
+        assert!(
+            matches!(&err, CaError::Invalid { dir: d, .. } if d == dir.path()),
+            "{err}"
+        );
         assert!(err.to_string().starts_with("the CA files in "), "{err}");
     }
 

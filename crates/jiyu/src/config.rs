@@ -713,7 +713,12 @@ mod tests {
             Some(origin)
         );
 
-        for theirs in ["[]", "{\"rewrite\": []}", "{\"rewrite\": {\"api\": 1}}", "{\"services\": "] {
+        for theirs in [
+            "[]",
+            "{\"rewrite\": []}",
+            "{\"rewrite\": {\"api\": 1}}",
+            "{\"services\": ",
+        ] {
             assert_eq!(with_origin(json, theirs, "api", origin), None, "{theirs}");
         }
     }

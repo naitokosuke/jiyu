@@ -139,8 +139,7 @@ mod tests {
 
     #[test]
     fn the_status_of_an_older_daemon_still_reads() {
-        let status: Status =
-            serde_json::from_str(r#"{"daemon_version":"0.0.9","api_version":1}"#).unwrap();
+        let status: Status = serde_json::from_str(r#"{"daemon_version":"0.0.9","api_version":1}"#).unwrap();
         assert_eq!(
             status,
             Status {
@@ -153,7 +152,8 @@ mod tests {
         );
 
         let usage: Usage =
-            serde_json::from_str(r#"{"uptime_seconds":1.0,"cpu_seconds":0.5,"peak_memory_bytes":7}"#).unwrap();
+            serde_json::from_str(r#"{"uptime_seconds":1.0,"cpu_seconds":0.5,"peak_memory_bytes":7}"#)
+                .unwrap();
         assert_eq!(usage.resident_memory_bytes, 0);
         assert_eq!(usage.peak_memory_bytes, 7);
     }
@@ -187,7 +187,10 @@ mod tests {
 
     #[test]
     fn a_take_without_a_process_to_stop_round_trips() {
-        let take = Take { port: 3000, stop: None };
+        let take = Take {
+            port: 3000,
+            stop: None,
+        };
         let text = serde_json::to_string(&take).unwrap();
         assert_eq!(serde_json::from_str::<Take>(&text).unwrap(), take);
         assert!(serde_json::from_str::<Take>(r#"{"port":70000,"stop":null}"#).is_err());

@@ -609,7 +609,11 @@ mod tests {
 
     #[test]
     fn a_refusal_says_where_to_give_the_permission_or_what_failed() {
-        assert!(Refusal::NoPermission.to_string().contains("Privacy & Security, Local Network"));
+        assert!(
+            Refusal::NoPermission
+                .to_string()
+                .contains("Privacy & Security, Local Network")
+        );
         assert_eq!(Refusal::Failed("it broke".into()).to_string(), "it broke");
     }
 
