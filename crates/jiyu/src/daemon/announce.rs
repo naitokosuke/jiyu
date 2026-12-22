@@ -1,7 +1,6 @@
 //! What happens when a URL is assigned for the first time (ADR 0018):
 //! the browser opens it, and the notifier is told about it.
 
-
 use tokio::sync::mpsc;
 
 use super::state;
