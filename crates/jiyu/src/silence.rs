@@ -40,7 +40,7 @@ impl Cause {
     pub fn read() -> Self {
         // A home directory jiyu cannot find is not a plist that is missing,
         // so the question moves on to launchd rather than claiming an answer.
-        let installed = std::env::home_dir().is_none_or(|home| service::plist_path(&home).exists());
+        let installed = std::env::home_dir().is_none_or(|home| service::definition_path(&home).exists());
         cause(starts::recorded(), installed, service::is_loaded)
     }
 

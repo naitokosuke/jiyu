@@ -61,6 +61,7 @@ LISTEN の列挙、プロセス情報の取得、gix でのリポジトリの読
 * 制御 API は、Unix ドメインソケットで HTTP と JSON を受け、コアへの問い合わせと操作に変換します。
 * 更新の監視は、導入元のバイナリの変化を確認し、デーモン自身を新しい版へ入れ替えます ([ADR 0019](../adr/0019-macos-app-bundle.md))。
 * 標準ポートの取り直しは、標準ポートを持たないときに限り、空くのを待って LaunchAgent を読み込み直させます ([ADR 0006](../adr/0006-standard-ports.md))。
+  Linux では、systemd の利用者のサービスを起動し直させます ([ADR 0047](../adr/0047-linux-standard-ports.md))。
 * 承認済みの設定の読み直しは、稼働中の開発サーバーのルートごとに、承認した内容のプロジェクト設定だけを読みます。
   読むのは、3 秒ごとと、承認が変化したときです。
   読んだ結果から、名前ごとの書き換えと許可ヘッダーとパスごとの転送先の表を、プロキシへ渡します ([ADR 0038](../adr/0038-approved-rewrite.md)、[ADR 0041](../adr/0041-path-forward.md))。
@@ -244,6 +245,7 @@ PID は使い回されるため、PID だけを鍵にして持ち越すと、別
 取得元には、launchd のソケット渡し、ワイルドカード bind とループバック以外の接続の切断、LaunchDaemon、通常の bind の四つがあります。
 標準ポートについては、[ADR 0006](../adr/0006-standard-ports.md) の順に試します。
 launchd のソケット渡しが成り立つかは、まだ確認していません ([実装時に確認する事項](../tech-notes/implementation-checks.md))。
+Linux では、`cap_net_bind_service` を付けた jiyu の複製が、通常の bind で標準ポートを取得します ([ADR 0047](../adr/0047-linux-standard-ports.md))。
 この分け方であれば、結果がどちらでも本体は変わりません。
 
 役割は次のとおりとします。
@@ -587,7 +589,7 @@ CLI とデーモンの置き場所が食い違った場合は、`jiyu doctor` �
 
 OS ごとに異なる処理は、機能ごとの小さなトレイトの裏に置きます。
 
-* 標準ポートの取得元 (launchd のソケット渡し、systemd の socket unit など)
+* 標準ポートの取得元 (launchd のソケット渡し、capability を付けた複製による bind)
 * LISTEN の列挙とプロセスの作業ディレクトリの取得 (OS の呼び出しだけで、差分や判定は持たない)
 * 信頼ストアの登録先ごとの点検と登録
 * 自動起動の登録 (LaunchAgent、`systemctl --user`)
@@ -643,6 +645,7 @@ Cargo のワークスペースとし、次の crate に分けます。
 * `records` は、コアが公開した内容の永続化と、回収を担います。
 * `listeners` は、待ち受けの取得と TLS の設定を担います。
 * `retake` は、標準ポートが空くのを待ち、LaunchAgent を読み込み直させます ([ADR 0006](../adr/0006-standard-ports.md))。
+  Linux では、失敗の終了コードで終わり、systemd に次のデーモンを起動させます ([ADR 0047](../adr/0047-linux-standard-ports.md))。
 * `network` は、同一ネットワークへの公開を担います ([ADR 0034](../adr/0034-network-ca.md))。
 * `intercept` は、`jiyu browser` のブラウザのための待ち受けと、インターセプトの対象の読み取りを担います ([ADR 0039](../adr/0039-chromium-profile-for-interception.md))。
 * `api` は、制御 API を担います。
@@ -849,9 +852,11 @@ MISSED の生存率を PR に記し、生存率が増えた PR には理由を�
 ## まだ実装していないもの
 
 この文書の構成は、すべて実装しました。
-要件にあってまだ実装していないものは、次の一つです。
+要件にあって実装していないものは、ありません。
 
-* Linux で標準ポートを取得する経路 ([要件定義書](../requirements.md#動作環境))
+Linux で標準ポートを取得する経路は、capability を付けた jiyu の複製と systemd の利用者のサービスで実装しました ([ADR 0047](../adr/0047-linux-standard-ports.md))。
+ただし、Linux の実機ではまだ確かめていません ([実装時に確認する事項](../tech-notes/implementation-checks.md))。
+Linux での信頼ストアへの登録、名前解決の補助設定、通知は、要件が初期スコープに含めないものです ([要件定義書](../requirements.md#動作環境))。
 
 ## 残っている懸念
 

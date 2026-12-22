@@ -25,7 +25,7 @@ pub struct Handover {
 }
 
 impl Handover {
-    fn ask(&self) {
+    pub(super) fn ask(&self) {
         self.wanted.store(true, Ordering::Release);
         // `notify_one` leaves a permit behind when nobody is waiting yet,
         // so a handover decided in the moment before the control API

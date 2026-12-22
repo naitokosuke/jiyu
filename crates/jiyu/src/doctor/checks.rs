@@ -30,7 +30,7 @@ pub async fn diagnose() -> anyhow::Result<Vec<Finding>> {
     let socket = jiyu_platform::paths::control_socket()?;
     let daemon = client::status(&socket).await.ok();
     let home = crate::home()?;
-    let agent_installed = service::plist_path(&home).exists();
+    let agent_installed = service::definition_path(&home).exists();
     let agent_loaded = service::is_loaded();
 
     let crashing = match daemon {

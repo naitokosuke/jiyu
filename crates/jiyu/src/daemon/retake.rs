@@ -17,6 +17,7 @@ use std::time::Duration;
 use jiyu_platform::service;
 
 use super::starts;
+use super::upgrade::Handover;
 
 const EVERY: Duration = Duration::from_secs(10);
 
@@ -33,11 +34,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A daemon launchd did not start has no job to load again and no launchd
 /// to start a successor, so it would stop itself for nothing.
-pub fn wanted(started_at_login: bool, has_standard_ports: bool) -> bool {
-    cfg!(target_os = "macos") && started_at_login && !has_standard_ports
+pub fn wanted(started_at_login: bool, has_standard_ports: bool, others_hold_the_ports: bool) -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+        && started_at_login
+        && !has_standard_ports
+        && others_hold_the_ports
 }
 
-pub async fn watch(plist: PathBuf, log: PathBuf) {
+pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
     let addrs = standard_addrs();
     let mut asked_at = crate::doctor::ports::asked_at();
     let mut rounds = Rounds::default();
@@ -46,6 +50,18 @@ pub async fn watch(plist: PathBuf, log: PathBuf) {
         tokio::time::sleep(EVERY).await;
         if rounds.round(nothing_listens(&addrs).await, asked_at, starts::now()) == Step::Wait {
             continue;
+        }
+        if cfg!(target_os = "linux") {
+            tracing::info!(
+                "nothing has held ports 80 and 443 for {} seconds; this daemon exits so that systemd \
+                 starts one that binds them",
+                EVERY.as_secs() * u64::from(SETTLED),
+            );
+            if let Err(err) = crate::doctor::ports::note_ask() {
+                tracing::warn!(err = format!("{err:#}"), "noting the asking for the ports failed");
+            }
+            handover.ask();
+            return;
         }
         tracing::info!(
             "nothing has held ports 80 and 443 for {} seconds; loading jiyu's LaunchAgent again to \
@@ -233,8 +249,18 @@ mod tests {
 
     #[test]
     fn only_a_launchd_daemon_without_the_ports_looks_for_them() {
-        assert_eq!(wanted(true, false), cfg!(target_os = "macos"));
-        assert!(!wanted(true, true), "a daemon that has the ports must not look");
-        assert!(!wanted(false, false), "without launchd there is no job to load");
+        assert!(wanted(true, false, true));
+        assert!(
+            !wanted(true, true, true),
+            "a daemon that has the ports must not look"
+        );
+        assert!(
+            !wanted(false, false, true),
+            "without a service manager there is no successor"
+        );
+        assert!(
+            !wanted(true, false, false),
+            "ports nothing holds, refused for want of a capability, come back no sooner for a restart"
+        );
     }
 }
