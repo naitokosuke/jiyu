@@ -255,6 +255,116 @@ mod tests {
         assert_eq!(read_by(&behind), "api.main.shop.localhost");
     }
 
+    fn refusal(api: &str, allowed: &[&str]) -> CorsRefusal {
+        CorsRefusal {
+            project: "shop".into(),
+            api: api.into(),
+            host: format!("{api}.main.shop.localhost"),
+            path: "/v1/cart".into(),
+            method: "GET".into(),
+            origin: "https://main.shop.localhost".into(),
+            status: 200,
+            preflight: false,
+            reason: CorsReason::OtherOrigin,
+            allowed: allowed.iter().map(|origin| (*origin).to_owned()).collect(),
+            intercepted: false,
+        }
+    }
+
+    #[test]
+    fn every_origin_any_refusal_allows_is_a_choice_of_its_own() {
+        let refusals = [
+            refusal("api", &["http://localhost:3000", "http://localhost:5173"]),
+            refusal("auth", &[]),
+            refusal("pay", &["http://127.0.0.1:4000"]),
+        ];
+        let picked: Vec<(&str, &str)> = choices(&refusals)
+            .into_iter()
+            .map(|(refusal, origin)| (refusal.api.as_str(), origin))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                ("api", "http://localhost:3000"),
+                ("api", "http://localhost:5173"),
+                ("pay", "http://127.0.0.1:4000"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_worktree_saved_in_is_the_running_server_s_by_its_name() {
+        let server = |url: &str, worktree: Option<&str>, dir: &str| jiyu_api::RunningServer {
+            url: url.into(),
+            collides_with: None,
+            branch_now: None,
+            rejected: None,
+            refused_upgrade: None,
+            network_url: None,
+            place: jiyu_api::Place {
+                worktree: worktree.map(str::to_owned),
+                repo: None,
+                branch: None,
+                dir: dir.into(),
+            },
+            pid: 1,
+            pids: vec![1],
+            port: 5173,
+            process_name: "node".into(),
+        };
+        let servers = Servers {
+            running: vec![
+                server("https://main.shop.localhost", Some("/src/shop"), "/src/shop/web"),
+                server("https://blog.localhost", None, "/src/blog"),
+            ],
+            ..Servers::default()
+        };
+        assert_eq!(
+            root_of(&servers, "main.shop.localhost"),
+            Some(PathBuf::from("/src/shop"))
+        );
+        assert_eq!(root_of(&servers, "blog.localhost"), Some(PathBuf::from("/src/blog")));
+        assert_eq!(root_of(&servers, "gone.localhost"), None);
+    }
+
+    #[test]
+    fn a_config_jiyu_cannot_add_a_line_to_is_left_alone_and_the_line_to_write_named() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("jiyu.toml");
+        let theirs = "rewrite = { api = { referer = \"x\" } }\n";
+        std::fs::write(&config, theirs).unwrap();
+
+        let err = save(root.path(), "api", "http://localhost:3000").err().unwrap();
+        let said = format!("{err:#}");
+        assert!(said.contains("is written in a way jiyu cannot add a line to"), "{said}");
+        assert!(
+            said.contains("write `origin = \"http://localhost:3000\"` under `[rewrite.api]`"),
+            "{said}"
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), theirs);
+    }
+
+    #[test]
+    fn what_is_said_after_saving_depends_on_whether_the_file_stays_approved() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = save(root.path(), "api", "http://localhost:3000").unwrap();
+        let refusal = refusal("api", &["http://localhost:3000"]);
+
+        let approved = said(&saved, &refusal, "http://localhost:3000", Standing::Approved);
+        assert!(
+            approved.starts_with(
+                "✓ Saved: requests from the pages jiyu serves to https://api.main.shop.localhost show the API http://localhost:3000, in "
+            ),
+            "{approved}"
+        );
+        assert!(approved.ends_with("It takes effect within a few seconds."), "{approved}");
+
+        for standing in [Standing::Changed, Standing::Unapproved] {
+            let unapproved = said(&saved, &refusal, "http://localhost:3000", standing);
+            assert!(unapproved.ends_with("run `jiyu setup` there to approve it."), "{unapproved}");
+        }
+    }
+
     async fn approve_at(dir: &Path, saved: &Saved) -> Standing {
         approval::approve_at(
             &dir.join("run/jiyu.sock"),
