@@ -98,7 +98,11 @@ fn source_to_watch(bundle: &Path) -> Option<PathBuf> {
             None
         }
         Err(err) => {
-            tracing::warn!(%err, "reading jiyu.app's Info.plist failed");
+            tracing::warn!(
+                %err,
+                file = %bundle.join("Contents/Info.plist").display(),
+                "reading jiyu.app's Info.plist failed, so this daemon does not follow upgrades of its binary; `jiyu init` builds jiyu.app again"
+            );
             None
         }
     }

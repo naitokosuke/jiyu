@@ -3,6 +3,7 @@
 pub mod ca;
 pub mod loopback;
 pub mod resolver;
+pub mod root;
 
 pub use ca::{Authority, CaError};
 pub use resolver::Resolver;

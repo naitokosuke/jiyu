@@ -84,7 +84,7 @@ struct Setup {
     browser_root: CertificateDer<'static>,
     api_port: u16,
     api_cert: CertificateDer<'static>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 async fn setup(intercepted: bool) -> Setup {
@@ -136,7 +136,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
         browser_root,
         api_port,
         api_cert,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -189,6 +189,27 @@ async fn get(
 
 async fn text(res: Response<Incoming>) -> String {
     String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn a_websocket_the_domain_does_not_switch_to_gets_its_ordinary_answer() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+
+    let handshake = Request::get("/socket")
+        .header("host", "localhost")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(handshake).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "origin=(none)\nreferer=(none)\n");
 }
 
 #[tokio::test]
@@ -348,4 +369,48 @@ async fn anything_but_a_connect_is_turned_away() {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 405"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_domain_that_cannot_be_reached_is_answered_with_a_bad_gateway_naming_it() {
+    let setup = setup(false).await;
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("127.0.0.1:{}", closed.local_addr().unwrap().port());
+    drop(closed);
+    let mut stream = TcpStream::connect(setup.intercept).await.unwrap();
+    stream
+        .write_all(
+            format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(
+        answer.contains(&format!("{target} could not be reached")),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_domain_is_left_to_a_tunnel_while_the_browsers_ca_cannot_be_read() {
+    let setup = setup(true).await;
+    ca::remove(setup.dir.path()).unwrap();
+    for _ in 0..2 {
+        let (stream, head) = connect(&setup).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let tls = tls_trusting(stream, &setup.api_cert)
+            .await
+            .expect("the API's own certificate reaches the browser");
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let res = get(&mut sender, &format!("https://{PAGE}")).await;
+        assert_eq!(
+            text(res).await,
+            format!("origin=https://{PAGE}\nreferer=https://{PAGE}/cart\n")
+        );
+    }
 }

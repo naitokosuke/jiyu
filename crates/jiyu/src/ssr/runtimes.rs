@@ -81,7 +81,7 @@ fn parse_version(version: &str) -> (u32, u32, u32) {
 
 /// Bun reads `NODE_EXTRA_CA_CERTS` fully from 1.2.3, and the 1.3 line lost
 /// it until 1.3.2.
-fn bun_problem(version: &str) -> Option<String> {
+pub fn bun_problem(version: &str) -> Option<String> {
     let v = parse_version(version);
     let bad = v < (1, 2, 3) || ((1, 3, 0)..(1, 3, 2)).contains(&v);
     bad.then(|| format!("Bun {version} misses NODE_EXTRA_CA_CERTS; upgrade to 1.3.2 or later"))
@@ -115,5 +115,32 @@ mod tests {
         assert!(go_problem("1.26.7", true, true).is_none());
         assert!(go_problem("1.27rc1", true, false).is_none());
         assert!(go_problem("1.26.7", false, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_version_is_read_as_its_numbers_whatever_follows_them(
+            major in any::<u32>(),
+            minor in any::<u32>(),
+            patch in any::<u32>(),
+            suffix in "([a-z-]{1,4}[0-9]{0,2})?",
+        ) {
+            prop_assert_eq!(parse_version(&format!("{major}.{minor}.{patch}{suffix}")), (major, minor, patch));
+        }
+
+        #[test]
+        fn any_version_text_is_read_without_panicking(version in "\\PC{0,20}") {
+            let _ = parse_version(&version);
+            let _ = bun_problem(&version);
+        }
     }
 }

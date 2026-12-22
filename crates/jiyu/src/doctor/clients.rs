@@ -594,6 +594,11 @@ mod tests {
             detail.starts_with("node cannot open https://jiyu-doctor.localhost"),
             "{detail}"
         );
+        assert_eq!(
+            detail.lines().next(),
+            Some("node cannot open https://jiyu-doctor.localhost"),
+            "without a proxy the head says nothing about one"
+        );
         assert!(detail.contains("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "{detail}");
         assert!(detail.contains("NODE_EXTRA_CA_CERTS"), "{detail}");
         assert!(detail.contains("jiyu run -- <command>"), "{detail}");
