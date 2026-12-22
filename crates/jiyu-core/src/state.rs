@@ -519,7 +519,9 @@ impl From<TiedPort> for crate::ports::Entry {
 }
 
 pub fn url(tld: Tld, name: &Name) -> String {
-    format!("https://{}", name.host(tld.as_str()))
+    let mut url = String::from("https://");
+    name.push_host(&mut url, tld.as_str());
+    url
 }
 
 fn url_of(tld: Tld, record: &Record) -> String {
