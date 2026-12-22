@@ -731,6 +731,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
+ "proptest",
  "sysinfo",
  "tempfile",
  "thiserror",

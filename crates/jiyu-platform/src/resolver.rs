@@ -242,3 +242,44 @@ mod tests {
         assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn domain() -> impl Strategy<Value = String> {
+        "[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?){0,2}"
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn the_file_jiyu_writes_names_jiyu_on_its_port_and_no_other(
+            domain in domain(),
+            port in any::<u16>(),
+            other in any::<u16>(),
+        ) {
+            prop_assert!(is_domain(&domain));
+            let text = contents(&domain, port);
+            prop_assert!(names_jiyu(&text, port));
+            prop_assert_eq!(names_jiyu(&text, other), other == port);
+        }
+
+        #[test]
+        fn a_domain_that_passes_is_one_file_directly_in_the_resolver_directory(domain in "(\\PC|\\.\\.|/){0,20}") {
+            if is_domain(&domain) {
+                let path = path(&domain);
+                prop_assert_eq!(path.parent(), Some(Path::new(DIR)));
+                prop_assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(domain.as_str()));
+            }
+        }
+
+        #[test]
+        fn any_resolver_file_is_read_without_panicking(text in "(\\PC|\\n|nameserver |port ){0,80}", port in any::<u16>()) {
+            let _ = names_jiyu(&text, port);
+        }
+    }
+}
