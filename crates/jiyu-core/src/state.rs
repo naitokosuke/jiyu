@@ -186,10 +186,7 @@ impl State {
                 project,
                 rewritten_from,
             } => {
-                if self
-                    .approvals
-                    .apply(project.clone(), rewritten_from.as_deref(), now)
-                {
+                if self.approvals.apply(project.clone(), rewritten_from, now) {
                     tracing::info!(root = %project.root.display(), "approved the project config");
                 }
                 effects.answer = Some(Answer::Approval(self.approvals.standing(&project)));

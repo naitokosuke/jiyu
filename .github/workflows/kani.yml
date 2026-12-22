@@ -17,6 +17,8 @@ on:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/approval.rs"
+      - "crates/jiyu-core/src/view.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -66,6 +68,16 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: approval
+            harnesses: >-
+              --harness approval::verification::standing_answers_as_the_record_says
+              --harness approval::verification::approve_replaces_exactly_the_record_at_the_root
+              --harness approval::verification::a_rewrite_carries_only_approved_content
+          - group: view
+            harnesses: >-
+              --harness view::verification::host_strips_only_the_scheme
+              --harness view::verification::root_is_the_worktree_or_else_the_dir
+              --harness view::verification::health_of_finds_the_first_row_of_the_item
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1

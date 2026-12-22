@@ -252,3 +252,127 @@ pub struct ExcludedServer {
     pub process_name: String,
     pub reason: String,
 }
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+    use crate::health::Item;
+
+    const URL: usize = 10;
+    const ROWS: usize = 3;
+
+    fn any_text() -> String {
+        let bytes: [u8; URL] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= URL);
+        let mut out = Vec::with_capacity(URL);
+        for b in &bytes[..len] {
+            kani::assume(b.is_ascii());
+            out.push(*b);
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn any_url() -> String {
+        let text = any_text();
+        if kani::any() {
+            format!("https://{text}")
+        } else {
+            text
+        }
+    }
+
+    fn place(worktree: Option<String>, dir: String) -> Place {
+        Place {
+            worktree,
+            repo: None,
+            branch: None,
+            dir,
+        }
+    }
+
+    fn stripped(url: &str, host: &str) {
+        match url.strip_prefix("https://") {
+            Some(rest) => assert_eq!(host, rest),
+            None => assert_eq!(host, url),
+        }
+        assert!(url.ends_with(host));
+        assert!(!url.starts_with("https://") || host.len() + "https://".len() == url.len());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn host_strips_only_the_scheme() {
+        let url = any_url();
+        let running = RunningServer {
+            url: url.clone(),
+            collides_with: None,
+            branch_now: None,
+            rejected: None,
+            refused_upgrade: None,
+            network_url: None,
+            place: place(None, String::new()),
+            pid: 0,
+            pids: Vec::new(),
+            port: 0,
+            process_name: String::new(),
+        };
+        stripped(&url, running.host());
+        let stopped = StoppedName {
+            url: url.clone(),
+            place: place(None, String::new()),
+            last_used: 0,
+        };
+        stripped(&url, stopped.host());
+    }
+
+    #[kani::proof]
+    fn root_is_the_worktree_or_else_the_dir() {
+        let worktree = if kani::any() {
+            Some(String::from("w"))
+        } else {
+            None
+        };
+        let dir = String::from("d");
+        let p = place(worktree.clone(), dir.clone());
+        assert_eq!(p.root(), worktree.as_deref().unwrap_or(&dir));
+    }
+
+    fn any_item() -> Item {
+        let i: usize = kani::any();
+        kani::assume(i < Item::ALL.len());
+        Item::ALL[i]
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn health_of_finds_the_first_row_of_the_item() {
+        let len: usize = kani::any();
+        kani::assume(len <= ROWS);
+        let mut health = Vec::with_capacity(ROWS);
+        for _ in 0..len {
+            health.push(HealthStatus {
+                item: any_item().name().to_owned(),
+                ok: kani::any(),
+                cause: None,
+                fix: None,
+                declined: kani::any(),
+                lost: kani::any(),
+            });
+        }
+        let servers = Servers {
+            health,
+            ..Servers::default()
+        };
+        let item = any_item();
+
+        let found = servers.health_of(item);
+
+        let first = servers.health.iter().position(|h| h.item == item.name());
+        match (found, first) {
+            (Some(row), Some(i)) => assert!(core::ptr::eq(row, &servers.health[i])),
+            (None, None) => {}
+            _ => panic!(),
+        }
+    }
+}

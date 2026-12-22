@@ -13,15 +13,27 @@ use serde::{Deserialize, Serialize};
 /// ago goes. The same bound as the URLs kept (requirements: 規模).
 pub const LIMIT: usize = 500;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub type Approvals = ApprovalsOf<PathBuf, String>;
+pub type Approval = ApprovalOf<PathBuf, String>;
+pub type Project = ProjectOf<PathBuf, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Approvals {
-    pub approvals: Vec<Approval>,
+pub struct ApprovalsOf<P, D> {
+    pub approvals: Vec<ApprovalOf<P, D>>,
+}
+
+impl<P, D> Default for ApprovalsOf<P, D> {
+    fn default() -> Self {
+        Self {
+            approvals: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
-    pub project: Project,
+pub struct ApprovalOf<P, D> {
+    pub project: ProjectOf<P, D>,
     /// Seconds since the epoch. Says which approval goes first past
     /// [`LIMIT`], and which project was approved first.
     pub at: u64,
@@ -29,13 +41,13 @@ pub struct Approval {
 
 /// A project's config as it reads now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Project {
-    pub root: PathBuf,
+pub struct ProjectOf<P, D> {
+    pub root: P,
     /// The Git directory the worktrees of one repository share; `None`
     /// outside Git.
-    pub repository: Option<PathBuf>,
+    pub repository: Option<P>,
     /// SHA-256 of the file's bytes, in lowercase hex.
-    pub digest: String,
+    pub digest: D,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,8 +60,8 @@ pub enum Standing {
     Unapproved,
 }
 
-impl Approvals {
-    pub fn standing(&self, project: &Project) -> Standing {
+impl<P: PartialEq + Clone, D: PartialEq> ApprovalsOf<P, D> {
+    pub fn standing(&self, project: &ProjectOf<P, D>) -> Standing {
         let mut known = false;
         for approval in self
             .approvals
@@ -68,15 +80,15 @@ impl Approvals {
         }
     }
 
-    pub fn approves(&self, project: &Project) -> bool {
+    pub fn approves(&self, project: &ProjectOf<P, D>) -> bool {
         self.standing(project) == Standing::Approved
     }
 
     /// Approves the content in `project` at its root, in place of what was
     /// approved there before.
-    pub fn approve(&mut self, project: Project, now: u64) {
+    pub fn approve(&mut self, project: ProjectOf<P, D>, now: u64) {
         self.approvals.retain(|a| a.project.root != project.root);
-        self.approvals.push(Approval { project, at: now });
+        self.approvals.push(ApprovalOf { project, at: now });
         if self.approvals.len() > LIMIT
             && let Some(oldest) = self
                 .approvals
@@ -91,7 +103,7 @@ impl Approvals {
 
     /// `jiyu setup` without `rewritten_from`, and [`Approvals::rewritten`]
     /// with it. Whether the record changed.
-    pub fn apply(&mut self, project: Project, rewritten_from: Option<&str>, now: u64) -> bool {
+    pub fn apply(&mut self, project: ProjectOf<P, D>, rewritten_from: Option<D>, now: u64) -> bool {
         if let Some(before) = rewritten_from {
             return self.rewritten(before, project, now);
         }
@@ -103,10 +115,11 @@ impl Approvals {
     /// with `project`. The new content is approved only if the old one
     /// was: what the user chose and saved is the same assent as approving
     /// it, and it says nothing about content they never approved.
-    pub fn rewritten(&mut self, before: &str, project: Project, now: u64) -> bool {
-        let was = Project {
-            digest: before.to_owned(),
-            ..project.clone()
+    pub fn rewritten(&mut self, before: D, project: ProjectOf<P, D>, now: u64) -> bool {
+        let was = ProjectOf {
+            root: project.root.clone(),
+            repository: project.repository.clone(),
+            digest: before,
         };
         if !self.approves(&was) {
             return false;
@@ -116,7 +129,7 @@ impl Approvals {
     }
 }
 
-fn same_project(approved: &Project, project: &Project) -> bool {
+fn same_project<P: PartialEq, D>(approved: &ProjectOf<P, D>, project: &ProjectOf<P, D>) -> bool {
     approved.root == project.root
         || (project.repository.is_some() && approved.repository == project.repository)
 }
@@ -188,26 +201,26 @@ mod tests {
         let mut approvals = Approvals::default();
         approvals.approve(project("/src/shop", None, "a"), 1);
 
-        assert!(approvals.rewritten("a", project("/src/shop", None, "b"), 2));
+        assert!(approvals.rewritten("a".into(), project("/src/shop", None, "b"), 2));
         assert!(approvals.approves(&project("/src/shop", None, "b")));
 
         // A hand edit to "c", then a rewrite of that: "c" was never approved.
-        assert!(!approvals.rewritten("c", project("/src/shop", None, "d"), 3));
+        assert!(!approvals.rewritten("c".into(), project("/src/shop", None, "d"), 3));
         assert_eq!(
             approvals.standing(&project("/src/shop", None, "d")),
             Standing::Changed
         );
-        assert!(!approvals.rewritten("a", project("/src/blog", None, "b"), 4));
+        assert!(!approvals.rewritten("a".into(), project("/src/blog", None, "b"), 4));
         assert_eq!(approvals.approvals.len(), 1);
     }
 
     #[test]
     fn setup_always_changes_the_record_and_a_rewrite_only_from_approved_content() {
         let mut approvals = Approvals::default();
-        assert!(!approvals.apply(project("/src/shop", None, "b"), Some("a"), 1));
+        assert!(!approvals.apply(project("/src/shop", None, "b"), Some("a".into()), 1));
         assert!(approvals.approvals.is_empty());
         assert!(approvals.apply(project("/src/shop", None, "a"), None, 2));
-        assert!(approvals.apply(project("/src/shop", None, "b"), Some("a"), 3));
+        assert!(approvals.apply(project("/src/shop", None, "b"), Some("a".into()), 3));
         assert!(approvals.approves(&project("/src/shop", None, "b")));
     }
 
@@ -293,7 +306,7 @@ mod tests {
                     Op::Rewrite { root, repository, before, after } => {
                         let was = at(root, repository, before);
                         let model_carries = made.iter().any(|p| mine(p, &was) && p.digest == was.digest);
-                        let carried = approvals.rewritten(&was.digest, at(root, repository, after), now);
+                        let carried = approvals.rewritten(was.digest, at(root, repository, after), now);
                         prop_assert_eq!(carried, model_carries);
                         if carried {
                             let project = at(root, repository, after);
@@ -323,6 +336,120 @@ mod tests {
                 roots.dedup();
                 prop_assert_eq!(roots.len(), approvals.approvals.len(), "one approval per root");
             }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const RECORDS: usize = 3;
+
+    type Proved = ApprovalsOf<u8, u8>;
+    type Place = ProjectOf<u8, u8>;
+
+    fn any_project() -> Place {
+        Place {
+            root: kani::any(),
+            repository: kani::any(),
+            digest: kani::any(),
+        }
+    }
+
+    fn any_approvals() -> Proved {
+        let len: usize = kani::any();
+        kani::assume(len <= RECORDS);
+        let mut approvals = Vec::with_capacity(RECORDS + 1);
+        for _ in 0..len {
+            approvals.push(ApprovalOf {
+                project: any_project(),
+                at: kani::any(),
+            });
+        }
+        Proved { approvals }
+    }
+
+    fn one_per_root(approvals: &Proved) -> bool {
+        approvals.approvals.iter().enumerate().all(|(i, a)| {
+            approvals.approvals[i + 1..]
+                .iter()
+                .all(|b| b.project.root != a.project.root)
+        })
+    }
+
+    fn mine(made: &Place, asked: &Place) -> bool {
+        made.root == asked.root
+            || match asked.repository {
+                Some(r) => made.repository == Some(r),
+                None => false,
+            }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn standing_answers_as_the_record_says() {
+        let approvals = any_approvals();
+        let asked = any_project();
+
+        let standing = approvals.standing(&asked);
+
+        let approved = approvals
+            .approvals
+            .iter()
+            .any(|a| mine(&a.project, &asked) && a.project.digest == asked.digest);
+        let known = approvals.approvals.iter().any(|a| mine(&a.project, &asked));
+        assert_eq!(standing == Standing::Approved, approved);
+        assert_eq!(standing == Standing::Unapproved, !known);
+        assert_eq!(approvals.approves(&asked), approved);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn approve_replaces_exactly_the_record_at_the_root() {
+        let mut approvals = any_approvals();
+        kani::assume(one_per_root(&approvals));
+        let before = approvals.clone();
+        let project = any_project();
+        let now: u64 = kani::any();
+
+        approvals.approve(project.clone(), now);
+
+        assert!(approvals.approves(&project));
+        assert!(one_per_root(&approvals));
+        let (last, kept) = approvals.approvals.split_last().unwrap();
+        assert_eq!(last.project, project);
+        assert_eq!(last.at, now);
+        let mut others = before.approvals.iter().filter(|a| a.project.root != project.root);
+        for a in kept {
+            assert_eq!(Some(a), others.next());
+        }
+        assert!(others.next().is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_rewrite_carries_only_approved_content() {
+        let mut approvals = any_approvals();
+        kani::assume(one_per_root(&approvals));
+        let project = any_project();
+        let from: u8 = kani::any();
+        let now: u64 = kani::any();
+        let was = Place {
+            digest: from,
+            ..project.clone()
+        };
+        let approved_before = approvals.approves(&was);
+        let before = approvals.clone();
+
+        let rewrite: bool = kani::any();
+        let changed = approvals.apply(project.clone(), rewrite.then_some(from), now);
+
+        assert_eq!(changed, !rewrite || approved_before);
+        if changed {
+            assert!(approvals.approves(&project));
+        } else {
+            assert_eq!(approvals, before);
         }
     }
 }
