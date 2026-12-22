@@ -1,23 +1,16 @@
-#![allow(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "the CLI talks to the user on the terminal"
-)]
-
 use std::process::ExitCode;
 
 use clap::Parser;
 use jiyu::args::{Cli, Command, DaemonCommand, HostsCommand};
 
-use tracing_subscriber::EnvFilter;
-
-fn main() -> anyhow::Result<ExitCode> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with_writer(std::io::stderr)
-        .init();
-
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    jiyu::logs::init_tracing(matches!(
+        cli.command,
+        Command::Daemon {
+            command: DaemonCommand::Run | DaemonCommand::Reload
+        }
+    ));
     // The daemon leaves the main thread to the main dispatch queue, where
     // macOS may deliver clicks on notifications.
     #[cfg(target_os = "macos")]
@@ -34,7 +27,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 // launchd start the successor (ADR 0019).
                 Ok(code) => i32::from(code),
                 Err(err) => {
-                    eprintln!("Error: {err:?}");
+                    jiyu::report::failure(&err);
                     1
                 }
             };
@@ -42,7 +35,10 @@ fn main() -> anyhow::Result<ExitCode> {
         });
         jiyu_platform::notify::run_main_queue();
     }
-    runtime().block_on(run(cli))
+    runtime().block_on(run(cli)).unwrap_or_else(|err| {
+        jiyu::report::failure(&err);
+        ExitCode::FAILURE
+    })
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -84,6 +80,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
             DaemonCommand::Start => jiyu::init::start().await,
             DaemonCommand::Stop => jiyu::init::stop(),
+            DaemonCommand::Status => jiyu::daemon_status::run().await,
             DaemonCommand::Reload => jiyu::init::reload().await,
         },
         Command::NotificationPermission { request } => jiyu::notifications::permission_command(request),
