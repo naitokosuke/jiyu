@@ -56,3 +56,4 @@
 * [中間 CA の鍵を Secure Enclave の中で作り、包まれた形だけを保存する](0043-ca-key-in-secure-enclave.md)
 * [並行する手順を、小さな範囲のすべての順序で確かめる](0044-exploring-interleavings.md)
 * [TLS の鍵交換に X25519MLKEM768 を最初に選び、暗号の実装を aws-lc-rs に揃える](0045-post-quantum-key-exchange.md)
+* [`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)

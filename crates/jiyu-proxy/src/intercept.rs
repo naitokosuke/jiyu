@@ -406,7 +406,7 @@ fn leaf_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
 
 /// Read off the runtime's threads: the OS is asked about each CA, which
 /// can take a while.
-pub(crate) async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
+pub async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
     let pem = tokio::task::spawn_blocking(move || roots())
         .await
         .map_err(|err| err.to_string())?
