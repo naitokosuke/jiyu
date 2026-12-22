@@ -267,6 +267,7 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["watch", "x"], "unexpected argument 'x'"),
         (&["url", "x"], "unexpected argument 'x'"),
         (&["doctor", "--nope"], "unexpected argument '--nope'"),
+        (&["doctor", "--yes"], "required arguments were not provided"),
         (&["init", "--nope"], "unexpected argument '--nope'"),
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),

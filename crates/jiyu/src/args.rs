@@ -44,7 +44,7 @@ pub enum Command {
         #[arg(long)]
         fix: bool,
         /// With --fix, accept every recommended fix without asking
-        #[arg(long)]
+        #[arg(long, requires = "fix")]
         yes: bool,
     },
     /// Set up this machine once: trust the CA and start jiyu at login
