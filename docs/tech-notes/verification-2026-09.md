@@ -136,7 +136,7 @@ UNUserNotificationCenter を呼び出すだけの Swift のプログラムを作
 
 2026-11-10 に macOS 27.2 で、利用者が `jiyu hosts add` を実行しました。
 jiyu は `*.localhost` がすでにループバックへ解決されることを示し、管理者の認可を求めず、`/etc/hosts` に何も書き込みませんでした。
-これは、ほかの経路で名前を解決できる環境では何も登録しないという決定 ([jiyu hosts add / remove](../requirements.md#jiyu-hosts-add--remove)) のとおりです。
+これは、ほかの経路で名前を解決できる環境では何も登録しないという決定 ([jiyu hosts add / remove](../requirements.md#jiyu-hosts-add-remove)) のとおりです。
 実際に `/etc/hosts` に書き込んで解決するところまでは、名前を解決できないマシンで確認する事項として残っています。
 
 ## launchd のソケット渡しでの標準ポート（macOS 27）
