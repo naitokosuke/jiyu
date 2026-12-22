@@ -77,6 +77,19 @@ pub use jiyu_core::view::{
     TiedPort, UpgradeRefused,
 };
 
+pub const LAGGED_EVENT: &str = "lagged";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lagged {
+    pub missed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Streamed {
+    Event(Event),
+    Lagged(Lagged),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub daemon_version: String,
