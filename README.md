@@ -53,7 +53,7 @@ On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchai
 ## Releasing
 
 Set the version in the workspace `Cargo.toml`, merge it, and push the tag `v<version>`; the Release workflow builds and publishes the binary
-Then update `url`, `version` and `sha256` in `Formula/jiyu.rb` to the new release's in a pull request
+Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pull request
 
 ## Development
 
