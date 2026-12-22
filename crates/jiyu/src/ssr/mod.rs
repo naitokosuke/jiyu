@@ -206,12 +206,15 @@ fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn quote(path: &Path) -> String {
-    quoted(&path.to_string_lossy())
+fn quote(path: &Path, shell: Shell) -> String {
+    quoted(&path.to_string_lossy(), shell)
 }
 
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+fn quoted(text: &str, shell: Shell) -> String {
+    match shell {
+        Shell::Fish => format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'")),
+        Shell::Zsh | Shell::Bash => format!("'{}'", text.replace('\'', r"'\''")),
+    }
 }
 
 pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String {
@@ -222,8 +225,8 @@ pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String 
     for change in changes.iter().cloned().chain(bypassed) {
         let name = &change.name;
         let _ = match (change.value, shell) {
-            (Some(value), Shell::Fish) => writeln!(out, "set -gx {name} {}", quoted(&value)),
-            (Some(value), _) => writeln!(out, "export {name}={}", quoted(&value)),
+            (Some(value), Shell::Fish) => writeln!(out, "set -gx {name} {}", quoted(&value, shell)),
+            (Some(value), _) => writeln!(out, "export {name}={}", quoted(&value, shell)),
             (None, Shell::Fish) => writeln!(out, "set -e {name}"),
             (None, _) => writeln!(out, "unset {name}"),
         };
