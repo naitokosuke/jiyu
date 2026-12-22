@@ -8,7 +8,7 @@ use jiyu::daemon::{Api, ControlServer};
 use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers, Streamed};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Table;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
 struct Running {
@@ -592,11 +592,12 @@ async fn a_subscriber_that_falls_behind_is_told_and_the_watcher_lists_again() {
         running: vec![running_server("main.shop.localhost", 7)],
         ..Servers::default()
     }));
+    let (sender, _) = broadcast::channel(16);
     let api = Api {
         servers,
+        events: sender.clone(),
         ..Api::empty()
     };
-    let sender = api.events.clone();
     let daemon = Running::start_with(&path, api).await;
 
     let reader = tokio::spawn({
