@@ -1383,6 +1383,32 @@ mod tests {
     }
 
     #[test]
+    fn the_log_times_a_request_in_milliseconds_to_a_tenth() {
+        assert_eq!(Millis(Duration::from_micros(1_500)).to_string(), "1.5");
+        assert_eq!(Millis(Duration::from_millis(250)).to_string(), "250.0");
+    }
+
+    #[test]
+    fn an_allowance_is_logged_once_unless_every_one_is_asked_for() {
+        let (routes, _) = hub("main.shop.localhost", 5173);
+        let proxy = Proxy::new(routes);
+        let granted = decide::Granted {
+            origin: "https://main.shop.localhost".to_owned(),
+            preflight: false,
+        };
+        let logged = |proxy: &Proxy| {
+            crate::logged::lines_about("allow this page by CORS", || {
+                proxy.note_allowance("api.main.shop.localhost", &granted);
+            })
+        };
+
+        assert_eq!(logged(&proxy), 1, "the first is logged");
+        assert_eq!(logged(&proxy), 0, "the same again is not");
+        proxy.set_log_rewrites(true);
+        assert_eq!(logged(&proxy), 1, "every one is, when asked for");
+    }
+
+    #[test]
     fn hop_by_hop_headers_are_removed_including_those_named_in_connection() {
         let mut headers = HeaderMap::new();
         headers.insert(

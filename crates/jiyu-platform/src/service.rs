@@ -399,4 +399,12 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_service_is_its_label_in_this_users_gui_domain() {
+        assert_eq!(
+            service(RELOAD_LABEL),
+            format!("gui/{}/dev.jiyu.reload", crate::current_uid())
+        );
+    }
 }

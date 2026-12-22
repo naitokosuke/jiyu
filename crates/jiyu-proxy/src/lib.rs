@@ -7,6 +7,8 @@ pub mod forward;
 pub mod guide;
 pub mod intercept;
 pub mod limits;
+#[cfg(test)]
+mod logged;
 pub mod owner;
 pub mod routes;
 
