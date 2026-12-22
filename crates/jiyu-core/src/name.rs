@@ -150,7 +150,9 @@ mod tests {
         for labels in [vec![], vec!["shop"], vec!["api", "fix-cart", "shop"]] {
             let name = Name(labels.iter().map(|label| (*label).to_owned()).collect());
             let joined = format!("{}.localhost", labels.join("."));
-            assert_eq!(name.host("localhost"), joined);
+            let host = name.host("localhost");
+            assert_eq!(host, joined);
+            assert_eq!(host.capacity(), host.len(), "{joined}");
             let mut after = "https://".to_owned();
             name.push_host(&mut after, "localhost");
             assert_eq!(after, format!("https://{joined}"));
