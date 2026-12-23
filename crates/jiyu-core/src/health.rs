@@ -64,9 +64,9 @@ impl Item {
         match self {
             Item::Trust => "trust",
             Item::StandardPorts => "standard ports",
-            Item::Autostart => "daemon",
+            Item::Autostart => "start at login",
             Item::Notifications => "notifications",
-            Item::ShellHook => "SSR trust",
+            Item::ShellHook => "shell hook",
             Item::NameResolution => "name resolution",
             Item::Network => "local network",
             Item::Interception => "interception",
@@ -435,18 +435,39 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_title_is_its_name_with_a_capital_letter() {
-        for item in Item::ALL {
-            let (name, title) = (item.name(), item.title());
-            let mut chars = name.chars();
-            let capitalized: String = chars
-                .next()
-                .map(|first| first.to_ascii_uppercase())
-                .into_iter()
-                .chain(chars)
-                .collect();
-            assert_eq!(title, capitalized, "{name}");
-        }
+    fn a_rows_name_stays_what_the_control_api_has_sent_since_v0_2_0() {
+        let names = Item::ALL.map(Item::name);
+        assert_eq!(
+            names,
+            [
+                "trust",
+                "standard ports",
+                "start at login",
+                "notifications",
+                "shell hook",
+                "name resolution",
+                "local network",
+                "interception",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rows_title_is_what_jiyu_doctor_calls_the_part() {
+        let titles = Item::ALL.map(Item::title);
+        assert_eq!(
+            titles,
+            [
+                "Trust",
+                "Standard ports",
+                "Daemon",
+                "Notifications",
+                "SSR trust",
+                "Name resolution",
+                "Local network",
+                "Interception",
+            ]
+        );
     }
 
     #[test]
