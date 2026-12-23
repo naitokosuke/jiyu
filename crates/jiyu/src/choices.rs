@@ -42,16 +42,15 @@ impl Choices {
 /// it is running so that it stops announcing a part they turned down at
 /// once, and writing the file itself when it is not (`jiyu init`).
 pub async fn record(items: &[Item], declined: bool) -> anyhow::Result<()> {
-    if let Ok(socket) = jiyu_platform::paths::control_socket() {
-        let change = jiyu_api::ChoiceChange {
-            items: items.to_vec(),
-            declined,
-        };
-        if crate::client::set_choices(&socket, &change).await.is_ok() {
-            return Ok(());
-        }
-    }
-    Choices::set(items, declined)
+    let socket = jiyu_platform::paths::control_socket()?;
+    let change = jiyu_api::ChoiceChange {
+        items: items.to_vec(),
+        declined,
+    };
+    crate::client::or_offline(crate::client::set_choices(&socket, &change), || {
+        Choices::set(items, declined)
+    })
+    .await
 }
 
 pub fn save(declined: &BTreeSet<Item>) -> anyhow::Result<()> {

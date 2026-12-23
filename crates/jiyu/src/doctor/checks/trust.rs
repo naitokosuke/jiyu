@@ -136,7 +136,7 @@ mod tests {
             finding.detail
         );
 
-        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
         assert_eq!(wider_scope(dir.path(), crate::tld::Tld::LOCALHOST), None);
     }
 }
