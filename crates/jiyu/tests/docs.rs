@@ -386,6 +386,112 @@ fn a_heading_is_read_as_its_commands() {
     assert!(commands[0].flags.is_empty());
 }
 
+const README: &str = "README.md";
+
+fn readme_commands(text: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            let line = line.strip_prefix("$ ").unwrap_or(line).trim();
+            if line.starts_with("jiyu ") {
+                commands.push(line.to_owned());
+            }
+            continue;
+        }
+        for (i, span) in line.split('`').enumerate() {
+            if i % 2 == 1 && span.starts_with("jiyu ") {
+                commands.push(span.to_owned());
+            }
+        }
+    }
+    commands
+}
+
+fn readme_mismatch(command: &str, built: &[Built]) -> Option<String> {
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let end = words.iter().position(|w| *w == "--").unwrap_or(words.len());
+    let words = &words[..end];
+    let Some(b) = built
+        .iter()
+        .filter(|b| b.path.len() <= words.len() && b.path.iter().zip(words).all(|(p, w)| p == w))
+        .max_by_key(|b| b.path.len())
+    else {
+        return Some(format!(
+            "{README} names `{command}`, and clap has no such command"
+        ));
+    };
+    let unknown: Vec<&str> = words
+        .iter()
+        .filter(|w| w.starts_with('-'))
+        .filter(|w| {
+            !b.flags.iter().any(|f| match w.strip_prefix("--") {
+                Some(long) => f.long.as_deref() == Some(long),
+                None => w[1..].chars().eq(f.short),
+            })
+        })
+        .copied()
+        .collect();
+    (!unknown.is_empty()).then(|| {
+        format!(
+            "{README} names `{command}`, and clap has no `{}` on it",
+            unknown.join("`, `")
+        )
+    })
+}
+
+#[test]
+fn the_readme_names_the_commands_that_exist() {
+    let built = built();
+    let commands = readme_commands(&read(README));
+    let mut mismatches: Vec<String> = [
+        "jiyu init",
+        "jiyu ls",
+        "jiyu open",
+        "jiyu doctor",
+        "jiyu doctor --fix",
+        "jiyu ls --all",
+        "jiyu logs",
+    ]
+    .iter()
+    .filter(|needed| !commands.iter().any(|c| c == *needed))
+    .map(|needed| format!("{README} does not name `{needed}`"))
+    .collect();
+    mismatches.extend(commands.iter().filter_map(|c| readme_mismatch(c, &built)));
+    assert_none("the README and the CLI", &mismatches);
+}
+
+#[test]
+fn a_readme_command_is_checked_against_clap() {
+    let built = built();
+    assert_eq!(readme_mismatch("jiyu ls --all", &built), None);
+    assert_eq!(readme_mismatch("jiyu daemon run", &built), None);
+    assert_eq!(readme_mismatch("jiyu run -- pnpm dev", &built), None);
+    assert!(readme_mismatch("jiyu ls --everything", &built).is_some());
+    assert!(readme_mismatch("jiyu repair", &built).is_some());
+    assert_eq!(
+        readme_commands("Run `jiyu ls` or `cargo run`\n```text\n$ jiyu open\n```\n"),
+        ["jiyu ls", "jiyu open"]
+    );
+}
+
+#[test]
+fn the_readme_installs_jiyu_before_it_runs_jiyu_init() {
+    let readme = read(README);
+    let install = readme
+        .find("install.sh | sh")
+        .expect("README.md shows the install script");
+    let init = readme.find("jiyu init").expect("README.md names `jiyu init`");
+    assert!(
+        install < init,
+        "README.md names `jiyu init` before it shows how to install jiyu"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The settings files
 
@@ -510,6 +616,188 @@ fn the_project_settings_are_what_the_guide_lists() {
         mismatches.push(format!("{PROJECT_CONFIG_GUIDE} lists `{key}`, which is not read"));
     }
     assert_none("the project settings and the guide", &mismatches);
+}
+
+fn codes(text: &str) -> Vec<String> {
+    text.split('`').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+fn at<'a>(value: &'a toml::Value, path: &str) -> Option<&'a toml::Value> {
+    path.split('.').try_fold(value, |value, key| value.get(key))
+}
+
+#[test]
+fn the_example_settings_are_the_defaults() {
+    let guide = read(CONFIG_GUIDE);
+    let blocks = toml_blocks(&guide);
+    let block = blocks
+        .iter()
+        .find(|block| block.lines().any(|line| line.starts_with("tld = ")))
+        .expect("an example writes the top-level keys");
+    let example: Config = toml::from_str(block).expect("the example reads as settings");
+    let example = toml::Value::try_from(&example).expect("the settings serialize");
+    let default = toml::Value::try_from(Config::default()).expect("the settings serialize");
+    let mut written = BTreeSet::new();
+    key_paths(
+        &toml::from_str(block).expect("the example reads as a table"),
+        "",
+        &mut written,
+    );
+    let mut compared = 0;
+    let mut mismatches = Vec::new();
+    for key in written.iter().filter(|key| !key.starts_with("projects.")) {
+        let Some(default) = at(&default, key) else {
+            continue;
+        };
+        if default.is_array() {
+            continue;
+        }
+        compared += 1;
+        let example = at(&example, key);
+        if example != Some(default) {
+            mismatches.push(format!(
+                "{CONFIG_GUIDE} writes `{key}` as {}, and its default is {default}",
+                example.map_or_else(|| "nothing".to_owned(), ToString::to_string)
+            ));
+        }
+    }
+    assert!(compared > 0, "no example value was compared; the walk is wrong");
+    assert_none("the example settings and the defaults", &mismatches);
+}
+
+#[test]
+fn the_presets_are_what_the_guides_list() {
+    let presets: BTreeSet<String> = jiyu_core::devcmd::PRESETS
+        .iter()
+        .map(|p| (*p).to_owned())
+        .collect();
+    let guide = read(CONFIG_GUIDE);
+    let listed: BTreeSet<String> = guide
+        .lines()
+        .skip_while(|line| !line.starts_with("最初から登録してある preset は"))
+        .skip(1)
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| line.starts_with('*') || line.starts_with("  *"))
+        .filter(|line| line.starts_with("  *"))
+        .flat_map(codes)
+        .collect();
+    let mut mismatches = Vec::new();
+    for preset in presets.difference(&listed) {
+        mismatches.push(format!(
+            "`{preset}` is a preset, and {CONFIG_GUIDE} does not list it"
+        ));
+    }
+    for command in listed.difference(&presets) {
+        mismatches.push(format!(
+            "{CONFIG_GUIDE} lists `{command}` as a preset, which it is not"
+        ));
+    }
+    let frameworks = read(FRAMEWORKS_GUIDE);
+    let table: Vec<String> = section(&frameworks, 2, "起動のコマンド")
+        .lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| 種類"))
+        .flat_map(codes)
+        .collect();
+    assert!(!table.is_empty(), "{FRAMEWORKS_GUIDE} has no table of presets");
+    for command in table.iter().filter(|c| !presets.contains(*c)) {
+        mismatches.push(format!(
+            "{FRAMEWORKS_GUIDE} lists `{command}` as a preset, which it is not"
+        ));
+    }
+    assert_none("the presets and the guides", &mismatches);
+}
+
+fn numbers_after(text: &str, opening: &str) -> Vec<u16> {
+    let (_, rest) = text
+        .split_once(opening)
+        .unwrap_or_else(|| panic!("no `{opening}` in the text"));
+    let inside = rest.split_once(')').map_or(rest, |(inside, _)| inside);
+    inside
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty())
+        .map(|n| n.parse().expect("a port"))
+        .collect()
+}
+
+#[test]
+fn the_ports_left_out_without_a_setting_are_the_code() {
+    let guide = read(CONFIG_GUIDE);
+    let mut mismatches = Vec::new();
+    let written: BTreeSet<u16> = numbers_after(&guide, "デバッガのポート (").into_iter().collect();
+    let debugger: BTreeSet<u16> = jiyu_core::judge::DEBUGGER_PORTS
+        .iter()
+        .map(|(port, _)| *port)
+        .collect();
+    if written != debugger {
+        mismatches.push(format!(
+            "{CONFIG_GUIDE} writes the debugger ports {written:?}, and the code leaves out {debugger:?}"
+        ));
+    }
+    let written = numbers_after(&guide, "OS が選んだポート (");
+    let ephemeral = jiyu_core::judge::EPHEMERAL_PORTS;
+    if written != [*ephemeral.start(), *ephemeral.end()] {
+        mismatches.push(format!(
+            "{CONFIG_GUIDE} writes the ports the OS picks as {written:?}, and the code has {ephemeral:?}"
+        ));
+    }
+    assert_none("the ports left out and the guide", &mismatches);
+}
+
+fn project_sample(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "services" => "[services]\nweb = 5173\n",
+        "dev_commands" => "dev_commands = [\"make serve\"]\n",
+        "ignore" => "[ignore]\nports = [6006]\n",
+        "unified_origin" => "[unified_origin]\norigin = \"http://localhost:3000\"\n",
+        "rewrite" => "[rewrite.api]\norigin = \"http://localhost:3000\"\n",
+        "cors" => "[cors]\nallow = [\"api\"]\n",
+        "intercept" => "intercept = [\"api.dev.example.com\"]\n",
+        "forward" => "[forward]\n\"/api\" = \"https://dev-api.example.com\"\n",
+        _ => return None,
+    })
+}
+
+#[test]
+fn the_project_settings_that_need_approval_are_what_the_guide_says() {
+    let guide = read(PROJECT_CONFIG_GUIDE);
+    let default = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let mut mismatches = Vec::new();
+    for line in section(&guide, 2, "いま書ける項目")
+        .lines()
+        .filter(|l| l.starts_with("* "))
+    {
+        let Some(key) = codes(line)
+            .last()
+            .map(|c| c.trim_matches(|c| c == '[' || c == ']').to_owned())
+        else {
+            continue;
+        };
+        let Some(sample) = project_sample(&key) else {
+            mismatches.push(format!(
+                "this test has no sample of `{key}` to check its approval with"
+            ));
+            continue;
+        };
+        let project: ProjectConfig = toml::from_str(sample).expect("a sample reads as a project file");
+        let value = toml::Value::try_from(&project).expect("the project settings serialize");
+        assert_ne!(
+            value.get(&key),
+            default.get(&key),
+            "the sample of `{key}` sets nothing"
+        );
+        let said = line.contains("承認が要る");
+        if project.needs_approval() != said {
+            mismatches.push(format!(
+                "{PROJECT_CONFIG_GUIDE} says `{key}` {} approval, and it {}",
+                if said { "needs" } else { "needs no" },
+                if said { "does not" } else { "does" }
+            ));
+        }
+    }
+    assert_none(
+        "the project settings that need approval and the guide",
+        &mismatches,
+    );
 }
 
 // ---------------------------------------------------------------------------

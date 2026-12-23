@@ -217,6 +217,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+        assert!(matches!(hosts.registered(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
     fn a_name_that_could_carry_a_line_of_its_own_is_refused() {
         let (_dir, hosts) = file(THEIRS);
         for bad in [
@@ -229,6 +236,30 @@ mod tests {
             assert!(matches!(refused, HostsError::NotAName(_)), "{refused}");
         }
         assert_eq!(text(&hosts), THEIRS);
+    }
+
+    #[test]
+    fn a_hosts_file_that_cannot_be_read_is_named_and_nothing_is_written() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path());
+
+        let err = hosts.registered().unwrap_err();
+        assert!(
+            matches!(&err, HostsError::Read(path, _) if path == dir.path()),
+            "{err}"
+        );
+        assert!(matches!(
+            hosts.add(&names(&["main.shop.localhost"])),
+            Err(HostsError::Read(..))
+        ));
+        assert!(matches!(hosts.remove(), Err(HostsError::Read(..))));
+    }
+
+    #[test]
+    fn a_missing_hosts_file_holds_no_names() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let hosts = HostsFile::at(dir.path().join("hosts"));
+        assert!(hosts.registered().unwrap().is_empty());
     }
 
     #[test]
@@ -248,5 +279,41 @@ mod tests {
         assert_eq!(command.get_program(), "/usr/bin/sudo");
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["/usr/bin/tee", "/etc/hosts"]);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn name() -> impl Strategy<Value = String> {
+        "[a-z0-9-]{1,12}(\\.[a-z0-9-]{1,12}){0,3}"
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn the_names_jiyu_wrote_are_read_back_whatever_else_the_file_holds(
+            names in prop::collection::btree_set(name(), 0..4),
+            others in prop::collection::vec("[ -~\t]{0,40}", 0..4),
+        ) {
+            let others: Vec<String> = others.into_iter().filter(|line| !is_jiyus(line)).collect();
+            let mut text: String = others.iter().flat_map(|line| [line.as_str(), "\n"]).collect();
+            for name in &names {
+                text.push_str(&lines(name));
+            }
+            prop_assert_eq!(registered(&text), names);
+        }
+
+        #[test]
+        fn any_hosts_file_is_read_without_panicking(text in "(\\PC|\\n|\\t){0,120}") {
+            for name in registered(&text) {
+                prop_assert!(!name.contains(char::is_whitespace));
+                prop_assert!(!name.contains('#'));
+            }
+        }
     }
 }

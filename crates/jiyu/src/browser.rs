@@ -38,19 +38,19 @@ pub fn ca_dir() -> anyhow::Result<PathBuf> {
 pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let Ok(status) = crate::client::status(&socket).await else {
-        eprintln!(
-            "The browser sends its HTTPS through the jiyu daemon, which is not running; \
-             `jiyu daemon start` starts it."
-        );
+        crate::report::error(format_args!(
+            "The browser sends its HTTPS through the jiyu daemon, which is not running. {}",
+            crate::silence::Cause::read().say()
+        ));
         return Ok(ExitCode::FAILURE);
     };
     let Some(proxy) = status.browser_proxy else {
-        eprintln!(
+        crate::report::error(format!(
             "The running daemon does not listen on {} for the browser: another program holds it, \
              or the daemon is older than this jiyu. `jiyu doctor` says which, and names the \
              program; once it lets go, jiyu takes the port within seconds.",
             proxy_addr()
-        );
+        ));
         return Ok(ExitCode::FAILURE);
     };
     let url = match url {
@@ -73,7 +73,7 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Err(said) => {
-            eprintln!("{said}");
+            crate::report::error(said);
             Ok(ExitCode::FAILURE)
         }
     }
@@ -85,7 +85,7 @@ async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
     if !crate::config::ProjectConfig::of(&file).needs_approval()
-        || crate::approval::current().await.approves(&file.project)
+        || crate::approval::current().await.ok()?.approves(&file.project)
     {
         return None;
     }
@@ -129,9 +129,7 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
 /// Made here, without privileges, the first time it is needed; the daemon
 /// reads it at the first domain it intercepts.
 fn pin(dir: &Path) -> anyhow::Result<String> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate_browser(dir)?;
-    }
+    jiyu_pki::ca::generate_browser(dir)?;
     Ok(jiyu_pki::Authority::load(dir)?.pin())
 }
 

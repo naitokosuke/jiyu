@@ -21,10 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       # Installs the Rust in rust-toolchain.toml, and caches the build.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.12
+      - uses: taiki-e/install-action@v2.91.4
         with:
           tool: cargo-deny
       - run: cargo xtask ci
@@ -38,21 +38,43 @@ jobs:
     # build, because the numbers are the user's binary's. They take about
     # a minute once built.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
       - run: cargo xtask measure
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: measurements
+          path: target/measurements.tsv
+          if-no-files-found: ignore
+      - name: Compare with main
+        if: always() && github.event_name == 'pull_request' && hashFiles('target/measurements.tsv') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status completed --limit 10 --json databaseId --jq '.[].databaseId')
+          for run in $runs; do
+            if gh run download "$run" -R "$GITHUB_REPOSITORY" --name measurements --dir main-measurements; then
+              echo "main's measurements from run $run"
+              break
+            fi
+          done
+          cargo xtask measure-compare main-measurements/measurements.tsv target/measurements.tsv >> "$GITHUB_STEP_SUMMARY"
 
   check-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
-      - uses: taiki-e/install-action@v2.90.12
+      - uses: taiki-e/install-action@v2.91.4
         with:
           tool: cargo-deny
       - run: cargo xtask ci
@@ -78,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           toolchain: nightly
           components: miri, rust-src
