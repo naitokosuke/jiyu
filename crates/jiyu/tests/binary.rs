@@ -121,6 +121,7 @@ impl Daemon {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: handles.tx.clone(),
             rejections: std::sync::Arc::default(),
             refusals: std::sync::Arc::default(),

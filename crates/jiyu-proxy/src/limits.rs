@@ -121,6 +121,12 @@ pub(crate) struct Held {
     _slot: OwnedSemaphorePermit,
 }
 
+impl Held {
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.stream.local_addr()
+    }
+}
+
 impl AsyncRead for Held {
     fn poll_read(
         mut self: Pin<&mut Self>,
