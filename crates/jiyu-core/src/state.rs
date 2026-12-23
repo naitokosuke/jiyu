@@ -207,7 +207,7 @@ impl State {
                 };
                 if let Some(notice) = self.health.report(item, check) {
                     tracing::warn!(
-                        ?item,
+                        item = item.title(),
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
