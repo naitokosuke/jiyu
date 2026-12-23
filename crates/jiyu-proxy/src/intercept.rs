@@ -305,7 +305,7 @@ impl State {
         if res.status() == StatusCode::SWITCHING_PROTOCOLS
             && let Some(client_upgrade) = client_upgrade
         {
-            return splice(client_upgrade, res, drop);
+            return splice(client_upgrade, res, self.proxy.closed(), drop);
         }
         strip_hop_by_hop(res.headers_mut(), false);
         if rewrote && let Some(origin) = &browser_origin {

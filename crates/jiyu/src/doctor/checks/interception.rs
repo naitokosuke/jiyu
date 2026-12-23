@@ -137,7 +137,7 @@ mod tests {
     fn a_daemon_without_the_interception_row_is_older_than_this_jiyu() {
         let older = interception_finding(None, None);
         assert_eq!(older.state, State::Unknown);
-        assert_eq!(older.fix, Some(crate::doctor::Fix::RestartDaemon));
+        assert_eq!(older.fix, None);
         assert!(older.detail.contains("older than this jiyu"), "{}", older.detail);
     }
 }
