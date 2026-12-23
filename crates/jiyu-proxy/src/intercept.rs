@@ -43,6 +43,7 @@ use crate::limits::{Slots, accept, http1_builder};
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEAF_LIMIT: usize = 256;
+const CA_RECHECK: Duration = Duration::from_secs(3);
 
 /// The CAs a server outside this machine is checked against, in PEM.
 pub type Roots = Arc<dyn Fn() -> io::Result<String> + Send + Sync>;
@@ -52,8 +53,9 @@ pub struct Intercept {
     /// every `CONNECT` so that a config changed or approved since counts
     /// from the next connection on.
     pub is_target: Box<dyn Fn(&str) -> bool + Send + Sync>,
-    /// The browser's CA, which `jiyu browser` makes; read when the first
-    /// target is asked for.
+    /// The browser's CA, which `jiyu browser` makes; read when a target
+    /// is asked for, at most every few seconds, so that a CA made again is
+    /// followed.
     pub ca_dir: PathBuf,
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
@@ -72,6 +74,7 @@ struct State {
 struct Leaves {
     authority: Authority,
     issued: HashMap<String, jiyu_pki::ca::Leaf>,
+    checked: Instant,
 }
 
 type Upstream = tokio::sync::Mutex<Option<SendRequest<Body>>>;
@@ -159,23 +162,47 @@ impl State {
     /// domain to a plain tunnel: the browser still works, without the
     /// interception, and the log says why once.
     fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
+        self.leaf_for_at(host, Instant::now())
+    }
+
+    fn leaf_for_at(&self, host: &str, now: Instant) -> Option<Arc<CertifiedKey>> {
         let mut leaves = self
             .leaves
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if leaves.is_none() {
+        let due = leaves
+            .as_ref()
+            .is_none_or(|leaves| now.saturating_duration_since(leaves.checked) >= CA_RECHECK);
+        if due {
             match Authority::load(&self.parts.ca_dir) {
-                Ok(authority) => {
-                    *leaves = Some(Leaves {
-                        authority,
-                        issued: HashMap::new(),
-                    });
-                }
-                Err(err) => {
-                    if !self.unreadable_ca_said.swap(true, Ordering::Relaxed) {
-                        tracing::warn!(%err, %host, "the browser's CA cannot be read, so nothing is intercepted; `jiyu browser` makes it");
+                Ok(authority) => match leaves.as_mut() {
+                    Some(kept)
+                        if kept.authority.root() == authority.root()
+                            && kept.authority.intermediate() == authority.intermediate() =>
+                    {
+                        kept.checked = now;
                     }
-                    return None;
+                    kept => {
+                        if kept.is_some() {
+                            tracing::info!(
+                                "the browser's CA was made again, so intercepted domains now get certificates under the new one"
+                            );
+                        }
+                        *leaves = Some(Leaves {
+                            authority,
+                            issued: HashMap::new(),
+                            checked: now,
+                        });
+                    }
+                },
+                Err(err) => {
+                    let Some(kept) = leaves.as_mut() else {
+                        if !self.unreadable_ca_said.swap(true, Ordering::Relaxed) {
+                            tracing::warn!(%err, %host, "the browser's CA cannot be read, so nothing is intercepted; `jiyu browser` makes it");
+                        }
+                        return None;
+                    };
+                    kept.checked = now;
                 }
             }
         }
@@ -486,6 +513,53 @@ mod tests {
         assert!(!Arc::ptr_eq(&api, &auth));
         let again = state.leaf_for("api.example.com").expect("a certificate");
         assert!(Arc::ptr_eq(&api, &again), "the one issued before is kept");
+    }
+
+    #[test]
+    fn a_browser_ca_made_again_is_followed_and_one_that_cannot_be_read_keeps_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("browser-ca");
+        jiyu_pki::ca::generate_browser(&ca).unwrap();
+        let state = state(&ca);
+        let start = Instant::now();
+        let issued_under = |leaf: &Arc<CertifiedKey>| leaf.cert[1].clone();
+
+        let first = state
+            .leaf_for_at("api.example.com", start)
+            .expect("a certificate");
+        let old = Authority::load(&ca).unwrap().intermediate().clone();
+        assert_eq!(issued_under(&first), old);
+
+        std::fs::remove_dir_all(&ca).unwrap();
+        jiyu_pki::ca::generate_browser(&ca).unwrap();
+        let new = Authority::load(&ca).unwrap().intermediate().clone();
+        assert_ne!(new, old);
+
+        let soon = state
+            .leaf_for_at("api.example.com", start)
+            .expect("a certificate");
+        assert!(
+            Arc::ptr_eq(&first, &soon),
+            "the CA is looked at again only now and then"
+        );
+
+        let said = crate::logged::lines_about("the browser's CA was made again", || {
+            let later = state
+                .leaf_for_at("api.example.com", start + CA_RECHECK)
+                .expect("a certificate");
+            assert_eq!(
+                issued_under(&later),
+                new,
+                "the leaf is issued again under the new CA"
+            );
+        });
+        assert_eq!(said, 1);
+
+        std::fs::remove_dir_all(&ca).unwrap();
+        let kept = state
+            .leaf_for_at("auth.example.com", start + CA_RECHECK * 2)
+            .expect("the CA already loaded keeps being used");
+        assert_eq!(issued_under(&kept), new);
     }
 
     #[test]
