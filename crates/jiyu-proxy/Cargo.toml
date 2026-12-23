@@ -19,7 +19,7 @@ hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", 
 libc.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-stream = { version = "0.1", default-features = false }
 tower-service = "0.3"
