@@ -238,15 +238,15 @@ mod macos {
     }
 
     fn local_addr(vflag: u8, addr: &InAddr46) -> Option<IpAddr> {
-        if vflag & INI_IPV4 != 0 {
-            // SAFETY: the flag says the four-byte slot is the live one.
-            let raw = unsafe { addr.ina_46.i46a_addr4.s_addr };
-            return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
-        }
         if vflag & INI_IPV6 != 0 {
             // SAFETY: the flag says the sixteen-byte slot is the live one.
             let raw = unsafe { addr.ina_6.addr8 };
             return Some(IpAddr::V6(Ipv6Addr::from(raw)));
+        }
+        if vflag & INI_IPV4 != 0 {
+            // SAFETY: the flag says the four-byte slot is the live one.
+            let raw = unsafe { addr.ina_46.i46a_addr4.s_addr };
+            return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
         }
         None
     }

@@ -28,7 +28,7 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
 
 pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
-        return Ok(list_registered(&ties().await));
+        return Ok(list_registered(&ties().await?));
     };
     let dir = here()?;
     change_ties(jiyu_api::PortChange::Tie {
@@ -63,7 +63,7 @@ fn waited_said(port: u16, waited: &Waited) -> String {
 }
 
 pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
-    let before = ties().await;
+    let before = ties().await?;
     let dir = here()?;
     let here_now: Vec<u16> = before
         .ports
@@ -114,30 +114,28 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-async fn ties() -> crate::registered::Ports {
-    let ports = match jiyu_platform::paths::control_socket() {
-        Ok(socket) => client::ports(&socket).await.ok(),
-        Err(_) => None,
-    };
-    match ports {
-        Some(ports) => crate::registered::Ports {
+async fn ties() -> anyhow::Result<crate::registered::Ports> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    let asked = async {
+        let ports = client::ports(&socket).await?;
+        Ok(crate::registered::Ports {
             ports: ports.into_iter().map(Into::into).collect(),
-        },
-        None => crate::registered::load(),
-    }
+        })
+    };
+    client::or_offline(asked, || Ok(crate::registered::load())).await
 }
 
 /// With no daemon to ask, the file is written here: a tie made before
 /// `jiyu daemon start` still counts.
 async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
     let socket = jiyu_platform::paths::control_socket()?;
-    if let Ok(ports) = client::tie_ports(&socket, &change).await {
-        return Ok(ports);
-    }
-    let mut ports = crate::registered::load();
-    ports.apply(change);
-    crate::registered::save(&ports)?;
-    Ok(jiyu_core::state::tied(&ports))
+    client::or_offline(client::tie_ports(&socket, &change), || {
+        let mut ports = crate::registered::load();
+        ports.apply(change.clone());
+        crate::registered::save(&ports)?;
+        Ok(jiyu_core::state::tied(&ports))
+    })
+    .await
 }
 
 fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
@@ -321,16 +319,21 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
 
+    let checked = match crate::ca::checked(&dir, crate::tld::current()) {
+        Ok(checked) => checked,
+        Err(rejected) => {
+            print!("{}", crate::ca::report(&rejected, &root));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
-    println!(
-        "It can only vouch for {}.",
-        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
-    );
+    println!("It can only vouch for {}.", checked.scope().said());
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     // This command is the user asking for the trust directly, so a refusal
     // is its own failure and says so in the exit code — while still handing
     // over what to do by hand, which is what a `?` here never did (#186).
-    let outcome = crate::ca::register(&root);
+    let outcome = crate::ca::register(&checked, &root);
     print!("{}", crate::ca::report(&outcome, &root));
     if outcome.is_trusted() {
         println!("Browsers now accept jiyu's HTTPS URLs without a warning.");
@@ -380,7 +383,13 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         crate::report::error(crate::report::said(&err));
         return Ok(ExitCode::FAILURE);
     }
-    let outcome = crate::ca::register(&root);
+    let outcome = match crate::ca::checked(dir, tld) {
+        Ok(checked) => {
+            println!("The new CA can only vouch for {}.", checked.scope().said());
+            crate::ca::register(&checked, &root)
+        }
+        Err(rejected) => rejected,
+    };
     print!("{}", crate::ca::report(&outcome, &root));
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {

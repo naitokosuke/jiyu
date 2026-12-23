@@ -148,4 +148,51 @@ mod tests {
         assert_eq!(stale.fix, Some(Fix::RestartDaemon));
         assert!(stale.detail.contains("another build"), "{}", stale.detail);
     }
+
+    #[test]
+    fn the_daemons_resources_are_said_in_whole_megabytes() {
+        assert_eq!(resources(None), "");
+        let usage = jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.5,
+            resident_memory_bytes: 30 * 1024 * 1024 + 1,
+            peak_memory_bytes: 42 * 1024 * 1024 + 1024 * 1024 - 1,
+        };
+        assert_eq!(
+            resources(Some(usage)),
+            ", using 1.50% of a core since it started and holding 30 MB of the 50 MB it is \
+             allowed, 42 MB at its peak"
+        );
+        let older = jiyu_api::Usage {
+            resident_memory_bytes: 0,
+            ..usage
+        };
+        assert_eq!(
+            resources(Some(older)),
+            ", using 1.50% of a core since it started and holding 42 MB at its peak"
+        );
+    }
+
+    fn usage(resident_memory_bytes: u64) -> jiyu_api::Usage {
+        jiyu_api::Usage {
+            uptime_seconds: 100.0,
+            cpu_seconds: 1.0,
+            resident_memory_bytes,
+            peak_memory_bytes: 40 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn the_daemons_usage_leads_with_the_resident_set_against_its_target() {
+        assert_eq!(resources(None), "");
+        assert_eq!(
+            resources(Some(usage(12 * 1024 * 1024))),
+            ", using 1.00% of a core since it started and holding 12 MB of the 50 MB it is allowed, 40 MB at its peak"
+        );
+        assert_eq!(
+            resources(Some(usage(0))),
+            ", using 1.00% of a core since it started and holding 40 MB at its peak",
+            "a daemon from before the resident set was reported"
+        );
+    }
 }

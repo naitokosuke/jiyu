@@ -543,6 +543,10 @@ async fn the_summary_is_cheaper_than_listing_and_mostly_unchanged() {
         watched.len(),
         cost / rounds,
     );
+    println!(
+        "measured: activity summary, per round = {:.1} µs",
+        (cost / rounds).as_secs_f64() * 1e6
+    );
     assert!(
         cost / rounds < listing,
         "the summary is only worth taking while it is cheaper than listing"
@@ -591,6 +595,7 @@ async fn idle_detection_stays_under_the_processor_target() {
     let cpu = after.cpu.saturating_sub(before.cpu);
     let share = cpu.as_secs_f64() / watched.as_secs_f64() * 100.0;
     println!("idle detection: {cpu:?} of processor time in {watched:?} ({share:.2}% of one core)");
+    println!("measured: idle detection, processor share = {share:.3} %");
     println!(
         "  the cheap path was taken in {} of {scans} scans; the work itself costs this machine \
          {:.2}% of a core before and {:.2}% after, with {} and {} changes to what is listening",
@@ -757,6 +762,14 @@ async fn the_state_at_size_stays_within_the_memory_target() {
         names.len(),
     );
     println!(
+        "measured: memory at size, resident = {} MB",
+        megabytes(usage.resident_memory)
+    );
+    println!(
+        "measured: memory at size, peak = {} MB",
+        megabytes(usage.peak_memory)
+    );
+    println!(
         "  this is the test process and not a daemon: no test starts one. What an idle daemon \
          holds is the daemon's own to report, and `jiyu doctor` prints it (18.1 MB of the \
          {TARGET_MEMORY_MB} on the Mac this was written on)"
@@ -781,4 +794,110 @@ const TARGET_MEMORY_MB: u64 = 50;
 
 fn megabytes(bytes: u64) -> u64 {
     bytes / 1024 / 1024
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement; `cargo xtask measure` runs it"]
+async fn a_message_to_the_core_at_size_stays_a_small_part_of_the_arrival_budget() {
+    let _turn = turn().await;
+    let at_size = core_messages(SERVERS);
+    println!(
+        "a core message at {SERVERS} servers and {URLS} URLs, median of {STEPS}: {:?}: the step \
+         {:?}, the route snapshot {:?}, the view {:?}",
+        at_size.total, at_size.step, at_size.routes, at_size.view,
+    );
+    let all_running = core_messages(URLS);
+    println!(
+        "  with all {URLS} URLs running, beyond the {SERVERS} 規模 names: {:?}: the step {:?}, the \
+         route snapshot {:?}, the view {:?}",
+        all_running.total, all_running.step, all_running.routes, all_running.view,
+    );
+    assert!(
+        at_size.total < STEP_BUDGET,
+        "a message to the core took {:?} at the median, and every dev server that starts sends \
+         one inside the 3 seconds 応答性 allows",
+        at_size.total,
+    );
+}
+
+const STEPS: u32 = 200;
+
+const STEP_BUDGET: Duration = Duration::from_millis(10);
+
+struct CoreMessage {
+    step: Duration,
+    routes: Duration,
+    view: Duration,
+    total: Duration,
+}
+
+fn core_messages(running: usize) -> CoreMessage {
+    let mut registry = Registry::new(Table::new());
+    fill(&mut registry);
+    for i in running..URLS {
+        let pid = u32::try_from(i).expect("fits") + 1000;
+        registry.down(ServerId { pid, port: 3000 }, (URLS + i) as u64);
+    }
+    let mut state = jiyu::daemon::state::State::new(
+        registry,
+        jiyu_core::health::Health::default(),
+        jiyu_core::ports::Ports::default(),
+        jiyu_core::approval::Approvals::default(),
+        |_| true,
+    );
+    assert_eq!(state.registry().running().count(), running);
+    assert_eq!(state.registry().table().records().len(), URLS);
+
+    let restarted = ServerId {
+        pid: 1000,
+        port: 3000,
+    };
+    let (mut steps, mut routes, mut views, mut totals) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for round in 0..STEPS {
+        let msg = if round % 2 == 0 {
+            jiyu::daemon::state::Msg::Down { id: restarted }
+        } else {
+            jiyu::daemon::state::Msg::Up {
+                id: restarted,
+                seen: Box::new(jiyu::daemon::state::Seen {
+                    placement: placement(std::path::Path::new("/src"), 0),
+                    upstream: upstream(),
+                    process_name: "node".to_owned(),
+                    process: Some(Process {
+                        pid: restarted.pid,
+                        started_at: u64::from(restarted.pid),
+                    }),
+                    run: None,
+                }),
+                announce: true,
+            }
+        };
+        let started = Instant::now();
+        std::hint::black_box(state.step(msg, (10 * URLS) as u64 + u64::from(round)));
+        let stepped = Instant::now();
+        std::hint::black_box(state.routes());
+        let routed = Instant::now();
+        std::hint::black_box(state.view());
+        let viewed = Instant::now();
+        steps.push(stepped - started);
+        routes.push(routed - stepped);
+        views.push(viewed - routed);
+        totals.push(viewed - started);
+    }
+    assert_eq!(
+        state.view().running.len(),
+        running,
+        "the restarted server is back"
+    );
+    CoreMessage {
+        step: median(&mut steps),
+        routes: median(&mut routes),
+        view: median(&mut views),
+        total: median(&mut totals),
+    }
+}
+
+fn median(samples: &mut [Duration]) -> Duration {
+    samples.sort_unstable();
+    samples[samples.len() / 2]
 }

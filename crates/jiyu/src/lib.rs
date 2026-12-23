@@ -18,6 +18,7 @@ pub mod init;
 pub mod logs;
 pub mod notifications;
 pub mod port;
+pub mod projectfile;
 pub mod registered;
 pub mod report;
 pub mod runmark;
