@@ -236,9 +236,9 @@ async fn start_daemon(tmp: &Path) -> Daemon {
         events: daemon.handles.events.clone(),
         ports: daemon.handles.tied_ports.clone(),
         approvals: daemon.handles.approvals.clone(),
-        core: Some(daemon.handles.tx.clone()),
-        rejections: Some(proxy.rejections()),
-        refusals: Some(proxy.refusals()),
+        core: daemon.handles.tx.clone(),
+        rejections: proxy.rejections(),
+        refusals: proxy.refusals(),
         own: Own::default(),
     };
     tokio::spawn(server.serve(api, std::future::pending()));
