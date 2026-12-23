@@ -443,6 +443,12 @@ fn take_registered(
         if held.contains_key(&entry.port) {
             continue;
         }
+        let own = scanned.iter().any(|(id, (_, decision))| {
+            id.port == entry.port && decision.exclusion == Some(Exclusion::OwnProcess)
+        });
+        if own {
+            continue;
+        }
         let mut listening = sockets.iter().filter(|s| s.addr.port() == entry.port).peekable();
         let Some(first) = listening.peek().copied() else {
             continue;
@@ -776,6 +782,13 @@ mod tests {
             &BTreeMap::new(),
         );
         scanned.remove(&id).expect("the tied port is scanned").1
+    }
+
+    #[test]
+    fn a_tie_cannot_make_the_daemon_a_dev_server_of_itself() {
+        let decided = tied("jiyu", 443, Exclusion::OwnProcess);
+        assert_eq!(decided.exclusion, Some(Exclusion::OwnProcess));
+        assert!(decided.placement.is_none());
     }
 
     #[test]
