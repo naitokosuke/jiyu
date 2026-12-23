@@ -47,11 +47,12 @@ pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now
         title: "Daemon",
         state: State::Failing,
         detail: format!(
-            "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
+            "crashing: {} starts in {}, the last {}; {} is no longer restarting it\n\
              `jiyu logs` has what it wrote before each of them",
             crashing.starts,
             seconds(crashing.within),
             ago(now.saturating_sub(crashing.last)),
+            jiyu_platform::service::MANAGER,
         ),
         fix: Some(Fix::RestartDaemon),
     }
@@ -87,8 +88,9 @@ pub(super) fn daemon_binary_finding(
     };
     let detail = if by_hand {
         format!(
-            "{detail}\n`jiyu doctor --fix` restarts only a daemon launchd started: stop this one \
-             with Ctrl-C where `jiyu daemon run` is running, and start it again"
+            "{detail}\n`jiyu doctor --fix` restarts only a daemon {} started: stop this one \
+             with Ctrl-C where `jiyu daemon run` is running, and start it again",
+            jiyu_platform::service::MANAGER
         )
     } else {
         detail
@@ -186,9 +188,17 @@ mod tests {
         let report = crate::doctor::report(&[finding]);
         assert_eq!(
             report,
-            "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
-             launchd is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
-             them\n  fix: jiyu doctor --fix\n"
+            format!(
+                "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
+                 {} is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
+                 them\n  fix: jiyu doctor --fix\n",
+                jiyu_platform::service::MANAGER
+            )
+        );
+        assert_eq!(
+            report.contains("launchd"),
+            !cfg!(target_os = "linux"),
+            "systemd restarts the daemon on Linux: {report}"
         );
         assert!(!report.contains("not running"), "stopped is a different problem");
     }

@@ -148,8 +148,9 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             if running().await == Running::ByHand {
                 agent_done.set(true);
                 anyhow::bail!(
-                    "the daemon running now was started with `jiyu daemon run`, and launchd cannot \
-                     start one beside it; stop it with Ctrl-C where it runs, then run `jiyu doctor --fix` again"
+                    "the daemon running now was started with `jiyu daemon run`, and {} cannot \
+                     start one beside it; stop it with Ctrl-C where it runs, then run `jiyu doctor --fix` again",
+                    jiyu_platform::service::MANAGER
                 );
             }
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;

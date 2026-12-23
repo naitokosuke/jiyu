@@ -627,8 +627,9 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         }
         Starting::ByHand => {
             eprintln!(
-                "A jiyu daemon started with `jiyu daemon run` is running, and launchd cannot start one \
-                 beside it; stop it with Ctrl-C where it runs, then run `jiyu daemon start` again."
+                "A jiyu daemon started with `jiyu daemon run` is running, and {} cannot start one \
+                 beside it; stop it with Ctrl-C where it runs, then run `jiyu daemon start` again.",
+                service::MANAGER
             );
             return Ok(ExitCode::FAILURE);
         }
@@ -662,11 +663,7 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     if let Err(err) = service::bootstrap(&plist)? {
         anyhow::bail!(
             "{} refused to start jiyu: {err}; `jiyu doctor --fix` registers the daemon again",
-            if cfg!(target_os = "linux") {
-                "systemd"
-            } else {
-                "launchd"
-            }
+            service::MANAGER
         );
     }
     wait_for_daemon(&socket).await?;
@@ -716,7 +713,10 @@ fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result
     if let Err(err) = refused
         && still_loaded
     {
-        anyhow::bail!("launchd refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job");
+        anyhow::bail!(
+            "{} refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job",
+            service::MANAGER
+        );
     }
     Ok(())
 }
