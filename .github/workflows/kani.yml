@@ -8,6 +8,8 @@ on:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/unified.rs"
+      - "crates/jiyu-core/src/forward.rs"
       - "crates/jiyu-core/src/approval.rs"
       - "crates/jiyu-core/src/view.rs"
       - "crates/jiyu-core/src/health.rs"
@@ -63,6 +65,16 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: path-under
+            harnesses: >-
+              --harness unified::verification::under_matches_whole_segments_only
+              --harness unified::verification::applies_is_any_prefix_covering_the_path
+          - group: path-longest
+            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
+          - group: path-forward
+            harnesses: >-
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_with_a_path
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_without_a_path
           - group: approval
             harnesses: >-
               --harness approval::verification::standing_answers_as_the_record_says
