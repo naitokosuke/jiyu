@@ -8,14 +8,14 @@ use crate::doctor::{Finding, Fix, State};
 /// Shown whether it is on or off: on, it says the URLs are shared and
 /// lists them (requirements: 同一ネットワークへの公開); off, it is the
 /// setting's choice.
-pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Finding {
+pub fn network_finding(lan: Option<bool>, servers: Option<&jiyu_api::Servers>) -> Finding {
     let finding = |state, detail: String, fix| Finding {
         title: "Local network",
         state,
         detail,
         fix,
     };
-    if !lan {
+    if lan == Some(false) {
         return finding(
             State::Declined,
             "not shared; `lan = true` in the config shares every URL on the local network".to_owned(),
@@ -23,12 +23,27 @@ pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Findin
         );
     }
     let Some(servers) = servers else {
+        if lan.is_none() {
+            return finding(
+                State::Unknown,
+                "unknown while the config does not parse and the daemon is not running".to_owned(),
+                None,
+            );
+        }
         return no_daemon("Local network");
     };
     let Some(row) = servers.health_of(Item::Network) else {
         return older_daemon("Local network");
     };
     if row.declined {
+        if lan.is_none() {
+            return finding(
+                State::Declined,
+                "not shared by the daemon, which keeps the last config it could read; the config does not parse now"
+                    .to_owned(),
+                None,
+            );
+        }
         return finding(
             State::Unknown,
             "the daemon has not read `lan = true` yet; it does within seconds".to_owned(),
@@ -82,7 +97,7 @@ mod tests {
             }),
             ..jiyu_api::Servers::default()
         };
-        let finding = network_finding(true, Some(&servers));
+        let finding = network_finding(Some(true), Some(&servers));
         assert_eq!(finding.state, State::Ok);
         assert!(
             finding
@@ -99,7 +114,7 @@ mod tests {
             finding.detail
         );
 
-        let off = network_finding(false, Some(&servers));
+        let off = network_finding(Some(false), Some(&servers));
         assert_eq!(off.state, State::Declined);
         assert!(off.detail.contains("lan = true"), "{}", off.detail);
     }
@@ -115,7 +130,7 @@ mod tests {
             )],
             ..jiyu_api::Servers::default()
         };
-        let finding = network_finding(true, Some(&servers));
+        let finding = network_finding(Some(true), Some(&servers));
         assert_eq!(finding.state, State::Failing);
         assert_eq!(finding.fix, Some(Fix::LocalNetwork));
 
@@ -124,7 +139,7 @@ mod tests {
             ..jiyu_api::Servers::default()
         };
         assert_eq!(
-            network_finding(true, Some(&taken)).fix,
+            network_finding(Some(true), Some(&taken)).fix,
             None,
             "the settings do not help there"
         );
@@ -132,12 +147,12 @@ mod tests {
 
     #[test]
     fn a_daemon_without_the_rows_is_told_apart_from_no_daemon_at_all() {
-        let none = network_finding(true, None);
+        let none = network_finding(Some(true), None);
         assert_eq!(none.state, State::Unknown);
         assert_eq!(none.fix, None);
         assert!(none.detail.contains("not running"), "{}", none.detail);
 
-        let rowless = network_finding(true, Some(&jiyu_api::Servers::default()));
+        let rowless = network_finding(Some(true), Some(&jiyu_api::Servers::default()));
         assert_eq!(rowless.state, State::Unknown);
         assert_eq!(rowless.fix, None);
         assert!(
@@ -156,7 +171,7 @@ mod tests {
             }],
             ..jiyu_api::Servers::default()
         };
-        let finding = network_finding(true, Some(&servers));
+        let finding = network_finding(Some(true), Some(&servers));
         assert_eq!(finding.state, State::Unknown);
         assert!(
             finding.detail.contains("has not read `lan = true` yet"),
@@ -169,8 +184,44 @@ mod tests {
             ..jiyu_api::Servers::default()
         };
         assert_eq!(
-            network_finding(true, Some(&shared)).detail,
+            network_finding(Some(true), Some(&shared)).detail,
             "shared on the local network"
         );
+    }
+
+    #[test]
+    fn a_config_that_does_not_parse_leaves_the_answer_to_the_daemon() {
+        let none = network_finding(None, None);
+        assert_eq!(none.state, State::Unknown);
+        assert!(none.detail.contains("does not parse"), "{}", none.detail);
+
+        let shared = jiyu_api::Servers {
+            health: vec![network_row(true, None)],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(None, Some(&shared));
+        assert_eq!(finding.state, State::Ok, "the daemon still shares the URLs");
+        assert_eq!(finding.detail, "shared on the local network");
+
+        let off = jiyu_api::Servers {
+            health: vec![jiyu_api::HealthStatus {
+                declined: true,
+                ..network_row(false, None)
+            }],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(None, Some(&off));
+        assert_eq!(finding.state, State::Declined);
+        assert!(
+            finding.detail.contains("last config it could read"),
+            "{}",
+            finding.detail
+        );
+
+        let failing = jiyu_api::Servers {
+            health: vec![network_row(false, Some("0.0.0.0:443 could not be taken"))],
+            ..jiyu_api::Servers::default()
+        };
+        assert_eq!(network_finding(None, Some(&failing)).state, State::Failing);
     }
 }
