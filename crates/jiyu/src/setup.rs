@@ -7,16 +7,14 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use jiyu_core::unified::Route;
-
-use crate::approval::{self, ProjectFile, Standing};
+use crate::approval::{self, Kind, ProjectFile, Standing};
 use crate::config::{ProjectConfig, Unreadable};
 use crate::init::Asker;
 use crate::projectfile::Refused;
 
 pub async fn setup() -> anyhow::Result<ExitCode> {
     let root = approval::root(&std::env::current_dir()?);
-    let (file, settings) = match examined(&root) {
+    let (file, summary) = match examined(&root) {
         Ok(Some(examined)) => examined,
         Ok(None) => {
             println!(
@@ -31,7 +29,7 @@ pub async fn setup() -> anyhow::Result<ExitCode> {
         }
     };
     let standing = approval::current().await?.standing(&file.project);
-    print!("{}", shown(&file, &settings, standing));
+    print!("{}", shown(&file, &summary, standing));
     if standing == Standing::Approved {
         return Ok(ExitCode::SUCCESS);
     }
@@ -83,22 +81,26 @@ impl std::fmt::Display for Unapprovable {
     }
 }
 
-fn examined(root: &Path) -> Result<Option<(ProjectFile, ProjectConfig)>, Unapprovable> {
+type Summary = Vec<(Kind, Vec<String>)>;
+
+fn examined(root: &Path) -> Result<Option<(ProjectFile, Summary)>, Unapprovable> {
     let Some((path, bytes)) = crate::projectfile::read(root).map_err(Unapprovable::Refused)? else {
         return Ok(None);
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Err(Unapprovable::NotUtf8(path));
     };
-    let settings = match crate::config::read_project_settings(&path, text) {
-        Ok(settings) => settings,
+    let read =
+        crate::config::read_strict::<ProjectConfig>(&path, text).and_then(|_| approval::summary(&path, text));
+    let summary = match read {
+        Ok(summary) => summary,
         Err(why) => return Err(Unapprovable::Unreadable(path, why)),
     };
-    Ok(Some((approval::file_of(root, path, &bytes), settings)))
+    Ok(Some((approval::file_of(root, path, &bytes), summary)))
 }
 
-fn shown(file: &ProjectFile, settings: &ProjectConfig, standing: Standing) -> String {
-    let path = file.path.display();
+fn shown(file: &ProjectFile, summary: &[(Kind, Vec<String>)], standing: Standing) -> String {
+    let path = escaped(&file.path.display().to_string());
     let mut out = match standing {
         Standing::Approved => return format!("{path} is approved as it reads now.\n"),
         Standing::Changed => format!("{path} changed since it was approved. It reads:\n\n"),
@@ -108,7 +110,7 @@ fn shown(file: &ProjectFile, settings: &ProjectConfig, standing: Standing) -> St
         let _ = writeln!(out, "    {}", escaped(line));
     }
     out.push('\n');
-    out.push_str(&turned_on(settings));
+    out.push_str(&turned_on(summary));
     if file.text.chars().any(disguises) {
         let _ = writeln!(
             out,
@@ -121,99 +123,42 @@ fn shown(file: &ProjectFile, settings: &ProjectConfig, standing: Standing) -> St
     out
 }
 
-fn turned_on(settings: &ProjectConfig) -> String {
-    if !settings.needs_approval() {
+fn turned_on(summary: &[(Kind, Vec<String>)]) -> String {
+    if summary.is_empty() {
         return "Approving it turns on nothing: it sets nothing that needs approval.\n".to_owned();
     }
     let mut out = String::from("Approving it turns on:\n");
-    if let Some(origin) = &settings.unified_origin.origin {
-        let unified = &settings.unified_origin;
-        let mut entries = vec![
-            format!("origin {}", escaped(origin)),
-            format!(
-                "route {}",
-                match unified.route {
-                    Route::Path => "path",
-                    Route::Domain => "domain",
-                }
-            ),
-        ];
-        entries.extend(unified.paths.iter().map(|path| format!("path {}", escaped(path))));
-        entries.extend(
-            unified
-                .callbacks
-                .iter()
-                .map(|callback| format!("callback {}", escaped(callback))),
-        );
-        kind(
-            &mut out,
-            "Unified origin: jiyu takes the origin's port, and every worktree's requests to the API \
-             reach it as coming from that origin, with the responses and cookies rewritten back for each worktree.",
-            entries,
-        );
-    }
-    if !settings.intercept.is_empty() {
-        kind(
-            &mut out,
-            "Interception: the browser `jiyu browser` starts trusts a certificate jiyu makes for each of these \
-             domains, and every request it sends to them passes through jiyu in clear.",
-            settings.intercept.iter().map(|domain| escaped(domain)),
-        );
-    }
-    if !settings.forward.is_empty() {
-        kind(
-            &mut out,
-            "Forwards: requests for each of these paths on the worktree's names, with the user's cookies, \
-             go to the URL beside it instead of the dev server.",
-            settings
-                .forward
-                .iter()
-                .map(|(path, upstream)| format!("{} -> {}", escaped(path), escaped(upstream))),
-        );
-    }
-    let rewrites: Vec<String> = settings
-        .rewrite
-        .iter()
-        .filter(|(_, rewrite)| !rewrite.is_empty())
-        .map(|(api, rewrite)| {
-            let mut entry = escaped(api);
-            if let Some(origin) = &rewrite.origin {
-                let _ = write!(entry, ": Origin {}", escaped(origin));
-            }
-            if let Some(referer) = &rewrite.referer {
-                let _ = write!(
-                    entry,
-                    "{} Referer {}",
-                    if rewrite.origin.is_some() { "," } else { ":" },
-                    escaped(referer)
-                );
-            }
-            entry
-        })
-        .collect();
-    if !rewrites.is_empty() {
-        kind(
-            &mut out,
-            "Rewrites: requests to each of these APIs reach it with the Origin and Referer beside it \
-             in place of the page's.",
-            rewrites,
-        );
-    }
-    if !settings.cors.allow.is_empty() {
-        kind(
-            &mut out,
-            "CORS: jiyu tells the browser that each of these APIs lets the pages jiyu serves read its \
-             responses, with credentials.",
-            settings.cors.allow.iter().map(|api| escaped(api)),
-        );
+    for (kind, entries) in summary {
+        let _ = writeln!(out, "\n  {}", sentence(*kind));
+        for entry in entries {
+            let _ = writeln!(out, "      {}", escaped(entry));
+        }
     }
     out
 }
 
-fn kind(out: &mut String, sentence: &str, entries: impl IntoIterator<Item = String>) {
-    let _ = writeln!(out, "\n  {sentence}");
-    for entry in entries {
-        let _ = writeln!(out, "      {entry}");
+fn sentence(kind: Kind) -> &'static str {
+    match kind {
+        Kind::UnifiedOrigin => {
+            "Unified origin: jiyu takes the origin's port, and every worktree's requests to the API \
+             reach it as coming from that origin, with the responses and cookies rewritten back for each worktree."
+        }
+        Kind::Interception => {
+            "Interception: the browser `jiyu browser` starts trusts a certificate jiyu makes for each of these \
+             domains, and every request it sends to them passes through jiyu in clear."
+        }
+        Kind::Forwards => {
+            "Forwards: requests for each of these paths on the worktree's names, with the user's cookies, \
+             go to the URL beside it instead of the dev server."
+        }
+        Kind::Rewrites => {
+            "Rewrites: requests to each of these APIs reach it with the Origin and Referer beside it \
+             in place of the page's."
+        }
+        Kind::Cors => {
+            "CORS: jiyu tells the browser that each of these APIs lets the pages jiyu serves read its \
+             responses, with credentials."
+        }
     }
 }
 
@@ -261,25 +206,25 @@ mod tests {
 
     fn shown_unapproved(text: &str) -> String {
         let file = file(text);
-        let settings = crate::config::read_project_settings(&file.path, &file.text).unwrap();
-        shown(&file, &settings, Standing::Unapproved)
+        let summary = approval::summary(&file.path, &file.text).unwrap();
+        shown(&file, &summary, Standing::Unapproved)
     }
 
     #[test]
     fn the_whole_file_is_shown_before_it_is_approved() {
         let file = file("[services]\nweb = 5173\n");
-        let settings = ProjectConfig::default();
+        let summary: Summary = Vec::new();
         assert_eq!(
-            shown(&file, &settings, Standing::Unapproved),
+            shown(&file, &summary, Standing::Unapproved),
             "/src/shop/jiyu.toml reads:\n\n    [services]\n    web = 5173\n\n\
              Approving it turns on nothing: it sets nothing that needs approval.\n\n"
         );
         assert!(
-            shown(&file, &settings, Standing::Changed)
+            shown(&file, &summary, Standing::Changed)
                 .starts_with("/src/shop/jiyu.toml changed since it was approved.")
         );
         assert_eq!(
-            shown(&file, &settings, Standing::Approved),
+            shown(&file, &summary, Standing::Approved),
             "/src/shop/jiyu.toml is approved as it reads now.\n",
             "nothing to read through again"
         );
@@ -390,14 +335,26 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_could_disguise_itself_is_shown_escaped() {
+        let mut file = file("[services]\nweb = 5173\n");
+        file.path = "/src/a\u{202e}b/jiyu.toml".into();
+        let out = shown(&file, &[], Standing::Unapproved);
+        assert!(out.starts_with("/src/a\\u{202e}b/jiyu.toml reads:"), "{out}");
+        assert!(!out.contains('\u{202e}'), "{out}");
+    }
+
+    #[test]
     fn what_is_shown_is_parsed_from_the_bytes_that_are_hashed() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = b"intercept = [\"accounts.google.com\"]\n";
         std::fs::write(dir.path().join("jiyu.toml"), bytes).unwrap();
-        let (file, settings) = examined(dir.path()).ok().flatten().expect("a config");
+        let (file, summary) = examined(dir.path()).ok().flatten().expect("a config");
         assert_eq!(file.text.as_bytes(), bytes);
         assert_eq!(file.project.digest, approval::digest(bytes));
-        assert_eq!(settings.intercept, ["accounts.google.com"]);
+        assert_eq!(
+            summary,
+            [(Kind::Interception, vec!["accounts.google.com".to_owned()])]
+        );
     }
 
     #[test]

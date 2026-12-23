@@ -316,3 +316,27 @@ fn a_project_file_with_only_services_reads_with_the_rest_at_their_defaults() {
     expected["services"] = json!({"web": 5173});
     assert_eq!(project_json(&read_approved_project("jiyu.toml", text)), expected);
 }
+
+#[test]
+fn what_setup_summarizes_is_exactly_what_needs_approval() {
+    let path = Path::new("/src/shop/jiyu.toml");
+    for text in [
+        "",
+        "[services]\nweb = 5173\n",
+        "intercept = [\"api.dev.example.com\"]\n",
+        "[unified_origin]\norigin = \"http://localhost:3000\"\n",
+        "[unified_origin]\npaths = [\"/api\"]\ncallbacks = [\"/callback\"]\n",
+        "[rewrite.api]\norigin = \"http://localhost:3000\"\n",
+        "[rewrite.api]\nreferer = \"http://localhost:3000/\"\n",
+        "[rewrite.api]\n",
+        "[cors]\nallow = [\"api\"]\n",
+        "[forward]\n\"/api\" = \"https://dev-api.example.com/api\"\n",
+    ] {
+        let summary = approval::summary(path, text).expect("a project config");
+        assert_eq!(
+            summary.is_empty(),
+            !approval::needs_approval(path, text),
+            "{text:?}"
+        );
+    }
+}

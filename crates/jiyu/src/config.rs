@@ -173,7 +173,7 @@ pub fn project_config(root: &Path) -> ProjectConfig {
 
 /// The defaults when the text does not read as a project config.
 pub fn project_settings(path: &Path, text: &str) -> ProjectConfig {
-    read_project_settings(path, text).unwrap_or_else(|err| {
+    read_strict::<ProjectConfig>(path, text).unwrap_or_else(|err| {
         tracing::warn!(
             file = %path.display(),
             line = err.line,
@@ -197,7 +197,7 @@ impl std::fmt::Display for Unreadable {
     }
 }
 
-pub fn read_project_settings(path: &Path, text: &str) -> Result<ProjectConfig, Unreadable> {
+pub fn read_strict<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T, Unreadable> {
     if is_json(path) {
         serde_json::from_str(text).map_err(|err| Unreadable {
             line: err.line(),
