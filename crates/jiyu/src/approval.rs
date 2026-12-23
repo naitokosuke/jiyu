@@ -15,7 +15,7 @@ mod settings;
 use std::path::{Path, PathBuf};
 
 pub use jiyu_core::approval::{Approvals, Project, Standing};
-pub use settings::{ApprovedSettings, needs_approval, with_origin};
+pub use settings::{ApprovedSettings, Kind, needs_approval, summary, with_origin};
 
 use crate::client;
 use crate::store::{read_json_or_default, write_json};
@@ -65,12 +65,12 @@ pub fn checked(root: &Path) -> Result<Option<ProjectFile>, crate::projectfile::R
     Ok(crate::projectfile::read(root)?.map(|(path, bytes)| file_of(root, path, &bytes)))
 }
 
-fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
+pub(crate) fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
     ProjectFile {
         project: Project {
             root: root.to_owned(),
             repository: jiyu_detect::git::repository(root),
-            digest: digest(bytes),
+            digest: jiyu_pki::outbound::sha256_hex(bytes),
         },
         text: String::from_utf8_lossy(bytes).into_owned(),
         path,
@@ -82,18 +82,6 @@ pub fn approved(approvals: &Approvals, root: &Path) -> Option<ApprovedProjectFil
     read(root)
         .filter(|file| approvals.approves(&file.project))
         .map(ApprovedProjectFile)
-}
-
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
 }
 
 /// Records the change through the daemon, or in the file when no daemon
@@ -150,8 +138,9 @@ mod tests {
 
     #[test]
     fn the_digest_is_sha256_of_the_bytes() {
+        let file = file_of(Path::new("/project"), PathBuf::from("/project/jiyu.toml"), b"abc");
         assert_eq!(
-            digest(b"abc"),
+            file.project.digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
