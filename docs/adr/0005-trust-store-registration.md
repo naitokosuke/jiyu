@@ -108,6 +108,9 @@ CA の基本制約を持つこと、主体者が jiyu のルート (`jiyu Local 
 
 撤去は、System キーチェーンにある証明書のうち、共通名が jiyu のルートの名前と完全に一致するものだけを対象にします。
 `security find-certificate -c` は部分一致で探すため、一致した証明書を jiyu が解析して名前を比べ、その SHA-1 フィンガープリントで削除します。
+削除の前に、その証明書の PEM をパイプで `sudo security remove-trusted-cert -d /dev/stdin` に渡し、管理者の信頼設定を外します ([#551](https://github.com/naitokosuke/jiyu/issues/551))。
+渡すのはキーチェーンから読んだ証明書で、`root.pem` は使いません。
+`root.pem` は利用者が書けるため、差し替えられると別のルートの信頼設定を外してしまうからです。
 
 ## 参照
 
