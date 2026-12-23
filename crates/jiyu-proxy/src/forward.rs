@@ -119,6 +119,7 @@ pub struct Proxy {
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    tld: jiyu_core::tld::Tld,
     closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
 }
@@ -177,9 +178,20 @@ impl Proxy {
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             outside: outside::Outside::default(),
+            tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
             limits: Limits::default(),
         }
+    }
+
+    #[must_use]
+    pub fn under(mut self, tld: jiyu_core::tld::Tld) -> Self {
+        self.tld = tld;
+        self
+    }
+
+    fn answers_for(&self, host: &str) -> bool {
+        self.tld.covers(host) || is_loopback(host)
     }
 
     pub fn close_connections(&self) {
@@ -585,6 +597,12 @@ pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16,
     let limits = proxy.limits;
     let closed = proxy.closed();
     answer_each(listener, limits, closed, move |req| {
+        if !request_host(req).is_some_and(|host| is_loopback(&host)) {
+            return text(
+                StatusCode::MISDIRECTED_REQUEST,
+                "This port answers only localhost.\n",
+            );
+        }
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
             jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
@@ -770,6 +788,13 @@ async fn forward(
         return text(
             StatusCode::MISDIRECTED_REQUEST,
             "This connection is for another name.\n",
+        );
+    }
+
+    if conn.scheme == "http" && !proxy.answers_for(host) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            &format!("This port answers only names under .{}.\n", proxy.tld),
         );
     }
 
@@ -1173,6 +1198,10 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
 /// sets a length — stayed green.
 fn might_be_rejection<B>(res: &Response<B>) -> bool {
     compat::could_be_a_rejection(res.status().as_u16())
+}
+
+fn is_loopback(host: &str) -> bool {
+    jiyu_core::reserve::is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 fn request_host<B>(req: &Request<B>) -> Option<String> {
