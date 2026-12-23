@@ -279,10 +279,9 @@ pub fn ca_env(shell: Option<Shell>) -> anyhow::Result<ExitCode> {
             "jiyu: no URL has been assigned in this directory, so {left_out} are left as they are: \
              they replace the CA list for every command in this shell, not just jiyu's names."
         );
-        eprintln!(
-            "jiyu: Node, Bun and Deno already trust jiyu here. Start a dev server in this \
-             directory once, and Python, Ruby and curl follow from then on."
-        );
+        for line in files.outside_a_repo_said(|name| std::env::var(name).ok()) {
+            eprintln!("jiyu: {line}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
