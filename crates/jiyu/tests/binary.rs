@@ -268,6 +268,10 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["url", "x"], "unexpected argument 'x'"),
         (&["doctor", "--nope"], "unexpected argument '--nope'"),
         (&["doctor", "--yes"], "required arguments were not provided"),
+        (
+            &["doctor", "--fix", "--json"],
+            "'--fix' cannot be used with '--json'",
+        ),
         (&["init", "--nope"], "unexpected argument '--nope'"),
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),
@@ -276,6 +280,10 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["unregister", "0"], "invalid value '0'"),
         (&["port", "--take", "0"], "invalid value '0'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
+        (
+            &["register", "3000", "--json"],
+            "the argument '[PORT]' cannot be used with '--json'",
+        ),
         (&["unregister", "-1"], "unexpected argument '-1'"),
         (
             &["unregister", "3000", "--all"],
@@ -546,6 +554,10 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
     let listed = machine.jiyu(&["register"]);
     assert_eq!(listed.code, Some(0), "{listed:?}");
     assert!(listed.stdout.contains("jiyu register <port>"), "{listed:?}");
+    let json = machine.jiyu(&["register", "--json"]);
+    assert_eq!(json.code, Some(0), "{json:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).expect("JSON on stdout");
+    assert_eq!(parsed, serde_json::json!({ "ports": [] }), "{json:?}");
 
     let port = machine.jiyu(&["unregister", "5173"]);
     assert_eq!(port.code, Some(1), "{port:?}");
@@ -584,6 +596,29 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
     assert!(ran.stdout.lines().any(|line| line.contains("Daemon")), "{ran:?}");
     assert!(!ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
     assert!(!ran.stdout.contains("add-trusted-cert"), "{ran:?}");
+}
+
+#[test]
+fn doctor_json_prints_every_line_and_exits_as_the_report_does() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["doctor", "--json"]);
+    assert_eq!(ran.code, Some(1), "nothing runs, which is a failure\n{ran:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&ran.stdout).expect("JSON on stdout");
+    let findings = parsed["findings"].as_array().expect("a list of findings");
+    let daemon = findings
+        .iter()
+        .find(|f| f["title"] == "Daemon")
+        .unwrap_or_else(|| panic!("{ran:?}"));
+    assert_eq!(daemon["state"], "broken", "{ran:?}");
+    assert_eq!(daemon["fix"], "jiyu doctor --fix", "{ran:?}");
+    for finding in findings {
+        let keys: Vec<_> = finding.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["detail", "fix", "state", "title"], "{finding}");
+        assert!(
+            ["ok", "broken", "declined", "unknown"].contains(&finding["state"].as_str().unwrap()),
+            "{finding}"
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -697,6 +732,14 @@ async fn register_and_unregister_tie_ports_through_the_daemon() {
             .stdout
             .contains(&format!("5173\t{}", machine.shop.display())),
         "{listed:?}"
+    );
+    let json = machine.jiyu_async(&["register", "--json"]).await;
+    assert_eq!(json.code, Some(0), "{json:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).expect("JSON on stdout");
+    assert_eq!(
+        parsed,
+        serde_json::json!({ "ports": [{ "port": 5173, "dir": machine.shop }] }),
+        "{json:?}"
     );
 
     let untied = machine.jiyu_async(&["unregister"]).await;

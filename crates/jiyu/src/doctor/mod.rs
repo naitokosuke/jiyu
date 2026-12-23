@@ -67,7 +67,12 @@ pub enum Fix {
     LocalNetwork,
 }
 
-pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
+pub async fn run(fix: bool, assume_yes: bool, json: bool) -> anyhow::Result<ExitCode> {
+    if json {
+        let findings = diagnose(false).await?;
+        println!("{}", serde_json::to_string_pretty(&report_json(&findings))?);
+        return Ok(exit_code(&findings));
+    }
     let before = !fix && before_init().await;
     let findings = diagnose(!before).await?;
     if before {
@@ -281,7 +286,9 @@ pub fn report(findings: &[Finding]) -> String {
             let _ = writeln!(out, "  {line}");
         }
         match (f.state, f.fix) {
-            (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
+            (State::Failing, Some(_)) => {
+                let _ = writeln!(out, "  fix: {FIX_COMMAND}");
+            }
             (State::Declined, Some(_)) => {
                 out.push_str("  you turned this down; `jiyu doctor --fix` turns it on\n");
             }
@@ -289,6 +296,42 @@ pub fn report(findings: &[Finding]) -> String {
         }
     }
     out
+}
+
+const FIX_COMMAND: &str = "jiyu doctor --fix";
+
+#[derive(Debug, serde::Serialize)]
+pub struct JsonReport<'a> {
+    findings: Vec<JsonFinding<'a>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct JsonFinding<'a> {
+    title: &'a str,
+    state: &'static str,
+    detail: &'a str,
+    fix: Option<&'static str>,
+}
+
+pub fn report_json(findings: &[Finding]) -> JsonReport<'_> {
+    let findings = findings
+        .iter()
+        .map(|f| JsonFinding {
+            title: f.title,
+            state: match f.state {
+                State::Ok => "ok",
+                State::Failing => "broken",
+                State::Declined => "declined",
+                State::Unknown => "unknown",
+            },
+            detail: &f.detail,
+            fix: match (f.state, f.fix) {
+                (State::Failing | State::Declined, Some(_)) => Some(FIX_COMMAND),
+                _ => None,
+            },
+        })
+        .collect();
+    JsonReport { findings }
 }
 
 async fn before_init() -> bool {
@@ -332,6 +375,79 @@ mod tests {
             detail: "detail".into(),
             fix,
         }
+    }
+
+    #[test]
+    fn the_json_report_keeps_each_lines_title_state_detail_and_fix() {
+        let findings = [
+            Finding {
+                title: "Daemon",
+                state: State::Ok,
+                detail: "running, started at login (jiyu 0.1.0)".into(),
+                fix: None,
+            },
+            Finding {
+                title: "Trust",
+                state: State::Failing,
+                detail: "browsers and curl warn about jiyu's certificates".into(),
+                fix: Some(Fix::Trust),
+            },
+            Finding {
+                title: "Notifications",
+                state: State::Declined,
+                detail: "turned off in jiyu init".into(),
+                fix: Some(Fix::Notifications),
+            },
+            Finding {
+                title: "Standard ports",
+                state: State::Unknown,
+                detail: "unknown: the running daemon is older than this jiyu".into(),
+                fix: Some(Fix::RestartDaemon),
+            },
+            Finding {
+                title: "Host check",
+                state: State::Failing,
+                detail: "Vite turned https://main.shop.localhost away\n+ allowedHosts: ['.localhost']".into(),
+                fix: None,
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(report_json(&findings)).unwrap(),
+            serde_json::json!({
+                "findings": [
+                    {
+                        "title": "Daemon",
+                        "state": "ok",
+                        "detail": "running, started at login (jiyu 0.1.0)",
+                        "fix": null,
+                    },
+                    {
+                        "title": "Trust",
+                        "state": "broken",
+                        "detail": "browsers and curl warn about jiyu's certificates",
+                        "fix": "jiyu doctor --fix",
+                    },
+                    {
+                        "title": "Notifications",
+                        "state": "declined",
+                        "detail": "turned off in jiyu init",
+                        "fix": "jiyu doctor --fix",
+                    },
+                    {
+                        "title": "Standard ports",
+                        "state": "unknown",
+                        "detail": "unknown: the running daemon is older than this jiyu",
+                        "fix": null,
+                    },
+                    {
+                        "title": "Host check",
+                        "state": "broken",
+                        "detail": "Vite turned https://main.shop.localhost away\n+ allowedHosts: ['.localhost']",
+                        "fix": null,
+                    },
+                ]
+            })
+        );
     }
 
     #[tokio::test]
