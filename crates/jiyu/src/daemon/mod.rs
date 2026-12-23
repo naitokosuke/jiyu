@@ -151,6 +151,7 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let proxy = Arc::new(
         jiyu_proxy::Proxy::new(routes.clone())
+            .under(tld)
             .trusting(Arc::new(jiyu_platform::trust::system_certificates))
             .checking_owners(owner_check()),
     );
