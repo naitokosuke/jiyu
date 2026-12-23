@@ -64,7 +64,7 @@ pub fn by_host(servers: &Servers, approvals: &Approvals) -> HashMap<String, Unif
         let root = server.place.root();
         let unified = by_root.entry(root).or_insert_with(|| {
             let file = crate::approval::approved(approvals, Path::new(root))?;
-            let unified = crate::config::ProjectConfig::of(&file).unified_origin;
+            let unified = file.settings().unified_origin().clone();
             unified.origin.is_some().then_some(unified)
         });
         if let (Some(unified), Some(host)) = (unified, jiyu_core::proxy::origin_host(&server.url)) {
