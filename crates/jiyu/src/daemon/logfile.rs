@@ -69,30 +69,35 @@ pub fn tail(path: &Path, lines: usize) -> std::io::Result<(Vec<String>, u64)> {
 /// starting again from its beginning.
 pub fn follow(path: PathBuf, from: u64) -> ReceiverStream<String> {
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(async move {
-        let mut at = from;
-        loop {
-            tokio::time::sleep(POLL).await;
-            let Ok(new_lines) = tokio::task::spawn_blocking({
-                let path = path.clone();
-                move || lines_from(&path, at)
-            })
-            .await
-            else {
-                return;
-            };
-            let Ok((lines, end)) = new_lines else {
-                continue; // Rotated away; it comes back.
-            };
-            at = end;
-            for line in lines {
-                if tx.send(line).await.is_err() {
-                    return; // The reader went away.
-                }
+    tokio::spawn(feed(path, from, tx));
+    ReceiverStream::new(rx)
+}
+
+async fn feed(path: PathBuf, from: u64, tx: mpsc::Sender<String>) {
+    let mut at = from;
+    loop {
+        tokio::time::sleep(POLL).await;
+        if tx.is_closed() {
+            return;
+        }
+        let Ok(new_lines) = tokio::task::spawn_blocking({
+            let path = path.clone();
+            move || lines_from(&path, at)
+        })
+        .await
+        else {
+            return;
+        };
+        let Ok((lines, end)) = new_lines else {
+            continue; // Rotated away; it comes back.
+        };
+        at = end;
+        for line in lines {
+            if tx.send(line).await.is_err() {
+                return; // The reader went away.
             }
         }
-    });
-    ReceiverStream::new(rx)
+    }
 }
 
 fn lines_from(path: &Path, mut at: u64) -> std::io::Result<(Vec<String>, u64)> {
@@ -166,5 +171,20 @@ mod tests {
 
         assert_eq!(lines.next().await.as_deref(), Some("next"));
         assert_eq!(lines.next().await.as_deref(), Some("after"));
+    }
+
+    #[tokio::test]
+    async fn following_ends_once_the_reader_goes_away_though_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        std::fs::write(&path, "old\n").unwrap();
+
+        let (tx, rx) = mpsc::channel(64);
+        let feeding = tokio::spawn(feed(path, 4, tx));
+        drop(rx);
+        tokio::time::timeout(POLL * 4, feeding)
+            .await
+            .expect("the follower stops polling a file nobody reads")
+            .unwrap();
     }
 }
