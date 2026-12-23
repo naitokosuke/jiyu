@@ -89,7 +89,7 @@ pub async fn run(mut parts: Parts) {
 
 fn client_check() -> jiyu_proxy::owner::OwnerCheck {
     let owners = jiyu_platform::listen::ClientOwners::default();
-    Arc::new(move |local, peer| owners.owner(local, peer).is_some())
+    Arc::new(move |local, peer| owners.is_this_user(local, peer))
 }
 
 /// The port the browser is pointed at, bound as `TcpListener::bind` would.
