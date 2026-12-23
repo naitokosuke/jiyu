@@ -82,14 +82,14 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     if found.at_login {
-        if loaded && let Err(err) = service::bootout() {
+        if loaded && let Some(err) = failed(service::bootout(), service::is_loaded) {
             println!("! Stopping the launchd job failed: {err}");
         }
         // The one-shot job that loads the agent again for the daemon
         // (`crate::daemon::retake`) has run and exited, and launchd holds it
         // until the next login. Its plist goes with the rest of jiyu's files.
         if service::reload_is_loaded()
-            && let Err(err) = service::bootout_reload()
+            && let Some(err) = failed(service::bootout_reload(), service::reload_is_loaded)
         {
             println!("! Removing jiyu's reload job from launchd failed: {err}");
         }
@@ -108,6 +108,14 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         stop_by_hand(&socket, found.pid).await;
     }
     Ok(())
+}
+
+fn failed(done: std::io::Result<Result<(), String>>, still_loaded: impl FnOnce() -> bool) -> Option<String> {
+    match done {
+        Ok(Ok(())) => None,
+        Ok(Err(refused)) => still_loaded().then_some(refused),
+        Err(err) => Some(err.to_string()),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -379,6 +387,34 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launchctl_refusing_is_a_failure_as_much_as_launchctl_not_running() {
+        assert_eq!(failed(Ok(Ok(())), || true), None);
+        assert_eq!(
+            failed(
+                Ok(Err("Boot-out failed: 5: Input/output error".to_owned())),
+                || true
+            )
+            .as_deref(),
+            Some("Boot-out failed: 5: Input/output error")
+        );
+        let not_run = std::io::Error::new(std::io::ErrorKind::NotFound, "running /bin/launchctl: not found");
+        assert_eq!(
+            failed(Err(not_run), || true).as_deref(),
+            Some("running /bin/launchctl: not found")
+        );
+    }
+
+    #[test]
+    fn a_job_launchd_finished_removing_on_its_own_is_not_a_failure() {
+        assert_eq!(
+            failed(Ok(Err("Boot-out failed: 3: No such process".to_owned())), || {
+                false
+            }),
+            None
+        );
+    }
 
     #[test]
     fn a_daemon_started_by_hand_is_offered_by_its_pid() {
