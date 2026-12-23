@@ -292,6 +292,14 @@ fn compare(label: &str, straight: &mut [Duration], proxied: &mut [Duration]) -> 
         "{label} ({} requests): straight {straight}; through the proxy {proxied}; added {added}",
         added.samples
     );
+    println!(
+        "measured: {label}, added median = {:.1} µs",
+        added.median.as_secs_f64() * 1e6
+    );
+    println!(
+        "measured: {label}, added p99 = {:.1} µs",
+        added.p99.as_secs_f64() * 1e6
+    );
     Measured { straight, added }
 }
 
