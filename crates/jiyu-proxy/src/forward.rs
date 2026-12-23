@@ -1262,7 +1262,31 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     }
 }
 
+const CLIENT_FORWARDING: &[&str] = &[
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "client-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-forwarded",
+    "forwarded-for",
+    "x-forwarded-port",
+    "x-forwarded-prefix",
+    "x-forwarded-server",
+    "x-forwarded-scheme",
+    "x-forwarded-ssl",
+];
+
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
+    if !peer.ip().to_canonical().is_loopback() {
+        for name in CLIENT_FORWARDING {
+            headers.remove(*name);
+        }
+    }
     let mut chain: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -1474,6 +1498,66 @@ mod tests {
             (header::CONNECTION, "keep-alive"),
         ])));
         assert!(!wants_upgrade(&HeaderMap::new()));
+    }
+
+    fn sent_by_client() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("forwarded", HeaderValue::from_static("for=127.0.0.1;proto=https"));
+        headers.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("true-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("fastly-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-cluster-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded", HeaderValue::from_static("for=127.0.0.1"));
+        headers.insert("forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded-port", HeaderValue::from_static("443"));
+        headers.insert("x-forwarded-prefix", HeaderValue::from_static("//evil.example"));
+        headers.insert("x-forwarded-server", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-scheme", HeaderValue::from_static("https"));
+        headers.insert("x-forwarded-ssl", HeaderValue::from_static("on"));
+        headers
+    }
+
+    #[test]
+    fn a_lan_peer_reaches_the_dev_server_as_itself_and_nothing_it_claims_about_proxies() {
+        let mut headers = sent_by_client();
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        assert_eq!(names, ["x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
+        let mut headers = sent_by_client();
+        let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
+        append_forwarded_for(&mut headers, peer);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(
+            header_text(&headers, "x-forwarded-for"),
+            Some("::ffff:192.168.1.23")
+        );
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_its_forwarding_headers_and_the_chain_grows() {
+        for peer in ["127.0.0.1:50000", "[::1]:50000", "[::ffff:127.0.0.1]:50000"] {
+            let mut headers = sent_by_client();
+            let peer: SocketAddr = peer.parse().unwrap();
+            append_forwarded_for(&mut headers, peer);
+            let chain = format!("127.0.0.1, 10.0.0.9, {}", peer.ip());
+            assert_eq!(header_text(&headers, "x-forwarded-for"), Some(chain.as_str()));
+            assert_eq!(header_text(&headers, "x-real-ip"), Some("127.0.0.1"));
+            assert_eq!(
+                header_text(&headers, "x-forwarded-prefix"),
+                Some("//evil.example")
+            );
+            assert_eq!(headers.len(), CLIENT_FORWARDING.len());
+        }
     }
 
     fn hub(host: &str, port: u16) -> (SharedRoutes, SocketAddr) {

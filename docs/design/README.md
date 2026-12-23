@@ -328,6 +328,9 @@ PID を条件にすると、その開発サーバーが動いている限り、�
 
 `Host` は利用者が開いた名前のまま渡し、`X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Forwarded-For` を付けます。
 `Host` を書き換えないのは、フレームワークのホスト検証で拒否されたときに、その拒否を検出して設定の差分を示すためです ([ADR 0014](../adr/0014-framework-compat.md))。
+ループバック以外の相手からの要求では、相手が送った `X-Forwarded-For`、`Forwarded`、`X-Real-IP`、`X-Client-IP`、`True-Client-IP`、`X-Forwarded-Port`、`X-Forwarded-Prefix`、`X-Forwarded-Ssl` など、送信元のアドレスや前段の中継を名乗るヘッダーを捨て、`X-Forwarded-For` を相手のアドレスだけにします。
+LAN の相手にとって jiyu は常に最初の中継で、これらのヘッダーの中身は jiyu が保証できる中継から来たものではないためです。
+ループバックの相手からの要求では、開発サーバーが jiyu へ転送し直す経路のために、`X-Forwarded-For` の連なりに追記します。
 
 承認済みのプロジェクト設定がパスの転送先を挙げた名前では、そのパスへの要求を開発サーバーではなく設定の URL へ送ります ([ADR 0041](../adr/0041-path-forward.md))。
 転送先はどこにあるか分からないため、この接続だけは証明書を検証します。
