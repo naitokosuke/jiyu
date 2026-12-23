@@ -58,6 +58,9 @@ pub enum Command {
         /// With --fix, accept every recommended fix without asking
         #[arg(long, requires = "fix")]
         yes: bool,
+        /// Print JSON
+        #[arg(long, conflicts_with = "fix")]
+        json: bool,
     },
     /// Set up this machine once: trust the CA and start jiyu at login
     Init {
@@ -72,6 +75,9 @@ pub enum Command {
         /// The port; without it, the ties made so far are listed
         #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
+        /// Print the list as JSON
+        #[arg(long, conflicts_with = "port")]
+        json: bool,
     },
     /// Untie a port from this directory
     Unregister {
