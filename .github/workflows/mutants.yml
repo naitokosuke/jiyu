@@ -11,8 +11,7 @@ on:
     - cron: "37 3 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -32,6 +31,8 @@ concurrency:
 jobs:
   mutants:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # A mutant costs a run of the whole workspace's tests: the 695 of
     # 2026-11-16 did not fit in three hours (#313).
     timeout-minutes: 300
