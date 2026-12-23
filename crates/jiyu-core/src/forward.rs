@@ -31,8 +31,8 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
     };
     let (prefix, upstream) = forwards
         .iter()
+        .filter(|(prefix, _)| prefix.starts_with('/'))
         .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
         .filter(|(prefix, _)| under(path, prefix))
         .max_by_key(|(prefix, _)| prefix.len())?;
     let Some(base) = base(upstream) else {
@@ -122,6 +122,20 @@ mod tests {
             sent(&kept, "/api").as_deref(),
             Some("https://dev-api.example.com/api")
         );
+    }
+
+    #[test]
+    fn an_empty_prefix_covers_nothing_and_a_slash_covers_everything() {
+        let empty = forwards(&[("", "https://dev-api.example.com")]);
+        for asked in ["/", "/cart", "/api/cart?x=1"] {
+            assert_eq!(sent(&empty, asked), None, "{asked}");
+        }
+        let slash = forwards(&[("/", "https://dev-api.example.com")]);
+        assert_eq!(
+            sent(&slash, "/cart?x=1").as_deref(),
+            Some("https://dev-api.example.com/cart?x=1")
+        );
+        assert_eq!(sent(&slash, "/").as_deref(), Some("https://dev-api.example.com/"));
     }
 
     #[test]
