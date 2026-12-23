@@ -44,7 +44,7 @@ brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
 brew install naitokosuke/jiyu/jiyu
 ```
 
-On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
+On Linux or an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
 
 ## Quickstart
 
