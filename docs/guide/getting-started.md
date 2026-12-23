@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | 
 ```
 
 置く場所は `JIYU_INSTALL_DIR` で、版は `JIYU_VERSION` (`v0.1.0` など) で変更できます。
+v0.2.0 以降の版では、`gh` があれば、GitHub Actions のビルドの証明 (attestation) を `gh attestation verify` で照合してから置きます。
+`gh` が無ければ、SHA-256 だけを照合したことと、手で照合するコマンドを表示します。
 インストールスクリプトはシェルの設定ファイルを変更しません。
 置いた場所が `PATH` に無ければ、そのことを伝えます。
 
