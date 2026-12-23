@@ -58,4 +58,11 @@ mod tests {
     fn outside_launchd_there_are_no_sockets() {
         assert!(activate_sockets("https").unwrap().is_empty());
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_socket_name_holding_a_nul_is_refused() {
+        let err = activate_sockets("ht\0tps").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
 }

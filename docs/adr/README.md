@@ -57,4 +57,5 @@
 * [並行する手順を、小さな範囲のすべての順序で確かめる](0044-exploring-interleavings.md)
 * [TLS の鍵交換に X25519MLKEM768 を最初に選び、暗号の実装を aws-lc-rs に揃える](0045-post-quantum-key-exchange.md)
 * [`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)
-* [TLS の設定を rustls の安全な既定値に揃え、中間 CA の用途を TLS のサーバー認証に限る](0047-tls-settings.md)
+* [待ち受けごとに同時に受け持つ接続の数を限り、超えた接続は空きが出るまで待たせる](0047-bounding-what-clients-hold.md)
+* [TLS の設定を rustls の安全な既定値に揃え、中間 CA の用途を TLS のサーバー認証に限る](0048-tls-settings.md)

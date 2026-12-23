@@ -9,7 +9,7 @@ use anyhow::Context;
 use super::{ADDING, Files, MARKER, REPLACING, SAVED_PREFIX, Shell, quote};
 
 pub fn startup_line(files: &Files, shell: Shell) -> String {
-    let hook = quote(&files.hook(shell));
+    let hook = quote(&files.hook(shell), shell);
     match shell {
         Shell::Fish => format!("test -r {hook}; and source {hook} {MARKER}"),
         Shell::Zsh | Shell::Bash => format!("[ -r {hook} ] && . {hook} {MARKER}"),
@@ -34,9 +34,9 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// entry for a TLD nothing answers costs a name lookup nobody makes,
 /// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
-    let root = quote(&files.root);
-    let bundle = quote(&files.bundle);
-    let repos = quote(&files.repos);
+    let root = quote(&files.root, shell);
+    let bundle = quote(&files.bundle, shell);
+    let repos = quote(&files.repos, shell);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
     let bypass = super::proxy::entry(crate::tld::current().as_str());
@@ -57,17 +57,17 @@ _jiyu_ca_env() {{
   if [[ -r $repos ]]; then
     here=${{PWD:A}}
     while IFS= read -r dir; do
-      if [[ -n $dir && ( $here == $dir || $here == $dir/* ) ]]; then inside=1; break; fi
+      if [[ -n $dir && ( $here == "$dir" || $here == "$dir"/* ) ]]; then inside=1; break; fi
     done < $repos
   fi
   for v in {replacing}; do
     saved={SAVED_PREFIX}$v
     if (( inside )) && [[ -r $bundle ]]; then
-      if [[ ${{(P)v-}} != $bundle ]]; then
+      if [[ ${{(P)v-}} != "$bundle" ]]; then
         if [[ -n ${{(P)v+x}} ]]; then export $saved=${{(P)v}}; else unset $saved; fi
         export $v=$bundle
       fi
-    elif [[ ${{(P)v-}} == $bundle ]]; then
+    elif [[ ${{(P)v-}} == "$bundle" ]]; then
       if [[ -n ${{(P)saved+x}} ]]; then export $v=${{(P)saved}}; else unset $v; fi
       unset $saved
     fi
@@ -76,7 +76,7 @@ _jiyu_ca_env() {{
 _jiyu_ca_stale() {{
   local bundle={bundle} v
   for v in {replacing}; do
-    if [[ ${{(P)v-}} == $bundle ]]; then
+    if [[ ${{(P)v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
       return
     fi
@@ -166,7 +166,7 @@ function _jiyu_ca_env --on-variable PWD
     if test -r $repos
         set -l here (builtin pwd -P)
         while read -l dir
-            if test -n "$dir"; and begin; test "$here" = "$dir"; or string match -q -- "$dir/*" "$here"; end
+            if test -n "$dir"; and begin; test "$here" = "$dir"; or test (string sub -l (string length -- "$dir/") -- "$here") = "$dir/"; end
                 set inside 1
                 break
             end

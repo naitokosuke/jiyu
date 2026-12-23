@@ -68,16 +68,19 @@ pub enum Fix {
 }
 
 pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
-    let findings = diagnose().await?;
-    print!("{}", report(&findings));
+    let before = !fix && before_init().await;
+    let findings = diagnose(!before).await?;
+    if before {
+        print!("{}", report_before_init(&findings));
+        return Ok(exit_code(&findings));
+    }
 
     if fix {
         let ask = Asker::new(assume_yes);
         let agent_done = Cell::new(false);
         apply_all(&findings, &ask, |what| apply(what, &agent_done)).await?;
         println!();
-        let after = diagnose().await?;
-        print!("{}", report(&after));
+        let after = diagnose(true).await?;
         return Ok(exit_code(&after));
     }
     Ok(exit_code(&findings))
@@ -126,11 +129,15 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     match what {
         Fix::Trust => {
             crate::choices::record(&[Item::Trust], false).await?;
-            let root = jiyu_pki::ca::root_path(&ca::dir()?);
+            let dir = ca::dir()?;
+            let root = jiyu_pki::ca::root_path(&dir);
             // Reported rather than raised: an OS that refuses the keychain
             // has not broken anything jiyu can fix here, and the way to do
             // it by hand is what is left to say (requirements: 縮退と修復).
-            print!("{}", ca::report(&ca::register(&root), &root));
+            print!(
+                "{}",
+                ca::report(&checked_and_registered(&dir, crate::tld::current(), &root), &root)
+            );
         }
         Fix::Agent if !agent_done.get() => {
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
@@ -199,6 +206,20 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn checked_and_registered(
+    dir: &std::path::Path,
+    tld: crate::tld::Tld,
+    root: &std::path::Path,
+) -> ca::Trusted {
+    match ca::checked(dir, tld) {
+        Ok(checked) => {
+            println!("  jiyu's root CA can only vouch for {}.", checked.scope().said());
+            ca::register(&checked, root)
+        }
+        Err(rejected) => rejected,
+    }
+}
+
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
     if jiyu_platform::service::is_loaded() {
         let _ = crate::init::stop()?;
@@ -228,7 +249,7 @@ fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
     ca::replace(&dir, tld, trusts)?;
     if trusts {
         let root = jiyu_pki::ca::root_path(&dir);
-        print!("{}", ca::report(&ca::register(&root), &root));
+        print!("{}", ca::report(&checked_and_registered(&dir, tld, &root), &root));
     }
     let port = crate::daemon::dns::PORT;
     if jiyu_platform::resolver::points_at(old.as_str(), port) {
@@ -266,6 +287,28 @@ pub fn report(findings: &[Finding]) -> String {
             }
             _ => {}
         }
+    }
+    out
+}
+
+async fn before_init() -> bool {
+    let answers = match jiyu_platform::paths::control_socket() {
+        Ok(socket) => crate::client::status(&socket).await.is_ok(),
+        Err(_) => false,
+    };
+    !answers && crate::silence::never_set_up()
+}
+
+fn report_before_init(findings: &[Finding]) -> String {
+    let mut out = format!("{}\n\n", crate::silence::NOT_SET_UP);
+    for f in findings {
+        let mark = match f.state {
+            State::Ok => "✓",
+            State::Failing | State::Unknown => "·",
+            State::Declined => "-",
+        };
+        let first = f.detail.lines().next().unwrap_or_default();
+        let _ = writeln!(out, "{mark} {:<16} {first}", f.title);
     }
     out
 }
@@ -331,12 +374,61 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn only_failing_or_declined_findings_with_a_fix_are_offered_one() {
+        let findings = [
+            finding(State::Ok, Some(Fix::Trust)),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+            finding(State::Failing, None),
+            finding(State::Declined, None),
+        ];
+        let tried = std::cell::RefCell::new(Vec::new());
+        apply_all(&findings, &Asker { assume_yes: true }, |what| {
+            tried.borrow_mut().push(what);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert!(tried.into_inner().is_empty());
+    }
+
+    #[test]
+    fn working_and_unknown_items_are_marked_and_offered_nothing() {
+        let findings = [
+            finding(State::Ok, None),
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+        ];
+        let out = report(&findings);
+        assert_eq!(out, "✓ Trust            detail\n? Trust            detail\n");
+        assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
     #[test]
     fn failing_items_point_at_the_fix() {
         let out = report(&[finding(State::Failing, Some(Fix::Trust))]);
         assert!(out.starts_with("✗ Trust"));
         assert!(out.contains("fix: jiyu doctor --fix"));
         assert_eq!(exit_code(&[finding(State::Failing, None)]), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn a_machine_never_set_up_is_sent_to_init_without_the_steps_by_hand() {
+        let findings = [Finding {
+            title: "Trust",
+            state: State::Failing,
+            detail: "browsers and curl warn about jiyu's certificates\n  /usr/bin/sudo /usr/bin/security add-trusted-cert".into(),
+            fix: Some(Fix::Trust),
+        }];
+        let out = report_before_init(&findings);
+        assert!(
+            out.lines()
+                .next()
+                .is_some_and(|line| line.contains("`jiyu init`")),
+            "{out}"
+        );
+        assert!(out.contains("browsers and curl warn"), "{out}");
+        assert!(!out.contains("add-trusted-cert"), "{out}");
+        assert!(!out.contains("doctor --fix"), "{out}");
     }
 
     #[test]

@@ -164,6 +164,56 @@ pub enum Judgement {
     AskWhatStartedIt,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule<'a> {
+    DevServer,
+    AskWhatStartedIt,
+    OwnProcess,
+    OnReservedPort(&'a str),
+    OtherUser,
+    UnknownDirectory,
+    Docker,
+    KnownService(&'a str),
+    Debugger(&'a str),
+    Ignored(&'a str),
+    Internal(&'a str),
+    Renamed(&'a str),
+    NotRegistered(&'a [String]),
+}
+
+pub fn judge(facts: &Facts<'_>) -> Judgement {
+    let exclusion = match rule(facts) {
+        Rule::DevServer => return Judgement::DevServer,
+        Rule::AskWhatStartedIt => return Judgement::AskWhatStartedIt,
+        Rule::OwnProcess => Exclusion::OwnProcess,
+        Rule::OnReservedPort(project) => Exclusion::OnReservedPort {
+            project: project.to_owned(),
+        },
+        Rule::OtherUser => Exclusion::OtherUser,
+        Rule::UnknownDirectory => Exclusion::UnknownDirectory,
+        Rule::Docker => Exclusion::Docker,
+        Rule::KnownService(name) => Exclusion::KnownService {
+            name: name.to_owned(),
+        },
+        Rule::Debugger(name) => Exclusion::Debugger {
+            name: name.to_owned(),
+        },
+        Rule::Ignored(rule) => Exclusion::Ignored {
+            rule: rule.to_owned(),
+        },
+        Rule::Internal(command) => Exclusion::Internal {
+            command: command.to_owned(),
+        },
+        Rule::Renamed(title) => Exclusion::Renamed {
+            title: title.to_owned(),
+        },
+        Rule::NotRegistered(commands) => Exclusion::NotRegistered {
+            commands: commands.to_vec(),
+        },
+    };
+    Judgement::Excluded(exclusion)
+}
+
 /// Decides whether the process the facts describe is a dev server
 /// (ADR 0022: 明示、登録、推測の順).
 ///
@@ -183,76 +233,60 @@ pub enum Judgement {
 /// command, which tells the user a port it chose (#274); otherwise a
 /// `jiyu run` or a registered command makes a dev server, a process that
 /// renamed itself says so, and the rest are not registered.
-pub fn judge(facts: &Facts<'_>) -> Judgement {
+fn rule<'a>(facts: &Facts<'a>) -> Rule<'a> {
     if facts.own_process {
-        return Judgement::Excluded(Exclusion::OwnProcess);
+        return Rule::OwnProcess;
     }
     // Before the tie, because a tie cannot be honoured here: the name it
     // asks for would route to the port jiyu itself answers on.
     if let Some(project) = facts.reserved {
-        return Judgement::Excluded(Exclusion::OnReservedPort {
-            project: project.to_owned(),
-        });
+        return Rule::OnReservedPort(project);
     }
     if facts.tied {
-        return Judgement::DevServer;
+        return Rule::DevServer;
     }
     if let Some(exclusion) = cheap_exclusion(facts) {
-        return Judgement::Excluded(exclusion);
+        return exclusion;
     }
     let Some(started) = &facts.started else {
-        return Judgement::AskWhatStartedIt;
+        return Rule::AskWhatStartedIt;
     };
     if let Some(command) = started.registered
         && started.below
         && EPHEMERAL_PORTS.contains(&facts.port)
     {
-        return Judgement::Excluded(Exclusion::Internal {
-            command: command.to_owned(),
-        });
+        return Rule::Internal(command);
     }
     if started.by_run || started.registered.is_some() {
-        return Judgement::DevServer;
+        return Rule::DevServer;
     }
     if let Some(title) = started.renamed {
-        return Judgement::Excluded(Exclusion::Renamed {
-            title: title.to_owned(),
-        });
+        return Rule::Renamed(title);
     }
-    Judgement::Excluded(Exclusion::NotRegistered {
-        commands: started.commands.to_vec(),
-    })
+    Rule::NotRegistered(started.commands)
 }
 
-fn cheap_exclusion(facts: &Facts<'_>) -> Option<Exclusion> {
+fn cheap_exclusion<'a>(facts: &Facts<'a>) -> Option<Rule<'a>> {
     if !facts.own_user {
-        return Some(Exclusion::OtherUser);
+        return Some(Rule::OtherUser);
     }
     if facts.cwd.is_none() {
-        return Some(Exclusion::UnknownDirectory);
+        return Some(Rule::UnknownDirectory);
     }
     if DOCKER_PROCESSES.contains(&facts.process_name) {
-        return Some(Exclusion::Docker);
+        return Some(Rule::Docker);
     }
     if KNOWN_SERVICES.contains(&facts.process_name) {
-        return Some(Exclusion::KnownService {
-            name: facts.process_name.to_owned(),
-        });
+        return Some(Rule::KnownService(facts.process_name));
     }
     if let Some((_, name)) = KNOWN_SERVICE_PORTS.iter().find(|(port, _)| *port == facts.port) {
-        return Some(Exclusion::KnownService {
-            name: (*name).to_owned(),
-        });
+        return Some(Rule::KnownService(name));
     }
     if let Some((_, name)) = DEBUGGER_PORTS.iter().find(|(port, _)| *port == facts.port) {
-        return Some(Exclusion::Debugger {
-            name: (*name).to_owned(),
-        });
+        return Some(Rule::Debugger(name));
     }
     if let Some(rule) = facts.ignored {
-        return Some(Exclusion::Ignored {
-            rule: rule.to_owned(),
-        });
+        return Some(Rule::Ignored(rule));
     }
     None
 }
@@ -535,5 +569,114 @@ mod tests {
             judge(&facts),
             Judgement::Excluded(Exclusion::Internal { .. })
         ));
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const NAMES: [&str; 4] = ["node", "docker-proxy", "postgres", "redis-server"];
+
+    fn any_name() -> &'static str {
+        let index: usize = kani::any();
+        kani::assume(index < NAMES.len());
+        NAMES[index]
+    }
+
+    fn any_option<T>(value: T) -> Option<T> {
+        kani::any::<bool>().then_some(value)
+    }
+
+    fn any_started() -> Started<'static> {
+        Started {
+            by_run: kani::any(),
+            registered: any_option("vite"),
+            below: kani::any(),
+            renamed: any_option("puma"),
+            commands: &[],
+        }
+    }
+
+    fn any_facts() -> Facts<'static> {
+        Facts {
+            own_process: kani::any(),
+            own_user: kani::any(),
+            cwd: any_option(Path::new("/src/shop")),
+            process_name: any_name(),
+            port: kani::any(),
+            reserved: any_option("shop"),
+            tied: kani::any(),
+            ignored: any_option("port"),
+            started: any_option(any_started()),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn the_order_is_own_process_then_reserved_then_tied() {
+        let facts = any_facts();
+        let decided = rule(&facts);
+
+        if facts.own_process {
+            assert_eq!(decided, Rule::OwnProcess);
+        } else if facts.reserved.is_some() {
+            assert_eq!(decided, Rule::OnReservedPort("shop"));
+        } else if facts.tied {
+            assert_eq!(decided, Rule::DevServer);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn the_cheap_facts_are_not_overruled_by_what_started_it() {
+        let mut facts = any_facts();
+        facts.started = None;
+        let unread = rule(&facts);
+        facts.started = any_option(any_started());
+        let read = rule(&facts);
+
+        match unread {
+            Rule::AskWhatStartedIt => {
+                assert_eq!(facts.started.is_none(), read == Rule::AskWhatStartedIt);
+            }
+            _ => {
+                assert_eq!(std::mem::discriminant(&read), std::mem::discriminant(&unread));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn what_started_it_decides_the_rest() {
+        let mut facts = any_facts();
+        facts.started = None;
+        kani::assume(rule(&facts) == Rule::AskWhatStartedIt);
+        let started = any_started();
+        facts.started = Some(started.clone());
+        let decided = rule(&facts);
+
+        let internal = started.registered.is_some() && started.below && EPHEMERAL_PORTS.contains(&facts.port);
+        if internal {
+            assert_eq!(decided, Rule::Internal("vite"));
+        } else if started.by_run || started.registered.is_some() {
+            assert_eq!(decided, Rule::DevServer);
+        } else if started.renamed.is_some() {
+            assert_eq!(decided, Rule::Renamed("puma"));
+        } else {
+            assert_eq!(decided, Rule::NotRegistered(&[]));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn an_internal_port_is_one_the_os_picked_below_a_registered_command() {
+        let facts = any_facts();
+        if let Rule::Internal(command) = rule(&facts) {
+            let started = facts.started.unwrap();
+            assert_eq!(started.registered, Some(command));
+            assert!(started.below);
+            assert!(EPHEMERAL_PORTS.contains(&facts.port));
+        }
     }
 }

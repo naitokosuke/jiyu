@@ -94,6 +94,10 @@ pub struct Surroundings {
     pub tld: &'static str,
 }
 
+pub fn names() -> String {
+    CLIENTS.iter().map(|c| c.name).collect::<Vec<_>>().join(", ")
+}
+
 pub fn variables_set_here() -> Vec<&'static str> {
     CLIENTS
         .iter()
@@ -589,6 +593,11 @@ mod tests {
         assert!(
             detail.starts_with("node cannot open https://jiyu-doctor.localhost"),
             "{detail}"
+        );
+        assert_eq!(
+            detail.lines().next(),
+            Some("node cannot open https://jiyu-doctor.localhost"),
+            "without a proxy the head says nothing about one"
         );
         assert!(detail.contains("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "{detail}");
         assert!(detail.contains("NODE_EXTRA_CA_CERTS"), "{detail}");
