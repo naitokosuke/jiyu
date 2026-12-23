@@ -3,7 +3,7 @@ use std::fmt::Write;
 use jiyu_api::{RunningServer, Servers};
 use jiyu_core::health::Reach;
 
-use crate::cli::{coresident, describe, shared_line, sharing, unreachable};
+use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, unreachable};
 use crate::watch::Picks;
 
 pub fn ls(servers: &Servers, all: bool) -> String {
@@ -114,46 +114,45 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
         if servers.running.is_empty() {
             out.push_str("No dev servers are running.\n");
         }
+        let mut rows = Vec::new();
         for server in &servers.running {
-            if let Some(picks) = picks.as_deref_mut() {
-                let _ = write!(out, "[{}] ", picks.number(&server.url));
-            }
-            let _ = write!(
-                out,
-                "{}  {}  port {}  pid {}",
-                server.url,
-                describe(&server.place),
-                server.port,
-                server.pid
+            let url = match picks.as_deref_mut() {
+                Some(picks) => format!("[{}] {}", picks.number(&server.url), server.url),
+                None => server.url.clone(),
+            };
+            let mut row = Row::new(
+                [url]
+                    .into_iter()
+                    .chain(place_cells(&server.place))
+                    .chain([format!("port {}", server.port), format!("pid {}", server.pid)]),
             );
             if let Some(more) = more_processes(server) {
-                let _ = write!(out, "  {more}");
+                row.notes.push(more);
             }
             if let (Some(_), Some(url)) = (shared, &server.network_url) {
-                let _ = write!(out, "  shared as {url}");
+                row.notes.push(format!("shared as {url}"));
             }
             if let Some(other) = &server.collides_with {
-                let _ = write!(out, "  ({} is taken)", first_label(other));
+                row.notes.push(format!("({} is taken)", first_label(other)));
             }
             if let Some(now) = &server.branch_now {
-                let _ = write!(out, "  {}", branch_now(now));
+                row.notes.push(branch_now(now));
             }
             if let Some(check) = &server.rejected {
-                let _ = write!(
-                    out,
-                    "  ! {} turned this name away  → run `jiyu doctor`",
+                row.notes.push(format!(
+                    "! {} turned this name away  → run `jiyu doctor`",
                     check.framework
-                );
+                ));
             }
             if let Some(refused) = server.refused_upgrade {
-                let _ = write!(
-                    out,
-                    "  ! WebSocket refused ({})  → run `jiyu doctor`",
+                row.notes.push(format!(
+                    "! WebSocket refused ({})  → run `jiyu doctor`",
                     refused.status
-                );
+                ));
             }
-            out.push('\n');
+            rows.push(row);
         }
+        out.push_str(&table(&rows));
     }
     if !all {
         return out;
@@ -161,19 +160,29 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
 
     if !servers.stopped.is_empty() {
         out.push_str("\nStopped:\n");
-        for name in &servers.stopped {
-            let _ = writeln!(out, "{}  {}", name.url, describe(&name.place));
-        }
+        let rows: Vec<Row> = servers
+            .stopped
+            .iter()
+            .map(|name| Row::new([name.url.clone()].into_iter().chain(place_cells(&name.place))))
+            .collect();
+        out.push_str(&table(&rows));
     }
     if !servers.excluded.is_empty() {
         out.push_str("\nNot assigned:\n");
-        for server in &servers.excluded {
-            let _ = writeln!(
-                out,
-                "port {}  pid {}  {}  {}",
-                server.port, server.pid, server.process_name, server.reason
-            );
-        }
+        let rows: Vec<Row> = servers
+            .excluded
+            .iter()
+            .map(|server| {
+                let mut row = Row::new([
+                    format!("port {}", server.port),
+                    format!("pid {}", server.pid),
+                    server.process_name.clone(),
+                ]);
+                row.notes.push(server.reason.clone());
+                row
+            })
+            .collect();
+        out.push_str(&table(&rows));
     }
     out
 }
@@ -454,9 +463,54 @@ mod tests {
         });
 
         let short = ls(&servers, false);
-        assert!(short.starts_with("https://main.shop.localhost  shop  main  port 5173"));
+        assert!(short.starts_with("https://main.shop.localhost      shop  main  port 5173"));
         assert!(!short.contains("postgres"));
         assert!(ls(&servers, true).contains("Not assigned:\nport 5432  pid 9  postgres"));
+    }
+
+    #[test]
+    fn ls_lines_up_each_sections_columns_and_puts_the_notes_after_them() {
+        let mut servers = monorepo();
+        servers
+            .running
+            .push(running("https://docs.localhost", "/src/docs"));
+        servers.running[2].place.worktree = None;
+        servers.running[0].pid = 8519;
+        servers.running[0].branch_now = Some(jiyu_api::BranchNow::Branch { name: "fix".into() });
+        servers.running[1].port = 4000;
+        servers.running[1].pids = vec![1, 2];
+        servers.stopped = vec![StoppedName {
+            url: "https://old.shop.localhost".into(),
+            place: place("/src/shop"),
+            last_used: 1,
+        }];
+        servers.excluded = vec![
+            ExcludedServer {
+                pid: 717,
+                port: 49152,
+                process_name: "rapportd".into(),
+                reason: "not started by a registered command (ran: rapportd)".into(),
+            },
+            ExcludedServer {
+                pid: 9,
+                port: 5432,
+                process_name: "postgres".into(),
+                reason: "known non-HTTP service (postgres)".into(),
+            },
+        ];
+        assert_eq!(
+            ls(&servers, true),
+            "https://main.shop.localhost      shop       main  port 5173  pid 8519  (now on fix)\n\
+             https://api.main.shop.localhost  shop       main  port 4000  pid 1     (+1 more process)\n\
+             https://docs.localhost           /src/docs        port 5173  pid 1\n\
+             \n\
+             Stopped:\n\
+             https://old.shop.localhost  shop  main\n\
+             \n\
+             Not assigned:\n\
+             port 49152  pid 717  rapportd  not started by a registered command (ran: rapportd)\n\
+             port 5432   pid 9    postgres  known non-HTTP service (postgres)\n"
+        );
     }
 
     #[test]

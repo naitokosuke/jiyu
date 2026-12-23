@@ -99,15 +99,60 @@ pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     })
 }
 
-pub(crate) fn describe(place: &Place) -> String {
+pub(crate) fn place_cells(place: &Place) -> [String; 2] {
     match (&place.worktree, &place.branch) {
-        (Some(_), branch) => {
-            let repo = place.repo.as_deref().unwrap_or("-");
-            let branch = branch.as_deref().unwrap_or("(detached)");
-            format!("{repo}  {branch}")
-        }
-        (None, _) => place.dir.clone(),
+        (Some(_), branch) => [
+            place.repo.as_deref().unwrap_or("-").to_owned(),
+            branch.as_deref().unwrap_or("(detached)").to_owned(),
+        ],
+        (None, _) => [place.dir.clone(), String::new()],
     }
+}
+
+pub(crate) struct Row {
+    cells: Vec<String>,
+    pub(crate) notes: Vec<String>,
+}
+
+impl Row {
+    pub(crate) fn new(cells: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            cells: cells.into_iter().collect(),
+            notes: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn table(rows: &[Row]) -> String {
+    let mut widths: Vec<usize> = Vec::new();
+    for row in rows {
+        for (column, cell) in row.cells.iter().enumerate() {
+            let width = cell.chars().count();
+            match widths.get_mut(column) {
+                Some(widest) => *widest = (*widest).max(width),
+                None => widths.push(width),
+            }
+        }
+    }
+    let mut out = String::new();
+    for row in rows {
+        let mut line = String::new();
+        for (column, cell) in row.cells.iter().enumerate() {
+            if column > 0 {
+                line.push_str("  ");
+            }
+            line.push_str(cell);
+            let pad = widths[column].saturating_sub(cell.chars().count());
+            line.extend(std::iter::repeat_n(' ', pad));
+        }
+        for note in &row.notes {
+            line.push_str("  ");
+            line.push_str(note);
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]

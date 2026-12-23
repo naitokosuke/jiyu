@@ -25,7 +25,6 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 const SERVE_ENV: &str = "JIYU_TEST_SOAK_SERVE";
-const SERVE_PORT: &str = "JIYU_TEST_SOAK_PORT";
 
 const SERVERS: usize = 3;
 const ROUNDS: usize = 30;
@@ -44,7 +43,6 @@ fn helper_dev_server() {
     if std::env::var_os(SERVE_ENV).is_none() {
         return;
     }
-    let port: u16 = std::env::var(SERVE_PORT).unwrap().parse().unwrap();
     let started_by = std::os::unix::process::parent_id();
     std::thread::spawn(move || {
         while std::os::unix::process::parent_id() == started_by {
@@ -60,11 +58,11 @@ fn helper_dev_server() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(serve_dev(port));
+        .block_on(serve_dev());
 }
 
-async fn serve_dev(port: u16) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+async fn serve_dev() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
@@ -107,13 +105,12 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<DevBody>, Infa
 struct Helper(Child);
 
 impl Helper {
-    fn start(dir: &Path, port: u16) -> Self {
+    fn start(dir: &Path) -> Self {
         Self(
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "helper_dev_server", "--nocapture"])
                 .env_remove(jiyu_platform::listen::RUN_MARKER)
                 .env(SERVE_ENV, "1")
-                .env(SERVE_PORT, port.to_string())
                 .current_dir(dir)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -173,14 +170,6 @@ fn git(dir: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success());
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 async fn wait_for(view: &mut watch::Receiver<Arc<Servers>>, what: impl Fn(&Servers) -> bool) -> Servers {
@@ -395,14 +384,13 @@ async fn the_daemon_holds_steady_over_rounds_of_use() {
             root
         })
         .collect();
-    let ports: Vec<u16> = (0..SERVERS).map(|_| free_port()).collect();
     let daemon = start_daemon(&base).await;
     let mut view = daemon.handles.view.clone();
 
     let mut readings = Vec::with_capacity(ROUNDS);
     let started = Instant::now();
     for round in 0..ROUNDS {
-        tokio::time::timeout(ROUND_DEADLINE, a_round(&daemon, &mut view, &repos, &ports))
+        tokio::time::timeout(ROUND_DEADLINE, a_round(&daemon, &mut view, &repos))
             .await
             .unwrap_or_else(|_| panic!("round {round} finished within {ROUND_DEADLINE:?}"));
         tokio::time::sleep(SETTLE).await;
@@ -483,12 +471,7 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-async fn a_round(
-    daemon: &Daemon,
-    view: &mut watch::Receiver<Arc<Servers>>,
-    repos: &[PathBuf],
-    ports: &[u16],
-) {
+async fn a_round(daemon: &Daemon, view: &mut watch::Receiver<Arc<Servers>>, repos: &[PathBuf]) {
     let watchers: Vec<_> = (0..WATCHERS)
         .map(|_| {
             let socket = daemon.socket.clone();
@@ -496,11 +479,7 @@ async fn a_round(
         })
         .collect();
 
-    let helpers: Vec<Helper> = repos
-        .iter()
-        .zip(ports)
-        .map(|(dir, &port)| Helper::start(dir, port))
-        .collect();
+    let helpers: Vec<Helper> = repos.iter().map(|dir| Helper::start(dir)).collect();
     let pids: Vec<u32> = helpers.iter().map(Helper::id).collect();
     let servers = wait_for(view, |s| {
         pids.iter().all(|pid| s.running.iter().any(|r| r.pid == *pid))
