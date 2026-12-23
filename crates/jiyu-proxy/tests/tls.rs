@@ -111,6 +111,108 @@ async fn a_client_that_offers_the_post_quantum_exchange_gets_it() {
     assert_eq!(group, NamedGroup::X25519, "a client without it still connects");
 }
 
+#[test]
+fn the_server_and_client_settings_put_the_post_quantum_exchange_first() {
+    use rustls::NamedGroup;
+
+    let server = jiyu_proxy::tls_config(Arc::new(rustls::server::ResolvesServerCertUsingSni::new()));
+    assert_eq!(
+        server.crypto_provider().kx_groups[0].name(),
+        NamedGroup::X25519MLKEM768
+    );
+    assert_eq!(server.alpn_protocols, [b"h2".to_vec(), b"http/1.1".to_vec()]);
+    assert_eq!(server.max_early_data_size, 0, "0-RTT data can be replayed");
+    assert!(
+        !server.ticketer.enabled(),
+        "no TLS 1.2 ticket key outlives a session"
+    );
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let pem = cert.cert.pem();
+    let client = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(jiyu_proxy::intercept::client_config(Arc::new(move || {
+            Ok(pem.clone())
+        })))
+        .unwrap();
+    assert_eq!(
+        client.crypto_provider().kx_groups[0].name(),
+        NamedGroup::X25519MLKEM768
+    );
+    assert_eq!(client.alpn_protocols, [b"http/1.1".to_vec()]);
+    assert!(!client.enable_early_data);
+}
+
+#[tokio::test]
+async fn tls_1_3_is_preferred_and_tls_1_2_is_the_oldest_accepted() {
+    use rustls::ProtocolVersion;
+
+    let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    assert_eq!(tls.get_ref().1.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+
+    let mut roots = RootCertStore::empty();
+    roots.add(setup.root.clone()).unwrap();
+    let config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    let stream = TcpStream::connect(setup.proxy).await.unwrap();
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(HOST_NAME).unwrap(), stream)
+        .await
+        .unwrap();
+    assert_eq!(tls.get_ref().1.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+    assert_eq!(
+        answer_to_hello(&setup, 0x03).await[0],
+        0x16,
+        "a TLS 1.2 hello gets a ServerHello"
+    );
+    let alert = answer_to_hello(&setup, 0x02).await;
+    assert_eq!(
+        alert[0], 0x15,
+        "a TLS 1.1 hello is answered with an alert: {alert:02x?}"
+    );
+    assert_eq!(
+        alert[5..],
+        [0x02, 0x46],
+        "the alert is protocol_version: {alert:02x?}"
+    );
+}
+
+async fn answer_to_hello(setup: &Setup, minor: u8) -> [u8; 7] {
+    let be = |len: usize| u16::try_from(len).unwrap().to_be_bytes();
+    let name = HOST_NAME.as_bytes();
+    let mut sni = vec![0x00];
+    sni.extend(be(name.len()));
+    sni.extend(name);
+    let mut extension = be(sni.len()).to_vec();
+    extension.extend(sni);
+    let mut extensions = vec![0x00, 0x00];
+    extensions.extend(be(extension.len()));
+    extensions.extend(extension);
+    extensions.extend([0x00, 0x0d, 0x00, 0x04, 0x00, 0x02, 0x04, 0x03]);
+    extensions.extend([0x00, 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1d]);
+    let mut body = vec![0x03, minor];
+    body.extend([0x42; 32]);
+    body.extend([0x00, 0x00, 0x02, 0xc0, 0x2b, 0x01, 0x00]);
+    body.extend(be(extensions.len()));
+    body.extend(extensions);
+    let mut handshake = vec![0x01, 0x00];
+    handshake.extend(be(body.len()));
+    handshake.extend(body);
+    let mut hello = vec![0x16, 0x03, 0x01];
+    hello.extend(be(handshake.len()));
+    hello.extend(handshake);
+    let mut stream = TcpStream::connect(setup.proxy).await.unwrap();
+    stream.write_all(&hello).await.unwrap();
+    let mut answer = [0u8; 7];
+    stream.read_exact(&mut answer).await.unwrap();
+    answer
+}
+
 #[tokio::test]
 async fn http2_requests_reach_the_dev_server_with_the_right_host() {
     let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
