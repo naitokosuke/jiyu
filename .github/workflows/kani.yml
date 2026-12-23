@@ -11,6 +11,9 @@ on:
       - "crates/jiyu-core/src/health.rs"
       - "crates/jiyu-core/src/judge.rs"
       - "crates/jiyu-core/src/probe.rs"
+      - "crates/jiyu-core/src/name.rs"
+      - "crates/jiyu-core/src/rewrite.rs"
+      - "crates/jiyu-platform/src/resolver.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -76,6 +79,13 @@ jobs:
               --harness probe::verification::an_answer_decides_by_its_kind_alone
               --harness probe::verification::not_yet_known_is_never_terminal
               --harness probe::verification::the_interval_never_shrinks
+          - group: name-gate
+            harnesses: >-
+              --harness name::verification::a_host_is_within_the_tld_exactly_when_up_to_four_labels_come_before_it
+              --harness rewrite::verification::a_name_is_handed_only_its_own_config
+          - group: resolver
+            package: jiyu-platform
+            harnesses: --harness resolver::verification::a_domain_is_one_path_component_that_is_not_a_dot
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
@@ -97,4 +107,4 @@ jobs:
         run: |
           cargo install --locked kani-verifier
           cargo kani setup
-      - run: cargo kani -p jiyu-core ${{ matrix.harnesses }}
+      - run: cargo kani -p ${{ matrix.package || 'jiyu-core' }} ${{ matrix.harnesses }}

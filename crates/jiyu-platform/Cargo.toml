@@ -30,6 +30,7 @@ rc_mutex = "warn"
 redundant_clone = "warn"
 
 [dependencies]
+jiyu-core.workspace = true
 libc.workspace = true
 
 sysinfo.workspace = true

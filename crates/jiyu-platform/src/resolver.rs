@@ -37,6 +37,8 @@ const RM: &str = "/bin/rm";
 
 const NAMESERVER: &str = "127.0.0.1";
 
+const MAX_DOMAIN_LEN: usize = 253;
+
 pub fn is_supported() -> bool {
     cfg!(target_os = "macos")
 }
@@ -54,15 +56,7 @@ pub fn path(domain: &str) -> PathBuf {
 /// separated by dots, which is what a resolver file may be named after
 /// (resolver(5)) and which cannot contain a separator or a `..`.
 pub(crate) fn is_domain(domain: &str) -> bool {
-    !domain.is_empty()
-        && domain.len() <= 253
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+    domain.len() <= MAX_DOMAIN_LEN && jiyu_core::label::count_labels(domain).is_some()
 }
 
 /// The comment is for whoever finds the file later — it is under `/etc`,
@@ -179,6 +173,33 @@ fn remove_command(domain: &str) -> Command {
     command
 }
 
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const DOMAIN: usize = 12;
+
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn a_domain_is_one_path_component_that_is_not_a_dot() {
+        let bytes: [u8; DOMAIN] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= DOMAIN);
+        let Ok(domain) = std::str::from_utf8(&bytes[..len]) else {
+            return;
+        };
+        if is_domain(domain) {
+            assert!(!domain.is_empty());
+            assert!(domain != "." && domain != "..");
+            assert!(
+                domain
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,9 +255,22 @@ mod tests {
             "trail-",
             "with space",
             "nul\0byte",
+            "Localhost",
+            "a--b.localhost",
         ] {
             assert!(!is_domain(domain), "{domain}");
         }
+
+        let longest = [
+            &"a".repeat(63)[..],
+            &"b".repeat(63),
+            &"c".repeat(63),
+            &"d".repeat(61),
+        ]
+        .join(".");
+        assert_eq!(longest.len(), MAX_DOMAIN_LEN);
+        assert!(is_domain(&longest));
+        assert!(!is_domain(&format!("{longest}d")));
 
         let refused = install("../../etc/sudoers", 8453).expect_err("a path is not a domain");
         assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
@@ -252,7 +286,7 @@ mod properties {
     use super::*;
 
     fn domain() -> impl Strategy<Value = String> {
-        "[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?){0,2}"
+        "[a-z0-9](-?[a-z0-9]){0,9}(\\.[a-z0-9](-?[a-z0-9]){0,9}){0,2}"
     }
 
     proptest! {
