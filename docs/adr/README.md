@@ -13,6 +13,8 @@
 
 ## 記録
 
+0036 と 0040 は欠番で、その番号の記録はありません。
+
 * [純 Rust の単一バイナリで実装する](0001-pure-rust-single-binary.md)
 * [既定 TLD に `.localhost` を使う](0002-default-tld-localhost.md)
 * [名前解決を OS とブラウザの組み込み解決に委ねる](0003-name-resolution.md)
@@ -58,4 +60,5 @@
 * [TLS の鍵交換に X25519MLKEM768 を最初に選び、暗号の実装を aws-lc-rs に揃える](0045-post-quantum-key-exchange.md)
 * [`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)
 * [待ち受けごとに同時に受け持つ接続の数を限り、超えた接続は空きが出るまで待たせる](0047-bounding-what-clients-hold.md)
+* [TLS の設定を rustls の安全な既定値に揃え、中間 CA の用途を TLS のサーバー認証に限る](0048-tls-settings.md)
 * [Linux では、jiyu が持つ自分の複製に cap_net_bind_service を付け、systemd の利用者のサービスとして動かす](0049-linux-standard-ports.md)
