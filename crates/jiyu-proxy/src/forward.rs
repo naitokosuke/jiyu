@@ -120,6 +120,7 @@ pub struct Proxy {
     outside: outside::Outside,
     closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
+    plain_pages: Mutex<Vec<u16>>,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -164,6 +165,7 @@ impl Proxy {
             outside: outside::Outside::default(),
             closed: watch::Sender::new(false),
             limits: Limits::default(),
+            plain_pages: Mutex::new(Vec::new()),
         }
     }
 
@@ -297,7 +299,12 @@ impl Proxy {
     }
 
     pub(crate) fn serves(&self, origin: &str) -> bool {
-        decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
+        let plain_pages = self
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        decide::page_host(origin, |port| plain_pages.contains(&port))
+            .is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
@@ -497,6 +504,10 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let _pages = listener
+        .local_addr()
+        .ok()
+        .map(|addr| PlainPages::new(Arc::clone(&proxy), addr.port()));
     let slots = Slots::new(&proxy.limits);
     let mut patience = Patience::default();
     loop {
@@ -511,6 +522,35 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
             },
             proxy,
         ));
+    }
+}
+
+struct PlainPages {
+    proxy: Arc<Proxy>,
+    port: u16,
+}
+
+impl PlainPages {
+    fn new(proxy: Arc<Proxy>, port: u16) -> Self {
+        proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(port);
+        Self { proxy, port }
+    }
+}
+
+impl Drop for PlainPages {
+    fn drop(&mut self) {
+        let mut ports = self
+            .proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = ports.iter().position(|port| *port == self.port) {
+            ports.swap_remove(at);
+        }
     }
 }
 
@@ -1452,6 +1492,29 @@ mod tests {
         assert_eq!(logged(&proxy), 0, "the same again is not");
         proxy.set_log_rewrites(true);
         assert_eq!(logged(&proxy), 1, "every one is, when asked for");
+    }
+
+    #[test]
+    fn a_plain_http_page_is_jiyus_only_while_jiyu_serves_pages_on_its_port() {
+        let (routes, _) = hub("main.shop.localhost", 5173);
+        let proxy = Arc::new(Proxy::new(routes));
+        assert!(proxy.serves("https://main.shop.localhost"));
+        assert!(proxy.serves("https://main.shop.localhost:8443"));
+        assert!(!proxy.serves("https://other.shop.localhost"));
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
+
+        let first = PlainPages::new(Arc::clone(&proxy), 8480);
+        let second = PlainPages::new(Arc::clone(&proxy), 8480);
+        assert!(proxy.serves("http://main.shop.localhost:8480"));
+        assert!(!proxy.serves("http://main.shop.localhost:9999"));
+        assert!(!proxy.serves("http://main.shop.localhost"));
+        drop(first);
+        assert!(
+            proxy.serves("http://main.shop.localhost:8480"),
+            "the other listener on the port still serves"
+        );
+        drop(second);
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
     }
 
     #[test]

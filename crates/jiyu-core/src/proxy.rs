@@ -42,16 +42,35 @@ pub fn is_navigation(sec_fetch_mode: Option<&str>, accept: Option<&str>) -> bool
 /// itself serves: `https://api.main.shop.localhost/cart?x=1` is
 /// `api.main.shop.localhost`.
 pub fn origin_host(url: &str) -> Option<String> {
-    let host = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let host = host.split('/').next().unwrap_or(host);
-    let host = match host.rsplit_once(':') {
-        // A port, not the tail of an IPv6 address.
-        Some((before, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => before,
-        _ => host,
-    };
+    let (_, host, _) = split_origin(url)?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+pub fn page_host(url: &str, serves_http_on: impl Fn(u16) -> bool) -> Option<String> {
+    let (https, _, port) = split_origin(url)?;
+    let host = origin_host(url)?;
+    if https {
+        return Some(host);
+    }
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => 80,
+    };
+    serves_http_on(port).then_some(host)
+}
+
+fn split_origin(url: &str) -> Option<(bool, &str, Option<&str>)> {
+    let (https, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, url.strip_prefix("http://")?),
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    Some(match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (https, host, Some(port))
+        }
+        _ => (https, authority, None),
+    })
 }
 
 /// The header a request came from, as far as a rewrite is concerned: the
@@ -364,6 +383,51 @@ mod tests {
         assert_eq!(origin_host("http://[::1]/").as_deref(), Some("[::1]"));
         assert_eq!(origin_host("null"), None);
         assert_eq!(origin_host("https://"), None);
+    }
+
+    #[test]
+    fn a_page_on_https_is_jiyus_on_any_port() {
+        let none = |_: u16| false;
+        assert_eq!(
+            page_host("https://Main.Shop.localhost", none).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("https://main.shop.localhost:8443/cart", none).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("https://", none), None);
+        assert_eq!(page_host("null", |_| true), None);
+        assert_eq!(page_host("ftp://main.shop.localhost", |_| true), None);
+    }
+
+    #[test]
+    fn a_page_on_plain_http_is_jiyus_only_on_a_port_jiyu_serves_pages_on() {
+        let on_8480 = |port: u16| port == 8480;
+        assert_eq!(
+            page_host("http://Main.Shop.localhost:8480", on_8480).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("http://main.shop.localhost:8480/cart?x=1", on_8480).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("http://main.shop.localhost:9999", on_8480), None);
+        assert_eq!(page_host("http://main.shop.localhost", on_8480), None);
+        assert_eq!(page_host("http://main.shop.localhost:99999", |_| true), None);
+        assert_eq!(page_host("http://:8480", on_8480), None);
+
+        let on_80 = |port: u16| port == 80;
+        assert_eq!(
+            page_host("http://main.shop.localhost/", on_80).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("http://main.shop.localhost:80", on_80).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("http://[::1]", on_80).as_deref(), Some("[::1]"));
+        assert_eq!(page_host("http://[::1]:8480", on_80), None);
     }
 
     #[test]
