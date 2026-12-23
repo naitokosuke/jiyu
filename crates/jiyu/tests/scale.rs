@@ -570,7 +570,7 @@ async fn idle_detection_stays_under_the_processor_target() {
     let tmp = tempfile::tempdir().expect("a temporary directory");
     let handles =
         jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
-    let config = std::sync::Arc::new(jiyu::config::Live::new(tmp.path().join("config")));
+    let config = jiyu::config::read_once(&tmp.path().join("config"));
     let detector = tokio::spawn(jiyu::daemon::detector::run(
         handles.tx.clone(),
         config,
