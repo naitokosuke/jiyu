@@ -424,6 +424,49 @@ mod tests {
             .is_err()
         );
     }
+
+    fn v020_bundle_with(change: impl FnOnce(&mut serde_json::Value)) -> Bundle {
+        let mut bundle: serde_json::Value = serde_json::from_str(V020_BUNDLE).unwrap();
+        change(&mut bundle);
+        Bundle::from_json(&bundle.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_message_signature_bundle_holds_no_attestation() {
+        let bundle = v020_bundle_with(|bundle| {
+            let object = bundle.as_object_mut().unwrap();
+            object.remove("dsseEnvelope");
+            object.insert(
+                "messageSignature".to_owned(),
+                serde_json::json!({ "signature": "MEUCIQ==" }),
+            );
+        });
+        let message = statement("v0.2.0", &bundle).unwrap_err().to_string();
+        assert!(message.contains("holds no attestation"), "{message}");
+    }
+
+    #[test]
+    fn an_envelope_that_is_not_an_in_toto_statement_is_refused() {
+        let bundle = v020_bundle_with(|bundle| {
+            bundle["dsseEnvelope"]["payloadType"] = serde_json::json!("text/plain");
+        });
+        let message = statement("v0.2.0", &bundle).unwrap_err().to_string();
+        assert!(
+            message.contains("text/plain, not an in-toto statement"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn another_issuer_is_named_in_the_refusal() {
+        let err = Error::IssuerMismatch {
+            expected: ISSUER.to_owned(),
+            actual: Some("https://accounts.google.com".to_owned()),
+        };
+        let message = refusal("v0.2.0", &err).to_string();
+        assert!(message.contains("https://accounts.google.com"), "{message}");
+        assert!(message.contains("nothing was changed"), "{message}");
+    }
 }
 
 #[cfg(test)]
