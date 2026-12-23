@@ -402,6 +402,7 @@ mod verification {
         assert_eq!(standing == Standing::Approved, approved);
         assert_eq!(standing == Standing::Unapproved, !known);
         assert_eq!(approvals.approves(&asked), approved);
+        kani::cover!(standing == Standing::Approved);
     }
 
     type Small = ApprovalsOf<bool, bool>;
@@ -516,8 +517,17 @@ mod verification {
         assert_eq!(changed, !rewrite || approved_before);
         if changed {
             assert!(approvals.approves(&project));
+            assert!(
+                approvals
+                    .approvals
+                    .iter()
+                    .filter(|a| a.project.root != project.root)
+                    .eq(before.approvals.iter().filter(|a| a.project.root != project.root))
+            );
         } else {
             assert_eq!(approvals, before);
         }
+        kani::cover!(changed && rewrite);
+        kani::cover!(!changed);
     }
 }
