@@ -9,14 +9,15 @@
 //! in `jiyu doctor` and in the daemon's log ([`Config::unknown_keys`]).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use jiyu_core::devcmd::DevCommands;
 use jiyu_core::ignore::Ignore;
 use jiyu_core::unknown::Unknown;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 // `Serialize` on the settings is for `tests/docs.rs`, which writes a
 // settings table out to learn the keys this build reads and holds the
@@ -541,43 +542,76 @@ fn is_json(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "json")
 }
 
-/// The config as the daemon sees it, read again when the file changes.
-///
-/// A file that cannot be read keeps the last good config, so a half-saved
-/// edit does not turn everything back to the defaults.
-pub struct Live {
-    dir: PathBuf,
-    state: Mutex<LiveState>,
+pub type Watched = watch::Receiver<Arc<Config>>;
+
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+
+pub async fn follow(dir: PathBuf) -> anyhow::Result<(Watched, impl Future<Output = ()> + Send + 'static)> {
+    follow_every(dir, FOLLOW_EVERY).await
 }
 
-struct LiveState {
+pub(crate) async fn follow_every(
+    dir: PathBuf,
+    every: Duration,
+) -> anyhow::Result<(Watched, impl Future<Output = ()> + Send + 'static)> {
+    let reader = tokio::task::spawn_blocking(move || {
+        if let Some(ignored) = locate(&dir).ignored {
+            tracing::warn!(
+                file = %ignored.display(),
+                "this file is ignored because config.toml is beside it; move its settings into config.toml and remove it"
+            );
+        }
+        Reader::new(dir)
+    })
+    .await?;
+    let (publish, watched) = watch::channel(Arc::new(reader.config.clone()));
+    let following = async move {
+        let mut reader = reader;
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let read = tokio::task::spawn_blocking(move || {
+                let changed = reader.refresh();
+                (reader, changed)
+            })
+            .await;
+            let Ok((read, changed)) = read else {
+                tracing::error!("reading the config file panicked");
+                return;
+            };
+            reader = read;
+            if changed {
+                publish.send_replace(Arc::new(reader.config.clone()));
+            }
+        }
+    };
+    Ok((watched, following))
+}
+
+pub fn read_once(dir: &Path) -> Watched {
+    watch::channel(Arc::new(Reader::new(dir.to_owned()).config)).1
+}
+
+struct Reader {
+    dir: PathBuf,
     stamp: Option<(PathBuf, SystemTime)>,
     config: Config,
 }
 
-impl Live {
-    pub fn new(dir: PathBuf) -> Self {
-        let live = Self {
+impl Reader {
+    fn new(dir: PathBuf) -> Self {
+        let mut reader = Self {
             dir,
-            state: Mutex::new(LiveState {
-                stamp: None,
-                config: Config::default(),
-            }),
+            stamp: None,
+            config: Config::default(),
         };
-        live.refresh();
-        live
+        reader.refresh();
+        reader
     }
 
-    pub fn get(&self) -> Config {
-        self.refresh();
-        self.state
-            .lock()
-            .expect("the config lock is not poisoned")
-            .config
-            .clone()
-    }
-
-    fn refresh(&self) {
+    fn refresh(&mut self) -> bool {
         let path = locate(&self.dir).path;
         // The file the link finally points at, not just the link: home-manager
         // links the config into the Nix store, where every file's mtime is
@@ -587,14 +621,14 @@ impl Live {
             let modified = std::fs::metadata(&target).and_then(|m| m.modified()).ok()?;
             Some((target, modified))
         });
-        let mut state = self.state.lock().expect("the config lock is not poisoned");
-        if state.stamp == stamp {
-            return;
+        if self.stamp == stamp {
+            return false;
         }
-        state.stamp = stamp;
+        self.stamp = stamp;
         match load(&self.dir) {
             Ok(config) => {
-                if config != state.config {
+                let changed = config != self.config;
+                if changed {
                     tracing::info!(?config, "config loaded");
                     // Once per edit, next to the line that says what was
                     // loaded, so that `jiyu logs` answers "why is my
@@ -608,12 +642,16 @@ impl Live {
                         );
                     }
                 }
-                state.config = config;
+                self.config = config;
+                changed
             }
-            Err(err) => tracing::error!(
-                err = format!("{err:#}"),
-                "the config file has an error; keeping the last good config until the file is fixed"
-            ),
+            Err(err) => {
+                tracing::error!(
+                    err = format!("{err:#}"),
+                    "the config file has an error; keeping the last good config until the file is fixed"
+                );
+                false
+            }
         }
     }
 }
@@ -979,7 +1017,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "notifications = false").unwrap();
-        let live = Live::new(dir.path().to_owned());
+        let mut live = Reader::new(dir.path().to_owned());
         assert!(!live.get().notifications);
 
         std::fs::write(&path, "notifications = ").unwrap();
@@ -997,7 +1035,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "notifications = false").unwrap();
-        let live = Live::new(dir.path().to_owned());
+        let mut live = Reader::new(dir.path().to_owned());
         assert!(!live.get().notifications);
 
         std::fs::write(&path, "notifcations = true\nopen_in_browser = false\n").unwrap();
@@ -1037,12 +1075,46 @@ mod tests {
         std::fs::create_dir(&config_dir).unwrap();
         let link = config_dir.join("config.toml");
         std::os::unix::fs::symlink(store.join("a.toml"), &link).unwrap();
-        let live = Live::new(config_dir);
+        let mut live = Reader::new(config_dir);
         assert!(!live.get().notifications);
 
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(store.join("b.toml"), &link).unwrap();
         assert!(live.get().notifications);
+    }
+
+    impl Reader {
+        fn get(&mut self) -> Config {
+            self.refresh();
+            self.config.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_sees_an_edit_through_changed_without_polling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "notifications = false").unwrap();
+        let (mut watched, following) = follow_every(dir.path().to_owned(), Duration::from_millis(10))
+            .await
+            .unwrap();
+        let following = tokio::spawn(following);
+        assert!(!watched.borrow_and_update().notifications);
+
+        std::fs::write(&path, "notifications = true").unwrap();
+        bump_mtime(&path);
+        tokio::time::timeout(Duration::from_secs(10), watched.changed())
+            .await
+            .expect("the edit is published")
+            .unwrap();
+        assert!(watched.borrow_and_update().notifications);
+
+        std::fs::write(&path, "notifications = ").unwrap();
+        bump_mtime(&path);
+        let broken = tokio::time::timeout(Duration::from_millis(200), watched.changed()).await;
+        assert!(broken.is_err(), "a file that does not parse publishes nothing");
+        assert!(watched.borrow().notifications, "and the last good config stays");
+        following.abort();
     }
 
     fn bump_mtime(path: &Path) {
