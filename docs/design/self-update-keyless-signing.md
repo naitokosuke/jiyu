@@ -1,8 +1,9 @@
 # Proposal: verify `jiyu self-update` with keyless OIDC signing
 
 This is a proposal for [#490](https://github.com/naitokosuke/jiyu/pull/490), which addresses [#438](https://github.com/naitokosuke/jiyu/issues/438).
-Nothing here is decided until the owner approves it.
-If it is approved, an ADR replaces the "how the download is checked" part of [ADR 0046](../adr/0046-self-update.md), and #490's Ed25519 key is dropped.
+The open questions were decided on 2026-12-23 and are recorded in [Decisions](#decisions).
+The two GitHub settings in [Settings on GitHub for the owner](#settings-on-github-for-the-owner) are applied only with the owner's approval.
+The implementing PR adds an ADR that replaces the "how the download is checked" part of [ADR 0046](../adr/0046-self-update.md), and #490's Ed25519 key is dropped.
 
 ## Summary
 
@@ -10,7 +11,7 @@ If it is approved, an ADR replaces the "how the download is checked" part of [AD
 * `jiyu self-update` downloads the archive and the bundle from the release, as it downloads the archive and `.sha256` today, and verifies the bundle in process and offline with the `sigstore-verify` crate (sigstore/sigstore-rust) and the Sigstore public-good trusted root that the crate embeds.
 * jiyu pins the signer: the OIDC issuer, the exact workflow identity `https://github.com/naitokosuke/jiyu/.github/workflows/release.yml@refs/tags/vX.Y.Z` for the tag being installed, the numeric repository and owner IDs, a GitHub-hosted runner, the `push` trigger, the SLSA provenance predicate type and the archive's name and digest.
 * Any failure leaves the binary untouched and tells the user how to install by hand. There is no flag to skip the check.
-* The measured cost is 2.4 MB of binary size (17.4 MB to 19.9 MB) and 58 new crates, with `cargo deny check` still passing. Refreshing the trusted root online through TUF would add another 2.1 MB, a second HTTP client and an MPL-2.0 crate, so this proposal leaves TUF out and asks the owner to confirm that ([Open questions](#open-questions-for-the-owner)).
+* The measured cost is 2.4 MB of binary size (17.4 MB to 19.9 MB) and 58 new crates, with `cargo deny check` still passing. Refreshing the trusted root online through TUF would add another 2.1 MB, a second HTTP client and an MPL-2.0 crate, so jiyu leaves TUF out ([Decisions](#decisions)).
 
 ## Context
 
@@ -166,20 +167,71 @@ There is deliberately no `--insecure` or `--skip-verification`: reinstalling wit
 
 ## Release workflow, on top of #504
 
-* Keep #504's `actions/attest-build-provenance@v4.2.2` step and its SBOM; add `cp "${{ steps.attest.outputs.bundle-path }}" dist/jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` before `gh release create`.
-* As of v4, `actions/attest-build-provenance` is "simply a wrapper on top of `actions/attest`", and its README says "new implementations should use `actions/attest` instead" ([README](https://github.com/actions/attest-build-provenance)). Either works; the identity jiyu pins is the same.
+* Keep #504's attestation step, switched to `actions/attest` as below, and its SBOM; add `cp "${{ steps.attest.outputs.bundle-path }}" dist/jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` before `gh release create`.
+* Replace `actions/attest-build-provenance@v4.2.2` with `actions/attest@v4` and only `subject-path`. As of v4, `actions/attest-build-provenance` is "simply a wrapper on top of `actions/attest`", and its README says "new implementations should use `actions/attest` instead" ([README](https://github.com/actions/attest-build-provenance)). With no predicate input, `actions/attest` generates SLSA build provenance, and it has the same `bundle-path` output ([actions/attest](https://github.com/actions/attest)). The identity jiyu pins is the workflow's, so it does not change.
 * Grant `id-token: write` and `attestations: write` to the job, not the whole workflow as #504 does now; with one job the difference is small, and splitting build and attest into two jobs keeps OIDC tokens away from `setup-rust-toolchain` and `install-action`. The Build Signer URI stays `.../release.yml@refs/tags/vX.Y.Z` either way.
 * Keep `cache: false` in the release build.
 * Keep pinning actions through `.github/workflows/actions.lock`; GitHub says a lockfile "supersedes SHA pinning for repositories that adopt it" ([GitHub Docs: secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)).
-* Publish through a draft if immutable releases are turned on: create the release as a draft, attach every asset, then publish ([GitHub Docs: immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)).
+* Publish through a draft, which immutable releases need: create the release as a draft, attach every asset, then publish ([GitHub Docs: immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)). The current `gh release create "$GITHUB_REF_NAME" dist/*` already does this: with assets and no `--draft`, it creates a draft, uploads, then publishes, and deletes the draft if an upload fails ([cli/cli: create.go](https://github.com/cli/cli/blob/trunk/pkg/cmd/release/create/create.go)). The `.sigstore.json` asset must be in `dist/` before that step.
 * Staying at SLSA Build Level 2 is enough for now; Level 3 needs a reusable workflow ([GitHub Docs: artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)) and would change the identity to pin.
 
 ## Settings on GitHub for the owner
 
-* A tag ruleset on `v*` that restricts creation, update and deletion to the owner; rulesets can target tags ([GitHub Docs: about rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)). Without it, anyone who can push a `v*` tag gets a release that every jiyu accepts.
-* Immutable releases, so that "Git tags cannot be moved" and "release assets cannot be modified or deleted" after publishing; GitHub also adds a release attestation ([GitHub Docs: immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)).
-* Optionally an environment `release` limited to tags matching `v*` ("Selected branches and tags") with the owner as required reviewer ([GitHub Docs: deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). This adds a manual approval to each release, and Fulcio records the environment in the certificate, so jiyu could pin it later.
-* Do not create the `JIYU_RELEASE_SIGNING_KEY` secret.
+Both settings are turned on before the first release that carries a bundle.
+Neither changes v0.1.0 or v0.1.1: "immutability will only apply to future releases" ([GitHub Docs: preventing changes to your releases](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)), and the ruleset only governs later tag pushes.
+
+### A ruleset for `v*` tags
+
+Rulesets can target tags ([GitHub Docs: about rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)).
+`creation`, `update` and `deletion` restrict creating, moving and deleting matching refs to the bypass list ([GitHub Docs: REST API endpoints for rules](https://docs.github.com/en/rest/repos/rules)).
+The bypass list holds only the repository admin role (role ID 5), which in this repository is the owner: a repository owned by a personal account has "a single owner who has full control of the repository" ([GitHub Docs: permission levels for a personal account repository](https://docs.github.com/en/account-and-profile/reference/permission-levels-for-a-personal-account-repository)).
+The release workflow creates no tags, so it needs no bypass, and Renovate's pull requests do not touch tags.
+
+```json
+{
+  "name": "release tags",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/tags/v*"],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [
+    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+  ],
+  "rules": [
+    { "type": "creation" },
+    { "type": "update", "parameters": { "update_allows_fetch_and_merge": false } },
+    { "type": "deletion" }
+  ]
+}
+```
+
+```sh
+gh api -X POST repos/naitokosuke/jiyu/rulesets --input release-tags-ruleset.json
+gh api repos/naitokosuke/jiyu/rulesets --jq '.[] | select(.target == "tag")'
+gh api repos/naitokosuke/jiyu/rulesets/<id> --jq '{name, target, enforcement, conditions, rules, bypass_actors, current_user_can_bypass}'
+```
+
+The read-back should show the three rules, `refs/tags/v*`, `enforcement: active`, and `current_user_can_bypass: always` for the owner.
+
+### Immutable releases
+
+Once a release is published, "its associated Git tag is locked to a specific commit" and its assets cannot be changed or deleted, and GitHub adds a release attestation ([GitHub Docs: immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)).
+
+```sh
+gh api -X PUT repos/naitokosuke/jiyu/immutable-releases
+gh api repos/naitokosuke/jiyu/immutable-releases
+```
+
+The read-back should be `{"enabled":true,"enforced_by_owner":false}`.
+
+### Not added
+
+* No `release` environment ([Decisions](#decisions)).
+* No `JIYU_RELEASE_SIGNING_KEY` secret.
 
 ## Testing
 
@@ -193,17 +245,18 @@ There is deliberately no `--insecure` or `--skip-verification`: reinstalling wit
 
 * v0.1.0 and v0.1.1 have no attestation and no bundle, and their `jiyu self-update` checks only `.sha256`.
 * Release N (for example v0.2.0) ships the workflow change from #504 plus the bundle asset. v0.1.x accepts it with the old check; this one hop cannot be protected after the fact. The owner verifies it by hand with `gh attestation verify` right after publishing.
-* The verifying `jiyu self-update` ships in the same release N or in N+1. From the first release whose binary contains the verifier, every later update is verified, and a release without a bundle is refused.
-* Shipping the verifier in N is possible because the verifier runs only when updating away from N, by which time N's own workflow has produced bundles.
+* The verifying `jiyu self-update` ships in N+1 ([Decisions](#decisions)), and its tests verify N's real bundle. The owner checks N by hand with `gh attestation verify` right after publishing it. From N+1 on, every update is verified, and a release without a bundle is refused.
 * `install.sh` keeps checking `.sha256` and, when `gh` is installed, also runs `gh attestation verify` with the pins above; otherwise it prints that command.
 * `docs/requirements.md`, ADR 0046 and README's Releasing section are updated in the implementing PR.
 
-## Open questions for the owner
+## Decisions
 
-* Do you accept keyless signing instead of the Ed25519 key in #490, and the dependency on GitHub Actions and the Sigstore public-good instance that comes with it?
-* Do you accept 2.4 MB more binary and 58 new crates for `sigstore-verify`, including `curve25519-dalek` next to aws-lc-rs?
-* Without TUF, a jiyu older than a Sigstore key rotation asks the user to rerun `install.sh`. Is that acceptable, or should jiyu take the `tuf` feature (another 2.1 MB, `reqwest`, and MPL-2.0 allowed in `deny.toml`)?
-* Will you add the tag ruleset, and turn on immutable releases? The pins assume only you can create `v*` tags.
-* Should the verifier ship in the first release that has bundles, or one release later?
-* Should the release job gain a `release` environment with you as required reviewer, and should jiyu then pin that environment too?
-* Should #504's `actions/attest-build-provenance` be switched to `actions/attest`, as its README recommends for new implementations?
+Each question the first draft left to the owner was decided on 2026-12-23 by the most standard option.
+
+1. **Keyless signing replaces #490's Ed25519 key.** It removes the long-lived private key and its storage, loss and rotation from the threat model above, and it is GitHub's documented way to tie a release to the workflow that built it ([GitHub Docs: artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)). Depending on GitHub Actions adds nothing new, because GitHub Actions already builds and publishes the release, and a compromise there defeats a key kept in its secrets too. The signing-independent parts of #490 carry over as described in [Shape of the check](#shape-of-the-check).
+2. **`sigstore-verify` 0.18.0 with default features is accepted, with its 2.4 MB and 58 crates.** It is the verifier maintained under the `sigstore` organisation, the other options are rejected in [Options](#options), and verifying a bundle by hand is the riskier choice. `curve25519-dalek` is accepted as a verification-only dependency: [ADR 0045](../adr/0045-post-quantum-key-exchange.md) makes aws-lc-rs the implementation of jiyu's TLS, and nothing in jiyu's TLS uses this crate. The implementing ADR records this. The version is pinned exactly, as in the spike, and Renovate updates it.
+3. **No TUF; jiyu uses the trusted root that `sigstore-verify` embeds.** Verifying a bundle against a trusted root with no further network access is GitHub's documented offline flow ([GitHub Docs: verifying attestations offline](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)), self-update gains no new host and no second HTTP client beside `hyper`, and `deny.toml` keeps refusing MPL-2.0. Renovate keeps the crate, and with it the embedded root, current in every release. A jiyu that misses a Sigstore key rotation fails closed and asks the user to rerun `install.sh`.
+4. **The `v*` tag ruleset and immutable releases are both turned on** before the first release with a bundle. The pins trust whoever can create a `v*` tag, so that must be the owner alone, and immutable releases keep a published tag and its assets from being swapped. The exact settings and read-back commands are in [Settings on GitHub for the owner](#settings-on-github-for-the-owner).
+5. **The verifier ships in N+1, one release after the first release with bundles.** N+1's tests then verify N's real bundle with jiyu's own identity before any installed jiyu depends on the pins ([Testing](#testing)). Shipping it in N would make the first check against jiyu's real identity happen on users' machines, and a wrong pin there would stop self-update for everyone on N until they reinstall. The cost is one more hop checked only by `.sha256`, which the owner covers with `gh attestation verify`, as for the v0.1.x hop.
+6. **No `release` environment, and no environment pin.** With the tag ruleset, only the owner can start a release, and a required reviewer on a personal repository would be the same person, so it would add an approval step but no independent check ([GitHub Docs: deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). This is revisited if anyone else gets write access.
+7. **`actions/attest@v4` replaces `actions/attest-build-provenance`**, as its README recommends for new implementations. It generates the same SLSA build provenance by default and has the same `bundle-path` output ([actions/attest](https://github.com/actions/attest)), and the identity jiyu pins does not change.
