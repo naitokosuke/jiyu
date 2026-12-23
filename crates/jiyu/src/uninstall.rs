@@ -222,7 +222,7 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     // trusted certificate behind that nothing mentions again.
     let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
     if installed.is_empty() {
-        println!("- The System keychain holds no jiyu CA; nothing to untrust.");
+        println!("- No trust store holds jiyu's root CA; nothing to untrust.");
         return Ok(());
     }
     let how_many = match installed.len() {
