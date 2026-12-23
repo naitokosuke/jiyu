@@ -73,12 +73,22 @@ pub fn lagged_line(lagged: jiyu_api::Lagged) -> String {
 }
 
 pub fn event_line(event: &jiyu_api::Event) -> String {
-    use jiyu_api::Event;
+    use jiyu_api::{Event, Reclaim};
     match event {
         Event::Assigned { url, first: true } => format!("+ {url}  (new)"),
         Event::Assigned { url, first: false } => format!("+ {url}"),
         Event::Stopped { url } => format!("- {url}  (stopped)"),
-        Event::Reclaimed { url } => format!("x {url}  (removed: its worktree, branch, or directory is gone)"),
+        Event::Reclaimed {
+            url,
+            why: Some(Reclaim::PlaceGone),
+        } => format!("x {url}  (removed: its worktree, branch, or directory is gone)"),
+        Event::Reclaimed {
+            url,
+            why: Some(Reclaim::OverTheLimit),
+        } => format!(
+            "x {url}  (removed to make room: the least recently used stopped URL past the ones jiyu keeps)"
+        ),
+        Event::Reclaimed { url, why: None } => format!("x {url}  (removed)"),
         Event::Problem { item, cause } => format!("! {item}: {cause}"),
         Event::Recovered { item } => format!("✓ {item} works again"),
     }
@@ -112,8 +122,25 @@ mod tests {
             "! trust: untrusted"
         );
         assert_eq!(
-            event_line(&Event::Reclaimed { url: url() }),
+            event_line(&Event::Reclaimed {
+                url: url(),
+                why: Some(jiyu_api::Reclaim::PlaceGone)
+            }),
             "x https://main.shop.localhost  (removed: its worktree, branch, or directory is gone)"
+        );
+        let over = event_line(&Event::Reclaimed {
+            url: url(),
+            why: Some(jiyu_api::Reclaim::OverTheLimit),
+        });
+        assert!(!over.contains("is gone"), "{over}");
+        assert!(over.contains("to make room"), "{over}");
+        assert_eq!(
+            event_line(&Event::Reclaimed {
+                url: url(),
+                why: None
+            }),
+            "x https://main.shop.localhost  (removed)",
+            "an older daemon does not say why"
         );
         assert_eq!(
             event_line(&Event::Recovered { item: "trust".into() }),

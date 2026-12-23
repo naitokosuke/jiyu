@@ -523,7 +523,11 @@ fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mu
                 tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
             }
         }
-        effects.events.push(Event::Reclaimed { url });
+        let why = match why {
+            Reclaimed::OverTheLimit => crate::view::Reclaim::OverTheLimit,
+            Reclaimed::PlaceGone => crate::view::Reclaim::PlaceGone,
+        };
+        effects.events.push(Event::Reclaimed { url, why: Some(why) });
     }
 }
 
@@ -679,6 +683,53 @@ mod tests {
                 Event::Recovered { item: "trust".into() },
             ]
         );
+    }
+
+    #[test]
+    fn a_reclaimed_url_says_why_it_was_taken_back() {
+        let reasons = |log: &Log| -> Vec<Option<crate::view::Reclaim>> {
+            log.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Reclaimed { why, .. } => Some(*why),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut gone = state();
+        let mut log = Log::default();
+        log.take(gone.step(up(1, "main"), 1));
+        log.take(gone.step(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        ));
+        let keys = gone
+            .registry
+            .table()
+            .kept_records()
+            .iter()
+            .map(|record| record.key.clone())
+            .collect();
+        log.take(gone.step(Msg::Reclaim { keys }, 3));
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::PlaceGone)]);
+
+        let mut full = state();
+        let mut log = Log::default();
+        let capacity = u32::try_from(full.registry.table().capacity()).unwrap();
+        for pid in 1..=capacity + 1 {
+            let port = 3000 + u16::try_from(pid).unwrap();
+            log.take(full.step(up_on(pid, port, &format!("b{pid}")), u64::from(pid) * 2));
+            log.take(full.step(
+                Msg::Down {
+                    id: ServerId { pid, port },
+                },
+                u64::from(pid) * 2 + 1,
+            ));
+        }
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::OverTheLimit)]);
     }
 
     #[test]
