@@ -252,3 +252,140 @@ pub struct ExcludedServer {
     pub process_name: String,
     pub reason: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::health::Item;
+
+    fn place(worktree: Option<&str>) -> Place {
+        Place {
+            worktree: worktree.map(str::to_owned),
+            repo: Some("shop".to_owned()),
+            branch: Some("main".to_owned()),
+            dir: "/src/shop/web".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_servers_body_from_an_older_daemon_reads_with_the_later_fields_empty() {
+        let body = json!({
+            "running": [{
+                "url": "https://main.shop.localhost",
+                "place": { "worktree": "/src/shop", "repo": "shop", "branch": "main", "dir": "/src/shop" },
+                "pid": 42,
+                "port": 5173,
+                "process_name": "node"
+            }],
+            "stopped": [],
+            "excluded": []
+        });
+        let servers: Servers = serde_json::from_value(body).unwrap();
+        assert!(servers.health.is_empty());
+        assert!(servers.reserved.is_empty());
+        assert!(servers.reapprove.is_empty());
+        assert!(servers.unapproved.is_empty());
+        assert_eq!(servers.network, None);
+        let running = &servers.running[0];
+        assert_eq!(running.collides_with, None);
+        assert_eq!(running.branch_now, None);
+        assert_eq!(running.rejected, None);
+        assert_eq!(running.refused_upgrade, None);
+        assert_eq!(running.network_url, None);
+        assert!(running.pids.is_empty());
+
+        let network: Network = serde_json::from_value(json!({ "addresses": ["192.168.1.5"] })).unwrap();
+        assert_eq!(network.changed, None);
+    }
+
+    #[test]
+    fn a_health_row_is_found_by_the_items_name() {
+        let row = HealthStatus {
+            item: Item::Network.name().to_owned(),
+            ok: true,
+            cause: None,
+            fix: None,
+            declined: false,
+            lost: false,
+        };
+        let servers = Servers {
+            health: vec![row.clone()],
+            ..Servers::default()
+        };
+        assert_eq!(servers.health_of(Item::Network), Some(&row));
+        assert_eq!(servers.health_of(Item::Trust), None);
+    }
+
+    #[test]
+    fn a_projects_root_is_its_worktree_and_otherwise_its_directory() {
+        assert_eq!(place(Some("/src/shop")).root(), "/src/shop");
+        assert_eq!(place(None).root(), "/src/shop/web");
+    }
+
+    #[test]
+    fn a_host_is_the_url_without_its_https_scheme_only() {
+        let running = |url: &str| RunningServer {
+            url: url.to_owned(),
+            collides_with: None,
+            branch_now: None,
+            rejected: None,
+            refused_upgrade: None,
+            network_url: None,
+            place: place(None),
+            pid: 1,
+            pids: Vec::new(),
+            port: 5173,
+            process_name: "node".to_owned(),
+        };
+        assert_eq!(
+            running("https://main.shop.localhost").host(),
+            "main.shop.localhost"
+        );
+        assert_eq!(
+            running("http://main.shop.localhost").host(),
+            "http://main.shop.localhost"
+        );
+        let stopped = |url: &str| StoppedName {
+            url: url.to_owned(),
+            place: place(None),
+            last_used: 0,
+        };
+        assert_eq!(stopped("https://old.shop.localhost").host(), "old.shop.localhost");
+        assert_eq!(stopped("old.shop.localhost").host(), "old.shop.localhost");
+    }
+
+    #[test]
+    fn the_wire_tags_are_snake_case() {
+        assert_eq!(
+            serde_json::to_value(Standing::Taken { by: None }).unwrap(),
+            json!({ "kind": "taken", "by": null })
+        );
+        assert_eq!(
+            serde_json::to_value(Standing::Held).unwrap(),
+            json!({ "kind": "held" })
+        );
+        assert_eq!(
+            serde_json::to_value(Event::Assigned {
+                url: "https://a.localhost".to_owned(),
+                first: true
+            })
+            .unwrap(),
+            json!({ "kind": "assigned", "url": "https://a.localhost", "first": true })
+        );
+        assert_eq!(
+            serde_json::to_value(BranchNow::Detached).unwrap(),
+            json!({ "kind": "detached" })
+        );
+        assert_eq!(
+            serde_json::to_value(PortChange::UntieAll {
+                dir: "/src/shop".into()
+            })
+            .unwrap(),
+            json!({ "do": "untie_all", "dir": "/src/shop" })
+        );
+        let read: PortChange = serde_json::from_value(json!({ "do": "untie", "port": 3000 })).unwrap();
+        assert_eq!(read, PortChange::Untie { port: 3000 });
+    }
+}
