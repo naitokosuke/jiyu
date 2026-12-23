@@ -441,7 +441,7 @@ mod tests {
                 serde_json::json!({ "signature": "MEUCIQ==" }),
             );
         });
-        let message = statement("v0.2.0", &bundle).unwrap_err().to_string();
+        let message = super::statement("v0.2.0", &bundle).unwrap_err().to_string();
         assert!(message.contains("holds no attestation"), "{message}");
     }
 
@@ -450,7 +450,7 @@ mod tests {
         let bundle = v020_bundle_with(|bundle| {
             bundle["dsseEnvelope"]["payloadType"] = serde_json::json!("text/plain");
         });
-        let message = statement("v0.2.0", &bundle).unwrap_err().to_string();
+        let message = super::statement("v0.2.0", &bundle).unwrap_err().to_string();
         assert!(
             message.contains("text/plain, not an in-toto statement"),
             "{message}"
