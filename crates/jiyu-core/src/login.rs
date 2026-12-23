@@ -93,7 +93,7 @@ impl Logins {
         }
         if !callbacks
             .iter()
-            .any(|callback| crate::unified::under(path, callback))
+            .any(|callback| crate::unified::covers(path, callback))
         {
             return Delivery::Guide;
         }
@@ -301,6 +301,20 @@ mod tests {
             logins.deliver("/callback/google?code=1", &callbacks(), &candidates(), now),
             Delivery::To(format!("{MAIN}/callback/google?code=1"))
         );
+    }
+
+    #[test]
+    fn an_empty_callback_makes_no_request_an_auth_answer() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.navigated("main.shop.localhost", MAIN, now);
+        for path in ["/", "/callback?code=1"] {
+            assert_eq!(
+                logins.deliver(path, &[String::new()], &candidates(), now),
+                Delivery::Guide,
+                "{path}"
+            );
+        }
     }
 
     #[test]

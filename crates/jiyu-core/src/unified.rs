@@ -53,11 +53,15 @@ impl UnifiedOrigin {
     pub fn applies(&self, path: &str) -> bool {
         self.route == Route::Path
             && self.origin().is_some()
-            && self.paths.iter().any(|prefix| under(path, prefix))
+            && self.paths.iter().any(|prefix| covers(path, prefix))
     }
 }
 
 /// `/api` covers `/api` and `/api/cart`, and not `/apis`.
+pub(crate) fn covers(path: &str, prefix: &str) -> bool {
+    prefix.starts_with('/') && under(path, prefix)
+}
+
 pub(crate) fn under(path: &str, prefix: &str) -> bool {
     let prefix = prefix.trim_end_matches('/');
     path.strip_prefix(prefix)
@@ -193,6 +197,12 @@ mod tests {
             assert!(!api.applies(path), "{path}");
         }
         assert!(unified(&["/"]).applies("/anything"));
+        for path in ["/", "/api", "/_next/data"] {
+            assert!(
+                !unified(&["", "api"]).applies(path),
+                "a prefix without its leading slash covers nothing: {path}"
+            );
+        }
         assert!(
             !unified(&[]).applies("/api"),
             "a project that names no path converts nothing"
