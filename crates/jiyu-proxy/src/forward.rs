@@ -118,6 +118,7 @@ pub struct Proxy {
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    tld: jiyu_core::tld::Tld,
     closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
 }
@@ -162,9 +163,20 @@ impl Proxy {
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             outside: outside::Outside::default(),
+            tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
             limits: Limits::default(),
         }
+    }
+
+    #[must_use]
+    pub fn under(mut self, tld: jiyu_core::tld::Tld) -> Self {
+        self.tld = tld;
+        self
+    }
+
+    fn answers_for(&self, host: &str) -> bool {
+        self.tld.covers(host) || is_loopback(host)
     }
 
     pub fn close_connections(&self) {
@@ -432,6 +444,7 @@ impl Template {
                 .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
         });
         strip_hop_by_hop(&mut parts.headers, upgrade);
+        append_forwarded_for(&mut parts.headers, conn.peer);
         if let Some(authority) = authority {
             // The dev server sees the name the browser used (ADR 0014).
             parts.headers.insert(header::HOST, authority.clone());
@@ -440,7 +453,6 @@ impl Template {
         parts
             .headers
             .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
-        append_forwarded_for(&mut parts.headers, conn.peer);
         parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
         let path = path_and_query(&parts.uri).to_owned();
         Self {
@@ -540,6 +552,12 @@ pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16,
     let limits = proxy.limits;
     let closed = proxy.closed();
     answer_each(listener, limits, closed, move |req| {
+        if !request_host(req).is_some_and(|host| is_loopback(&host)) {
+            return text(
+                StatusCode::MISDIRECTED_REQUEST,
+                "This port answers only localhost.\n",
+            );
+        }
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
             jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
@@ -735,6 +753,13 @@ async fn forward(
         return text(
             StatusCode::MISDIRECTED_REQUEST,
             "This connection is for another name.\n",
+        );
+    }
+
+    if conn.scheme == "http" && !proxy.answers_for(host) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            &format!("This port answers only names under .{}.\n", proxy.tld),
         );
     }
 
@@ -1144,6 +1169,10 @@ fn might_be_rejection<B>(res: &Response<B>) -> bool {
     compat::could_be_a_rejection(res.status().as_u16())
 }
 
+fn is_loopback(host: &str) -> bool {
+    jiyu_core::reserve::is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+}
+
 fn request_host<B>(req: &Request<B>) -> Option<String> {
     let raw = match req.headers().get(header::HOST) {
         Some(value) => value.to_str().ok()?.to_owned(),
@@ -1315,13 +1344,39 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     }
 }
 
+const CLIENT_FORWARDING: &[&str] = &[
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "client-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-forwarded",
+    "forwarded-for",
+    "x-forwarded-port",
+    "x-forwarded-prefix",
+    "x-forwarded-server",
+    "x-forwarded-scheme",
+    "x-forwarded-ssl",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
+
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
+    if !peer.ip().to_canonical().is_loopback() {
+        for name in CLIENT_FORWARDING {
+            headers.remove(*name);
+        }
+    }
     let mut chain: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect();
-    let ip = peer.ip().to_string();
+    let ip = peer.ip().to_canonical().to_string();
     chain.push(&ip);
     let value = chain.join(", ");
     if let Ok(value) = HeaderValue::try_from(value) {
@@ -1531,6 +1586,65 @@ mod tests {
             (header::CONNECTION, "keep-alive"),
         ])));
         assert!(!wants_upgrade(&HeaderMap::new()));
+    }
+
+    fn sent_by_client() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("forwarded", HeaderValue::from_static("for=127.0.0.1;proto=https"));
+        headers.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("true-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("fastly-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-cluster-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded", HeaderValue::from_static("for=127.0.0.1"));
+        headers.insert("forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded-port", HeaderValue::from_static("443"));
+        headers.insert("x-forwarded-prefix", HeaderValue::from_static("//evil.example"));
+        headers.insert("x-forwarded-server", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-scheme", HeaderValue::from_static("https"));
+        headers.insert("x-forwarded-ssl", HeaderValue::from_static("on"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers
+    }
+
+    #[test]
+    fn a_lan_peer_reaches_the_dev_server_as_itself_and_nothing_it_claims_about_proxies() {
+        let mut headers = sent_by_client();
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        assert_eq!(names, ["x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
+        let mut headers = sent_by_client();
+        let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
+        append_forwarded_for(&mut headers, peer);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_its_forwarding_headers_and_the_chain_grows() {
+        for peer in ["127.0.0.1:50000", "[::1]:50000", "[::ffff:127.0.0.1]:50000"] {
+            let mut headers = sent_by_client();
+            let peer: SocketAddr = peer.parse().unwrap();
+            append_forwarded_for(&mut headers, peer);
+            let chain = format!("127.0.0.1, 10.0.0.9, {}", peer.ip().to_canonical());
+            assert_eq!(header_text(&headers, "x-forwarded-for"), Some(chain.as_str()));
+            assert_eq!(header_text(&headers, "x-real-ip"), Some("127.0.0.1"));
+            assert_eq!(
+                header_text(&headers, "x-forwarded-prefix"),
+                Some("//evil.example")
+            );
+            assert_eq!(headers.len(), CLIENT_FORWARDING.len());
+        }
     }
 
     fn hub(host: &str, port: u16) -> (SharedRoutes, SocketAddr) {
