@@ -67,6 +67,14 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                     let mut res = Response::new(Full::new(Bytes::from(body)));
                     res.headers_mut()
                         .insert(ACCESS_CONTROL_ALLOW_ORIGIN, API_ALLOWS.parse().unwrap());
+                    if req.uri().path() == "/many" {
+                        for i in 0..1500 {
+                            res.headers_mut().append(
+                                "link",
+                                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+                            );
+                        }
+                    }
                     Ok::<_, Infallible>(res)
                 });
                 let _ = http1::Builder::new()
@@ -413,4 +421,24 @@ async fn a_declared_domain_is_left_to_a_tunnel_while_the_browsers_ca_cannot_be_r
             format!("origin=https://{PAGE}\nreferer=https://{PAGE}/cart\n")
         );
     }
+}
+
+#[tokio::test]
+async fn an_answer_with_as_many_headers_as_node_sends_is_carried_from_a_declared_domain() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get("/many")
+        .header("host", "localhost")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
 }

@@ -144,8 +144,12 @@ impl Proxy {
         let executor = TokioExecutor::new();
         Self {
             routes,
-            http: Client::builder(executor.clone()).build(connector),
-            https: Client::builder(executor).build(tls),
+            http: Client::builder(executor.clone())
+                .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+                .build(connector),
+            https: Client::builder(executor)
+                .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+                .build(tls),
             owners,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),

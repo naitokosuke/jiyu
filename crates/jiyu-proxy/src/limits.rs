@@ -15,6 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::accept::Patience;
 
 const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
+pub(crate) const UPSTREAM_HEADER_COUNT: usize = 2000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

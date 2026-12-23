@@ -124,6 +124,14 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
         return res;
     }
     let headers = res.headers_mut();
+    if req.uri().path().ends_with("/many") {
+        for i in 0..1500 {
+            headers.append(
+                "link",
+                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+            );
+        }
+    }
     headers.insert("access-control-allow-origin", UNIFIED.parse().unwrap());
     headers.insert("access-control-allow-credentials", "true".parse().unwrap());
     headers.append(
@@ -328,4 +336,25 @@ async fn a_forward_to_what_is_not_a_url_says_so() {
     let (status, _, body) = send(proxy, get).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("`dev-api.example.com`"), "{body}");
+}
+
+#[tokio::test]
+async fn an_upstream_answer_with_as_many_headers_as_node_sends_is_carried() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}/v1", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let get = to(PAGE, Method::GET, "/api/many")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(get).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
 }
