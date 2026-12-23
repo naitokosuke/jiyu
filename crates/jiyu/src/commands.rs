@@ -430,9 +430,22 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     let Some(url) = url_here().await? else {
         return Ok(ExitCode::FAILURE);
     };
-    jiyu_platform::desktop::open(&url)?;
-    println!("{url}");
-    Ok(ExitCode::SUCCESS)
+    let (printed, failed) = after_opening(&url, jiyu_platform::desktop::open(&url));
+    println!("{printed}");
+    match failed {
+        None => Ok(ExitCode::SUCCESS),
+        Some(said) => {
+            crate::report::error(said);
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn after_opening(url: &str, opened: std::io::Result<()>) -> (&str, Option<String>) {
+    let failed = opened
+        .err()
+        .map(|err| format!("No browser was opened ({err}); open the URL above yourself."));
+    (url, failed)
 }
 
 /// The URL of this worktree that `jiyu open` and `jiyu browser` open, or
@@ -663,6 +676,22 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn the_url_is_printed_whether_or_not_a_browser_opened() {
+        let url = "https://main.shop.localhost";
+        assert_eq!(after_opening(url, Ok(())), (url, None));
+
+        let missing = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "running xdg-open: No such file or directory (os error 2)",
+        );
+        let (printed, failed) = after_opening(url, Err(missing));
+        assert_eq!(printed, url);
+        let failed = failed.expect("a browser that did not open is said");
+        assert!(failed.contains("No browser was opened"), "{failed}");
+        assert!(failed.contains("xdg-open"), "{failed}");
+    }
 
     #[test]
     fn the_json_list_of_ties_has_each_port_and_its_directory() {
