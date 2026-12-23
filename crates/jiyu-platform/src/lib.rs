@@ -17,6 +17,8 @@ pub mod paths;
 pub mod private;
 pub mod resolver;
 pub mod service;
+#[cfg(target_os = "linux")]
+pub mod systemd;
 pub mod trust;
 pub mod usage;
 
