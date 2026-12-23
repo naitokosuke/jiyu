@@ -2,7 +2,6 @@
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use jiyu_api::CorsRefusal;
 use jiyu_core::cors::Notified;
@@ -30,7 +29,7 @@ pub fn for_url(url: &str) -> Message {
 pub fn for_notice(notice: &Notice) -> Message {
     let fix = notice.item.fix();
     Message {
-        title: format!("jiyu: {} stopped working", notice.item.name()),
+        title: format!("jiyu: {} stopped working", notice.item.title()),
         body: format!("{}\nClick to copy `{fix}`, which fixes it.", notice.cause),
         copy: fix.to_owned(),
     }
@@ -92,10 +91,10 @@ pub async fn run(
     mut notices: mpsc::UnboundedReceiver<Notice>,
     mut refusals: mpsc::Receiver<CorsRefusal>,
     mut told: Told,
-    config: Arc<crate::config::Live>,
+    config: crate::config::Watched,
 ) {
     let send = |message: Message| {
-        let on = config.get().notifications;
+        let on = config.borrow().notifications;
         async move {
             if on {
                 send(message).await;
@@ -166,7 +165,7 @@ mod tests {
             item: Item::Trust,
             cause: "browsers do not trust jiyu's root CA and will warn".into(),
         });
-        assert_eq!(message.title, "jiyu: trust stopped working");
+        assert_eq!(message.title, "jiyu: Trust stopped working");
         assert_eq!(message.copy, "jiyu trust");
     }
 

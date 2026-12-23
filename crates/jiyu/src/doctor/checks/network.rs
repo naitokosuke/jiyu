@@ -10,7 +10,7 @@ use crate::doctor::{Finding, Fix, State};
 /// setting's choice.
 pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Finding {
     let finding = |state, detail: String, fix| Finding {
-        title: "Local network",
+        title: Item::Network.title(),
         state,
         detail,
         fix,
@@ -23,10 +23,10 @@ pub fn network_finding(lan: bool, servers: Option<&jiyu_api::Servers>) -> Findin
         );
     }
     let Some(servers) = servers else {
-        return no_daemon("Local network");
+        return no_daemon(Item::Network.title());
     };
     let Some(row) = servers.health_of(Item::Network) else {
-        return older_daemon("Local network");
+        return older_daemon(Item::Network.title());
     };
     if row.declined {
         return finding(
@@ -139,7 +139,7 @@ mod tests {
 
         let rowless = network_finding(true, Some(&jiyu_api::Servers::default()));
         assert_eq!(rowless.state, State::Unknown);
-        assert_eq!(rowless.fix, Some(Fix::RestartDaemon));
+        assert_eq!(rowless.fix, None);
         assert!(
             rowless.detail.contains("older than this jiyu"),
             "{}",

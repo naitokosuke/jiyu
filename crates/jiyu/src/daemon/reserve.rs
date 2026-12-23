@@ -175,11 +175,14 @@ pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
 /// that nothing listens on.
 pub async fn take(
     config: &crate::config::Config,
+    configs: &super::projects::Configs,
     approvals: &crate::approval::Approvals,
     proxy: &Arc<jiyu_proxy::Proxy>,
 ) -> Reservations {
     let reservations = Reservations::new(Vec::new(), proxy.clone());
-    reservations.add(declarations(config, approvals).await).await;
+    reservations
+        .add(declarations(config, configs, approvals).await)
+        .await;
     reservations
 }
 
@@ -189,13 +192,29 @@ pub async fn take(
 /// it takes nothing from anyone.
 pub async fn follow(
     reservations: Reservations,
-    config: Arc<crate::config::Live>,
+    mut config: crate::config::Watched,
+    mut configs: super::projects::Watched,
     mut approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
 ) {
-    while approvals.changed().await.is_ok() {
+    loop {
+        tokio::select! {
+            changed = approvals.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            changed = configs.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            Ok(()) = config.changed() => {}
+        }
         let approved = Arc::clone(&approvals.borrow_and_update());
+        let read = Arc::clone(&configs.borrow_and_update());
+        let settings = Arc::clone(&config.borrow_and_update());
         reservations
-            .add(declarations(&config.get(), &approved).await)
+            .add(declarations(&settings, &read, &approved).await)
             .await;
     }
 }
@@ -204,21 +223,25 @@ pub async fn follow(
 /// the order they were approved (requirements: 予約ポート).
 async fn declarations(
     config: &crate::config::Config,
+    configs: &super::projects::Configs,
     approvals: &crate::approval::Approvals,
 ) -> Vec<Declaration> {
     let own: Vec<(String, String)> = jiyu_core::reserve::own(&config.rewrites()).collect();
-    let approvals = approvals.clone();
+    let mut by_time: Vec<_> = approvals.approvals.iter().collect();
+    by_time.sort_by_key(|approval| approval.at);
+    let origins: Vec<(std::path::PathBuf, String)> = by_time
+        .into_iter()
+        .filter_map(|approval| {
+            let root = &approval.project.root;
+            let settings = configs.approved(root, approvals)?;
+            let origin = settings.unified_origin.as_ref()?.origin.clone()?;
+            Some((root.clone(), origin))
+        })
+        .collect();
     let approved = tokio::task::spawn_blocking(move || {
-        let mut by_time: Vec<_> = approvals.approvals.iter().collect();
-        by_time.sort_by_key(|approval| approval.at);
-        by_time
+        origins
             .into_iter()
-            .filter_map(|approval| {
-                let root = &approval.project.root;
-                let file = crate::approval::approved(&approvals, root)?;
-                let origin = crate::config::ProjectConfig::of(&file).unified_origin.origin?;
-                Some((project_name(root), origin))
-            })
+            .map(|(root, origin)| (project_name(&root), origin))
             .collect::<Vec<_>>()
     })
     .await
@@ -584,16 +607,23 @@ mod tests {
         let config = crate::config::Config::default();
         let mut approvals = crate::approval::Approvals::default();
         let proxy = no_proxy();
-        let reservations = take(&config, &approvals, &proxy).await;
+        let read = |approvals: &crate::approval::Approvals| {
+            super::super::projects::Configs::read(roots.clone(), approvals, crate::approval::read)
+        };
+        let reservations = take(&config, &read(&approvals), &approvals, &proxy).await;
         assert!(
             reservations.rows().is_empty(),
             "a config nobody approved declares nothing"
         );
 
         approvals.approve(crate::approval::read(&roots[0]).unwrap().project, 1);
-        reservations.add(declarations(&config, &approvals).await).await;
+        reservations
+            .add(declarations(&config, &read(&approvals), &approvals).await)
+            .await;
         approvals.approve(crate::approval::read(&roots[1]).unwrap().project, 2);
-        reservations.add(declarations(&config, &approvals).await).await;
+        reservations
+            .add(declarations(&config, &read(&approvals), &approvals).await)
+            .await;
 
         let rows = reservations.rows();
         assert_eq!(rows.len(), 2, "{rows:?}");

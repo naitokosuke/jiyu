@@ -1,5 +1,6 @@
 use super::older_daemon;
 use crate::doctor::{Finding, State};
+use jiyu_core::health::Item;
 
 /// The port the browser `jiyu browser` starts is pointed at, and, while
 /// another program has it, which one (ADR 0042). The holder is looked up
@@ -11,13 +12,13 @@ pub fn interception_finding(
 ) -> Finding {
     let port = crate::browser::PORT;
     let finding = |state, detail: String, fix| Finding {
-        title: "Interception",
+        title: Item::Interception.title(),
         state,
         detail,
         fix,
     };
     let Some(row) = row else {
-        return older_daemon("Interception");
+        return older_daemon(Item::Interception.title());
     };
     if row.ok {
         return finding(
@@ -57,7 +58,6 @@ pub fn interception_finding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiyu_core::health::Item;
 
     fn interception_row(ok: bool, declined: bool) -> jiyu_api::HealthStatus {
         jiyu_api::HealthStatus {
@@ -137,7 +137,7 @@ mod tests {
     fn a_daemon_without_the_interception_row_is_older_than_this_jiyu() {
         let older = interception_finding(None, None);
         assert_eq!(older.state, State::Unknown);
-        assert_eq!(older.fix, Some(crate::doctor::Fix::RestartDaemon));
+        assert_eq!(older.fix, None);
         assert!(older.detail.contains("older than this jiyu"), "{}", older.detail);
     }
 }

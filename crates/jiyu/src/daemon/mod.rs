@@ -16,7 +16,6 @@
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`network`] shares the URLs on the local network when asked to
 //! - [`projects`] hands the proxy what approved project configs set
-//! - [`unified`] tells the proxy which names convert to a unified origin
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -46,7 +45,6 @@ pub mod rotate;
 pub mod starts;
 pub mod state;
 pub mod tasks;
-pub mod unified;
 pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
@@ -69,6 +67,7 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
+    let dev_connections = dev_connections(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
     // Before any file is read. A CLI that finds no socket writes the file
     // itself, and a daemon that had already read it would write its own
     // copy over that at its next save. Bound here, the socket takes the
@@ -84,9 +83,10 @@ pub async fn run() -> anyhow::Result<u8> {
     // was watching are nothing to this one, so they go.
     table.forget_ended(state::alive);
     let choices = crate::choices::Choices::load()?;
+    let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
     // Read once: every name, certificate and DNS answer of this daemon
     // ends in it, and another one comes with a restart (ADR 0032).
-    let tld = crate::tld::current();
+    let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
     let state::Handles {
         tx,
@@ -108,11 +108,11 @@ pub async fn run() -> anyhow::Result<u8> {
         tld,
     );
 
-    let config = load_config()?;
-    let ports = config.get().ports;
+    let ports = config.borrow().ports.clone();
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
     tasks.spawn_saver("saving the tied ports", |stop| {
@@ -150,6 +150,8 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let proxy = Arc::new(
         jiyu_proxy::Proxy::new(routes.clone())
+            .sharing(dev_connections.clone())
+            .under(tld)
             .trusting(Arc::new(jiyu_platform::trust::system_certificates))
             .checking_owners(owner_check()),
     );
@@ -172,7 +174,7 @@ pub async fn run() -> anyhow::Result<u8> {
     );
     start_notifications(&tx, &mut tasks).await?;
 
-    let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
+    let started_at_login = jiyu_platform::service::started_by_service();
     health::report(
         &tx,
         Item::Autostart,
@@ -197,21 +199,23 @@ pub async fn run() -> anyhow::Result<u8> {
         );
     }
 
-    apply_settings(&proxy, &proxy_settings(&config.get()));
+    apply_settings(&proxy, &proxy_settings(&config.borrow()));
     tasks.spawn(
         "following the settings",
         follow_settings(proxy.clone(), config.clone()),
     );
+    let (configs, following_configs) = projects::follow(view.clone(), approvals.clone()).await;
+    tasks.spawn("reading the project configs", following_configs);
     tasks.spawn(
-        "following project configs",
-        projects::follow(proxy.clone(), view.clone(), approvals.clone()),
+        "applying the approved project configs",
+        projects::apply(proxy.clone(), view.clone(), configs.clone(), approvals.clone()),
     );
-    tasks.spawn(
-        "following unified origins",
-        unified::follow(proxy.clone(), view.clone(), approvals.clone()),
-    );
-    let standard = serve_http(&tx, &proxy, &ports, started_at_login, &mut tasks).await;
-    if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld, &mut tasks).await {
+    let taken = listeners::take(ports.http, ports.https).await;
+    let standard = taken.standard;
+    let others_hold_the_ports = taken.others_hold_the_ports();
+    let cause = (!standard).then(|| ports_cause(&taken, &ports, started_at_login));
+    serve_http(&tx, &proxy, taken.http, cause, &mut tasks).await;
+    if serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld, &mut tasks) {
         tasks.spawn(
             "checking trust",
             health::check_trust(
@@ -236,21 +240,23 @@ pub async fn run() -> anyhow::Result<u8> {
             advertiser: jiyu_platform::mdns::advertiser(),
             interfaces: jiyu_platform::mdns::interfaces,
             publish: publish_network,
+            dev_connections,
         }),
     );
 
     let dns_error = dns::start(tld.as_str()).await;
     tasks.spawn(
         "checking name resolution",
-        health::watch_name_resolution(dns_error, routes.clone(), tx.clone()),
+        health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
     );
 
-    if retake::wanted(started_at_login, standard) {
+    if retake::wanted(started_at_login, standard, others_hold_the_ports) {
         tasks.spawn_may_finish(
             "retaking the standard ports",
             retake::watch(
                 jiyu_platform::paths::state_dir()?.join("reload.plist"),
                 crate::logs::path()?,
+                handover.clone(),
             ),
         );
     }
@@ -262,6 +268,7 @@ pub async fn run() -> anyhow::Result<u8> {
             proxy: proxy.clone(),
             servers: view.clone(),
             approvals: approvals.clone(),
+            configs: configs.clone(),
             core: tx.clone(),
             ca_dir: crate::browser::ca_dir()?,
             take: Box::new(intercept::bind),
@@ -269,10 +276,18 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
+    let settings = Arc::clone(&config.borrow());
+    let read = Arc::clone(&configs.borrow());
+    let approved = Arc::clone(&approvals.borrow());
+    let reserved = reserve::take(&settings, &read, &approved, &proxy).await;
     tasks.spawn(
         "following reserved ports",
-        reserve::follow(reserved.clone(), config.clone(), approvals.clone()),
+        reserve::follow(
+            reserved.clone(),
+            config.clone(),
+            configs.clone(),
+            approvals.clone(),
+        ),
     );
 
     tasks.spawn(
@@ -293,12 +308,14 @@ pub async fn run() -> anyhow::Result<u8> {
             events,
             ports: ties,
             approvals,
-            core: Some(tx),
-            rejections: Some(proxy.rejections()),
-            refusals: Some(proxy.refusals()),
+            configs,
+            core: tx,
+            rejections: proxy.rejections(),
+            refusals: proxy.refusals(),
             own: Own {
                 log: started_at_login.then(crate::logs::path).transpose()?,
-                ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
+                ports_explanation: (started_at_login && cfg!(target_os = "macos"))
+                    .then_some(crate::doctor::ports::explanation),
                 reserved,
                 network: Some(network),
                 browser_proxy: Some(browser_proxy),
@@ -342,15 +359,28 @@ async fn stop(handover: upgrade::Handover) {
     }
 }
 
-fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
-    let dir = crate::config::dir()?;
-    if let Some(ignored) = crate::config::locate(&dir).ignored {
-        tracing::warn!(
-            file = %ignored.display(),
-            "this file is ignored because config.toml is beside it; move its settings into config.toml and remove it"
-        );
-    }
-    Ok(Arc::new(crate::config::Live::new(dir)))
+const UNRAISED_OPEN_FILES: u64 = 256;
+
+fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
+    let open_files = match raised {
+        Ok(open_files) => {
+            tracing::info!(
+                open_files,
+                "the daemon may keep {open_files} files and connections open"
+            );
+            open_files
+        }
+        Err(err) => {
+            tracing::warn!(
+                %err,
+                open_files = UNRAISED_OPEN_FILES,
+                "the limit on open files could not be raised, so the daemon counts on only \
+                 {UNRAISED_OPEN_FILES}"
+            );
+            UNRAISED_OPEN_FILES
+        }
+    };
+    jiyu_proxy::DevConnections::within(open_files)
 }
 
 /// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
@@ -381,34 +411,44 @@ async fn start_notifications(
     Ok(())
 }
 
-/// Answers whether the ports it took are the standard ones, which is what
-/// decides whether jiyu hands out URLs at all and whether it spends
-/// anything looking for the ports it is missing ([`retake`]).
+fn ports_cause(taken: &listeners::Taken, ports: &crate::config::Ports, by_service: bool) -> String {
+    let refused = taken.refused.as_ref();
+    let kind = refused.map(std::io::Error::kind);
+    let capable = if kind == Some(std::io::ErrorKind::PermissionDenied) {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| jiyu_platform::service::binary_binds_low_ports(&exe))
+    } else {
+        None
+    };
+    let holders = if kind == Some(std::io::ErrorKind::AddrInUse) {
+        crate::doctor::ports::held_by_this_user()
+    } else {
+        None
+    };
+    listeners::missing_cause(&listeners::Missing {
+        refused,
+        fallback: &format!("{} and {}", ports.http, ports.https),
+        by_service,
+        capable,
+        holders,
+    })
+}
+
 async fn serve_http(
     core: &mpsc::Sender<state::Incoming>,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: &crate::config::Ports,
-    started_at_login: bool,
+    http: Vec<tokio::net::TcpListener>,
+    missing: Option<String>,
     tasks: &mut tasks::Tasks,
-) -> bool {
-    let (http, standard) = listeners::take("http", &listeners::fallback_addrs(ports.http)).await;
-    let fallback = format!("{} and {}", ports.http, ports.https);
+) {
+    let standard = missing.is_none();
     health::report(
         core,
         Item::StandardPorts,
-        if standard {
-            Check::Ok
-        } else if started_at_login {
-            health::failing(&format!(
-                "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs; \
-                 it serves on {fallback} meanwhile, and takes the standard ports by itself \
-                 once they are free"
-            ))
-        } else {
-            health::failing(&format!(
-                "jiyu was not started by launchd, so it has no ports 80 and 443 and can give out \
-                 no URLs; it serves on {fallback} meanwhile"
-            ))
+        match &missing {
+            None => Check::Ok,
+            Some(cause) => health::failing(cause),
         },
     )
     .await;
@@ -419,16 +459,15 @@ async fn serve_http(
             tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
         }
     }
-    standard
 }
 
 /// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
 /// the control API keep running. False then, and there is no CA to check
 /// the trust of.
-async fn serve_https(
+fn serve_https(
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: &crate::config::Ports,
+    https: Vec<tokio::net::TcpListener>,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
     tld: crate::tld::Tld,
@@ -456,10 +495,7 @@ async fn serve_https(
             tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
         }
     });
-    for listener in listeners::take("https", &listeners::fallback_addrs(ports.https))
-        .await
-        .0
-    {
+    for listener in https {
         tasks.spawn(
             "serving HTTPS",
             jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
@@ -511,18 +547,10 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
 
 /// Keeps the proxy's rewrites, and what it writes about the requests it
 /// carries, in step with the settings file.
-///
-/// The settings are read from disk, so the change is noticed by looking
-/// rather than by being told. Looking every few seconds costs one `stat`
-/// and keeps the daemon from having to be restarted after an edit — which
-/// matters most for the logs: a user turns one on because something is
-/// wrong now, and the next request has to be in the log.
-async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::config::Live>) {
-    const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-    let mut current = proxy_settings(&config.get());
-    loop {
-        tokio::time::sleep(EVERY).await;
-        let settings = proxy_settings(&config.get());
+async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, mut config: crate::config::Watched) {
+    let mut current = proxy_settings(&config.borrow_and_update());
+    while config.changed().await.is_ok() {
+        let settings = proxy_settings(&config.borrow_and_update());
         if settings != current {
             tracing::debug!("the origins presented to upstreams, or what is logged of them, changed");
             apply_settings(&proxy, &settings);
@@ -555,4 +583,23 @@ fn apply_settings(proxy: &jiyu_proxy::Proxy, settings: &ProxySettings) {
 pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
     let owners = jiyu_platform::listen::PeerOwners::default();
     Arc::new(move |local, peer| owners.owner(local, peer).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::logs::tests::written_while;
+
+    #[test]
+    fn the_start_log_names_the_open_files_the_daemon_runs_with() {
+        let written = written_while(|| {
+            let _ = super::dev_connections(Ok(10_240));
+        });
+        assert!(written.contains("open_files=10240"), "{written}");
+
+        let written = written_while(|| {
+            let _ = super::dev_connections(Err(std::io::Error::from_raw_os_error(libc::EINVAL)));
+        });
+        assert!(written.contains("WARN"), "{written}");
+        assert!(written.contains("open_files=256"), "{written}");
+    }
 }

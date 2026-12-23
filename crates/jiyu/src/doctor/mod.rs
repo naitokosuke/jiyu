@@ -67,7 +67,12 @@ pub enum Fix {
     LocalNetwork,
 }
 
-pub async fn run(fix: bool, assume_yes: bool) -> anyhow::Result<ExitCode> {
+pub async fn run(fix: bool, assume_yes: bool, json: bool) -> anyhow::Result<ExitCode> {
+    if json {
+        let findings = diagnose(false).await?;
+        println!("{}", serde_json::to_string_pretty(&report_json(&findings))?);
+        return Ok(exit_code(&findings));
+    }
     let before = !fix && before_init().await;
     let findings = diagnose(!before).await?;
     if before {
@@ -140,10 +145,17 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             );
         }
         Fix::Agent if !agent_done.get() => {
+            if running().await == Running::ByHand {
+                agent_done.set(true);
+                anyhow::bail!(
+                    "the daemon running now was started with `jiyu daemon run`, and launchd cannot \
+                     start one beside it; stop it with Ctrl-C where it runs, then run `jiyu doctor --fix` again"
+                );
+            }
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
             let home = crate::home()?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
-            if opened == Ports::None {
+            if opened == Ports::None && cfg!(target_os = "macos") {
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
                     ports::explanation()
@@ -166,6 +178,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             // The configured one, which the check was made for.
             let tld = crate::tld::configured();
             let port = crate::daemon::dns::PORT;
+            jiyu_platform::resolver::may_write(tld.as_str(), port)?;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
                  sudo will ask for your password.",
@@ -221,13 +234,42 @@ fn checked_and_registered(
 }
 
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
-    if jiyu_platform::service::is_loaded() {
-        let _ = crate::init::stop()?;
-        let _ = crate::init::start().await?;
-    } else {
-        println!("  {otherwise}; `jiyu daemon start` starts it.");
+    match running().await {
+        Running::AtLogin => {
+            let _ = crate::init::stop()?;
+            let _ = crate::init::start().await?;
+        }
+        Running::ByHand => {
+            println!("  {otherwise}; stop the one `jiyu daemon run` started with Ctrl-C and start it again.");
+        }
+        Running::No => println!("  {otherwise}; `jiyu daemon start` starts it."),
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Running {
+    AtLogin,
+    ByHand,
+    No,
+}
+
+async fn running() -> Running {
+    let loaded = jiyu_platform::service::is_loaded();
+    let answering = !loaded
+        && match jiyu_platform::paths::control_socket() {
+            Ok(socket) => crate::client::status(&socket).await.is_ok(),
+            Err(_) => false,
+        };
+    running_from(loaded, answering)
+}
+
+fn running_from(loaded: bool, answering: bool) -> Running {
+    match (loaded, answering) {
+        (true, _) => Running::AtLogin,
+        (false, true) => Running::ByHand,
+        (false, false) => Running::No,
+    }
 }
 
 /// The new CA is trusted unless the user chose an untrusted one, and the
@@ -281,7 +323,9 @@ pub fn report(findings: &[Finding]) -> String {
             let _ = writeln!(out, "  {line}");
         }
         match (f.state, f.fix) {
-            (State::Failing, Some(_)) => out.push_str("  fix: jiyu doctor --fix\n"),
+            (State::Failing, Some(_)) => {
+                let _ = writeln!(out, "  fix: {FIX_COMMAND}");
+            }
             (State::Declined, Some(_)) => {
                 out.push_str("  you turned this down; `jiyu doctor --fix` turns it on\n");
             }
@@ -289,6 +333,42 @@ pub fn report(findings: &[Finding]) -> String {
         }
     }
     out
+}
+
+const FIX_COMMAND: &str = "jiyu doctor --fix";
+
+#[derive(Debug, serde::Serialize)]
+pub struct JsonReport<'a> {
+    findings: Vec<JsonFinding<'a>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct JsonFinding<'a> {
+    title: &'a str,
+    state: &'static str,
+    detail: &'a str,
+    fix: Option<&'static str>,
+}
+
+pub fn report_json(findings: &[Finding]) -> JsonReport<'_> {
+    let findings = findings
+        .iter()
+        .map(|f| JsonFinding {
+            title: f.title,
+            state: match f.state {
+                State::Ok => "ok",
+                State::Failing => "broken",
+                State::Declined => "declined",
+                State::Unknown => "unknown",
+            },
+            detail: &f.detail,
+            fix: match (f.state, f.fix) {
+                (State::Failing | State::Declined, Some(_)) => Some(FIX_COMMAND),
+                _ => None,
+            },
+        })
+        .collect();
+    JsonReport { findings }
 }
 
 async fn before_init() -> bool {
@@ -332,6 +412,79 @@ mod tests {
             detail: "detail".into(),
             fix,
         }
+    }
+
+    #[test]
+    fn the_json_report_keeps_each_lines_title_state_detail_and_fix() {
+        let findings = [
+            Finding {
+                title: "Daemon",
+                state: State::Ok,
+                detail: "running, started at login (jiyu 0.1.0)".into(),
+                fix: None,
+            },
+            Finding {
+                title: "Trust",
+                state: State::Failing,
+                detail: "browsers and curl warn about jiyu's certificates".into(),
+                fix: Some(Fix::Trust),
+            },
+            Finding {
+                title: "Notifications",
+                state: State::Declined,
+                detail: "turned off in jiyu init".into(),
+                fix: Some(Fix::Notifications),
+            },
+            Finding {
+                title: "Standard ports",
+                state: State::Unknown,
+                detail: "unknown: the running daemon is older than this jiyu".into(),
+                fix: Some(Fix::RestartDaemon),
+            },
+            Finding {
+                title: "Host check",
+                state: State::Failing,
+                detail: "Vite turned https://main.shop.localhost away\n+ allowedHosts: ['.localhost']".into(),
+                fix: None,
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(report_json(&findings)).unwrap(),
+            serde_json::json!({
+                "findings": [
+                    {
+                        "title": "Daemon",
+                        "state": "ok",
+                        "detail": "running, started at login (jiyu 0.1.0)",
+                        "fix": null,
+                    },
+                    {
+                        "title": "Trust",
+                        "state": "broken",
+                        "detail": "browsers and curl warn about jiyu's certificates",
+                        "fix": "jiyu doctor --fix",
+                    },
+                    {
+                        "title": "Notifications",
+                        "state": "declined",
+                        "detail": "turned off in jiyu init",
+                        "fix": "jiyu doctor --fix",
+                    },
+                    {
+                        "title": "Standard ports",
+                        "state": "unknown",
+                        "detail": "unknown: the running daemon is older than this jiyu",
+                        "fix": null,
+                    },
+                    {
+                        "title": "Host check",
+                        "state": "broken",
+                        "detail": "Vite turned https://main.shop.localhost away\n+ allowedHosts: ['.localhost']",
+                        "fix": null,
+                    },
+                ]
+            })
+        );
     }
 
     #[tokio::test]
@@ -401,6 +554,32 @@ mod tests {
         let out = report(&findings);
         assert_eq!(out, "✓ Trust            detail\n? Trust            detail\n");
         assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn only_a_daemon_launchd_holds_is_restarted() {
+        assert_eq!(running_from(true, false), Running::AtLogin);
+        assert_eq!(running_from(true, true), Running::AtLogin);
+        assert_eq!(running_from(false, true), Running::ByHand);
+        assert_eq!(running_from(false, false), Running::No);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_finding_is_never_offered_a_fix() {
+        let findings = [
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+            finding(State::Ok, Some(Fix::RestartDaemon)),
+            finding(State::Failing, Some(Fix::RestartDaemon)),
+        ];
+        let tried = std::cell::RefCell::new(Vec::new());
+        let ask = Asker { assume_yes: true };
+        apply_all(&findings, &ask, |what| {
+            tried.borrow_mut().push(what);
+            async { Ok(()) }
+        })
+        .await
+        .expect("the run itself does not fail");
+        assert_eq!(tried.into_inner(), [Fix::RestartDaemon]);
     }
 
     #[test]

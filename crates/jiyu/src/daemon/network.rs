@@ -44,7 +44,7 @@ pub const ADDRS: [&str; 2] = ["0.0.0.0:80", "0.0.0.0:443"];
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
 
 pub struct Parts {
-    pub config: Arc<crate::config::Live>,
+    pub config: crate::config::Watched,
     pub routes: SharedRoutes,
     /// The TLD the routes are under, which the shared names leave out.
     pub tld: crate::tld::Tld,
@@ -55,12 +55,13 @@ pub struct Parts {
     pub advertiser: Box<dyn Advertiser>,
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
+    pub dev_connections: jiyu_proxy::DevConnections,
 }
 
 /// Ends with the core.
 pub async fn run(parts: Parts) {
     let Parts {
-        config,
+        mut config,
         routes,
         tld,
         core,
@@ -69,6 +70,7 @@ pub async fn run(parts: Parts) {
         mut advertiser,
         interfaces,
         publish,
+        dev_connections,
     } = parts;
     let mut sharing = Sharing {
         tld,
@@ -86,11 +88,13 @@ pub async fn run(parts: Parts) {
                     return;
                 }
             }
+            Ok(()) = config.changed() => {}
         }
-        let check = if config.get().lan {
+        let lan = config.borrow_and_update().lan;
+        let check = if lan {
             let started = match serving.take() {
                 Some(serving) => Ok(serving),
-                None => Serving::start(&ca_dir, &addrs).await,
+                None => Serving::start(&ca_dir, &addrs, dev_connections.clone()).await,
             };
             match started {
                 Ok(started) => {
@@ -225,7 +229,11 @@ struct Serving {
 }
 
 impl Serving {
-    async fn start(ca_dir: &Path, addrs: &[String; 2]) -> Result<Self, String> {
+    async fn start(
+        ca_dir: &Path,
+        addrs: &[String; 2],
+        dev_connections: jiyu_proxy::DevConnections,
+    ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
         let authority = tokio::task::spawn_blocking(move || {
             crate::ca::ensure_network(&dir)?;
@@ -248,14 +256,18 @@ impl Serving {
         let lookup = routes.clone();
         let resolver =
             jiyu_pki::Resolver::new(authority, lan::TLD, move |host| lookup.load().get(host).is_some());
-        let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()).checking_owners(super::owner_check()));
+        let proxy = Arc::new(
+            jiyu_proxy::Proxy::new(routes.clone())
+                .sharing(dev_connections)
+                .checking_owners(super::owner_check()),
+        );
         let tls = jiyu_proxy::tls_config(Arc::new(resolver));
         tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
         Ok(Self {
             routes,
             proxy: proxy.clone(),
             tasks: vec![
-                tokio::spawn(jiyu_proxy::serve_redirect(http)),
+                tokio::spawn(jiyu_proxy::serve_redirect_for(http, proxy.clone())),
                 tokio::spawn(jiyu_proxy::serve_tls(https, proxy, tls)),
             ],
         })
@@ -275,6 +287,7 @@ impl Drop for Serving {
         for task in &self.tasks {
             task.abort();
         }
+        self.proxy.close_connections();
         self.routes.publish(Routes::default());
         tracing::info!("stopped sharing the URLs on the local network");
     }
@@ -350,7 +363,12 @@ mod tests {
     async fn serving() -> (Serving, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let addrs = ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()];
-        (Serving::start(dir.path(), &addrs).await.unwrap(), dir)
+        (
+            Serving::start(dir.path(), &addrs, jiyu_proxy::DevConnections::default())
+                .await
+                .unwrap(),
+            dir,
+        )
     }
 
     fn names(announced: &BTreeSet<Record>) -> Vec<&str> {
@@ -447,8 +465,13 @@ mod tests {
         let (core, mut rx) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
+        let (config, following) =
+            crate::config::follow_every(dir.path().to_owned(), std::time::Duration::from_millis(20))
+                .await
+                .unwrap();
+        let following = tokio::spawn(following);
         let task = tokio::spawn(run(Parts {
-            config: Arc::new(crate::config::Live::new(dir.path().to_owned())),
+            config,
             routes: jiyu_proxy::routes::shared(table()),
             tld: crate::tld::Tld::default(),
             core,
@@ -457,6 +480,7 @@ mod tests {
             advertiser: Box::new(Fake(network.clone())),
             interfaces: || wifi(5),
             publish,
+            dev_connections: jiyu_proxy::DevConnections::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -482,5 +506,6 @@ mod tests {
         assert!(published.borrow().is_none());
         drop(rx);
         task.abort();
+        following.abort();
     }
 }

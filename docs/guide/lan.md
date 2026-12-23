@@ -10,6 +10,7 @@ lan = true
 デーモンは、数秒のうちに公開を始めます。
 再起動は必要ありません。
 `false` に戻すか行を消せば、公開は止まります。
+このとき、別の端末からすでに開いている接続も、HMR の WebSocket を含めて閉じます。
 
 ## 公開用の URL
 
@@ -34,6 +35,10 @@ https://api.main.shop.localhost      -> https://api-main-shop.local
 開発サーバーには、自分のマシンから開いたときと同じ名前 (`.localhost` の名前など) が `Host` として届きます。
 開いた `.local` の名前は、`X-Forwarded-Host` で届きます。
 そのため、Vite などのホスト検証はそのまま通り、開発サーバーの設定を変える必要はありません。
+
+別の端末が自分で付けた `X-Forwarded-For`、`Forwarded`、`X-Real-IP`、`X-Forwarded-Host`、`X-Forwarded-Proto` などの転送のヘッダーは、取り除いてから開発サーバーへ渡します。
+`X-Forwarded-For` には、その端末のアドレスだけが届きます。
+そのため、開発サーバーが別の端末からの要求を自分のマシンからの要求と取り違えることはありません。
 
 ## 公開中の表示
 

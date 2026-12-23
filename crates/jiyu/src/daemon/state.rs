@@ -11,12 +11,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use jiyu_api::{Event, Servers};
-use jiyu_core::approval::Approvals;
+use jiyu_api::{Event, PortChange, Reserved, Servers, TiedPort};
+use jiyu_core::approval::{Approvals, Project, Standing};
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
 use jiyu_core::registry::Registry;
-pub use jiyu_core::state::{Announcement, Answer, Effects, Msg, NO_STANDARD_PORTS, Seen, State};
+use jiyu_core::server::Placement;
+pub use jiyu_core::state::{Announcement, Effects, Msg, NO_STANDARD_PORTS, Seen, State};
 use jiyu_core::table::{Process, Record};
 use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -29,9 +30,20 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 #[derive(Debug)]
 pub enum Incoming {
     Plain(Msg),
-    Ask {
-        msg: Msg,
-        reply: oneshot::Sender<Answer>,
+    Ports {
+        change: PortChange,
+        reply: oneshot::Sender<Vec<TiedPort>>,
+    },
+    Approve {
+        project: Project,
+        rewritten_from: Option<String>,
+        reply: oneshot::Sender<Standing>,
+    },
+    Reserve {
+        mark: Process,
+        command: String,
+        placement: Box<Placement>,
+        reply: oneshot::Sender<Option<Reserved>>,
     },
 }
 
@@ -131,52 +143,71 @@ struct Publish {
 /// carries out what it decided. Nothing here decides anything.
 async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publish) {
     while let Some(incoming) = rx.recv().await {
-        let (msg, reply) = match incoming {
-            Incoming::Plain(msg) => (msg, None),
-            Incoming::Ask { msg, reply } => (msg, Some(reply)),
-        };
-        let health_changed = matches!(msg, Msg::Health { .. });
-        let approving = matches!(msg, Msg::Approve { .. });
-        let effects = state.step(msg, super::starts::now());
-        if let (Some(reply), Some(answer)) = (reply, effects.answer) {
-            let _ = reply.send(answer);
+        let now = super::starts::now();
+        match incoming {
+            Incoming::Plain(msg) => {
+                let health_changed = matches!(msg, Msg::Health { .. });
+                let effects = state.step(msg, now);
+                publish.after(&state, effects, health_changed);
+            }
+            Incoming::Ports { change, reply } => {
+                let _ = reply.send(state.change_ports(change));
+                publish.after(&state, Effects::default(), false);
+                publish.ports.send_replace(Arc::new(state.ports().clone()));
+            }
+            Incoming::Approve {
+                project,
+                rewritten_from,
+                reply,
+            } => {
+                let _ = reply.send(state.approve(&project, rewritten_from.as_deref(), now));
+                publish.after(&state, Effects::default(), false);
+                publish.approvals.send_if_modified(|approvals| {
+                    let changed = **approvals != *state.approvals();
+                    *approvals = Arc::new(state.approvals().clone());
+                    changed
+                });
+            }
+            Incoming::Reserve {
+                mark,
+                command,
+                placement,
+                reply,
+            } => {
+                let (reserved, effects) = state.reserve(mark, command, *placement, now);
+                let _ = reply.send(reserved);
+                publish.after(&state, effects, false);
+            }
         }
+    }
+}
+
+impl Publish {
+    fn after(&self, state: &State, effects: Effects, health_changed: bool) {
         // Routing first; saving to disk must not delay it.
-        publish.routes.publish(state.routes());
-        publish.view.send_replace(Arc::new(state.view()));
+        self.routes.publish(state.routes());
+        self.view.send_replace(Arc::new(state.view()));
         for announcement in effects.announcements {
-            let _ = publish.announcements.send(announcement);
+            let _ = self.announcements.send(announcement);
         }
         for notice in effects.notices {
-            let _ = publish.notices.send(notice);
+            let _ = self.notices.send(notice);
         }
         for event in effects.events {
-            let _ = publish.events.send(event);
+            let _ = self.events.send(event);
         }
         if effects.persist {
-            publish
-                .records
-                .send_replace(state.registry().table().kept_records());
+            self.records.send_replace(state.registry().table().kept_records());
         }
         if health_changed || effects.choices_changed {
-            publish.history.send_if_modified(|history| {
+            self.history.send_if_modified(|history| {
                 let changed = history != state.health().history();
                 *history = state.health().history().clone();
                 changed
             });
         }
         if effects.choices_changed {
-            publish.choices.send_replace(state.health().declined().clone());
-        }
-        if effects.ports_changed {
-            publish.ports.send_replace(Arc::new(state.ports().clone()));
-        }
-        if approving {
-            publish.approvals.send_if_modified(|approvals| {
-                let changed = **approvals != *state.approvals();
-                *approvals = Arc::new(state.approvals().clone());
-                changed
-            });
+            self.choices.send_replace(state.health().declined().clone());
         }
     }
 }
@@ -258,7 +289,7 @@ mod tests {
             Some("https://main.shop.localhost"),
             "the plain name is the other server's, and was before this row existed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(
             out.contains("https://main-2.shop.localhost  shop  main  port 5174  pid 2  (main is taken)\n"),
             "{out}"
@@ -290,7 +321,7 @@ mod tests {
             view.stopped[0].url, "https://main.shop.localhost",
             "the other row kept its name; nothing was renamed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(out.contains("port 5175  pid 3  (main is taken)\n"), "{out}");
         assert!(!out.contains("renamed"), "{out}");
     }
@@ -323,7 +354,7 @@ mod tests {
             "the URL keeps the suffix it was given"
         );
         assert_eq!(view.running[0].collides_with, None);
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(!out.contains("is taken"), "{out}");
     }
 }

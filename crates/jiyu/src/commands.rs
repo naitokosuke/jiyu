@@ -8,9 +8,10 @@
 
 use std::process::ExitCode;
 
-use crate::cli::{self, UrlChoice};
 use crate::client;
 use crate::ssr::{self, Shell};
+use crate::url::UrlChoice;
+use crate::{cli, ls, url, watch};
 
 async fn servers_of(socket: &std::path::Path) -> anyhow::Result<jiyu_api::Servers> {
     client::servers(socket).await.map_err(crate::silence::explained)
@@ -21,14 +22,19 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
     if json {
         println!("{}", serde_json::to_string_pretty(&servers)?);
     } else {
-        print!("{}", cli::ls(&servers, all));
+        print!("{}", ls::ls(&servers, all));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
+pub async fn register(port: Option<u16>, json: bool) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
-        return Ok(list_registered(&ties().await?));
+        let ports = ties().await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&ports)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Ok(list_registered(&ports));
     };
     let dir = here()?;
     change_ties(jiyu_api::PortChange::Tie {
@@ -192,7 +198,7 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
-    match cli::url(&servers, &here, all) {
+    match url::url(&servers, &here, all) {
         UrlChoice::Urls(urls) => {
             for url in urls {
                 println!("{url}");
@@ -201,7 +207,7 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
         }
         UrlChoice::StoppedOnly(urls) => {
             // One of them is this directory's own whenever anything is
-            // (`cli::url`), and then it is the only one printed, so the line
+            // (`url::url`), and then it is the only one printed, so the line
             // above it says one URL rather than a list (#192).
             let kept = if urls.len() == 1 {
                 "Its URL is kept while it is stopped:"
@@ -349,13 +355,12 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
     // Recorded before the root goes, so that the daemon's next check finds
     // the user's choice rather than a lost trust to announce.
     crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
-    let root = jiyu_pki::ca::root_path(&crate::ca::dir()?);
     let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
-    if !installed.is_empty() {
+    if installed.as_ref().is_ok_and(|hashes| !hashes.is_empty()) {
         println!("Taking jiyu's root CA out of the System keychain; sudo will ask for your password.");
     }
-    let (said, done) = crate::ca::untrust(installed.len(), || {
-        trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
+    let (said, done) = crate::ca::untrust(installed.map(|hashes| hashes.len()), || {
+        trust::unregister(jiyu_pki::ca::ROOT_NAME)
     });
     println!("{said}");
     // Again, now that the root is gone, so that the daemon checks the trust
@@ -442,7 +447,7 @@ pub(crate) async fn url_here() -> anyhow::Result<Option<String>> {
         }
     }
     let here = jiyu_detect::git::place(&std::env::current_dir()?);
-    let Opening { said, what } = opening(cli::url(&servers, &here, false));
+    let Opening { said, what } = opening(url::url(&servers, &here, false));
     if let Some(said) = said {
         eprintln!("{said}");
     }
@@ -476,7 +481,7 @@ fn opening(choice: UrlChoice) -> Opening {
     match choice {
         UrlChoice::Urls(urls) => Opening {
             said: None,
-            // `cli::url` answers `Urls` with at least one URL; an empty one
+            // `url::url` answers `Urls` with at least one URL; an empty one
             // is nothing to open and nothing to say about it either.
             what: urls.into_iter().next().map_or(Open::Nothing, Open::Url),
         },
@@ -535,7 +540,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     use std::io::{BufRead, IsTerminal};
 
     let socket = jiyu_platform::paths::control_socket()?;
-    let mut picks = cli::Picks::default();
+    let mut picks = watch::Picks::default();
     // The list `jiyu watch` opens with, and the one `l` prints, are the
     // `jiyu ls` list and say the same things — the branch each worktree is
     // on now among them, which the daemon reads as it answers. What follows
@@ -543,11 +548,11 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     // not one: the daemon never learns of it, so there would be nothing to
     // raise the event from but a poll. `l` is how the user asks again.
     let servers = servers_of(&socket).await?;
-    print!("{}", cli::watch_list(&servers, &mut picks));
+    print!("{}", watch::watch_list(&servers, &mut picks));
 
     let (line_tx, mut lines) = tokio::sync::mpsc::unbounded_channel();
     if std::io::stdin().is_terminal() {
-        println!("\n{}", cli::WATCH_HELP);
+        println!("\n{}", watch::WATCH_HELP);
         // A plain thread, so a pending read never holds up the exit.
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -576,7 +581,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
             },
             line = lines.recv(), if reading => match line {
                 Some(line) => {
-                    if let Some(command) = cli::watch_command(&line) {
+                    if let Some(command) = watch::watch_command(&line) {
                         pick(command, &mut picks, &socket).await?;
                     }
                 }
@@ -594,27 +599,27 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
 pub async fn watch_output(
     streamed: &jiyu_api::Streamed,
     socket: &std::path::Path,
-    picks: &mut cli::Picks,
+    picks: &mut watch::Picks,
 ) -> anyhow::Result<String> {
     match streamed {
-        jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", cli::watch_event_line(event, picks))),
+        jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", watch::watch_event_line(event, picks))),
         jiyu_api::Streamed::Lagged(lagged) => {
             let servers = servers_of(socket).await?;
             Ok(format!(
                 "{}\n{}",
-                cli::lagged_line(*lagged),
-                cli::watch_list(&servers, picks)
+                watch::lagged_line(*lagged),
+                watch::watch_list(&servers, picks)
             ))
         }
     }
 }
 
 async fn pick(
-    command: cli::WatchCommand,
-    picks: &mut cli::Picks,
+    command: watch::WatchCommand,
+    picks: &mut watch::Picks,
     socket: &std::path::Path,
 ) -> anyhow::Result<()> {
-    use cli::WatchCommand;
+    use watch::WatchCommand;
     let chosen = |number: usize| {
         let url = picks.get(number).map(str::to_owned);
         if url.is_none() {
@@ -643,9 +648,9 @@ async fn pick(
         }
         WatchCommand::List => {
             let servers = servers_of(socket).await?;
-            print!("{}", cli::watch_list(&servers, picks));
+            print!("{}", watch::watch_list(&servers, picks));
         }
-        WatchCommand::Help => println!("{}", cli::WATCH_HELP),
+        WatchCommand::Help => println!("{}", watch::WATCH_HELP),
     }
     Ok(())
 }
@@ -657,6 +662,26 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn the_json_list_of_ties_has_each_port_and_its_directory() {
+        let mut ports = crate::registered::Ports::default();
+        ports.add(3000, PathBuf::from("/src/shop"));
+        ports.add(8080, PathBuf::from("/src/api"));
+        assert_eq!(
+            serde_json::to_value(&ports).unwrap(),
+            serde_json::json!({
+                "ports": [
+                    { "port": 3000, "dir": "/src/shop" },
+                    { "port": 8080, "dir": "/src/api" },
+                ]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(crate::registered::Ports::default()).unwrap(),
+            serde_json::json!({ "ports": [] })
+        );
+    }
 
     fn running(worktree: Option<&Path>, branch: Option<&str>) -> Servers {
         let dir = worktree.map_or_else(|| PathBuf::from("/src/scratch"), Path::to_path_buf);
@@ -738,7 +763,7 @@ mod tests {
             device: None,
         };
         let elsewhere = running(Some(Path::new("/src/other")), Some("main"));
-        let here = crate::cli::url(&elsewhere, &shop, false);
+        let here = crate::url::url(&elsewhere, &shop, false);
         assert_eq!(here, UrlChoice::Nothing, "nothing of this worktree's is running");
 
         let nothing = opening(here);
