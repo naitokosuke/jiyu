@@ -432,6 +432,7 @@ impl Template {
                 .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
         });
         strip_hop_by_hop(&mut parts.headers, upgrade);
+        join_cookie_crumbs(&mut parts.headers);
         if let Some(authority) = authority {
             // The dev server sees the name the browser used (ADR 0014).
             parts.headers.insert(header::HOST, authority.clone());
@@ -1304,6 +1305,21 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     }
 }
 
+fn join_cookie_crumbs(headers: &mut HeaderMap) {
+    let mut crumbs = headers.get_all(header::COOKIE).iter();
+    let (Some(first), Some(_)) = (crumbs.next(), crumbs.next()) else {
+        return;
+    };
+    let mut joined = first.as_bytes().to_vec();
+    for crumb in headers.get_all(header::COOKIE).iter().skip(1) {
+        joined.extend_from_slice(b"; ");
+        joined.extend_from_slice(crumb.as_bytes());
+    }
+    if let Ok(value) = HeaderValue::from_bytes(&joined) {
+        headers.insert(header::COOKIE, value);
+    }
+}
+
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     let mut chain: Vec<&str> = headers
         .get_all("x-forwarded-for")
@@ -1467,6 +1483,31 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn cookie_crumbs_are_joined_into_one_header_in_their_order() {
+        let mut headers = HeaderMap::new();
+        for crumb in ["a=1", "sessionid=2", "theme=dark"] {
+            headers.append(header::COOKIE, HeaderValue::from_static(crumb));
+        }
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        join_cookie_crumbs(&mut headers);
+        let cookies: Vec<_> = headers.get_all(header::COOKIE).iter().collect();
+        assert_eq!(cookies, ["a=1; sessionid=2; theme=dark"]);
+        assert_eq!(headers[header::ACCEPT], "*/*");
+
+        let mut one = HeaderMap::new();
+        one.insert(header::COOKIE, HeaderValue::from_static("a=1; b=2"));
+        join_cookie_crumbs(&mut one);
+        assert_eq!(
+            one.get_all(header::COOKIE).iter().collect::<Vec<_>>(),
+            ["a=1; b=2"]
+        );
+
+        let mut none = HeaderMap::new();
+        join_cookie_crumbs(&mut none);
+        assert!(none.is_empty());
     }
 
     #[test]
