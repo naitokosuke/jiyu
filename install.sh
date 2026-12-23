@@ -12,6 +12,10 @@ fail() {
 	exit 1
 }
 
+fetch() {
+	curl --proto '=https' --proto-redir '=https' -fsSL "$@"
+}
+
 attested() {
 	case $1 in
 	v0.0.* | v0.1.*) return 1 ;;
@@ -25,9 +29,12 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 if [ -z "$version" ]; then
-	latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
+	latest=$(fetch -I -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
 		fail "could not find the latest release of $repo"
 	version=${latest##*/}
+	case $version in
+	v*) attested "$version" || fail "the latest release is $version, which has no attestation; set JIYU_VERSION=$version to install it anyway" ;;
+	esac
 fi
 case $version in
 v*) ;;
@@ -35,9 +42,9 @@ v*) ;;
 esac
 url=https://github.com/$repo/releases/download/$version
 
-curl -fsSL -o "$tmp/$archive" "$url/$archive" ||
+fetch -o "$tmp/$archive" "$url/$archive" ||
 	fail "could not download $url/$archive"
-curl -fsSL -o "$tmp/$archive.sha256" "$url/$archive.sha256" ||
+fetch -o "$tmp/$archive.sha256" "$url/$archive.sha256" ||
 	fail "could not download $url/$archive.sha256"
 
 (cd "$tmp" && shasum -a 256 -c "$archive.sha256" >/dev/null) ||
@@ -46,7 +53,7 @@ curl -fsSL -o "$tmp/$archive.sha256" "$url/$archive.sha256" ||
 if ! attested "$version"; then
 	echo "$version predates attestations; only the checksum from the same release was checked"
 elif command -v gh >/dev/null 2>&1; then
-	curl -fsSL -o "$tmp/$archive.sigstore.json" "$url/$archive.sigstore.json" ||
+	fetch -o "$tmp/$archive.sigstore.json" "$url/$archive.sigstore.json" ||
 		fail "could not download $url/$archive.sigstore.json"
 	(cd "$tmp" && gh attestation verify "$archive" --bundle "$archive.sigstore.json" --repo "$repo" --signer-workflow "$workflow" --source-ref "refs/tags/$version" --deny-self-hosted-runners >/dev/null) ||
 		fail "$archive for $version is not attested by $workflow; nothing was installed"
