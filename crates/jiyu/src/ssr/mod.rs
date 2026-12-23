@@ -278,11 +278,44 @@ pub async fn run(command: &[String]) -> anyhow::Result<std::process::ExitCode> {
 
 fn not_run(program: &str, err: std::io::Error) -> anyhow::Error {
     if err.kind() == std::io::ErrorKind::NotFound {
+        if let Some(interpreter) = found(program).as_deref().and_then(interpreter_of) {
+            return anyhow::anyhow!(
+                "running {program}: it is there, but {interpreter}, the interpreter its first line \
+                 names, is not; install it there or change that line"
+            );
+        }
         return anyhow::anyhow!(
             "running {program}: there is no such command; check its spelling, and that it is installed and on PATH"
         );
     }
     anyhow::Error::new(err).context(format!("running {program}"))
+}
+
+fn found(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(PathBuf::from(program)).filter(|path| path.is_file());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
+}
+
+fn interpreter_of(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut start = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(256)
+        .read_to_end(&mut start)
+        .ok()?;
+    let line = start.strip_prefix(b"#!")?;
+    let line = line.split(|&b| b == b'\n').next()?;
+    let interpreter = String::from_utf8_lossy(line)
+        .split_whitespace()
+        .next()?
+        .to_owned();
+    (!Path::new(&interpreter).exists()).then_some(interpreter)
 }
 
 /// 起動への非介在 states this as a closed list, so it is assembled in one
@@ -455,6 +488,33 @@ mod tests {
             )
         );
         assert!(said.starts_with("running ./dev: "), "{said}");
+    }
+
+    #[test]
+    fn a_script_whose_interpreter_is_missing_is_not_called_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("dev");
+        fs::write(&script, "#!/nonexistent/interp -w\nputs 1\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = std::process::Command::new(&script).status().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+        let program = script.to_str().unwrap();
+        let said = format!("{:#}", not_run(program, err));
+        assert!(said.contains("/nonexistent/interp,"), "{said}");
+        assert!(!said.contains("no such command"), "{said}");
+
+        let gone = tmp.path().join("gone");
+        let said = format!(
+            "{:#}",
+            not_run(
+                gone.to_str().unwrap(),
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            )
+        );
+        assert!(said.contains("no such command"), "{said}");
     }
     fn record(worktree: Option<&str>, dir: &str) -> Record {
         let name = Origin::Plain { dir: "x".into() }.base_name();
