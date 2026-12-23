@@ -107,6 +107,7 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -158,6 +159,7 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -211,6 +213,7 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -319,6 +322,7 @@ async fn serves_the_latest_view_of_servers() {
             events,
             ports,
             approvals: Api::empty().approvals,
+            configs: jiyu::daemon::projects::unread(),
             core: None,
             rejections: None,
             refusals: None,
@@ -637,6 +641,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -689,6 +694,7 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -869,6 +875,31 @@ async fn what_is_left_to_do_after_a_new_ca_depends_on_the_daemon() {
     daemon.stop().await;
 }
 
+async fn read_configs(handles: &jiyu::daemon::state::Handles) -> jiyu::daemon::projects::Watched {
+    let (configs, following) = jiyu::daemon::projects::follow_with(
+        Arc::new(jiyu::approval::read),
+        std::time::Duration::from_millis(20),
+        handles.view.clone(),
+        handles.approvals.clone(),
+    )
+    .await;
+    tokio::spawn(following);
+    configs
+}
+
+async fn read_as(configs: &mut jiyu::daemon::projects::Watched, root: &Path) {
+    let now = jiyu::approval::read(root)
+        .expect("the project has a config")
+        .project;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        configs.wait_for(|read| read.get(root).is_some_and(|config| config.project == now)),
+    )
+    .await
+    .expect("the daemon reads the config as it is now")
+    .unwrap();
+}
+
 #[tokio::test]
 async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_again() {
     use jiyu::daemon::state::{Msg, Seen};
@@ -885,6 +916,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
 
     let handles =
         jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
+    let mut configs = read_configs(&handles).await;
     let daemon = Running::start_with(
         &path,
         Api {
@@ -892,6 +924,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: configs.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -926,6 +959,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
         .unwrap();
 
     let file = jiyu::approval::read(&root).expect("the project has a config");
+    read_as(&mut configs, &root).await;
     let setup = Approve {
         project: file.project.clone(),
         rewritten_from: None,
@@ -935,6 +969,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
 
     std::fs::write(&config, "[services]\nweb = 3000\n").unwrap();
+    read_as(&mut configs, &root).await;
     let servers = client::servers(&path).await.unwrap();
     assert_eq!(
         servers.reapprove,
@@ -963,6 +998,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     };
     assert_eq!(client::approve(&path, &again).await.unwrap(), Standing::Approved);
     std::fs::write(&config, "[services]\nweb = 3000\napi = 3001\n").unwrap();
+    read_as(&mut configs, &root).await;
     let by_jiyu = Approve {
         project: jiyu::approval::read(&root).unwrap().project,
         rewritten_from: Some(edited.project.digest.clone()),
@@ -991,6 +1027,7 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
     let canonical = std::fs::canonicalize(dir.path()).unwrap();
     let handles =
         jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
+    let mut watched = read_configs(&handles).await;
     let daemon = Running::start_with(
         &path,
         Api {
@@ -998,6 +1035,7 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: watched.clone(),
             core: Some(handles.tx.clone()),
             rejections: None,
             refusals: None,
@@ -1037,6 +1075,7 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
 
     let shop = canonical.join("shop");
     let config = shop.join("jiyu.toml");
+    read_as(&mut watched, &shop).await;
     let servers = client::servers(&path).await.unwrap();
     assert_eq!(
         servers.unapproved,

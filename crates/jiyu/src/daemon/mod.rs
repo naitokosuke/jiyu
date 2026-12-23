@@ -16,7 +16,6 @@
 //! - [`retake`] takes the standard ports back once they are free again
 //! - [`network`] shares the URLs on the local network when asked to
 //! - [`projects`] hands the proxy what approved project configs set
-//! - [`unified`] tells the proxy which names convert to a unified origin
 //! - [`listeners`] takes the ports, [`api`] serves the control API
 //! - [`logfile`] reads the daemon's own log back for the control API
 
@@ -46,7 +45,6 @@ pub mod rotate;
 pub mod starts;
 pub mod state;
 pub mod tasks;
-pub mod unified;
 pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
@@ -203,13 +201,11 @@ pub async fn run() -> anyhow::Result<u8> {
         "following the settings",
         follow_settings(proxy.clone(), config.clone()),
     );
+    let (configs, following_configs) = projects::follow(view.clone(), approvals.clone()).await;
+    tasks.spawn("reading the project configs", following_configs);
     tasks.spawn(
-        "following project configs",
-        projects::follow(proxy.clone(), view.clone(), approvals.clone()),
-    );
-    tasks.spawn(
-        "following unified origins",
-        unified::follow(proxy.clone(), view.clone(), approvals.clone()),
+        "applying the approved project configs",
+        projects::apply(proxy.clone(), view.clone(), configs.clone(), approvals.clone()),
     );
     let standard = serve_http(&tx, &proxy, &ports, started_at_login, &mut tasks).await;
     if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld, &mut tasks).await {
@@ -263,6 +259,7 @@ pub async fn run() -> anyhow::Result<u8> {
             proxy: proxy.clone(),
             servers: view.clone(),
             approvals: approvals.clone(),
+            configs: configs.clone(),
             core: tx.clone(),
             ca_dir: crate::browser::ca_dir()?,
             take: Box::new(intercept::bind),
@@ -271,10 +268,17 @@ pub async fn run() -> anyhow::Result<u8> {
     );
 
     let settings = Arc::clone(&config.borrow());
-    let reserved = reserve::take(&settings, &approvals.borrow().clone(), &proxy).await;
+    let read = Arc::clone(&configs.borrow());
+    let approved = Arc::clone(&approvals.borrow());
+    let reserved = reserve::take(&settings, &read, &approved, &proxy).await;
     tasks.spawn(
         "following reserved ports",
-        reserve::follow(reserved.clone(), config.clone(), approvals.clone()),
+        reserve::follow(
+            reserved.clone(),
+            config.clone(),
+            configs.clone(),
+            approvals.clone(),
+        ),
     );
 
     tasks.spawn(
@@ -295,6 +299,7 @@ pub async fn run() -> anyhow::Result<u8> {
             events,
             ports: ties,
             approvals,
+            configs,
             core: Some(tx),
             rejections: Some(proxy.rejections()),
             refusals: Some(proxy.refusals()),

@@ -51,6 +51,7 @@ fn with_core() -> (Api, broadcast::Sender<Event>) {
         events: handles.events.clone(),
         ports: handles.tied_ports.clone(),
         approvals: handles.approvals.clone(),
+        configs: jiyu::daemon::projects::unread(),
         core: Some(handles.tx.clone()),
         rejections: None,
         refusals: None,
