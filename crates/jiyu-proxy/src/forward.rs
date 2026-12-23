@@ -647,7 +647,8 @@ async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>, conn: Conn) -> Result
         Ok(authority) => authority,
         Err(body) => {
             let res = text(StatusCode::BAD_REQUEST, body);
-            tracing::info!(host = "(none)", ms = %Millis(started.elapsed()), "{asked} -> 400 from jiyu");
+            let host = if body == NO_HOST { "(none)" } else { "(invalid)" };
+            tracing::info!(host, ms = %Millis(started.elapsed()), "{asked} -> 400 from jiyu");
             return Ok(res);
         }
     };
@@ -1104,21 +1105,17 @@ impl Authority {
     fn parse(raw: &str) -> Option<Self> {
         let (name, rest) = if let Some(inside) = raw.strip_prefix('[') {
             let (literal, rest) = inside.split_once(']')?;
-            let literal_ok = !literal.is_empty()
-                && literal
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
-            if !literal_ok {
-                return None;
-            }
+            literal.parse::<std::net::Ipv6Addr>().ok()?;
             (&raw[..literal.len() + 2], rest)
         } else {
             let end = raw.find(':').unwrap_or(raw.len());
-            let name = raw[..end].trim_end_matches('.');
-            let name_ok = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+            let name = raw[..end].strip_suffix('.').unwrap_or(&raw[..end]);
+            let name_ok = name.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            });
             if !name_ok {
                 return None;
             }
@@ -1148,12 +1145,14 @@ impl std::fmt::Display for Authority {
     }
 }
 
+const NO_HOST: &str = "The request has no Host header.\n";
+
 fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
     let raw = match req.headers().get(header::HOST) {
         Some(value) => value.to_str().ok(),
         None => match req.uri().authority() {
             Some(authority) => Some(authority.as_str()),
-            None => return Err("The request has no Host header.\n"),
+            None => return Err(NO_HOST),
         },
     };
     raw.and_then(Authority::parse)
@@ -1409,6 +1408,12 @@ mod tests {
             "[::1]x",
             "[::1]:",
             "[evil.example]",
+            ".foo",
+            "a..b",
+            "foo..",
+            "[:]",
+            "[1.2.3.4]",
+            "[...]",
         ] {
             assert_eq!(
                 forwarded_as(host),
@@ -1433,6 +1438,8 @@ mod tests {
             Ok("main.shop.localhost")
         );
         assert_eq!(forwarded_as("[::1]:8480").as_deref(), Ok("[::1]:8480"));
+        assert_eq!(forwarded_as("[::1]").as_deref(), Ok("[::1]"));
+        assert_eq!(forwarded_as("[::ABCD]:8080").as_deref(), Ok("[::abcd]:8080"));
     }
 
     #[test]
