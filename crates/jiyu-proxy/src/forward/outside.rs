@@ -8,6 +8,7 @@
 //! ([`crate::intercept`]).
 
 use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::http::uri::Scheme;
 use hyper::{Response, StatusCode, Uri};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
@@ -28,17 +29,24 @@ pub(super) type OutsideClient = Client<HttpsConnector<HttpConnector>, Body>;
 pub(super) struct Outside {
     roots: Option<Roots>,
     client: OnceCell<OutsideClient>,
+    plain: OnceCell<OutsideClient>,
 }
 
 impl Outside {
     pub(super) fn trusting(roots: Roots) -> Self {
         Self {
             roots: Some(roots),
-            client: OnceCell::new(),
+            ..Self::default()
         }
     }
 
-    async fn client(&self) -> Result<&OutsideClient, String> {
+    async fn client_for(&self, uri: &Uri) -> Result<&OutsideClient, String> {
+        if uri.scheme() == Some(&Scheme::HTTP) {
+            return Ok(self
+                .plain
+                .get_or_init(|| async { client(no_certificates()) })
+                .await);
+        }
         self.client
             .get_or_try_init(|| async {
                 let roots = self.roots.clone().ok_or("there are no CAs to check it against")?;
@@ -46,6 +54,16 @@ impl Outside {
             })
             .await
     }
+}
+
+fn no_certificates() -> std::sync::Arc<rustls::ClientConfig> {
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default protocol versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    std::sync::Arc::new(config)
 }
 
 fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
@@ -83,7 +101,7 @@ impl Proxy {
         let Ok(uri) = Uri::try_from(url.as_str()) else {
             return Way::Answer(not_a_url(host, jiyu_core::forward::origin(&url)));
         };
-        match self.outside.client().await {
+        match self.outside.client_for(&uri).await {
             Ok(client) => Way::Outside(uri, client),
             Err(err) => {
                 let upstream = named(&uri);

@@ -322,6 +322,70 @@ async fn an_upstream_no_trusted_ca_vouches_for_is_sent_nothing() {
 }
 
 #[tokio::test]
+async fn an_http_upstream_is_reached_when_the_os_cas_cannot_be_read() {
+    let tls = tls();
+    let (secure, asked) = api(&tls).await;
+    let (plain, reached) = common::dev_server_counting("127.0.0.1:0").await;
+    let dev = Upstream {
+        addr: common::dev_server("127.0.0.1:0").await,
+        scheme: Scheme::Http,
+    };
+    let routes: Routes = [PAGE, "other.shop.localhost"]
+        .into_iter()
+        .map(|host| {
+            (
+                host.to_owned(),
+                Route::Running {
+                    upstream: dev,
+                    pid: 1,
+                },
+            )
+        })
+        .collect();
+    let proxy = Proxy::new(shared(routes)).trusting(Arc::new(|| {
+        Err(std::io::Error::other("no system CA bundle found"))
+    }));
+    let forwarding = |upstream: String| Approved {
+        forwards: BTreeMap::from([("/api".to_owned(), upstream)]),
+        ..Approved::default()
+    };
+    proxy.set_approved(ApprovedByHost::new(BTreeMap::from([
+        (
+            PAGE.to_owned(),
+            forwarding(format!("http://127.0.0.1:{}", plain.port())),
+        ),
+        (
+            "other.shop.localhost".to_owned(),
+            forwarding(format!("https://127.0.0.1:{}", secure.port())),
+        ),
+    ])));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(jiyu_proxy::serve(listener, Arc::new(proxy)));
+
+    let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
+    let (status, _, body) = send(addr, get).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        reached.load(Ordering::Relaxed),
+        1,
+        "the http upstream answered: {body}"
+    );
+
+    let get = to("other.shop.localhost", Method::GET, "/api/cart")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(addr, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("certificate"), "{body}");
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        0,
+        "nothing went to the https upstream"
+    );
+}
+
+#[tokio::test]
 async fn a_forward_to_what_is_not_a_url_says_so() {
     let (proxy, _) = proxy(&[PAGE], "dev-api.example.com", BTreeMap::new(), &tls()).await;
     let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
