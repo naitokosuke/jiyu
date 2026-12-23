@@ -142,6 +142,13 @@ pub fn check_claims(
 }
 
 pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow::Result<()> {
+    if statement.type_ != Statement::TYPE_V1 {
+        bail!(
+            "the attestation of {tag} is a {} statement, not {}; nothing was changed",
+            statement.type_,
+            Statement::TYPE_V1
+        );
+    }
     if statement.predicate_type != PREDICATE_TYPE {
         bail!(
             "the attestation of {tag} is {}, not {PREDICATE_TYPE}; nothing was changed",
@@ -325,6 +332,9 @@ mod tests {
             check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &zeros)]), &digest),
             "not the file the release workflow attested",
         );
+        let mut old = statement(PREDICATE_TYPE, &[(ARCHIVE, &digest)]);
+        old.type_ = "https://in-toto.io/Statement/v0.1".to_owned();
+        refused(check_statement(TAG, &old, &digest), "Statement/v0.1");
     }
 
     #[test]

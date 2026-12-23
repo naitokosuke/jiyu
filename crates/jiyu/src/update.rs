@@ -1,8 +1,9 @@
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use http_body_util::{BodyExt, Empty, Limited};
@@ -24,7 +25,9 @@ const RELEASE_HOSTS: [&str; 3] = [
     "release-assets.githubusercontent.com",
 ];
 const ARCHIVE_LIMIT: usize = 64 * 1024 * 1024;
-const SMALL_LIMIT: usize = 1024 * 1024;
+const BUNDLE_LIMIT: usize = 1024 * 1024;
+const CHECKSUM_LIMIT: usize = 4 * 1024;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
@@ -57,12 +60,12 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     println!("Downloading jiyu {latest}");
     let download = |name: &str| format!("{RELEASES}/download/{latest}/{name}");
     let archive = fetch(&client, &download(ARCHIVE), ARCHIVE_LIMIT).await?;
-    let checksum = fetch(&client, &download(&format!("{ARCHIVE}.sha256")), SMALL_LIMIT).await?;
+    let checksum = fetch(&client, &download(&format!("{ARCHIVE}.sha256")), CHECKSUM_LIMIT).await?;
     let checksum = String::from_utf8_lossy(&checksum);
     if !checksum_matches(&checksum, &archive) {
         bail!("{ARCHIVE} of {latest} does not match its checksum; nothing was changed");
     }
-    let bundle = fetch(&client, &download(BUNDLE), SMALL_LIMIT).await.with_context(|| {
+    let bundle = fetch(&client, &download(BUNDLE), BUNDLE_LIMIT).await.with_context(|| {
         format!(
             "{latest} has no signature bundle ({BUNDLE}); nothing was changed. Install it by hand from {RELEASES} after checking it with gh attestation verify"
         )
@@ -89,11 +92,18 @@ fn is_homebrew(binary: &Path) -> bool {
 fn version_of(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
     let version = (
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
+        number(parts.next()?)?,
+        number(parts.next()?)?,
+        number(parts.next()?)?,
     );
     parts.next().is_none().then_some(version)
+}
+
+fn number(part: &str) -> Option<u64> {
+    let canonical = !part.is_empty()
+        && part.bytes().all(|byte| byte.is_ascii_digit())
+        && (part == "0" || !part.starts_with('0'));
+    canonical.then(|| part.parse().ok()).flatten()
 }
 
 fn is_newer(latest: (u64, u64, u64), current: (u64, u64, u64)) -> bool {
@@ -221,10 +231,7 @@ fn replace(binary: &Path, archive: &[u8], version: (u64, u64, u64)) -> anyhow::R
     }
     std::fs::set_permissions(&unpacked, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("making {} executable", unpacked.display()))?;
-    let reported = std::process::Command::new(&unpacked)
-        .arg("--version")
-        .output()
-        .with_context(|| format!("could not run the unpacked {}", unpacked.display()))?;
+    let reported = run_version(&unpacked, VERSION_TIMEOUT)?;
     if !reported.status.success() || !reports_version(&reported.stdout, version) {
         bail!(
             "the archive contains {}, not jiyu {}.{}.{}; nothing was changed",
@@ -237,6 +244,30 @@ fn replace(binary: &Path, archive: &[u8], version: (u64, u64, u64)) -> anyhow::R
     std::fs::rename(&unpacked, binary)
         .with_context(|| format!("moving the new jiyu to {}", binary.display()))?;
     Ok(())
+}
+
+fn run_version(binary: &Path, timeout: Duration) -> anyhow::Result<Output> {
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not run {} --version", binary.display()))?;
+    let deadline = Instant::now() + timeout;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{} --version did not finish within {} ms; nothing was changed",
+                binary.display(),
+                timeout.as_millis()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 struct Work(PathBuf);
@@ -362,6 +393,29 @@ mod tests {
         assert!(!reports_version(b"jiyu 0.3.01\n", (0, 3, 0)));
         assert!(!reports_version(b"jiyu 0.3.0\njiyu 0.4.0\n", (0, 3, 0)));
         assert!(!reports_version(b"", (0, 3, 0)));
+    }
+
+    #[test]
+    fn a_binary_that_hangs_on_version_is_killed_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("jiyu");
+        std::fs::write(&binary, b"#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+
+        let err = run_version(&binary, Duration::from_millis(200)).unwrap_err();
+
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(err.to_string().contains("did not finish within 200 ms"), "{err}");
+    }
+
+    #[test]
+    fn a_version_part_must_be_plain_digits_without_leading_zeros() {
+        assert_eq!(version_of("v0.10.0"), Some((0, 10, 0)));
+        assert_eq!(version_of("v01.0.0"), None);
+        assert_eq!(version_of("v0.+1.0"), None);
+        assert_eq!(version_of("v0..0"), None);
+        assert_eq!(version_of("v0.1. 0"), None);
     }
 
     #[test]
