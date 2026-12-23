@@ -20,7 +20,10 @@ pub fn configured() -> Tld {
 }
 
 pub fn current() -> Tld {
-    let configured = configured();
+    in_effect_now(configured())
+}
+
+pub fn in_effect_now(configured: Tld) -> Tld {
     match crate::ca::dir() {
         Ok(dir) => in_effect(configured, &dir),
         Err(_) => configured,

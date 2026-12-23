@@ -674,6 +674,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     // DNS, so no socket was ever asked for.
     let watcher = tokio::spawn(jiyu::daemon::health::watch_name_resolution(
         None,
+        jiyu::tld::Tld::default(),
         handles.routes.clone(),
         handles.tx.clone(),
     ));
