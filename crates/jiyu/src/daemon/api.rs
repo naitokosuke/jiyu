@@ -750,7 +750,7 @@ mod tests {
             servers.running[0].branch_now,
             Some(BranchNow::Branch { name: "main".into() })
         );
-        let line = crate::cli::ls(&servers, false);
+        let line = crate::ls::ls(&servers, false);
         assert!(
             line.contains("shop  fix/cart  port 5173  pid 1  (now on main)"),
             "{line}"
@@ -758,7 +758,7 @@ mod tests {
 
         git(&root, &["checkout", "-q", "-b", "fix/cart"]);
         assert_eq!(branch_now(&servers), None);
-        assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
+        assert!(!crate::ls::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
     }
 
     #[test]

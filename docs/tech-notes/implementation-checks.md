@@ -69,6 +69,15 @@ jiyu は単一ラベルの名前に限って広告するため、mDNS の標準�
 * 登録できる場合は、そのまま使用します。
 * 登録できない環境 (Avahi が動いていないなど) では、同一ネットワークへの公開を使用できないことと、その原因を `jiyu doctor` に示します。
 
+## Linux で capability を付けた複製が標準ポートを取得できるか
+
+jiyu の複製に `cap_net_bind_service=+ep` を付け、systemd の利用者のサービスとして起動したときに、`127.0.0.1` と `::1` の 80 と 443 を bind できるかを確かめます ([ADR 0049](../adr/0049-linux-standard-ports.md))。
+CI は root を持たないため、capability の付与と、付与したバイナリの起動は確かめていません。
+確かめるのは、Ubuntu と Fedora の実機で、`jiyu init`、`jiyu doctor`、`jiyu doctor --fix`、`jiyu uninstall` を順に打つことです。
+
+* 取得できる場合は、そのまま使用します。
+* 取得できない環境 (systemd の利用者のマネージャーが `NoNewPrivileges` を課す、データディレクトリが nosuid でマウントされている、など) では、bind の失敗とその理由を `jiyu ls` と `jiyu doctor` に示して、非特権のポートで動き続けます。
+
 ## Linux での予約ポートの同居
 
 後発のプロセスが予約ポートと同じ番号で同居できるかは、OS の bind の実装によります。
