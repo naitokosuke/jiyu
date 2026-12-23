@@ -14,8 +14,7 @@ pub fn dir() -> anyhow::Result<PathBuf> {
 }
 
 pub fn ensure(dir: &Path, tld: Tld) -> anyhow::Result<()> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate(dir, &[tld.as_str()])?;
+    if jiyu_pki::ca::generate(dir, &[tld.as_str()])? {
         tracing::info!(dir = %dir.display(), %tld, "created the local CA");
     }
     Ok(())
@@ -28,8 +27,7 @@ pub fn network_dir() -> anyhow::Result<PathBuf> {
 }
 
 pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate_network(dir)?;
+    if jiyu_pki::ca::generate_network(dir)? {
         tracing::info!(dir = %dir.display(), "created the CA for the local network");
     }
     Ok(())
@@ -43,9 +41,9 @@ pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
         trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
             .map_err(|err| anyhow::anyhow!("removing the old CA from the trust store failed: {err}"))?;
     }
-    jiyu_pki::ca::remove(dir)
-        .map_err(|(file, err)| anyhow::anyhow!("removing the old {file} from {}: {err}", dir.display()))?;
-    ensure(dir, tld)
+    jiyu_pki::ca::renew(dir, &[tld.as_str()])?;
+    tracing::info!(dir = %dir.display(), %tld, "made the local CA again");
+    Ok(())
 }
 
 /// Registering is the one step of the setup whose answer can come from
