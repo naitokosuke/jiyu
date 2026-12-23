@@ -111,6 +111,8 @@ CA の基本制約を持つこと、主体者が jiyu のルート (`jiyu Local 
 削除の前に、その証明書の PEM をパイプで `sudo security remove-trusted-cert -d /dev/stdin` に渡し、管理者の信頼設定を外します ([#551](https://github.com/naitokosuke/jiyu/issues/551))。
 渡すのはキーチェーンから読んだ証明書で、`root.pem` は使いません。
 `root.pem` は利用者が書けるため、差し替えられると別のルートの信頼設定を外してしまうからです。
+名前が一致したのにフィンガープリントが読めない証明書があれば、`sudo` を尋ねる前に撤去を失敗として報告します ([#558](https://github.com/naitokosuke/jiyu/issues/558))。
+黙って飛ばすと、信頼されたままの証明書が残るからです。
 
 ## 参照
 
