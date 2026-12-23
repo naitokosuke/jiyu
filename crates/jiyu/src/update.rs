@@ -65,11 +65,17 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     if !checksum_matches(&checksum, &archive) {
         bail!("{ARCHIVE} of {latest} does not match its checksum; nothing was changed");
     }
-    let bundle = fetch(&client, &download(BUNDLE), BUNDLE_LIMIT).await.with_context(|| {
-        format!(
+    let bundle = match fetch(&client, &download(BUNDLE), BUNDLE_LIMIT).await {
+        Ok(bundle) => bundle,
+        Err(err) if err.is::<Missing>() => bail!(
             "{latest} has no signature bundle ({BUNDLE}); nothing was changed. Install it by hand from {RELEASES} after checking it with gh attestation verify"
-        )
-    })?;
+        ),
+        Err(err) => {
+            return Err(err.context(format!(
+                "could not download {BUNDLE} of {latest}; nothing was changed"
+            )));
+        }
+    };
     crate::provenance::verify(&latest, &archive, &bundle)
         .map_err(|err| anyhow::anyhow!("{err}. {RELEASES} has the release to install by hand"))?;
     replace(&binary, &archive, latest_version).with_context(|| {
@@ -191,6 +197,9 @@ async fn fetch(client: &HttpsClient, url: &str, limit: usize) -> anyhow::Result<
             continue;
         }
         if status != StatusCode::OK {
+            if status == StatusCode::NOT_FOUND {
+                return Err(Missing(url.to_owned()).into());
+            }
             bail!("{url} answered {status}");
         }
         return read_capped(response.into_body(), limit)
@@ -284,6 +293,17 @@ fn run_version(binary: &Path, timeout: Duration) -> anyhow::Result<Output> {
     }
     Ok(child.wait_with_output()?)
 }
+
+#[derive(Debug)]
+struct Missing(String);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} answered 404 Not Found", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
 
 struct Work(PathBuf);
 
@@ -397,6 +417,40 @@ mod tests {
         let err = replace(&binary, &archive, (0, 3, 0)).unwrap_err();
 
         assert!(err.to_string().contains("jiyu 0.2.0, not jiyu 0.3.0"), "{err}");
+        assert_eq!(std::fs::read(&binary).unwrap(), b"old");
+        only_the_binary_is_left(dir.path());
+    }
+
+    #[test]
+    fn a_symlinked_binary_in_the_archive_is_not_installed() {
+        let (dir, binary) = installed();
+        let source = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/bin/sh", source.path().join("jiyu")).unwrap();
+        let archive = source.path().join(ARCHIVE);
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(source.path())
+            .arg("jiyu")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let err = replace(&binary, &std::fs::read(&archive).unwrap(), (0, 3, 0)).unwrap_err();
+
+        assert!(err.to_string().contains("is not a regular file"), "{err}");
+        assert_eq!(std::fs::read(&binary).unwrap(), b"old");
+        only_the_binary_is_left(dir.path());
+    }
+
+    #[test]
+    fn an_archive_tar_cannot_unpack_is_not_installed() {
+        let (dir, binary) = installed();
+
+        let err = replace(&binary, b"not a gzip archive", (0, 3, 0)).unwrap_err();
+
+        assert!(err.to_string().contains("tar could not unpack"), "{err}");
         assert_eq!(std::fs::read(&binary).unwrap(), b"old");
         only_the_binary_is_left(dir.path());
     }
