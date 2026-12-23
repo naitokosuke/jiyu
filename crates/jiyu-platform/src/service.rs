@@ -486,6 +486,7 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn a_service_is_its_label_in_this_users_gui_domain() {
         assert_eq!(
             service(RELOAD_LABEL),
