@@ -1,8 +1,6 @@
 //! What happens when a URL is assigned for the first time (ADR 0018):
 //! the browser opens it, and the notifier is told about it.
 
-use std::sync::Arc;
-
 use tokio::sync::mpsc;
 
 use super::state;
@@ -18,11 +16,11 @@ use super::state;
 pub async fn run(
     mut announcements: mpsc::UnboundedReceiver<state::Announcement>,
     notify: mpsc::UnboundedSender<String>,
-    config: Arc<crate::config::Live>,
+    config: crate::config::Watched,
 ) {
     while let Some(announcement) = announcements.recv().await {
         let _ = notify.send(announcement.url.clone());
-        if !config.get().open_in_browser {
+        if !config.borrow().open_in_browser {
             continue;
         }
         tokio::spawn(open_when_it_shows_a_page(announcement));
