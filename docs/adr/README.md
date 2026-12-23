@@ -13,6 +13,8 @@
 
 ## 記録
 
+0036 と 0040 は欠番で、その番号の記録はありません。
+
 * [純 Rust の単一バイナリで実装する](0001-pure-rust-single-binary.md)
 * [既定 TLD に `.localhost` を使う](0002-default-tld-localhost.md)
 * [名前解決を OS とブラウザの組み込み解決に委ねる](0003-name-resolution.md)

@@ -17,6 +17,12 @@ impl Tld {
         self.0
     }
 
+    #[must_use]
+    pub fn covers(self, host: &str) -> bool {
+        host.strip_suffix(self.0)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    }
+
     /// Chrome, Firefox, and Edge resolve `*.localhost` for themselves and
     /// nothing else (ADR 0003).
     pub fn browsers_resolve(self) -> bool {
@@ -92,5 +98,16 @@ mod tests {
     fn only_localhost_is_resolved_by_browsers_themselves() {
         assert!(Tld::LOCALHOST.browsers_resolve());
         assert!(!"test".parse::<Tld>().unwrap().browsers_resolve());
+    }
+
+    #[test]
+    fn a_tld_covers_its_own_names_and_no_others() {
+        let test: Tld = "test".parse().unwrap();
+        for host in ["test", "app.test", "main.shop.test"] {
+            assert!(test.covers(host), "{host}");
+        }
+        for host in ["attacker.example", "contest", "test.example", "app.localhost", ""] {
+            assert!(!test.covers(host), "{host}");
+        }
     }
 }
