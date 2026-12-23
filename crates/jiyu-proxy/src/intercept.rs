@@ -18,7 +18,6 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderMap, HeaderName};
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
@@ -35,9 +34,10 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::accept::Patience;
 use crate::forward::{
-    Body, Millis, Proxy, accept, empty, header_text, path_and_query, reflect_origin, server_config, splice,
+    Body, Millis, Proxy, empty, header_text, path_and_query, reflect_origin, server_config, splice,
     strip_hop_by_hop, text, wants_upgrade,
 };
+use crate::limits::{Slots, accept, http1_builder};
 
 /// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -85,16 +85,18 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         upstream_tls: OnceCell::new(),
         announced: Mutex::new(HashSet::new()),
     });
+    let limits = state.proxy.limits;
+    let slots = Slots::new(&limits);
     let mut patience = Patience::default();
     loop {
-        let (stream, peer) = accept(&listener, &mut patience).await;
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req| {
                 let state = state.clone();
                 async move { Ok::<_, Infallible>(state.connect(req).await) }
             });
-            if let Err(err) = http1::Builder::new()
+            if let Err(err) = http1_builder(&limits)
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades()
                 .await
@@ -225,13 +227,14 @@ impl State {
             Err(_) => return tracing::debug!(%host, "the browser's TLS handshake timed out"),
         };
         let upstream: Arc<Upstream> = Arc::new(tokio::sync::Mutex::new(None));
+        let builder = http1_builder(&self.proxy.limits);
         let service = service_fn(move |req| {
             let state = self.clone();
             let host = host.clone();
             let upstream = upstream.clone();
             async move { Ok::<_, Infallible>(state.carry(req, &host, port, &upstream).await) }
         });
-        if let Err(err) = http1::Builder::new()
+        if let Err(err) = builder
             .serve_connection(TokioIo::new(tls), service)
             .with_upgrades()
             .await
