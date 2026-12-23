@@ -217,12 +217,10 @@ impl Health {
             }
             let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
-                status.declined = declined;
                 // The same three lines [`Health::report`] would reach at
                 // the item's next check, so that the row says now what it
                 // would say then.
-                status.lost = was_ok && !declined && !status.ok;
-                status.fix = (!declined && !status.ok).then(|| item.fix().to_owned());
+                status.redecline(was_ok, declined);
             }
         }
     }
@@ -232,7 +230,18 @@ impl Health {
     pub fn report(&mut self, item: Item, check: Check) -> Option<Notice> {
         let declined = self.declined.contains(&item);
         let history = self.history.entry(item).or_default();
-        let (status, notice) = match check {
+        let (status, notice) = Self::transition(item, history, declined, check);
+        self.current.insert(item, status);
+        notice
+    }
+
+    fn transition(
+        item: Item,
+        history: &mut History,
+        declined: bool,
+        check: Check,
+    ) -> (Status, Option<Notice>) {
+        match check {
             Check::Ok => {
                 *history = History {
                     was_ok: true,
@@ -288,9 +297,7 @@ impl Health {
                     None,
                 )
             }
-        };
-        self.current.insert(item, status);
-        notice
+        }
     }
 
     pub fn is_ok(&self, item: Item) -> Option<bool> {
@@ -309,6 +316,14 @@ impl Health {
             .filter(|s| !s.ok && !s.declined)
             .cloned()
             .collect()
+    }
+}
+
+impl Status {
+    fn redecline(&mut self, was_ok: bool, declined: bool) {
+        self.declined = declined;
+        self.lost = was_ok && !declined && !self.ok;
+        self.fix = (!declined && !self.ok).then(|| self.item.fix().to_owned());
     }
 }
 
@@ -474,5 +489,117 @@ mod tests {
             None
         );
         assert!(after.problems()[0].lost);
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn any_item() -> Item {
+        let index: usize = kani::any();
+        kani::assume(index < Item::ALL.len());
+        Item::ALL[index]
+    }
+
+    fn any_check() -> Check {
+        match kani::any::<u8>() % 3 {
+            0 => Check::Ok,
+            1 => Check::Failing { cause: String::new() },
+            _ => Check::TurnedOff { cause: String::new() },
+        }
+    }
+
+    fn any_history() -> History {
+        History {
+            was_ok: kani::any(),
+            notified: kani::any(),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn report_moves_only_along_the_designed_transitions() {
+        let item = any_item();
+        let before = any_history();
+        let declined: bool = kani::any();
+        let check = any_check();
+
+        let mut after = before;
+        let (status, notice) = Health::transition(item, &mut after, declined, check.clone());
+
+        assert_eq!(status.item, item);
+        match check {
+            Check::Ok => {
+                assert_eq!(
+                    after,
+                    History {
+                        was_ok: true,
+                        notified: false
+                    }
+                );
+                assert!(status.ok && status.fix.is_none() && !status.lost);
+                assert_eq!(status.declined, declined);
+                assert!(notice.is_none());
+            }
+            Check::Failing { .. } => {
+                let lost = before.was_ok && !declined;
+                assert_eq!(notice.is_some(), lost && !before.notified);
+                assert_eq!(after.was_ok, before.was_ok);
+                assert_eq!(after.notified, before.notified || notice.is_some());
+                assert!(!status.ok);
+                assert_eq!(status.lost, lost);
+                assert_eq!(status.declined, declined);
+                assert_eq!(status.fix.is_none(), declined);
+            }
+            Check::TurnedOff { .. } => {
+                assert_eq!(after, History::default());
+                assert!(!status.ok && status.declined && !status.lost && status.fix.is_none());
+                assert!(notice.is_none());
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn a_loss_is_announced_at_most_once() {
+        let item = any_item();
+        let mut history = any_history();
+        let declined: bool = kani::any();
+
+        let (_, first) = Health::transition(item, &mut history, declined, any_check());
+        let (_, second) = Health::transition(
+            item,
+            &mut history,
+            declined,
+            Check::Failing { cause: String::new() },
+        );
+
+        assert!(!(first.is_some() && second.is_some()));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn declining_says_now_what_the_next_check_would_say() {
+        let item = any_item();
+        let mut history = any_history();
+        let failing: bool = kani::any();
+        let check = || {
+            if failing {
+                Check::Failing { cause: String::new() }
+            } else {
+                Check::Ok
+            }
+        };
+        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check());
+        let declined: bool = kani::any();
+
+        now.redecline(history.was_ok, declined);
+        let (then, _) = Health::transition(item, &mut history.clone(), declined, check());
+
+        assert_eq!(now.declined, then.declined);
+        assert_eq!(now.ok, then.ok);
+        assert_eq!(now.lost, then.lost);
+        assert_eq!(now.fix, then.fix);
     }
 }

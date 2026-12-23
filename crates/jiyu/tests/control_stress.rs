@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu::client;
@@ -51,9 +52,9 @@ fn with_core() -> (Api, broadcast::Sender<Event>) {
         events: handles.events.clone(),
         ports: handles.tied_ports.clone(),
         approvals: handles.approvals.clone(),
-        core: Some(handles.tx.clone()),
-        rejections: None,
-        refusals: None,
+        core: handles.tx.clone(),
+        rejections: Arc::default(),
+        refusals: Arc::default(),
         own: Own::default(),
     };
     (api, handles.events)

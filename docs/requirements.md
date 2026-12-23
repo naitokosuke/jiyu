@@ -381,6 +381,9 @@ SBOM は `Cargo.lock` から cargo-cyclonedx で生成し、ビルド時だけ�
 SHA-256 はアーカイブと同じ場所から取得するため、破損は検出できても、差し替えは検出できません。
 そこで、ワークフローはアーカイブのビルドの来歴 (build provenance) を GitHub の attestation として記録します。
 取得したアーカイブがこのリポジトリのワークフローでビルドされたことは、`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu` で確認できます。
+v0.2.0 からは、その attestation の Sigstore bundle も `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` として添付します ([#552](https://github.com/naitokosuke/jiyu/issues/552))。
+`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu --bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` は、GitHub の API に bundle を問い合わせずに確認します。
+リリースは immutable releases の設定の下で公開するため、`gh release create` は下書きにすべての添付物を載せてから公開します。
 
 最初のリリースは v0.1.0 です。
 
