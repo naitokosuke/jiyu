@@ -106,34 +106,15 @@ fn full_label_ending_in_2() -> Name {
     name
 }
 
-/// `Table::unique` tries the suffixes `1..=N` and expects one of them to
-/// be free because at most `N - 1` names are taken. That holds only if the
-/// `N` names it tries are `N` different names, which the proofs in
-/// `table.rs` assume (their `Colliding` base is one-to-one in the suffix)
-/// and `Name` does not give.
-///
-/// Counterexample: a 63-byte label ending in `-2`. Suffix 2 cuts the label
-/// to make room for `-2` and puts back exactly the `-2` it cut, so suffix 1
-/// and suffix 2 are one name. Fixing it means making `Base::host`
-/// one-to-one in the suffix for `Name` (for example, by never leaving a cut
-/// label ending in `-<digits>`), or having `unique` try more than `N`.
 #[test]
-fn counterexample_two_suffixes_of_one_base_make_one_name() {
+fn the_suffixes_of_one_base_are_different_names() {
     let base = full_label_ending_in_2();
-    assert_eq!(
-        Base::host(&base, 1),
-        Base::host(&base, 2),
-        "suffix 1 and suffix 2"
-    );
+    let names: std::collections::BTreeSet<Name> = (1..=20).map(|n| Base::host(&base, n)).collect();
+    assert_eq!(names.len(), 20);
 }
 
-/// What the counterexample above does: in a table of two rows, the second
-/// server of that name finds both names it may try taken by the first, and
-/// the table panics on `expect("an unused suffix exists")` instead of
-/// naming it. In the daemon's 500-row table the same takes 499 rows of that
-/// one base, which is the bound `unique` was written against.
 #[test]
-fn counterexample_a_table_with_a_free_row_finds_no_name() {
+fn a_table_names_every_server_of_one_base_while_it_has_room() {
     let base = full_label_ending_in_2();
     let key = |dir: &str| Key {
         place: Place {
@@ -144,12 +125,10 @@ fn counterexample_a_table_with_a_free_row_finds_no_name() {
         slot: Slot::Port(3000),
     };
     let mut table: Table<Place, Name, String, 2> = Table::new();
-    table.assign(key("/one"), &base, None, 1).expect("room");
-    let second = std::panic::catch_unwind(move || table.assign(key("/two"), &base, None, 2).map(|a| a.name));
-    assert!(
-        second.is_err(),
-        "the second row was given a name: fixed, so assert it is"
-    );
+    let first = table.assign(key("/one"), &base, None, 1).expect("room").name;
+    let second = table.assign(key("/two"), &base, None, 2).expect("room").name;
+    assert_ne!(first, second);
+    assert!(table.invariant());
 }
 
 // ---------------------------------------------------------------------------
