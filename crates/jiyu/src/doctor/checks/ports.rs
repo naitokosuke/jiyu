@@ -175,6 +175,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: "listening on the port held for the unified origin of `shop`".into(),
+                whose: jiyu_api::Whose::User,
             }],
             ..jiyu_api::Servers::default()
         };

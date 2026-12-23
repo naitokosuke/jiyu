@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use jiyu_api::{Place, RunningServer, Servers};
+use jiyu_api::{ExcludedServer, Place, RunningServer, Servers, Whose};
 use jiyu_core::health::{Item, Reach};
 use jiyu_core::server::Placement;
 
@@ -194,6 +194,7 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
         let rows: Vec<Row> = servers
             .excluded
             .iter()
+            .filter(|server| server.whose == Whose::User)
             .map(|server| {
                 let mut row = Row::new([
                     format!("port {}", server.port),
@@ -205,8 +206,33 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             })
             .collect();
         out.push_str(&table(&rows));
+        if let Some(line) = not_shown(&servers.excluded) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     out
+}
+
+fn not_shown(excluded: &[ExcludedServer]) -> Option<String> {
+    let count = |whose| excluded.iter().filter(|server| server.whose == whose).count();
+    let (own, system) = (count(Whose::Jiyu), count(Whose::System));
+    let parts: Vec<String> = [
+        (own, format!("{own} of jiyu's own")),
+        (system, format!("{system} outside your home and Git repositories")),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, part)| part)
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "+{} not shown: {}  → `jiyu ls --json` lists them",
+        own + system,
+        parts.join(", ")
+    ))
 }
 
 /// The URLs are shared only while the row for it is not failing; a failing
@@ -521,7 +547,7 @@ fn path_str(path: &Path) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use jiyu_api::{ExcludedServer, StoppedName};
+    use jiyu_api::StoppedName;
     use jiyu_core::name::Origin;
 
     use super::*;
@@ -738,6 +764,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: "listening on the port held for the unified origin of `shop`".into(),
+                whose: Whose::User,
             }],
             ..Servers::default()
         };
@@ -1103,6 +1130,7 @@ mod tests {
             port: 5432,
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            whose: Whose::User,
         });
 
         let short = ls(&servers, false);
@@ -1125,16 +1153,18 @@ mod tests {
         servers.stopped = vec![stopped("https://old.shop.localhost", "/src/shop")];
         servers.excluded = vec![
             ExcludedServer {
-                pid: 717,
-                port: 49152,
-                process_name: "rapportd".into(),
-                reason: "not started by a registered command (ran: rapportd)".into(),
+                pid: 8519,
+                port: 3001,
+                process_name: "node".into(),
+                reason: "not started by a dev command (ran: node server.js)".into(),
+                whose: Whose::User,
             },
             ExcludedServer {
                 pid: 9,
                 port: 5432,
                 process_name: "postgres".into(),
                 reason: "known non-HTTP service (postgres)".into(),
+                whose: Whose::User,
             },
         ];
         assert_eq!(
@@ -1147,9 +1177,69 @@ mod tests {
              https://old.shop.localhost  shop  main\n\
              \n\
              Not assigned:\n\
-             port 49152  pid 717  rapportd  not started by a registered command (ran: rapportd)\n\
-             port 5432   pid 9    postgres  known non-HTTP service (postgres)\n"
+             port 3001  pid 8519  node      not started by a dev command (ran: node server.js)\n\
+             port 5432  pid 9     postgres  known non-HTTP service (postgres)\n"
         );
+    }
+
+    fn excluded(pid: u32, port: u16, process_name: &str, reason: &str, whose: Whose) -> ExcludedServer {
+        ExcludedServer {
+            pid,
+            port,
+            process_name: process_name.into(),
+            reason: reason.into(),
+            whose,
+        }
+    }
+
+    #[test]
+    fn ls_all_folds_jiyus_own_listeners_and_system_services_into_one_line() {
+        let mut servers = monorepo();
+        servers.excluded = vec![
+            excluded(
+                717,
+                49152,
+                "rapportd",
+                "not started by a dev command",
+                Whose::System,
+            ),
+            excluded(
+                737,
+                5000,
+                "ControlCenter",
+                "not started by a dev command",
+                Whose::System,
+            ),
+            excluded(1014, 443, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(1014, 8481, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(1014, 80, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(4242, 3001, "node", "not started by a dev command", Whose::User),
+        ];
+
+        let out = ls(&servers, true);
+        let section = out.split_once("Not assigned:\n").expect("the section is there").1;
+        assert_eq!(
+            section,
+            "port 3001  pid 4242  node  not started by a dev command\n\
+             +5 not shown: 3 of jiyu's own, 2 outside your home and Git repositories  \
+             → `jiyu ls --json` lists them\n"
+        );
+    }
+
+    #[test]
+    fn ls_all_says_what_it_left_out_when_nothing_else_is_unassigned() {
+        let mut servers = monorepo();
+        servers.excluded = vec![excluded(1014, 443, "jiyu", "the jiyu daemon itself", Whose::Jiyu)];
+        assert!(
+            ls(&servers, true)
+                .ends_with("\nNot assigned:\n+1 not shown: 1 of jiyu's own  → `jiyu ls --json` lists them\n")
+        );
+
+        servers.excluded = vec![excluded(9, 5000, "ControlCenter", "x", Whose::System)];
+        assert!(ls(&servers, true).ends_with(
+            "\nNot assigned:\n+1 not shown: 1 outside your home and Git repositories  \
+             → `jiyu ls --json` lists them\n"
+        ));
     }
 
     #[test]

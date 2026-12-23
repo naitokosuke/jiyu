@@ -56,9 +56,20 @@ Docker 由来のポートは既定で対象外で、後で説明する `jiyu reg
 
 jiyu が開発サーバーとみなすのは、登録したコマンドで起動したものだけです。
 `pnpm dev`、`npm run dev`、`vp run dev`、`cargo run` などの定番のコマンドは、preset として最初から登録してあります。
-`jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示します。
+`jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示し、続けて次の手順を示します。
+
+```text
+Not assigned:
+port 3001  pid 4242  node  not started by a dev command (ran: node server.js, under: zsh) → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`
++5 not shown: 3 of jiyu's own, 2 outside your home and Git repositories  → `jiyu ls --json` lists them
+```
+
 それ以外のコマンドで起動する場合は、そのコマンドを設定の `dev_commands` に登録してください。
 `jiyu run -- <command>` で起動する方法もあります。
+
+この一覧からは、jiyu 自身が待ち受けるポートと、ホームディレクトリの外で Git のリポジトリにも属さないディレクトリで動くプロセス (macOS の AirPlay 受信や rapportd などのシステムのサービス) を省き、その数だけを最後の 1 行に示します。
+省いたものも含めてすべてを見るには、`jiyu ls --json` を使ってください。
+各項目の `whose` が、利用者のもの (`user`)、jiyu 自身のもの (`jiyu`)、システムのもの (`system`) のどれかを示します。
 
 テストの実行中に立ち上がるサーバー (`cargo test` や `pnpm test` の下で立ち上がるもの) は、登録したコマンドと一致しません。
 そのため、こうしたサーバーに URL は割り当てられません。
