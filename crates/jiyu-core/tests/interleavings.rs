@@ -31,7 +31,7 @@ use jiyu_core::name::Origin;
 use jiyu_core::ports::Ports;
 use jiyu_core::registry::{Presence, Registry};
 use jiyu_core::server::{Placement, Scheme, ServerId, Upstream};
-use jiyu_core::state::{Answer, Msg, NO_STANDARD_PORTS, Seen, State};
+use jiyu_core::state::{Msg, NO_STANDARD_PORTS, Seen, State};
 use jiyu_core::table::{Entry, Key, Place, Process, Slot, Table};
 
 const WORKTREES: [&str; 2] = ["/src/shop", "/work/shop"];
@@ -372,17 +372,9 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
             world.listening.retain(|l| (l.0, l.1) != (process, port));
         }
         Action::Reserve { mark, place } => {
-            let effects = step(
-                state,
-                Msg::Reserve {
-                    mark: MARKS[mark],
-                    command: COMMAND.into(),
-                    placement: Box::new(placement(place)),
-                },
-                now,
-            )?;
+            let (reserved, _) = caught(|| state.reserve(MARKS[mark], COMMAND.into(), placement(place), now))?;
             world.place_of[3 + mark] = Some(place);
-            if let Some(Answer::Reserved(Some(reserved))) = effects.answer {
+            if let Some(reserved) = reserved {
                 world.told[mark] = Some(reserved.host);
             }
         }
@@ -486,8 +478,11 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
 }
 
 fn step(state: &mut State, msg: Msg, now: u64) -> Result<jiyu_core::state::Effects, String> {
-    catch_unwind(AssertUnwindSafe(|| state.step(msg, now)))
-        .map_err(|panic| format!("the step panicked: {}", said(&*panic)))
+    caught(|| state.step(msg, now))
+}
+
+fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|panic| format!("the step panicked: {}", said(&*panic)))
 }
 
 fn said(panic: &(dyn std::any::Any + Send)) -> String {
