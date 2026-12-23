@@ -1,9 +1,10 @@
 //! The machine's CA: a name-constrained root and intermediate (ADR 0015),
 //! and leaf certificates issued by the intermediate (ADR 0004).
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ const INTERMEDIATE_ENCLAVE_FILE: &str = "intermediate.enclave";
 /// What the CA was made to vouch for, so that a CA made by an older jiyu —
 /// which vouched for more — can be told apart from one made by this jiyu.
 const PERMITTED_FILE: &str = "permitted";
+const LOCK_FILE: &str = "lock";
 
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
 pub const NETWORK_ROOT_NAME: &str = "jiyu Network Root CA";
@@ -56,7 +58,24 @@ pub enum CaError {
 /// function, so nothing can later sign an unconstrained intermediate. The
 /// intermediate's key is made in the Secure Enclave where there is one, and
 /// what is written is then a blob only this Mac's enclave can use.
-pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
+pub fn generate(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
+    unless_there(dir, || {
+        make(
+            dir,
+            ROOT_NAME,
+            name_constraints(tlds),
+            &permitted_list(tlds),
+            &CaKey::generate()?,
+        )
+    })
+}
+
+pub fn renew(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
+    let _lock = lock(dir)?;
+    remove(dir).map_err(|(file, source)| CaError::Io {
+        path: dir.join(file),
+        source,
+    })?;
     make(
         dir,
         ROOT_NAME,
@@ -67,15 +86,41 @@ pub fn generate(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
 }
 
 #[cfg(test)]
-pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
-    let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
-    make(
-        dir,
-        ROOT_NAME,
-        name_constraints(tlds),
-        &permitted_list(tlds),
-        &key,
-    )
+pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
+    unless_there(dir, || {
+        let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
+        make(
+            dir,
+            ROOT_NAME,
+            name_constraints(tlds),
+            &permitted_list(tlds),
+            &key,
+        )
+    })
+}
+
+fn unless_there(dir: &Path, make: impl FnOnce() -> Result<(), CaError>) -> Result<bool, CaError> {
+    let _lock = lock(dir)?;
+    if exists(dir) {
+        return Ok(false);
+    }
+    make()?;
+    Ok(true)
+}
+
+fn lock(dir: &Path) -> Result<File, CaError> {
+    jiyu_platform::private::create_dir(dir).map_err(at(dir))?;
+    let path = dir.join(LOCK_FILE);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(jiyu_platform::private::FILE_MODE)
+        .open(&path)
+        .map_err(at(&path))?;
+    file.lock().map_err(at(&path))?;
+    Ok(file)
 }
 
 /// The CA for the names shared on the local network (ADR 0034), made the
@@ -83,7 +128,11 @@ pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Resu
 /// never enters this machine's trust store: only the devices the user
 /// installs it on trust it, which keeps the machine's own root out of the
 /// Bonjour namespace (ADR 0015).
-pub fn generate_network(dir: &Path) -> Result<(), CaError> {
+pub fn generate_network(dir: &Path) -> Result<bool, CaError> {
+    unless_there(dir, || make_network(dir))
+}
+
+fn make_network(dir: &Path) -> Result<(), CaError> {
     let constraints = NameConstraints {
         permitted_subtrees: vec![GeneralSubtree::DnsName(NETWORK_TLD.to_owned())],
         // A constraint on DNS names alone leaves every IP address open.
@@ -105,12 +154,14 @@ pub fn generate_network(dir: &Path) -> Result<(), CaError> {
 /// browser` starts (ADR 0013, ADR 0039). It vouches for any name, which is
 /// why no trust store ever holds it: that browser alone accepts it, by the
 /// key [`Authority::pin`] names on its command line.
-pub fn generate_browser(dir: &Path) -> Result<(), CaError> {
-    let none = NameConstraints {
-        permitted_subtrees: Vec::new(),
-        excluded_subtrees: Vec::new(),
-    };
-    make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
+pub fn generate_browser(dir: &Path) -> Result<bool, CaError> {
+    unless_there(dir, || {
+        let none = NameConstraints {
+            permitted_subtrees: Vec::new(),
+            excluded_subtrees: Vec::new(),
+        };
+        make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
+    })
 }
 
 fn make(
@@ -131,10 +182,19 @@ fn make(
         intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
 
-    jiyu_platform::private::create_dir(dir).map_err(at(dir))?;
-    match intermediate_key {
-        CaKey::Enclave(key) => write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob())?,
-        CaKey::File(key) => write(&dir.join(INTERMEDIATE_KEY_FILE), key.serialize_pem().as_bytes())?,
+    let unused = match intermediate_key {
+        CaKey::Enclave(key) => {
+            write(&dir.join(INTERMEDIATE_ENCLAVE_FILE), key.blob())?;
+            dir.join(INTERMEDIATE_KEY_FILE)
+        }
+        CaKey::File(key) => {
+            write(&dir.join(INTERMEDIATE_KEY_FILE), key.serialize_pem().as_bytes())?;
+            dir.join(INTERMEDIATE_ENCLAVE_FILE)
+        }
+    };
+    match fs::remove_file(&unused) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(at(&unused)(err)),
+        _ => {}
     }
     write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes())?;
     write(&dir.join(PERMITTED_FILE), permitted.as_bytes())?;
@@ -228,21 +288,35 @@ impl CaKey {
         )?)))
     }
 
-    fn load(dir: &Path) -> Result<Self, CaError> {
+    fn load(dir: &Path, spki: &[u8]) -> Result<Self, CaError> {
         let invalid = |reason: String| CaError::Invalid {
             dir: dir.to_owned(),
             reason,
         };
+        let not_its_key = |file: &str| invalid(format!("{file} is not the key of {INTERMEDIATE_FILE}"));
         let enclave = dir.join(INTERMEDIATE_ENCLAVE_FILE);
-        if enclave.is_file() {
-            let key = jiyu_platform::enclave::load(&fs::read(&enclave).map_err(at(&enclave))?)
-                .map_err(|e| invalid(e.to_string()))?;
-            return Ok(Self::Enclave(key));
-        }
         let key_file = dir.join(INTERMEDIATE_KEY_FILE);
+        if enclave.is_file() {
+            let loaded = fs::read(&enclave)
+                .map_err(at(&enclave))
+                .and_then(|blob| jiyu_platform::enclave::load(&blob).map_err(|e| invalid(e.to_string())));
+            let refused = match loaded.map(Self::Enclave) {
+                Ok(key) if key.subject_public_key_info() == spki => return Ok(key),
+                Ok(_) => not_its_key(INTERMEDIATE_ENCLAVE_FILE),
+                Err(err) => err,
+            };
+            if !key_file.is_file() {
+                return Err(refused);
+            }
+        }
         let pem = fs::read_to_string(&key_file).map_err(at(&key_file))?;
-        let key = KeyPair::from_pem(&pem).map_err(|e| invalid(e.to_string()))?;
-        Ok(Self::File(Box::new(key)))
+        let key = Self::File(Box::new(
+            KeyPair::from_pem(&pem).map_err(|e| invalid(e.to_string()))?,
+        ));
+        if key.subject_public_key_info() != spki {
+            return Err(not_its_key(INTERMEDIATE_KEY_FILE));
+        }
+        Ok(key)
     }
 }
 
@@ -292,11 +366,21 @@ impl Authority {
             dir: dir.to_owned(),
             reason,
         };
-        let key = CaKey::load(dir)?;
+        let _shared = File::open(dir.join(LOCK_FILE))
+            .ok()
+            .filter(|lock| lock.lock_shared().is_ok());
+        let read_pem = |name: &str| {
+            let path = dir.join(name);
+            let pem = fs::read(&path).map_err(at(&path))?;
+            CertificateDer::from_pem_slice(&pem).map_err(|e| invalid(format!("{name}: {e}")))
+        };
+        let intermediate = read_pem(INTERMEDIATE_FILE)?;
+        let root = read_pem(ROOT_FILE)?;
+        let issued = Parts::of(intermediate.as_ref())
+            .ok_or_else(|| invalid(format!("{INTERMEDIATE_FILE} is not a certificate")))?;
+        let key = CaKey::load(dir, issued.spki)?;
         let spki = key.subject_public_key_info();
-        let intermediate =
-            CertificateDer::from_pem_file(dir.join(INTERMEDIATE_FILE)).map_err(|e| invalid(e.to_string()))?;
-        let root = CertificateDer::from_pem_file(dir.join(ROOT_FILE)).map_err(|e| invalid(e.to_string()))?;
+        belong_together(&issued, &root, permitted(dir).as_deref()).map_err(invalid)?;
 
         // The issuer is rebuilt from the intermediate's fixed name and its key;
         // the authority key identifier is derived from the key, so it matches
@@ -422,6 +506,157 @@ fn name_constraints(tlds: &[&str]) -> NameConstraints {
     NameConstraints {
         permitted_subtrees: permitted,
         excluded_subtrees: Vec::new(),
+    }
+}
+
+fn belong_together(
+    intermediate: &Parts<'_>,
+    root: &CertificateDer<'_>,
+    permitted: Option<&str>,
+) -> Result<(), String> {
+    let signer = Parts::of(root.as_ref())
+        .and_then(|root| root.public_key())
+        .ok_or_else(|| format!("{ROOT_FILE} is not a certificate"))?;
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1, signer)
+        .verify(intermediate.tbs, intermediate.signature)
+        .map_err(|_| format!("{ROOT_FILE} did not sign {INTERMEDIATE_FILE}"))?;
+    let Some(permitted) = permitted else {
+        return Ok(());
+    };
+    let held = webpki::anchor_from_trusted_cert(root).map_err(|e| format!("{ROOT_FILE}: {e}"))?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
+    let recorded = ca_params(
+        ROOT_NAME,
+        1,
+        constraints_for(permitted),
+        OffsetDateTime::now_utc(),
+    )
+    .self_signed(&key)
+    .map_err(|e| e.to_string())?;
+    let recorded = recorded.der();
+    let wanted = webpki::anchor_from_trusted_cert(recorded).map_err(|e| e.to_string())?;
+    if held.name_constraints.as_deref() != wanted.name_constraints.as_deref() {
+        return Err(format!(
+            "the names {ROOT_FILE} may vouch for are not the ones {PERMITTED_FILE} records"
+        ));
+    }
+    Ok(())
+}
+
+fn constraints_for(permitted: &str) -> NameConstraints {
+    let mut subtrees = Vec::new();
+    let mut addresses = false;
+    for line in permitted.lines() {
+        if let Some(name) = line.strip_prefix("dns:") {
+            subtrees.push(GeneralSubtree::DnsName(name.to_owned()));
+        } else if let Some((address, prefix)) = line.strip_prefix("ip:").and_then(|cidr| cidr.split_once('/'))
+            && let Ok(prefix) = prefix.parse()
+        {
+            addresses = true;
+            match address.parse() {
+                Ok(IpAddr::V4(v4)) => subtrees.push(GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(
+                    v4.octets(),
+                    prefix,
+                ))),
+                Ok(IpAddr::V6(v6)) => subtrees.push(GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix(
+                    v6.octets(),
+                    prefix,
+                ))),
+                Err(_) => {}
+            }
+        }
+    }
+    let excluded_subtrees = if subtrees.is_empty() || addresses {
+        Vec::new()
+    } else {
+        vec![
+            GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
+            GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
+        ]
+    };
+    NameConstraints {
+        permitted_subtrees: subtrees,
+        excluded_subtrees,
+    }
+}
+
+struct Parts<'a> {
+    tbs: &'a [u8],
+    spki: &'a [u8],
+    signature: &'a [u8],
+}
+
+impl<'a> Parts<'a> {
+    fn of(der: &'a [u8]) -> Option<Self> {
+        let tbs = Der::read(Der::read(der)?.content)?;
+        let signature = bit_string(Der::read(tbs.rest)?.rest)?;
+        let mut fields = tbs.content;
+        let mut spki = None;
+        for _ in 0..7 {
+            let field = Der::read(fields)?;
+            spki = Some(field.whole);
+            fields = field.rest;
+        }
+        Some(Self {
+            tbs: tbs.whole,
+            spki: spki?,
+            signature,
+        })
+    }
+
+    fn public_key(&self) -> Option<&'a [u8]> {
+        bit_string(Der::read(Der::read(self.spki)?.content)?.rest)
+    }
+}
+
+fn bit_string(input: &[u8]) -> Option<&[u8]> {
+    match Der::read(input)? {
+        Der {
+            tag: 0x03,
+            content: [0, bits @ ..],
+            ..
+        } => Some(bits),
+        _ => None,
+    }
+}
+
+struct Der<'a> {
+    tag: u8,
+    whole: &'a [u8],
+    content: &'a [u8],
+    rest: &'a [u8],
+}
+
+impl<'a> Der<'a> {
+    fn read(input: &'a [u8]) -> Option<Self> {
+        let (&tag, rest) = input.split_first()?;
+        let (&first, rest) = rest.split_first()?;
+        let (length, rest) = if first < 0x80 {
+            (usize::from(first), rest)
+        } else {
+            let count = usize::from(first & 0x7f);
+            if count == 0 || count > 4 || rest.len() < count {
+                return None;
+            }
+            let (bytes, rest) = rest.split_at(count);
+            (
+                bytes
+                    .iter()
+                    .fold(0, |length, &byte| length << 8 | usize::from(byte)),
+                rest,
+            )
+        };
+        if rest.len() < length {
+            return None;
+        }
+        let header = input.len() - rest.len();
+        let (content, rest) = rest.split_at(length);
+        Some(Self {
+            tag,
+            whole: &input[..header + length],
+            content,
+            rest,
+        })
     }
 }
 
@@ -626,7 +861,7 @@ mod tests {
         } else {
             INTERMEDIATE_KEY_FILE
         };
-        let mut expected = [key_file, INTERMEDIATE_FILE, PERMITTED_FILE, ROOT_FILE];
+        let mut expected = [key_file, INTERMEDIATE_FILE, LOCK_FILE, PERMITTED_FILE, ROOT_FILE];
         expected.sort_unstable();
         assert_eq!(files, expected);
 
@@ -693,7 +928,7 @@ mod tests {
             panic!("a CA without its key loaded");
         };
         let said = err.to_string();
-        assert!(said.contains(INTERMEDIATE_KEY_FILE), "{said}");
+        assert!(said.contains(INTERMEDIATE_FILE), "{said}");
     }
 
     #[test]
@@ -705,6 +940,120 @@ mod tests {
         generate(dir.path(), &["localhost"]).unwrap();
         assert!(exists(dir.path()));
         assert!(root_path(dir.path()).is_file());
+    }
+
+    fn file_key_ca(tlds: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(generate_with_the_key_in_a_file(dir.path(), tlds).unwrap());
+        dir
+    }
+
+    fn refused(dir: &Path) -> String {
+        match Authority::load(dir) {
+            Err(err @ CaError::Invalid { .. }) => err.to_string(),
+            Err(err) => panic!("refused for another reason: {err}"),
+            Ok(_) => panic!("a CA whose files do not belong together loaded"),
+        }
+    }
+
+    #[test]
+    fn makers_racing_on_one_directory_end_with_one_ca_whose_leaves_verify() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("ca");
+        let made: Vec<bool> = std::thread::scope(|scope| {
+            let makers: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| generate_with_the_key_in_a_file(&dir, &["localhost"]).unwrap()))
+                .collect();
+            makers.into_iter().map(|maker| maker.join().unwrap()).collect()
+        });
+        assert_eq!(made.iter().filter(|made| **made).count(), 1, "{made:?}");
+
+        let ca = Authority::load(&dir).unwrap();
+        let leaf = ca.issue("main.shop.localhost").unwrap().key;
+        verify(&ca, &leaf, "main.shop.localhost").unwrap();
+    }
+
+    #[test]
+    fn a_maker_that_finds_a_ca_keeps_it() {
+        let dir = file_key_ca(&["localhost"]);
+        let before = fs::read(dir.path().join(INTERMEDIATE_FILE)).unwrap();
+        assert!(!generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap());
+        assert_eq!(fs::read(dir.path().join(INTERMEDIATE_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn a_key_from_another_ca_is_refused() {
+        let a = file_key_ca(&["localhost"]);
+        let b = file_key_ca(&["localhost"]);
+        fs::copy(
+            a.path().join(INTERMEDIATE_KEY_FILE),
+            b.path().join(INTERMEDIATE_KEY_FILE),
+        )
+        .unwrap();
+        let said = refused(b.path());
+        assert!(said.contains(INTERMEDIATE_KEY_FILE), "{said}");
+    }
+
+    #[test]
+    fn an_intermediate_and_its_key_under_another_root_are_refused() {
+        let a = file_key_ca(&["localhost"]);
+        let b = file_key_ca(&["localhost"]);
+        fs::copy(a.path().join(ROOT_FILE), b.path().join(ROOT_FILE)).unwrap();
+        let said = refused(b.path());
+        assert!(said.contains("did not sign"), "{said}");
+    }
+
+    #[test]
+    fn a_root_that_vouches_for_other_names_than_recorded_is_refused() {
+        let dir = file_key_ca(&["localhost"]);
+        fs::write(dir.path().join(PERMITTED_FILE), permitted_list(&["test"])).unwrap();
+        let said = refused(dir.path());
+        assert!(said.contains(PERMITTED_FILE), "{said}");
+
+        fs::remove_file(dir.path().join(PERMITTED_FILE)).unwrap();
+        Authority::load(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn every_kind_of_ca_matches_what_it_records() {
+        for make in [generate_network, generate_browser] {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(make(dir.path()).unwrap());
+            Authority::load(dir.path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stale_enclave_key_beside_a_fresh_file_key_is_never_used() {
+        let dir = file_key_ca(&["localhost"]);
+        fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), b"stale").unwrap();
+        let ca = Authority::load(dir.path()).unwrap();
+        let key =
+            KeyPair::from_pem(&fs::read_to_string(dir.path().join(INTERMEDIATE_KEY_FILE)).unwrap()).unwrap();
+        assert_eq!(ca.spki, key.subject_public_key_info());
+        let leaf = ca.issue("main.shop.localhost").unwrap().key;
+        verify(&ca, &leaf, "main.shop.localhost").unwrap();
+    }
+
+    #[test]
+    fn making_a_ca_takes_away_the_key_of_the_other_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), b"stale").unwrap();
+        generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap();
+        assert!(!dir.path().join(INTERMEDIATE_ENCLAVE_FILE).exists());
+    }
+
+    #[test]
+    fn renewing_replaces_the_ca_as_a_whole() {
+        let dir = file_key_ca(&["localhost"]);
+        let before = Authority::load(dir.path()).unwrap();
+        renew(dir.path(), &["test"]).unwrap();
+        let after = Authority::load(dir.path()).unwrap();
+        assert_ne!(before.intermediate(), after.intermediate());
+        assert_ne!(before.root(), after.root());
+        assert!(permits_only(dir.path(), &["test"]));
+        let leaf = after.issue("main.shop.test").unwrap().key;
+        verify(&after, &leaf, "main.shop.test").unwrap();
     }
 
     #[test]
@@ -736,7 +1085,11 @@ mod tests {
 
         remove(dir.path()).unwrap();
         assert!(!exists(dir.path()));
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, [LOCK_FILE]);
 
         remove(dir.path()).unwrap();
     }
@@ -754,8 +1107,7 @@ mod tests {
 
     #[test]
     fn a_damaged_key_makes_the_ca_unusable_rather_than_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
         fs::write(dir.path().join(INTERMEDIATE_KEY_FILE), "not a key").unwrap();
 
         let err = Authority::load(dir.path()).err().unwrap();
@@ -768,8 +1120,8 @@ mod tests {
 
     #[test]
     fn a_damaged_enclave_key_makes_the_ca_unusable() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
+        fs::remove_file(dir.path().join(INTERMEDIATE_KEY_FILE)).unwrap();
         fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), "not a wrapped key").unwrap();
 
         assert!(matches!(
@@ -780,8 +1132,8 @@ mod tests {
 
     #[test]
     fn a_ca_with_its_key_file_gone_says_what_could_not_be_read() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(ROOT_FILE), "not a certificate").unwrap();
+        let dir = file_key_ca(&["localhost"]);
+        fs::remove_file(dir.path().join(INTERMEDIATE_KEY_FILE)).unwrap();
 
         let err = Authority::load(dir.path()).err().unwrap();
         assert!(
