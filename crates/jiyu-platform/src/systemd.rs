@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,6 +12,8 @@ pub const UNIT: &str = "jiyu.service";
 pub const MARK: &str = "JIYU_SERVICE";
 
 const CAPABILITY: &str = "cap_net_bind_service=+ep";
+
+const PRIVATE: u32 = 0o700;
 
 const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
@@ -108,7 +110,7 @@ fn systemctl(args: &[&str]) -> io::Result<Result<(), String>> {
 }
 
 pub fn install_binary(source: &Path, copy: &Path) -> io::Result<bool> {
-    if same_contents(source, copy)? {
+    if same_contents(source, copy)? && is_private(copy)? {
         return Ok(false);
     }
     let dir = copy
@@ -117,7 +119,7 @@ pub fn install_binary(source: &Path, copy: &Path) -> io::Result<bool> {
     fs::create_dir_all(dir)?;
     let staging = copy.with_extension("new");
     fs::copy(source, &staging)?;
-    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&staging, fs::Permissions::from_mode(PRIVATE))?;
     fs::rename(&staging, copy)?;
     Ok(true)
 }
@@ -136,6 +138,11 @@ fn same_contents(source: &Path, copy: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     Ok(fs::read(source)? == fs::read(copy)?)
+}
+
+fn is_private(copy: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(copy)?;
+    Ok(meta.file_type().is_file() && meta.mode() & 0o7777 == PRIVATE)
 }
 
 pub fn remove_binary(copy: &Path) -> io::Result<bool> {
@@ -187,20 +194,65 @@ fn grants_low_ports(xattr: &[u8]) -> bool {
     word(4).is_some_and(|permitted| permitted & (1 << CAP_NET_BIND_SERVICE) != 0)
 }
 
+fn open_copy(copy: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(copy)?;
+    let meta = file.metadata()?;
+    let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()));
+    if !meta.file_type().is_file() {
+        return refuse("it is not a regular file");
+    }
+    if meta.uid() != crate::current_uid() {
+        return refuse("it is not owned by you");
+    }
+    if meta.mode() & 0o7777 != PRIVATE {
+        return refuse("its mode is not 0700");
+    }
+    Ok(file)
+}
+
+fn still_at(file: &fs::File, path: &Path) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.dev() == opened.dev() && meta.ino() == opened.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
+    let file = match open_copy(copy) {
+        Ok(file) => file,
+        Err(err) => return Ok(Err(format!("refusing to grant {}: {err}", copy.display()))),
+    };
+    let real = fs::canonicalize(copy)?;
+    if !still_at(&file, &real)? {
+        return Ok(Err(format!(
+            "refusing to grant {}: it was replaced while it was checked",
+            copy.display()
+        )));
+    }
     let status = Command::new("/usr/bin/sudo")
         .arg("setcap")
         .arg(CAPABILITY)
-        .arg(copy)
+        .arg(&real)
         .stdin(Stdio::inherit())
         .status()
         .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))?;
+    if !still_at(&file, &real)? {
+        return Ok(Err(format!(
+            "{shown} was replaced while sudo ran, so the capability may be on another file; check it with `getcap {shown}`",
+            shown = real.display()
+        )));
+    }
     Ok(if status.success() {
         Ok(())
     } else {
         Err(format!(
             "`sudo setcap {CAPABILITY} {}` did not succeed ({status})",
-            copy.display()
+            real.display()
         ))
     })
 }
@@ -284,7 +336,7 @@ mod tests {
 
         assert!(install_binary(&source, &copy).unwrap());
         assert!(is_copy_of(&copy, &source).unwrap());
-        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(
             !install_binary(&source, &copy).unwrap(),
             "a matching copy keeps its capability"
@@ -297,5 +349,49 @@ mod tests {
 
         assert!(remove_binary(&copy).unwrap());
         assert!(!remove_binary(&copy).unwrap());
+    }
+
+    #[test]
+    fn a_matching_copy_that_others_can_run_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        fs::write(&source, b"binary").unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        install_binary(&source, &copy).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(install_binary(&source, &copy).unwrap());
+        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(open_copy(&copy).is_ok());
+        assert!(!install_binary(&source, &copy).unwrap());
+    }
+
+    #[test]
+    fn only_the_owners_private_copy_is_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        fs::write(&source, b"binary").unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        install_binary(&source, &copy).unwrap();
+        assert!(open_copy(&copy).is_ok());
+
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open_copy(&copy).is_err(), "others could run it");
+        assert!(grant_low_ports(&copy).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_symlink_in_place_of_the_copy_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("python3");
+        fs::write(&target, b"interpreter").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &copy).unwrap();
+
+        assert!(open_copy(&copy).is_err());
+        let refused = grant_low_ports(&copy).unwrap().unwrap_err();
+        assert!(refused.contains("refusing"), "{refused}");
     }
 }
