@@ -105,7 +105,7 @@ impl Proxy {
         }
         let browser_origin = parts.headers.get(header::ORIGIN).cloned();
         if let Some(presented) = unified::present(origin, sent_origin, sent_referer) {
-            self.present(host, &mut parts.headers, presented);
+            let _ = self.present(host, &mut parts.headers, presented);
         }
         Some(Converted { browser_origin })
     }

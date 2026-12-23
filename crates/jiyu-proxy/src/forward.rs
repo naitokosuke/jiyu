@@ -834,6 +834,7 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     let converted = proxy.convert_request(host, &mut parts);
+    let mut origin_presented = false;
     if converted.is_none()
         && let Some(rewrite) = &rewrite
     {
@@ -843,7 +844,7 @@ async fn forward(
             header_text(&parts.headers, header::REFERER),
         );
         if let Some(presented) = presented {
-            proxy.present(host, &mut parts.headers, presented);
+            origin_presented = proxy.present(host, &mut parts.headers, presented);
         }
     }
     let mut template = Template::new(parts, upgrade, &conn, hops);
@@ -973,7 +974,7 @@ async fn forward(
     }
     if let Some(converted) = &converted {
         converted.answer(res.headers_mut());
-    } else if (rewrite.is_some() || allow_cors.is_some())
+    } else if (origin_presented || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -1177,7 +1178,11 @@ fn request_host<B>(req: &Request<B>) -> Option<String> {
 }
 
 impl Proxy {
-    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) {
+    /// Whether the upstream was shown another `Origin` than the browser
+    /// sent: only then is an answer's `Access-Control-Allow-Origin` put back
+    /// to the browser's, since otherwise it is the upstream's own answer to
+    /// the page.
+    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) -> bool {
         let record = presented.apply(|which, value| {
             let name = match which {
                 decide::Header::Origin => header::ORIGIN,
@@ -1188,6 +1193,7 @@ impl Proxy {
             }
         });
         self.note_rewrite(host, &record);
+        record.origin.presented().is_some()
     }
 
     fn note_rewrite(&self, host: &str, record: &decide::Record) {

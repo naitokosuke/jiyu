@@ -338,8 +338,7 @@ impl State {
         let Some(presented) = presented else {
             return false;
         };
-        self.proxy.present(host, headers, presented);
-        true
+        self.proxy.present(host, headers, presented)
     }
 
     async fn send(
