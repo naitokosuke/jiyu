@@ -73,7 +73,9 @@ pub async fn run(mut parts: Parts) {
         approvals: parts.approvals,
         held: Mutex::new(None),
     };
-    tokio::spawn(jiyu_proxy::serve_intercept(
+    parts.publish.send_replace(Some(addr));
+    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    jiyu_proxy::serve_intercept(
         listener,
         parts.proxy,
         jiyu_proxy::Intercept {
@@ -81,9 +83,8 @@ pub async fn run(mut parts: Parts) {
             ca_dir: parts.ca_dir,
             upstream_roots: Arc::new(jiyu_platform::trust::system_certificates),
         },
-    ));
-    parts.publish.send_replace(Some(addr));
-    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    )
+    .await;
 }
 
 /// The port the browser is pointed at, bound as `TcpListener::bind` would.
@@ -196,7 +197,7 @@ mod tests {
         let (core, mut rows) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
-        tokio::spawn(run(Parts {
+        let running = tokio::spawn(run(Parts {
             proxy: super::super::reserve::no_proxy(),
             servers,
             approvals,
@@ -233,6 +234,12 @@ mod tests {
         *freed.lock().unwrap() = Some(listener);
         assert_eq!(next_row(&mut rows).await, Check::Ok, "taken at the next check");
         assert_eq!(published.borrow().as_deref(), Some(addr.as_str()));
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            !running.is_finished(),
+            "the daemon counts this task's end as a failure and exits, so it serves for as long as it runs"
+        );
     }
 
     #[test]
