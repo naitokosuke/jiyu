@@ -84,7 +84,7 @@ mod tests {
         assert!(!covers(dir.path(), test()));
         assert_eq!(in_effect(Tld::LOCALHOST, dir.path()), Tld::LOCALHOST);
 
-        jiyu_pki::ca::generate(dir.path(), &["test"]).unwrap();
+        jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
         assert_eq!(in_effect(test(), dir.path()), test());
         assert_eq!(vouched_for(dir.path()), Some(test()));
     }

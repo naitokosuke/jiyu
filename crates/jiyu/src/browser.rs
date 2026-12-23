@@ -85,7 +85,7 @@ async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
     if !crate::config::ProjectConfig::of(&file).needs_approval()
-        || crate::approval::current().await.approves(&file.project)
+        || crate::approval::current().await.ok()?.approves(&file.project)
     {
         return None;
     }
@@ -129,9 +129,7 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
 /// Made here, without privileges, the first time it is needed; the daemon
 /// reads it at the first domain it intercepts.
 fn pin(dir: &Path) -> anyhow::Result<String> {
-    if !jiyu_pki::ca::exists(dir) {
-        jiyu_pki::ca::generate_browser(dir)?;
-    }
+    jiyu_pki::ca::generate_browser(dir)?;
     Ok(jiyu_pki::Authority::load(dir)?.pin())
 }
 
