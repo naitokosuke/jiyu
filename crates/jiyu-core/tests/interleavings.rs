@@ -389,6 +389,7 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                     id,
                     process_name: "postgres".into(),
                     reason: "known non-HTTP service".into(),
+                    never_the_users: false,
                 },
                 now,
             )?;

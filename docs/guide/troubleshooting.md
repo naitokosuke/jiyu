@@ -54,11 +54,20 @@ jiyu ls --all
 理由として出るのは、無視リストに該当した、HTTP として応答しなかった、Docker 由来だった、デバッガのポートだった、開発サーバーだと見分けられなかった、などです。
 Docker 由来のポートは既定で対象外で、後で説明する `jiyu register <port>` で結び付けたものだけが対象になります。
 
-jiyu が開発サーバーとみなすのは、登録したコマンドで起動したものだけです。
+jiyu が開発サーバーとみなすのは、設定の `dev_commands` にあるコマンドで起動したものだけです。
 `pnpm dev`、`npm run dev`、`vp run dev`、`cargo run` などの定番のコマンドは、preset として最初から登録してあります。
-`jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示します。
-それ以外のコマンドで起動する場合は、そのコマンドを設定の `dev_commands` に登録してください。
-`jiyu run -- <command>` で起動する方法もあります。
+`jiyu ls --all` は、一致しなかったプロセスとその祖先のコマンドラインを、次の一手とともに示します。
+
+```text
+Not assigned:
+port 3000  pid 4121  node  not started by a command in `dev_commands` (ran: node server.js, under: zsh) → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`
+(and 9 listeners that are jiyu's own, another user's, or outside your home directory and every Git repository; `jiyu ls --json` lists every one)
+```
+
+一致しなかったコマンドで起動する場合は、そのコマンドを `dev_commands` に足してください。
+`jiyu run -- <command>` で起動する方法と、そのディレクトリで `jiyu register <port>` を実行してポートを結び付ける方法もあります。
+最後の行は、jiyu 自身の待ち受けや OS のサービスのように、利用者の開発サーバーではありえないものの数です。
+一つずつ確かめたいときは、`jiyu ls --json` を使用してください。
 
 テストの実行中に立ち上がるサーバー (`cargo test` や `pnpm test` の下で立ち上がるもの) は、登録したコマンドと一致しません。
 そのため、こうしたサーバーに URL は割り当てられません。

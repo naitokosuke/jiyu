@@ -251,4 +251,6 @@ pub struct ExcludedServer {
     pub port: u16,
     pub process_name: String,
     pub reason: String,
+    #[serde(default)]
+    pub never_the_users: bool,
 }

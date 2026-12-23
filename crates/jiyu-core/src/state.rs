@@ -46,6 +46,7 @@ pub enum Msg {
         id: ServerId,
         process_name: String,
         reason: String,
+        never_the_users: bool,
     },
     Reclaim {
         keys: Vec<Key>,
@@ -88,10 +89,17 @@ pub struct Announcement {
     pub upstream: Upstream,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NotAssigned {
+    process_name: String,
+    reason: String,
+    never_the_users: bool,
+}
+
 #[derive(Clone)]
 pub struct State {
     registry: Registry,
-    excluded: BTreeMap<ServerId, (String, String)>,
+    excluded: BTreeMap<ServerId, NotAssigned>,
     /// The detector reports a server once, when it appears (ADR 0007), so
     /// the core keeps what it was told: the ports coming back have to name
     /// these servers without the user restarting anything they are running
@@ -266,10 +274,18 @@ impl State {
                 id,
                 process_name,
                 reason,
+                never_the_users,
             } => {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
                 self.withheld.remove(&id);
-                self.excluded.insert(id, (process_name, reason));
+                self.excluded.insert(
+                    id,
+                    NotAssigned {
+                        process_name,
+                        reason,
+                        never_the_users,
+                    },
+                );
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
@@ -432,15 +448,17 @@ impl State {
             port: id.port,
             process_name: server.process_name.clone(),
             reason: NO_STANDARD_PORTS.to_owned(),
+            never_the_users: false,
         });
         let excluded = self
             .excluded
             .iter()
-            .map(|(id, (process_name, reason))| ExcludedServer {
+            .map(|(id, not_assigned)| ExcludedServer {
                 pid: id.pid,
                 port: id.port,
-                process_name: process_name.clone(),
-                reason: reason.clone(),
+                process_name: not_assigned.process_name.clone(),
+                reason: not_assigned.reason.clone(),
+                never_the_users: not_assigned.never_the_users,
             })
             .chain(withheld)
             .collect();
@@ -797,6 +815,7 @@ mod tests {
             id: ServerId { pid: 9, port: 5432 },
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            never_the_users: false,
         };
         assert!(!state.step(excluded, 2).persist);
 
@@ -1304,6 +1323,7 @@ mod properties {
                 id: ServerId { pid, port },
                 process_name: "node".into(),
                 reason: "the test said so".into(),
+                never_the_users: false,
             },
             Op::Reclaim { nth } => Msg::Reclaim {
                 keys: state

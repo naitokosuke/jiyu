@@ -238,7 +238,7 @@ pub async fn run(
                     let (candidate, decision) = latest[&id].clone();
                     match decision.exclusion {
                         Some(reason) => {
-                            send(&core, excluded(&candidate, reason.to_string())).await;
+                            send(&core, excluded(&candidate, Some(&reason), reason.to_string())).await;
                         }
                         None => start_probe(candidate, decision.placement, Pending::new(), probe_tx.clone()),
                     }
@@ -656,7 +656,7 @@ async fn handle_probe(
         } => {
             retries.insert(result.id, (Instant::now() + after, pending));
             if let Some(notice) = notice {
-                send(core, excluded(candidate, notice.to_owned())).await;
+                send(core, excluded(candidate, None, notice.to_owned())).await;
             }
             return;
         }
@@ -695,14 +695,21 @@ async fn handle_probe(
         },
         Verdict::NotHttp(why) => why.reason().to_owned(),
     };
-    send(core, excluded(candidate, reason)).await;
+    send(core, excluded(candidate, None, reason)).await;
 }
 
-fn excluded(candidate: &Candidate, reason: String) -> Msg {
+fn excluded(candidate: &Candidate, exclusion: Option<&Exclusion>, reason: String) -> Msg {
+    let never_the_users = jiyu_core::judge::never_the_users(
+        exclusion,
+        candidate.cwd.as_deref(),
+        std::env::home_dir().as_deref(),
+        |dir| git::place(dir).worktree.is_some(),
+    );
     Msg::Excluded {
         id: candidate.id,
         process_name: candidate.process_name.clone(),
         reason,
+        never_the_users,
     }
 }
 

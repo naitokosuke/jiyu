@@ -623,7 +623,9 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded
+            .reason
+            .starts_with("not started by a command in `dev_commands`"),
         "{}",
         excluded.reason
     );
@@ -631,6 +633,10 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
         excluded.reason.contains("helper_http_server"),
         "{}",
         excluded.reason
+    );
+    assert!(
+        !excluded.never_the_users,
+        "a server in a Git repository stays in the text list"
     );
     assert!(servers.running.iter().all(|r| r.pid != pid));
 }
@@ -675,7 +681,9 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
     let servers = wait_for(&mut users_view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded
+            .reason
+            .starts_with("not started by a command in `dev_commands`"),
         "{}",
         excluded.reason
     );

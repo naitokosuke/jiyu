@@ -359,6 +359,7 @@ async fn serves_the_latest_view_of_servers() {
             port: 5432,
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            never_the_users: false,
         }],
         ..Servers::default()
     };

@@ -117,6 +117,7 @@ fn full_servers() -> Servers {
             port: 9229,
             process_name: "node".to_owned(),
             reason: "port 9229".to_owned(),
+            never_the_users: false,
         }],
         health: vec![HealthStatus {
             item: "trust".to_owned(),
@@ -181,7 +182,7 @@ fn full_servers_json() -> Value {
             "place": {"worktree": null, "repo": null, "branch": null, "dir": "/tmp/blog"},
             "last_used": 1_700_000_000
         }],
-        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229"}],
+        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229", "never_the_users": false}],
         "health": [{
             "item": "trust",
             "ok": false,
@@ -383,8 +384,9 @@ fn servers_from_an_older_daemon_still_read() {
             "process_name": "node"
         }],
         "stopped": [],
-        "excluded": []
+        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229"}]
     }));
+    assert!(!servers.excluded[0].never_the_users);
     let server = &servers.running[0];
     assert_eq!(server.url, "https://main.shop.localhost");
     assert_eq!(server.collides_with, None);

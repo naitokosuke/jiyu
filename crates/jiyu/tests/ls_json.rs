@@ -49,6 +49,7 @@ fn servers() -> Servers {
             port: 9229,
             process_name: "node".to_owned(),
             reason: "port 9229".to_owned(),
+            never_the_users: false,
         }],
         health: vec![HealthStatus {
             item: "trust".to_owned(),
@@ -91,7 +92,7 @@ fn expected() -> Value {
             "place": {"worktree": null, "repo": null, "branch": null, "dir": "/nonexistent/jiyu-ls-json/blog"},
             "last_used": 1_700_000_000
         }],
-        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229"}],
+        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229", "never_the_users": false}],
         "health": [{
             "item": "trust",
             "ok": false,

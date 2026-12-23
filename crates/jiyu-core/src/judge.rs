@@ -57,7 +57,7 @@ impl fmt::Display for Exclusion {
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
             Exclusion::NotRegistered { commands } => {
-                write!(f, "not started by a registered command")?;
+                write!(f, "not started by a command in `dev_commands`")?;
                 if let Some(ran) = commands.first() {
                     write!(f, " (ran: {ran}")?;
                     if let Some(under) = commands.get(1) {
@@ -65,7 +65,11 @@ impl fmt::Display for Exclusion {
                     }
                     write!(f, ")")?;
                 }
-                Ok(())
+                write!(
+                    f,
+                    " → start it with `jiyu run -- <command>`, add the command to `dev_commands`, \
+                     or tie the port with `jiyu register <port>`"
+                )
             }
             Exclusion::Renamed { title } => write!(
                 f,
@@ -266,6 +270,21 @@ fn rule<'a>(facts: &Facts<'a>) -> Rule<'a> {
     Rule::NotRegistered(started.commands)
 }
 
+pub fn never_the_users(
+    exclusion: Option<&Exclusion>,
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    in_repository: impl FnOnce(&Path) -> bool,
+) -> bool {
+    if matches!(exclusion, Some(Exclusion::OwnProcess | Exclusion::OtherUser)) {
+        return true;
+    }
+    match (cwd, home) {
+        (Some(cwd), Some(home)) => !cwd.starts_with(home) && !in_repository(cwd),
+        _ => false,
+    }
+}
+
 fn cheap_exclusion<'a>(facts: &Facts<'a>) -> Option<Rule<'a>> {
     if !facts.own_user {
         return Some(Rule::OtherUser);
@@ -294,6 +313,77 @@ fn cheap_exclusion<'a>(facts: &Facts<'a>) -> Option<Rule<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jiyu_itself_and_other_users_are_never_the_users_server() {
+        let home = Some(Path::new("/Users/a"));
+        let cwd = Some(Path::new("/Users/a/src/shop"));
+        assert!(never_the_users(Some(&Exclusion::OwnProcess), cwd, home, |_| true));
+        assert!(never_the_users(Some(&Exclusion::OtherUser), None, home, |_| true));
+    }
+
+    #[test]
+    fn a_process_outside_home_and_every_repository_is_never_the_users_server() {
+        let home = Some(Path::new("/Users/a"));
+        let not_registered = Exclusion::NotRegistered {
+            commands: vec!["rapportd".into()],
+        };
+        assert!(never_the_users(
+            Some(&not_registered),
+            Some(Path::new("/")),
+            home,
+            |_| false
+        ));
+        assert!(never_the_users(
+            None,
+            Some(Path::new("/usr/libexec")),
+            home,
+            |_| false
+        ));
+        assert!(never_the_users(
+            Some(&not_registered),
+            Some(Path::new("/Users/ab")),
+            home,
+            |_| false
+        ));
+    }
+
+    #[test]
+    fn a_process_in_home_or_in_a_repository_or_unplaced_may_be_the_users() {
+        let home = Some(Path::new("/Users/a"));
+        let not_registered = Exclusion::NotRegistered {
+            commands: vec!["node server.js".into()],
+        };
+        let mut asked = false;
+        assert!(!never_the_users(
+            Some(&not_registered),
+            Some(Path::new("/Users/a/src/shop")),
+            home,
+            |_| {
+                asked = true;
+                false
+            }
+        ));
+        assert!(!asked, "a directory in home needs no repository lookup");
+        assert!(!never_the_users(
+            Some(&not_registered),
+            Some(Path::new("/workspace/shop")),
+            home,
+            |dir| dir == Path::new("/workspace/shop")
+        ));
+        assert!(!never_the_users(
+            Some(&Exclusion::UnknownDirectory),
+            None,
+            home,
+            |_| false
+        ));
+        assert!(!never_the_users(
+            Some(&not_registered),
+            Some(Path::new("/")),
+            None,
+            |_| false
+        ));
+    }
 
     fn plain(name: &'static str, port: u16) -> Facts<'static> {
         Facts {

@@ -191,9 +191,10 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     }
     if !servers.excluded.is_empty() {
         out.push_str("\nNot assigned:\n");
-        let rows: Vec<Row> = servers
-            .excluded
-            .iter()
+        let (others, theirs): (Vec<_>, Vec<_>) =
+            servers.excluded.iter().partition(|server| server.never_the_users);
+        let rows: Vec<Row> = theirs
+            .into_iter()
             .map(|server| {
                 let mut row = Row::new([
                     format!("port {}", server.port),
@@ -205,6 +206,17 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
             })
             .collect();
         out.push_str(&table(&rows));
+        if !others.is_empty() {
+            let (count, which) = match others.len() {
+                1 => ("1 listener".to_owned(), "is"),
+                n => (format!("{n} listeners"), "are"),
+            };
+            let _ = writeln!(
+                out,
+                "(and {count} that {which} jiyu's own, another user's, or outside your home \
+                 directory and every Git repository; `jiyu ls --json` lists every one)"
+            );
+        }
     }
     out
 }
@@ -738,6 +750,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: "listening on the port held for the unified origin of `shop`".into(),
+                never_the_users: false,
             }],
             ..Servers::default()
         };
@@ -1103,6 +1116,7 @@ mod tests {
             port: 5432,
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            never_the_users: false,
         });
 
         let short = ls(&servers, false);
@@ -1128,13 +1142,15 @@ mod tests {
                 pid: 717,
                 port: 49152,
                 process_name: "rapportd".into(),
-                reason: "not started by a registered command (ran: rapportd)".into(),
+                reason: "not started by a command in `dev_commands` (ran: rapportd)".into(),
+                never_the_users: true,
             },
             ExcludedServer {
                 pid: 9,
                 port: 5432,
                 process_name: "postgres".into(),
                 reason: "known non-HTTP service (postgres)".into(),
+                never_the_users: false,
             },
         ];
         assert_eq!(
@@ -1147,9 +1163,52 @@ mod tests {
              https://old.shop.localhost  shop  main\n\
              \n\
              Not assigned:\n\
-             port 49152  pid 717  rapportd  not started by a registered command (ran: rapportd)\n\
-             port 5432   pid 9    postgres  known non-HTTP service (postgres)\n"
+             port 5432  pid 9  postgres  known non-HTTP service (postgres)\n\
+             (and 1 listener that is jiyu's own, another user's, or outside your home directory \
+             and every Git repository; `jiyu ls --json` lists every one)\n"
         );
+    }
+
+    #[test]
+    fn ls_folds_the_listeners_that_are_never_the_users_into_one_line() {
+        let system = |pid, port, name: &str| ExcludedServer {
+            pid,
+            port,
+            process_name: name.into(),
+            reason: format!("not started by a command in `dev_commands` (ran: {name})"),
+            never_the_users: true,
+        };
+        let mut servers = Servers {
+            excluded: vec![
+                system(717, 49152, "rapportd"),
+                system(737, 5000, "ControlCenter"),
+                system(1014, 443, "jiyu"),
+            ],
+            ..Servers::default()
+        };
+        let out = ls(&servers, true);
+        assert!(
+            out.ends_with(
+                "Not assigned:\n(and 3 listeners that are jiyu's own, another user's, or outside \
+                 your home directory and every Git repository; `jiyu ls --json` lists every one)\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("rapportd"), "{out}");
+
+        servers.excluded.push(ExcludedServer {
+            pid: 4000,
+            port: 3000,
+            process_name: "node".into(),
+            reason: "not started by a command in `dev_commands` (ran: node server.js)".into(),
+            never_the_users: false,
+        });
+        let out = ls(&servers, true);
+        assert!(
+            out.contains("Not assigned:\nport 3000  pid 4000  node  not started by"),
+            "{out}"
+        );
+        assert!(!ls(&servers, false).contains("Not assigned"));
     }
 
     #[test]
