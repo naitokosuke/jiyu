@@ -68,7 +68,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     // resolver file when it starts (`crate::daemon::dns`).
     name_resolution_step(&ask)?;
 
-    shell_hook_step(&ask, &home)?;
+    let hook_added = shell_hook_step(&ask, &home)?;
 
     let socket = jiyu_platform::paths::control_socket()?;
     if client::status(&socket).await.is_ok() && !service::is_loaded() {
@@ -97,11 +97,11 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         }
     } else {
         Choices::set(&[Item::Autostart, Item::StandardPorts], true)?;
-        println!("- Skipped. Run `jiyu daemon run` yourself when you want jiyu.");
+        print!("{}", declined_start_said());
         return Ok(ExitCode::SUCCESS);
     }
 
-    notifications_step(&ask).await?;
+    let notifies = notifications_step(&ask).await?;
 
     println!();
     match client::servers(&socket).await {
@@ -111,7 +111,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         }
         _ => {}
     }
-    println!("That's all. Start your dev servers as usual; each gets its URL within a few seconds.");
+    print!("{}", closing(notifies, hook_added));
     // Said last as well as where it happened, so that a run which finished
     // without the trust it asked for does not read as one where everything
     // worked (requirements: 縮退したまま成功したかのように振る舞わない).
@@ -278,13 +278,13 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
+fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<bool> {
     let shells = ssr::shells_in_use(home);
     if shells.is_empty() {
         println!(
             "- No zsh, bash, or fish setup found. For SSR, use `jiyu run -- <command>` or `jiyu ca-env`."
         );
-        return Ok(());
+        return Ok(false);
     }
     let missing: Vec<_> = shells
         .iter()
@@ -294,7 +294,7 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
     if missing.is_empty() {
         Choices::set(&[Item::ShellHook], false)?;
         println!("✓ Dev servers started from your shells trust jiyu's CA for SSR.");
-        return Ok(());
+        return Ok(false);
     }
     let targets: Vec<String> = missing
         .iter()
@@ -307,19 +307,21 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         targets.join(", ")
     ))? {
         Choices::set(&[Item::ShellHook], false)?;
-        if install_shell_hooks(home, &missing)? {
+        let added = install_shell_hooks(home, &missing)?;
+        if added {
             println!(
                 "✓ New shells set the CA variables and keep jiyu's names out of a proxy; \
                  terminals already open need a restart."
             );
         }
+        Ok(added)
     } else {
         Choices::set(&[Item::ShellHook], true)?;
         println!(
             "- Skipped. `jiyu run -- <command>` and `eval \"$(jiyu ca-env)\"` do the same when you need it."
         );
+        Ok(false)
     }
-    Ok(())
 }
 
 pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<bool> {
@@ -345,18 +347,23 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
     Ok(all_added)
 }
 
-async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
+async fn notifications_step(ask: &Asker) -> anyhow::Result<bool> {
     match notifications::query(false)? {
         None => {
             println!("! jiyu.app is missing, so jiyu cannot show notifications; run `jiyu doctor --fix`.");
+            Ok(false)
         }
         Some(Permission::Allowed) => {
             crate::choices::record(&[Item::Notifications], false).await?;
             println!("✓ jiyu shows a notification when a dev server gets a new URL.");
+            Ok(true)
         }
-        Some(Permission::Denied) => println!(
-            "! Notifications from jiyu are turned off. Turn them on in System Settings > Notifications > jiyu."
-        ),
+        Some(Permission::Denied) => {
+            println!(
+                "! Notifications from jiyu are turned off. Turn them on in System Settings > Notifications > jiyu."
+            );
+            Ok(false)
+        }
         Some(Permission::NotDetermined) => {
             if ask.yes(
                 "Show a notification when a dev server gets a new URL? Clicking it copies the URL. \
@@ -367,21 +374,47 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<()> {
                 match notifications::query(true)? {
                     Some(Permission::Allowed) => {
                         println!("✓ jiyu shows a notification when a dev server gets a new URL.");
+                        Ok(true)
                     }
-                    Some(Permission::Denied) => println!(
-                        "- Notifications stay off. Turn them on later in System Settings > Notifications > jiyu."
-                    ),
-                    _ => println!("  No answer yet; macOS keeps the prompt until you answer it."),
+                    Some(Permission::Denied) => {
+                        println!(
+                            "- Notifications stay off. Turn them on later in System Settings > Notifications > jiyu."
+                        );
+                        Ok(false)
+                    }
+                    _ => {
+                        println!("  No answer yet; macOS keeps the prompt until you answer it.");
+                        Ok(false)
+                    }
                 }
             } else {
                 // The daemon is running by now and owns the file: written
                 // here, the answer would be lost at its next save.
                 crate::choices::record(&[Item::Notifications], true).await?;
                 println!("- Skipped. `jiyu ls` and `jiyu watch` still show new URLs.");
+                Ok(false)
             }
         }
     }
-    Ok(())
+}
+
+fn declined_start_said() -> String {
+    "- Skipped. Without launchd, jiyu has no ports 80 and 443, so it gives out no URLs.\n  \
+     Run `jiyu init` again, or `jiyu doctor --fix`, when you want jiyu.\n"
+        .to_owned()
+}
+
+fn closing(notifies: bool, hook_added: bool) -> String {
+    let mut out = format!(
+        "That's all. Start a dev server as usual; within a few seconds jiyu gives it a URL \
+         and opens it in a background browser tab{}.\n\
+         `jiyu ls` lists the URLs, and `jiyu open` opens the one for the project you are in.\n",
+        if notifies { ", with a notification" } else { "" }
+    );
+    if hook_added {
+        out.push_str("Restart terminals that were already open, so SSR in them trusts jiyu's CA.\n");
+    }
+    out
 }
 
 pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
@@ -746,6 +779,33 @@ mod tests {
         assert_eq!(asked, 0);
         assert!(said.contains("trust = false"), "{said}");
         assert!(!said.contains("sudo"), "{said}");
+    }
+
+    #[test]
+    fn declining_start_at_login_says_there_are_no_urls_and_how_to_turn_it_on() {
+        let said = declined_start_said();
+        assert!(said.contains("no ports 80 and 443"), "{said}");
+        assert!(said.contains("no URLs"), "{said}");
+        assert!(said.contains("`jiyu doctor --fix`"), "{said}");
+        assert!(said.contains("`jiyu init`"), "{said}");
+        assert!(!said.contains("daemon run"), "{said}");
+    }
+
+    #[test]
+    fn the_closing_lines_say_how_to_see_the_first_url() {
+        let said = closing(true, true);
+        assert!(said.contains("`jiyu ls`"), "{said}");
+        assert!(said.contains("`jiyu open`"), "{said}");
+        assert!(
+            said.contains("background browser tab, with a notification"),
+            "{said}"
+        );
+        assert!(said.contains("Restart terminals"), "{said}");
+        assert!(said.lines().count() <= 3, "{said}");
+
+        let said = closing(false, false);
+        assert!(!said.contains("notification"), "{said}");
+        assert!(!said.contains("Restart terminals"), "{said}");
     }
 
     #[test]

@@ -386,6 +386,112 @@ fn a_heading_is_read_as_its_commands() {
     assert!(commands[0].flags.is_empty());
 }
 
+const README: &str = "README.md";
+
+fn readme_commands(text: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            let line = line.strip_prefix("$ ").unwrap_or(line).trim();
+            if line.starts_with("jiyu ") {
+                commands.push(line.to_owned());
+            }
+            continue;
+        }
+        for (i, span) in line.split('`').enumerate() {
+            if i % 2 == 1 && span.starts_with("jiyu ") {
+                commands.push(span.to_owned());
+            }
+        }
+    }
+    commands
+}
+
+fn readme_mismatch(command: &str, built: &[Built]) -> Option<String> {
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let end = words.iter().position(|w| *w == "--").unwrap_or(words.len());
+    let words = &words[..end];
+    let Some(b) = built
+        .iter()
+        .filter(|b| b.path.len() <= words.len() && b.path.iter().zip(words).all(|(p, w)| p == w))
+        .max_by_key(|b| b.path.len())
+    else {
+        return Some(format!(
+            "{README} names `{command}`, and clap has no such command"
+        ));
+    };
+    let unknown: Vec<&str> = words
+        .iter()
+        .filter(|w| w.starts_with('-'))
+        .filter(|w| {
+            !b.flags.iter().any(|f| match w.strip_prefix("--") {
+                Some(long) => f.long.as_deref() == Some(long),
+                None => w[1..].chars().eq(f.short),
+            })
+        })
+        .copied()
+        .collect();
+    (!unknown.is_empty()).then(|| {
+        format!(
+            "{README} names `{command}`, and clap has no `{}` on it",
+            unknown.join("`, `")
+        )
+    })
+}
+
+#[test]
+fn the_readme_names_the_commands_that_exist() {
+    let built = built();
+    let commands = readme_commands(&read(README));
+    let mut mismatches: Vec<String> = [
+        "jiyu init",
+        "jiyu ls",
+        "jiyu open",
+        "jiyu doctor",
+        "jiyu doctor --fix",
+        "jiyu ls --all",
+        "jiyu logs",
+    ]
+    .iter()
+    .filter(|needed| !commands.iter().any(|c| c == *needed))
+    .map(|needed| format!("{README} does not name `{needed}`"))
+    .collect();
+    mismatches.extend(commands.iter().filter_map(|c| readme_mismatch(c, &built)));
+    assert_none("the README and the CLI", &mismatches);
+}
+
+#[test]
+fn a_readme_command_is_checked_against_clap() {
+    let built = built();
+    assert_eq!(readme_mismatch("jiyu ls --all", &built), None);
+    assert_eq!(readme_mismatch("jiyu daemon run", &built), None);
+    assert_eq!(readme_mismatch("jiyu run -- pnpm dev", &built), None);
+    assert!(readme_mismatch("jiyu ls --everything", &built).is_some());
+    assert!(readme_mismatch("jiyu repair", &built).is_some());
+    assert_eq!(
+        readme_commands("Run `jiyu ls` or `cargo run`\n```text\n$ jiyu open\n```\n"),
+        ["jiyu ls", "jiyu open"]
+    );
+}
+
+#[test]
+fn the_readme_installs_jiyu_before_it_runs_jiyu_init() {
+    let readme = read(README);
+    let install = readme
+        .find("install.sh | sh")
+        .expect("README.md shows the install script");
+    let init = readme.find("jiyu init").expect("README.md names `jiyu init`");
+    assert!(
+        install < init,
+        "README.md names `jiyu init` before it shows how to install jiyu"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The settings files
 

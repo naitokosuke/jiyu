@@ -206,7 +206,7 @@ OS 自身のプロキシ設定 (システム設定のプロキシ) は、jiyu �
 ## デーモンにつながらない
 
 デーモンにつながらないことには、`jiyu doctor` ではなく、`jiyu ls`、`jiyu url`、`jiyu watch` などを実行したときに気付くことになります。
-そのため、デーモンに尋ねるコマンドは、デーモンにつながらなかったときに、つながらない理由と `jiyu doctor --fix` をその場で示します。
+そのため、デーモンに尋ねるコマンドは、デーモンにつながらなかったときに、つながらない理由と次にする操作をその場で示します。
 `jiyu ls`、`jiyu url`、`jiyu open`、`jiyu watch`、`jiyu port`、`jiyu cors`、`jiyu logs`、`jiyu hosts add`、`jiyu register <port>` が、そのコマンドです。
 
 ```
@@ -217,11 +217,15 @@ error: No jiyu daemon answers at /Users/you/.local/state/jiyu/run/jiyu.sock. The
 jiyu のエラーは、どのコマンドでも `error:` で始まり、何が起きたかと次に何をすればよいかを示します。
 原因をさらにたどるときは、`JIYU_DEBUG=1 jiyu url` のように実行すると、エラーの連鎖をすべて表示します。
 
-示す状態は次の三つで、それぞれ直し方が異なります。
+示す状態は次の四つで、それぞれ直し方が異なります。
 
 * 繰り返し落ちて、launchd が起動をやめた状態
 * `jiyu init` をまだ済ませておらず、自動起動を登録していない状態
+* `jiyu init` で自動起動を断ったため、デーモンを起動するものが無い状態
 * 登録はあるのに、launchd がその job を持っていない状態
+
+`jiyu init` をまだ済ませていない状態では `jiyu init` を、ほかの状態では `jiyu doctor --fix` を案内します。
+`jiyu browser` と `jiyu doctor` も、`jiyu init` をまだ済ませていないマシンでは `jiyu init` を案内します。
 
 どれでもない場合 (job はあるのにソケットが答えないなど) は、そのことを示したうえで `jiyu doctor --fix` に案内します。
 

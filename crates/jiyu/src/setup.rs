@@ -11,14 +11,21 @@ use crate::init::Asker;
 
 pub async fn setup() -> anyhow::Result<ExitCode> {
     let root = approval::root(&std::env::current_dir()?);
-    let Some(file) = approval::read(&root) else {
-        println!(
-            "{} has no jiyu.toml or jiyu.json, so there is nothing to approve.",
-            root.display()
-        );
-        return Ok(ExitCode::SUCCESS);
+    let file = match approval::checked(&root) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            println!(
+                "{} has no jiyu.toml or jiyu.json, so there is nothing to approve.",
+                root.display()
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(refused) => {
+            println!("{}", refusal(&refused));
+            return Ok(ExitCode::FAILURE);
+        }
     };
-    let standing = approval::current().await.standing(&file.project);
+    let standing = approval::current().await?.standing(&file.project);
     print!("{}", shown(&file, standing));
     if standing == Standing::Approved {
         return Ok(ExitCode::SUCCESS);
@@ -40,6 +47,13 @@ pub async fn setup() -> anyhow::Result<ExitCode> {
     .await?;
     println!("✓ Approved. If the file changes, `jiyu ls` says so, and `jiyu setup` approves it again.");
     Ok(ExitCode::SUCCESS)
+}
+
+fn refusal(refused: &crate::projectfile::Refused) -> String {
+    format!(
+        "Not approved: {refused}. Make it a regular file of at most {} KiB in the worktree, then run `jiyu setup` again.",
+        crate::projectfile::LIMIT / 1024
+    )
 }
 
 fn shown(file: &ProjectFile, standing: Standing) -> String {
@@ -87,5 +101,27 @@ mod tests {
             "/src/shop/jiyu.toml is approved as it reads now.\n",
             "nothing to read through again"
         );
+    }
+
+    #[test]
+    fn a_config_jiyu_does_not_read_is_named_without_its_content() {
+        use crate::projectfile::tests::{fifo, link_to, outside_secret, oversized};
+        let home = outside_secret();
+        let linked = tempfile::tempdir().unwrap();
+        link_to(linked.path(), "jiyu.toml", &home.path().join("credentials"));
+        let piped = tempfile::tempdir().unwrap();
+        fifo(&piped.path().join("jiyu.toml"));
+        let large = tempfile::tempdir().unwrap();
+        oversized(&large.path().join("jiyu.json"));
+        for (root, why) in [
+            (&linked, "is a symbolic link"),
+            (&piped, "is not a regular file"),
+            (&large, "is larger than 64 KiB"),
+        ] {
+            let out = refusal(&approval::checked(root.path()).unwrap_err());
+            assert!(out.starts_with("Not approved: jiyu does not read "), "{out}");
+            assert!(out.contains(why), "{out}");
+            assert!(!out.contains("hunter2"), "{out}");
+        }
     }
 }

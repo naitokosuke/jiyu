@@ -82,6 +82,7 @@ async fn a_page_load_of_request_lines_against_the_limit_the_log_is_held_to() {
         limit / 1024 / 1024,
         limit / written,
     );
+    println!("measured: request log, per line = {per_line} bytes");
     assert!(
         per_line <= BYTES_PER_LINE,
         "a request line came to {per_line} bytes, past the {BYTES_PER_LINE} a line about one \
