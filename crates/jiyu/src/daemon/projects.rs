@@ -25,7 +25,7 @@ pub fn approved_by_host(servers: &Servers, approvals: &Approvals) -> ApprovedByH
         let root = server.place.root();
         let approved = by_root.entry(root).or_insert_with(|| {
             let file = crate::approval::approved(approvals, Path::new(root))?;
-            Some(crate::config::ProjectConfig::of(&file).approved())
+            Some(file.settings().proxy())
         });
         if let Some(approved) = approved {
             let host = server.host();

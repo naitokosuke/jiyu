@@ -10,9 +10,12 @@
 //! the content that was approved and not whatever the file says a moment
 //! later.
 
+mod settings;
+
 use std::path::{Path, PathBuf};
 
 pub use jiyu_core::approval::{Approvals, Project, Standing};
+pub use settings::{ApprovedSettings, Kind, needs_approval, summary, with_origin};
 
 use crate::client;
 use crate::store::{read_json_or_default, write_json};
@@ -24,6 +27,25 @@ pub struct ProjectFile {
     /// The content `project.digest` is the digest of.
     pub text: String,
     pub project: Project,
+}
+
+impl ProjectFile {
+    pub fn needs_approval(&self) -> bool {
+        needs_approval(&self.path, &self.text)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedProjectFile(ProjectFile);
+
+impl ApprovedProjectFile {
+    pub fn file(&self) -> &ProjectFile {
+        &self.0
+    }
+
+    pub fn settings(&self) -> ApprovedSettings {
+        ApprovedSettings::of(&self.0)
+    }
 }
 
 /// The directory whose config applies to `dir`: the root of its worktree,
@@ -43,12 +65,12 @@ pub fn checked(root: &Path) -> Result<Option<ProjectFile>, crate::projectfile::R
     Ok(crate::projectfile::read(root)?.map(|(path, bytes)| file_of(root, path, &bytes)))
 }
 
-fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
+pub(crate) fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
     ProjectFile {
         project: Project {
             root: root.to_owned(),
             repository: jiyu_detect::git::repository(root),
-            digest: digest(bytes),
+            digest: jiyu_pki::outbound::sha256_hex(bytes),
         },
         text: String::from_utf8_lossy(bytes).into_owned(),
         path,
@@ -56,20 +78,10 @@ fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
 }
 
 /// The project's config, when the user approved it as it reads now.
-pub fn approved(approvals: &Approvals, root: &Path) -> Option<ProjectFile> {
-    read(root).filter(|file| approvals.approves(&file.project))
-}
-
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
+pub fn approved(approvals: &Approvals, root: &Path) -> Option<ApprovedProjectFile> {
+    read(root)
+        .filter(|file| approvals.approves(&file.project))
+        .map(ApprovedProjectFile)
 }
 
 /// Records the change through the daemon, or in the file when no daemon
@@ -126,8 +138,9 @@ mod tests {
 
     #[test]
     fn the_digest_is_sha256_of_the_bytes() {
+        let file = file_of(Path::new("/project"), PathBuf::from("/project/jiyu.toml"), b"abc");
         assert_eq!(
-            digest(b"abc"),
+            file.project.digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -166,10 +179,63 @@ mod tests {
 
         approvals.approve(read(dir.path()).unwrap().project, 1);
         let file = approved(&approvals, dir.path()).expect("approved as it reads");
-        assert_eq!(file.text, "[services]\nweb = 5173\n");
+        assert_eq!(file.file().text, "[services]\nweb = 5173\n");
 
         std::fs::write(&config, "[services]\nweb = 3000\n").unwrap();
         assert_eq!(approved(&approvals, dir.path()), None, "an edit turns it off");
+    }
+
+    const EVERY_GATED_SETTING: &str = "intercept = [\"api.dev.example.com\"]\n\
+         [services]\nweb = 5173\n\
+         [unified_origin]\norigin = \"http://localhost:3000\"\n\
+         [rewrite.api]\norigin = \"http://localhost:3000\"\n\
+         [cors]\nallow = [\"api\"]\n\
+         [forward]\n\"/api\" = \"https://dev-api.example.com\"\n";
+
+    #[test]
+    fn an_unapproved_file_hands_out_only_the_settings_that_need_no_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jiyu.toml"), EVERY_GATED_SETTING).unwrap();
+        let file = read(dir.path()).unwrap();
+        assert!(file.needs_approval());
+        assert_eq!(approved(&Approvals::default(), dir.path()), None);
+
+        let open = serde_json::to_value(crate::config::project_config(dir.path())).unwrap();
+        assert_eq!(
+            open.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["dev_commands", "ignore", "services"]
+        );
+        assert_eq!(open["services"]["web"], 5173);
+    }
+
+    #[test]
+    fn the_settings_that_need_approval_come_from_the_content_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("jiyu.toml");
+        std::fs::write(&config, EVERY_GATED_SETTING).unwrap();
+        let mut approvals = Approvals::default();
+        approvals.approve(read(dir.path()).unwrap().project, 1);
+
+        let settings = approved(&approvals, dir.path()).unwrap().settings();
+        assert_eq!(
+            settings.unified_origin().origin.as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(settings.intercept(), ["api.dev.example.com"]);
+        let proxy = settings.proxy();
+        assert_eq!(
+            proxy.rewrites["api"].origin.as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(proxy.allow_cors, ["api"]);
+        assert_eq!(proxy.forwards["/api"], "https://dev-api.example.com");
+
+        std::fs::write(&config, EVERY_GATED_SETTING.replace("dev-api", "elsewhere")).unwrap();
+        assert_eq!(
+            approved(&approvals, dir.path()),
+            None,
+            "an edit hands out nothing"
+        );
     }
 
     #[tokio::test]

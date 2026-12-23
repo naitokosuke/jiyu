@@ -456,11 +456,7 @@ pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::
         };
         let listed = match approvals.standing(&file.project) {
             crate::approval::Standing::Changed => &mut servers.reapprove,
-            crate::approval::Standing::Unapproved
-                if crate::config::ProjectConfig::of(&file).needs_approval() =>
-            {
-                &mut servers.unapproved
-            }
+            crate::approval::Standing::Unapproved if file.needs_approval() => &mut servers.unapproved,
             _ => continue,
         };
         listed.push(jiyu_api::Reapprove {
@@ -750,7 +746,7 @@ mod tests {
             servers.running[0].branch_now,
             Some(BranchNow::Branch { name: "main".into() })
         );
-        let line = crate::cli::ls(&servers, false);
+        let line = crate::ls::ls(&servers, false);
         assert!(
             line.contains("shop  fix/cart  port 5173  pid 1  (now on main)"),
             "{line}"
@@ -758,7 +754,7 @@ mod tests {
 
         git(&root, &["checkout", "-q", "-b", "fix/cart"]);
         assert_eq!(branch_now(&servers), None);
-        assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
+        assert!(!crate::ls::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
     }
 
     #[test]

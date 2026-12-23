@@ -25,10 +25,9 @@ use hyper_util::rt::TokioIo;
 use jiyu_core::proxy as decide;
 use jiyu_core::unified::{Route, UnifiedOrigin};
 use jiyu_pki::Authority;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
 use rustls::sign::CertifiedKey;
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{ClientConfig, ServerConfig};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -437,19 +436,7 @@ pub async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
-        let _ = roots.add(cert);
-    }
-    if roots.is_empty() {
-        return Err("there are no CAs to check it against".to_owned());
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = jiyu_pki::outbound::client_config(&pem)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
