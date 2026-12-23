@@ -52,11 +52,10 @@ impl Item {
             | Item::Autostart
             | Item::Notifications
             | Item::ShellHook
-            | Item::NameResolution
-            | Item::Network => "jiyu doctor --fix",
+            | Item::NameResolution => "jiyu doctor --fix",
             // Freeing the port means stopping another program, which
             // `--fix` does not do; `jiyu doctor` names that program.
-            Item::Interception => "jiyu doctor",
+            Item::Interception | Item::Network => "jiyu doctor",
         }
     }
 
@@ -411,6 +410,14 @@ mod tests {
         assert_eq!(problems.len(), 1);
         assert!(!problems[0].lost);
         assert_eq!(problems[0].fix.as_deref(), Some("jiyu trust"));
+    }
+
+    #[test]
+    fn only_an_item_fix_can_always_act_on_is_sent_to_fix() {
+        assert_eq!(Item::Network.fix(), "jiyu doctor");
+        assert_eq!(Item::Interception.fix(), "jiyu doctor");
+        assert_eq!(Item::StandardPorts.fix(), "jiyu doctor --fix");
+        assert_eq!(Item::Trust.fix(), "jiyu trust");
     }
 
     #[test]
