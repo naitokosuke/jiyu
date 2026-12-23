@@ -30,7 +30,7 @@ fn verify_digest(tag: &str, digest: &str, bundle: &[u8]) -> anyhow::Result<()> {
     let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
         .context("the Sigstore trusted root built into this jiyu does not parse")?;
     let policy = VerificationPolicy::new(IdentityMatcher::Uri(signer(tag)), ISSUER);
-    let result = sigstore_verify::verify(hash, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
+    let result = sigstore_verify::verify(hash, &bundle, &policy, &root).map_err(|err| refusal(tag, err))?;
     if !(result.certificate_verified()
         && result.sct_verified()
         && result.tlog_verified()
@@ -54,23 +54,22 @@ fn verify_digest(tag: &str, digest: &str, bundle: &[u8]) -> anyhow::Result<()> {
     check_statement(tag, &statement(tag, &bundle)?, digest)
 }
 
-fn refusal(tag: &str, err: &Error) -> anyhow::Error {
-    match err {
+fn refusal(tag: &str, err: Error) -> anyhow::Error {
+    let said = match &err {
         Error::ArtifactMismatch { .. } => {
-            anyhow::anyhow!(
-                "{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed"
-            )
+            format!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed")
         }
-        Error::IdentityMismatch { actual, .. } => anyhow::anyhow!(
+        Error::IdentityMismatch { actual, .. } => format!(
             "{tag} was signed by {}, not by naitokosuke/jiyu's release.yml at refs/tags/{tag}; nothing was changed",
             actual.as_ref().map_or("an unknown identity", |san| san.as_str())
         ),
-        Error::IssuerMismatch { actual, .. } => anyhow::anyhow!(
+        Error::IssuerMismatch { actual, .. } => format!(
             "{tag} was signed through {}, not {ISSUER}; nothing was changed",
             actual.as_deref().unwrap_or("an unknown issuer")
         ),
-        _ => anyhow::anyhow!("the signature of {tag} did not verify ({err}); nothing was changed"),
-    }
+        _ => format!("the signature of {tag} did not verify; nothing was changed"),
+    };
+    anyhow::Error::new(err).context(said)
 }
 
 fn statement(tag: &str, bundle: &Bundle) -> anyhow::Result<Statement> {
@@ -176,6 +175,9 @@ pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow
 
 #[cfg(test)]
 mod tests {
+    use sigstore_verify::types::encoding::PayloadBytes;
+    use sigstore_verify::{SignedContent, TimestampError};
+
     use super::*;
 
     const TAG: &str = "v0.3.0";
@@ -396,32 +398,67 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_real_v020_bundle_with_one_payload_byte_changed_is_refused() {
-        assert!(verify_digest("v0.2.0", V020_DIGEST, &v020_flipped("/dsseEnvelope/payload", 40)).is_err());
+    fn refused_by_sigstore(result: anyhow::Result<()>) -> Error {
+        let err = result.unwrap_err();
+        assert!(
+            err.to_string().contains("did not verify; nothing was changed"),
+            "{err}"
+        );
+        err.downcast::<Error>().unwrap_or_else(|err| panic!("{err:?}"))
     }
 
     #[test]
-    fn the_real_v020_bundle_without_its_log_entry_is_refused() {
+    fn the_real_v020_bundle_with_its_statement_changed_fails_the_signature_check() {
+        let mut bundle: serde_json::Value = serde_json::from_str(V020_BUNDLE).unwrap();
+        let payload = bundle.pointer_mut("/dsseEnvelope/payload").unwrap();
+        let decoded = PayloadBytes::from_base64(payload.as_str().unwrap()).unwrap();
+        let mut statement: serde_json::Value = serde_json::from_slice(decoded.as_bytes()).unwrap();
+        statement["predicate"]["buildDefinition"]["buildType"] = "https://example.com/other".into();
+        *payload = PayloadBytes::new(serde_json::to_vec(&statement).unwrap())
+            .to_base64()
+            .into();
+
+        let err = refused_by_sigstore(verify_digest(
+            "v0.2.0",
+            V020_DIGEST,
+            &serde_json::to_vec(&bundle).unwrap(),
+        ));
+
         assert!(
-            verify_digest(
-                "v0.2.0",
-                V020_DIGEST,
-                &v020_without("/verificationMaterial", "tlogEntries")
-            )
-            .is_err()
+            matches!(
+                err,
+                Error::SignatureInvalid {
+                    content: SignedContent::DsseEnvelope,
+                    ..
+                }
+            ),
+            "{err:?}"
         );
     }
 
     #[test]
-    fn the_real_v020_bundle_without_its_certificate_is_refused() {
+    fn the_real_v020_bundle_without_its_log_entry_has_no_trusted_signing_time() {
+        let err = refused_by_sigstore(verify_digest(
+            "v0.2.0",
+            V020_DIGEST,
+            &v020_without("/verificationMaterial", "tlogEntries"),
+        ));
+
         assert!(
+            matches!(err, Error::Timestamp(TimestampError::NoVerifiedTimestamp(_))),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_real_v020_bundle_without_its_certificate_is_not_a_bundle() {
+        refused(
             verify_digest(
                 "v0.2.0",
                 V020_DIGEST,
-                &v020_without("/verificationMaterial", "certificate")
-            )
-            .is_err()
+                &v020_without("/verificationMaterial", "certificate"),
+            ),
+            "is not a Sigstore bundle",
         );
     }
 
