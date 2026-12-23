@@ -404,6 +404,98 @@ mod verification {
         assert_eq!(approvals.approves(&asked), approved);
     }
 
+    type Small = ApprovalsOf<bool, bool>;
+    type SmallPlace = ProjectOf<bool, bool>;
+    type SmallRecord = ApprovalOf<bool, bool>;
+
+    fn at_root(root: bool) -> SmallPlace {
+        SmallPlace {
+            root,
+            repository: kani::any(),
+            digest: kani::any(),
+        }
+    }
+
+    fn record(project: SmallPlace, at: u64) -> SmallRecord {
+        SmallRecord { project, at }
+    }
+
+    fn small(records: &[SmallRecord]) -> Small {
+        let mut approvals = Vec::with_capacity(records.len() + 1);
+        approvals.extend_from_slice(records);
+        Small { approvals }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    #[kani::solver(minisat)]
+    fn approve_over_one_record_replaces_it_only_at_its_root() {
+        let old = record(at_root(false), 0);
+        let mut approvals = small(&[old.clone()]);
+        let project = at_root(kani::any());
+
+        approvals.approve(project.clone(), 1);
+
+        let new = record(project.clone(), 1);
+        if project.root {
+            assert!(approvals.approvals == [old, new]);
+        } else {
+            assert!(approvals.approvals == [new]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn approve_over_two_records_keeps_the_other_root_in_place() {
+        let first = record(at_root(false), 0);
+        let second = record(at_root(true), 1);
+        let mut approvals = small(&[first.clone(), second.clone()]);
+        let project = at_root(kani::any());
+
+        approvals.approve(project.clone(), 2);
+
+        let kept = if project.root { first } else { second };
+        assert!(approvals.approvals == [kept, record(project, 2)]);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    #[kani::solver(minisat)]
+    fn approve_over_three_records_keeps_the_others_in_order() {
+        let records: [ApprovalOf<u8, bool>; 3] = [0u8, 1, 2].map(|root| ApprovalOf {
+            project: ProjectOf {
+                root,
+                repository: kani::any(),
+                digest: kani::any(),
+            },
+            at: u64::from(root),
+        });
+        let mut approvals = ApprovalsOf {
+            approvals: Vec::with_capacity(4),
+        };
+        approvals.approvals.extend_from_slice(&records);
+        let root: u8 = kani::any();
+        kani::assume(root < 4);
+        let project = ProjectOf {
+            root,
+            repository: kani::any(),
+            digest: kani::any(),
+        };
+
+        approvals.approve(project.clone(), 3);
+
+        let [a, b, c] = records;
+        let new = ApprovalOf { project, at: 3 };
+        let expected = match root {
+            0 => vec![b, c, new],
+            1 => vec![a, c, new],
+            2 => vec![a, b, new],
+            _ => vec![a, b, c, new],
+        };
+        assert!(approvals.approvals == expected);
+    }
+
     #[kani::proof]
     #[kani::unwind(4)]
     #[kani::solver(minisat)]

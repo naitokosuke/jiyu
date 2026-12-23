@@ -63,6 +63,11 @@ jobs:
             harnesses: >-
               --harness approval::verification::standing_answers_as_the_record_says
               --harness approval::verification::a_rewrite_carries_only_approved_content
+          - group: approval-approve
+            harnesses: >-
+              --harness approval::verification::approve_over_one_record_replaces_it_only_at_its_root
+              --harness approval::verification::approve_over_two_records_keeps_the_other_root_in_place
+              --harness approval::verification::approve_over_three_records_keeps_the_others_in_order
           - group: view
             harnesses: --harness view::verification::root_is_the_worktree_or_else_the_dir
     name: prove (${{ matrix.group }})
