@@ -173,4 +173,33 @@ mod tests {
             "shared on the local network"
         );
     }
+
+    #[test]
+    fn only_servers_with_a_network_url_are_listed_in_order_and_off_needs_no_daemon() {
+        let servers = jiyu_api::Servers {
+            running: vec![
+                jiyu_api::RunningServer {
+                    network_url: Some("https://b-shop.local".to_owned()),
+                    ..running("https://b.shop.localhost")
+                },
+                running("https://local-only.shop.localhost"),
+                jiyu_api::RunningServer {
+                    network_url: Some("https://a-shop.local".to_owned()),
+                    ..running("https://a.shop.localhost")
+                },
+            ],
+            health: vec![network_row(true, None)],
+            ..jiyu_api::Servers::default()
+        };
+        let finding = network_finding(true, Some(&servers));
+        assert_eq!(
+            finding.detail,
+            "shared on the local network\n\
+             https://b-shop.local  for https://b.shop.localhost\n\
+             https://a-shop.local  for https://a.shop.localhost"
+        );
+
+        let off = network_finding(false, None);
+        assert_eq!(off.state, State::Declined, "the setting's choice, daemon or not");
+    }
 }
