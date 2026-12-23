@@ -130,10 +130,7 @@ fn setup_checks() -> Vec<(Item, Check)> {
         let check = if shells.is_empty() || missing.is_empty() {
             Check::Ok
         } else {
-            failing(&format!(
-                "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
-                missing.join(", ")
-            ))
+            failing(&crate::ssr::not_sourced(&missing))
         };
         checks.push((Item::ShellHook, check));
     }

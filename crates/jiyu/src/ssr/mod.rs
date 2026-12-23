@@ -20,7 +20,8 @@ pub mod proxy;
 pub mod runtimes;
 
 pub use hook::{
-    Installed, Removed, install, is_installed, managed, shells_in_use, startup_file, startup_line, uninstall,
+    Installed, Removed, install, is_installed, managed, not_sourced, shells_in_use, startup_file,
+    startup_line, uninstall,
 };
 pub use runtimes::{Runtime, runtimes};
 
