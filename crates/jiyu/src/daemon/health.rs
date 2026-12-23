@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use jiyu_core::health::{Check, Item};
@@ -27,7 +26,7 @@ pub(super) fn every(item: Item) -> Duration {
 
 pub async fn check_trust(
     root: PathBuf,
-    config: Arc<crate::config::Live>,
+    config: crate::config::Watched,
     choices: watch::Receiver<BTreeSet<Item>>,
     core: mpsc::Sender<state::Incoming>,
 ) {
@@ -39,7 +38,7 @@ type AskTrust = fn(&Path) -> Result<bool, jiyu_platform::trust::TrustError>;
 async fn watch_trust(
     root: PathBuf,
     ask: AskTrust,
-    config: Arc<crate::config::Live>,
+    config: crate::config::Watched,
     mut choices: watch::Receiver<BTreeSet<Item>>,
     core: mpsc::Sender<state::Incoming>,
 ) {
@@ -63,7 +62,8 @@ async fn watch_trust(
             Ok(Err(err)) => failing(&format!("checking trust failed: {err}")),
             Err(err) => failing(&format!("checking trust failed: {err}")),
         };
-        if !report_trust(&core, config.get().trust, check).await {
+        let registers = config.borrow().trust;
+        if !report_trust(&core, registers, check).await {
             return;
         }
     }
@@ -171,23 +171,25 @@ const RESOLUTION_CONFIRM_AFTER: Duration = Duration::from_secs(3);
 /// same failure in jiyu's words instead of theirs.
 pub async fn watch_name_resolution(
     dns_error: Option<String>,
+    tld: Tld,
     routes: SharedRoutes,
     core: mpsc::Sender<state::Incoming>,
 ) {
-    watch_resolution(dns_error, routes, core, ask_the_machine).await;
+    watch_resolution(dns_error, tld, routes, core, ask_the_machine).await;
 }
 
 /// What the watcher asks, as a function a test can replace: the machine
 /// jiyu is developed on and the Linux the CI runs both answer for
 /// themselves, and neither can be made to lose a name (#162).
-type Ask = fn() -> bool;
+type Ask = fn(Tld) -> bool;
 
-fn ask_the_machine() -> bool {
-    crate::doctor::checks::resolves(crate::tld::current().as_str())
+fn ask_the_machine(tld: Tld) -> bool {
+    crate::doctor::checks::resolves(tld.as_str())
 }
 
 async fn watch_resolution(
     dns_error: Option<String>,
+    tld: Tld,
     routes: SharedRoutes,
     core: mpsc::Sender<state::Incoming>,
     ask: Ask,
@@ -199,7 +201,7 @@ async fn watch_resolution(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let Some(check) = resolution(dns_error.as_deref(), &routes, ask).await else {
+        let Some(check) = resolution(dns_error.as_deref(), tld, &routes, ask).await else {
             return;
         };
         if !send(&core, Item::NameResolution, check).await {
@@ -208,20 +210,18 @@ async fn watch_resolution(
     }
 }
 
-async fn resolution(dns_error: Option<&str>, routes: &RouteHub, ask: Ask) -> Option<Check> {
-    if resolves(ask).await? {
+async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Option<Check> {
+    if resolves(ask, tld).await? {
         return Some(Check::Ok);
     }
     tokio::time::sleep(RESOLUTION_CONFIRM_AFTER).await;
-    if resolves(ask).await? {
+    if resolves(ask, tld).await? {
         return Some(Check::Ok);
     }
     // Only now, because reading them is only worth a syscall when there is
     // a failure to explain.
-    let (tld, ours, registered) = tokio::task::spawn_blocking(|| {
-        let tld = crate::tld::current();
+    let (ours, registered) = tokio::task::spawn_blocking(move || {
         (
-            tld,
             jiyu_platform::resolver::points_at(tld.as_str(), super::dns::PORT),
             HostsFile::system().registered().unwrap_or_default(),
         )
@@ -242,8 +242,8 @@ async fn resolution(dns_error: Option<&str>, routes: &RouteHub, ask: Ask) -> Opt
 /// One `getaddrinfo`, off the runtime's threads: it can wait on another
 /// process, and on a machine that cannot resolve these names it waits out
 /// a resolver's timeout.
-async fn resolves(ask: Ask) -> Option<bool> {
-    tokio::task::spawn_blocking(ask).await.ok()
+async fn resolves(ask: Ask, tld: Tld) -> Option<bool> {
+    tokio::task::spawn_blocking(move || ask(tld)).await.ok()
 }
 
 /// The cause for names that do not resolve, given what jiyu knows about
@@ -341,7 +341,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_choice_about_trust_is_checked_at_once_rather_than_within_the_hour() {
         let dir = tempfile::tempdir().unwrap();
-        let config = Arc::new(crate::config::Live::new(dir.path().to_owned()));
+        let config = crate::config::read_once(dir.path());
         let (chosen, choices) = watch::channel(BTreeSet::new());
         let (tx, mut rx) = mpsc::channel(4);
         let started = tokio::time::Instant::now();
@@ -435,31 +435,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_machine_that_resolves_its_names_is_quiet_whatever_is_under_etc() {
-        fn yes() -> bool {
+        fn yes(_: Tld) -> bool {
             true
         }
-        assert_eq!(resolution(None, &no_names(), yes).await, Some(Check::Ok));
         assert_eq!(
-            resolution(Some("Address already in use"), &no_names(), yes).await,
+            resolution(None, Tld::LOCALHOST, &no_names(), yes).await,
+            Some(Check::Ok)
+        );
+        assert_eq!(
+            resolution(Some("Address already in use"), Tld::LOCALHOST, &no_names(), yes).await,
             Some(Check::Ok)
         );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_name_that_fails_once_and_answers_again_never_reaches_the_table() {
-        fn flicker() -> bool {
+        fn flicker(_: Tld) -> bool {
             static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
         }
-        assert_eq!(resolution(None, &no_names(), flicker).await, Some(Check::Ok));
+        assert_eq!(
+            resolution(None, Tld::LOCALHOST, &no_names(), flicker).await,
+            Some(Check::Ok)
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_name_that_keeps_failing_becomes_a_row() {
-        fn no() -> bool {
+        fn no(_: Tld) -> bool {
             false
         }
-        let Some(Check::Failing { cause }) = resolution(None, &no_names(), no).await else {
+        let Some(Check::Failing { cause }) = resolution(None, Tld::LOCALHOST, &no_names(), no).await else {
             panic!("a machine that resolves nothing is a failing row");
         };
         assert!(cause.contains("does not resolve to loopback"), "{cause}");
@@ -467,11 +473,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_watcher_reports_the_row_and_ends_with_the_core() {
-        fn no() -> bool {
+        fn no(_: Tld) -> bool {
             false
         }
         let (tx, mut rx) = mpsc::channel(4);
-        let watcher = tokio::spawn(watch_resolution(None, no_names(), tx, no));
+        let watcher = tokio::spawn(watch_resolution(None, Tld::LOCALHOST, no_names(), tx, no));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first tick reports, so that a daemon started after the break says so");
         };
