@@ -257,7 +257,7 @@ impl Serving {
             routes,
             proxy: proxy.clone(),
             tasks: vec![
-                tokio::spawn(jiyu_proxy::serve_redirect(http)),
+                tokio::spawn(jiyu_proxy::serve_redirect_for(http, proxy.clone())),
                 tokio::spawn(jiyu_proxy::serve_tls(https, proxy, tls)),
             ],
         })
@@ -277,6 +277,7 @@ impl Drop for Serving {
         for task in &self.tasks {
             task.abort();
         }
+        self.proxy.close_connections();
         self.routes.publish(Routes::default());
         tracing::info!("stopped sharing the URLs on the local network");
     }
