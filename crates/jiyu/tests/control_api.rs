@@ -906,7 +906,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     let root = std::fs::canonicalize(dir.path()).unwrap().join("shop");
     std::fs::create_dir(&root).unwrap();
     let config = root.join("jiyu.toml");
-    std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+    std::fs::write(&config, "[cors]\nallow = [\"api\"]\n").unwrap();
 
     let handles =
         jiyu::daemon::state::spawn(Registry::new(Table::new()), jiyu_core::health::Health::default());
@@ -959,7 +959,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     assert!(client::approvals(&path).await.unwrap().approves(&file.project));
     assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
 
-    std::fs::write(&config, "[services]\nweb = 3000\n").unwrap();
+    std::fs::write(&config, "[cors]\nallow = [\"api\", \"auth\"]\n").unwrap();
     let servers = client::servers(&path).await.unwrap();
     assert_eq!(
         servers.reapprove,
@@ -987,7 +987,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
         rewritten_from: None,
     };
     assert_eq!(client::approve(&path, &again).await.unwrap(), Standing::Approved);
-    std::fs::write(&config, "[services]\nweb = 3000\napi = 3001\n").unwrap();
+    std::fs::write(&config, "[cors]\nallow = [\"api\", \"auth\", \"web\"]\n").unwrap();
     let by_jiyu = Approve {
         project: jiyu::approval::read(&root).unwrap().project,
         rewritten_from: Some(edited.project.digest.clone()),
@@ -999,7 +999,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
     assert_eq!(
         jiyu::approval::approved(&handles.approvals.borrow(), &root).map(|file| file.file().text.clone()),
-        Some("[services]\nweb = 3000\napi = 3001\n".to_owned())
+        Some("[cors]\nallow = [\"api\", \"auth\", \"web\"]\n".to_owned())
     );
 
     daemon.stop().await;
