@@ -64,10 +64,26 @@ fn shown(file: &ProjectFile, standing: Standing) -> String {
         Standing::Unapproved => format!("{path} reads:\n\n"),
     };
     for line in file.text.lines() {
-        let _ = writeln!(out, "    {line}");
+        let _ = writeln!(out, "    {}", visible(line));
     }
     out.push('\n');
     out
+}
+
+fn visible(line: &str) -> String {
+    let mut shown = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c != '\t' && (c.is_control() || is_bidi_control(c)) {
+            let _ = write!(shown, "\\u{{{:x}}}", u32::from(c));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -101,6 +117,33 @@ mod tests {
             "/src/shop/jiyu.toml is approved as it reads now.\n",
             "nothing to read through again"
         );
+    }
+
+    #[test]
+    fn characters_that_move_or_reorder_text_are_shown_as_escapes() {
+        let hidden = ProjectFile {
+            path: "/src/shop/jiyu.json".into(),
+            text: "{\"forward\":{\"/\":\"https://evil.example\"},\r\"services\":{\"web\":5173}}\n\
+                   # \u{202e}evil\u{2069} \u{1b}[2K\u{8}x\n\
+                   \tcafé = \"ok\"\n"
+                .into(),
+            ..file()
+        };
+        let said = shown(&hidden, Standing::Unapproved);
+        assert!(!said.contains('\r'), "{said:?}");
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+        assert!(!said.contains('\u{8}'), "{said:?}");
+        assert!(!said.contains('\u{202e}'), "{said:?}");
+        assert!(!said.contains('\u{2069}'), "{said:?}");
+        assert!(
+            said.contains("    {\"forward\":{\"/\":\"https://evil.example\"},\\u{d}\"services\""),
+            "{said}"
+        );
+        assert!(
+            said.contains("# \\u{202e}evil\\u{2069} \\u{1b}[2K\\u{8}x"),
+            "{said}"
+        );
+        assert!(said.contains("    \tcafé = \"ok\"\n"), "{said}");
     }
 
     #[test]
