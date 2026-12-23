@@ -33,13 +33,13 @@ redundant_clone = "warn"
 libc.workspace = true
 
 sysinfo.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 x509-parser = "0.18"
 
 [dev-dependencies]
 proptest.workspace = true
 socket2.workspace = true
-tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
