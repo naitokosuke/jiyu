@@ -97,6 +97,12 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Reason> {
 }
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
+    if bytes.len() as u64 > LIMIT {
+        return Err(Refused {
+            path: path.to_owned(),
+            reason: Reason::TooLarge,
+        });
+    }
     let written = open(path, OpenOptions::new().write(true).create(true)).and_then(|mut file| {
         file.set_len(0)?;
         file.write_all(bytes)?;
@@ -208,6 +214,21 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(read(root.path()).is_ok(), "the limit itself is allowed");
+    }
+
+    #[test]
+    fn writing_more_than_the_limit_is_refused_and_keeps_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "[services]\n").unwrap();
+        let too_much = "#".repeat(usize::try_from(LIMIT).unwrap() + 1);
+        let refused = write(&path, too_much.as_bytes()).unwrap_err();
+        assert!(matches!(refused.reason, Reason::TooLarge));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[services]\n");
+
+        let at_the_limit = "#".repeat(usize::try_from(LIMIT).unwrap());
+        write(&path, at_the_limit.as_bytes()).unwrap();
+        assert!(read(root.path()).is_ok(), "what is written can be read back");
     }
 
     #[test]
