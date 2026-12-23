@@ -28,7 +28,7 @@ jiyu notices the server, names it after the repository and branch, and serves it
 ## Install
 
 jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
-Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
+On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has not yet been exercised on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
 
 It ships as a single binary for Apple Silicon, from a GitHub release
 The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:

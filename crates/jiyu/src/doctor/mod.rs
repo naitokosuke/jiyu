@@ -155,7 +155,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
             let home = crate::home()?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
-            if opened == Ports::None {
+            if opened == Ports::None && cfg!(target_os = "macos") {
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
                     ports::explanation()
