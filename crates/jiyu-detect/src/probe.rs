@@ -5,10 +5,13 @@
 //! only then try a TLS handshake.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -92,7 +95,7 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
     let tls = https(addr, timeouts, handshake).await;
     match (plain, tls) {
         (_, Answer::Http | Answer::BadRequest) => Classification::Web(Scheme::Https),
-        (Answer::BadRequest, _) => Classification::Web(Scheme::Http),
+        (_, Answer::PlainHttp) | (Answer::BadRequest, _) => Classification::Web(Scheme::Http),
         // One of the two exchanges got a real answer that is not an HTTP
         // status line. Only a protocol can produce that, and the process
         // will not start speaking HTTP on a port it already answers on.
@@ -109,6 +112,7 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Http,
+    PlainHttp,
     BadRequest,
     Other,
     Closed,
@@ -155,6 +159,11 @@ async fn https(addr: SocketAddr, timeouts: Timeouts, handshake: Duration) -> Ans
     let Ok(stream) = connect(addr, timeouts).await else {
         return Answer::Closed;
     };
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let stream = Recording {
+        inner: stream,
+        first: first.clone(),
+    };
     // Any certificate is accepted: the probe only asks whether the server
     // speaks TLS, and sends no user data.
     let connector = TlsConnector::from(jiyu_pki::loopback::client_config());
@@ -165,13 +174,62 @@ async fn https(addr: SocketAddr, timeouts: Timeouts, handshake: Duration) -> Ans
         // that is not TLS, or because it went away mid-handshake. Only the
         // first is a protocol speaking.
         Ok(Err(err)) => {
-            if went_away(&err) {
+            let first = first.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if first.starts_with(b"HTTP/") {
+                Answer::PlainHttp
+            } else if went_away(&err) {
                 Answer::Closed
             } else {
                 Answer::Other
             }
         }
         Err(_) => Answer::Silent,
+    }
+}
+
+const RECORDED: usize = "HTTP/".len();
+
+struct Recording {
+    inner: TcpStream,
+    first: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for Recording {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if polled.is_ready() {
+            let mut first = self
+                .first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = RECORDED.saturating_sub(first.len());
+            let read = &buf.filled()[before..];
+            first.extend_from_slice(&read[..room.min(read.len())]);
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for Recording {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -343,6 +401,28 @@ mod tests {
             "the TLS handshake after a 400 is given a short time, not the answer's: {:?}",
             started.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn plain_http_busy_through_the_first_probe_and_answering_the_client_hello_is_plain_http() {
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let addr = serve(move |mut stream| {
+            let connections = connections.clone();
+            async move {
+                let mut buf = [0u8; 1024];
+                if connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    return;
+                }
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Http));
     }
 
     #[tokio::test]
