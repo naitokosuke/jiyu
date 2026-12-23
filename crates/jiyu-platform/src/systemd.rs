@@ -15,6 +15,8 @@ const CAPABILITY: &str = "cap_net_bind_service=+ep";
 
 const PRIVATE: u32 = 0o700;
 
+const SUDO: [&str; 2] = ["/usr/bin/sudo", "/run/wrappers/bin/sudo"];
+
 const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
 const CAP_NET_BIND_SERVICE: u32 = 10;
@@ -222,6 +224,10 @@ fn still_at(file: &fs::File, path: &Path) -> io::Result<bool> {
     }
 }
 
+fn first_present<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|path| Path::new(path).is_file())
+}
+
 pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
     let file = match open_copy(copy) {
         Ok(file) => file,
@@ -234,7 +240,14 @@ pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
             copy.display()
         )));
     }
-    let status = Command::new("/usr/bin/sudo")
+    let Some(sudo) = first_present(&SUDO) else {
+        return Ok(Err(format!(
+            "no sudo at {}; run `setcap {CAPABILITY} {}` as root, then `jiyu init` again",
+            SUDO.join(" or "),
+            real.display()
+        )));
+    };
+    let status = Command::new(sudo)
         .arg("setcap")
         .arg(CAPABILITY)
         .arg(&real)
@@ -393,5 +406,20 @@ mod tests {
         assert!(open_copy(&copy).is_err());
         let refused = grant_low_ports(&copy).unwrap().unwrap_err();
         assert!(refused.contains("refusing"), "{refused}");
+    }
+
+    #[test]
+    fn sudo_is_the_first_fixed_path_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("wrappers-sudo");
+        fs::write(&wrapper, b"sudo").unwrap();
+        let missing = dir.path().join("usr-bin-sudo");
+        let (wrapper, missing) = (wrapper.to_str().unwrap(), missing.to_str().unwrap());
+
+        assert_eq!(first_present(&[missing, wrapper]), Some(wrapper));
+        assert_eq!(first_present(&[wrapper, missing]), Some(wrapper));
+        assert_eq!(first_present(&[missing]), None);
+        assert_eq!(first_present(&[dir.path().to_str().unwrap()]), None);
+        assert_eq!(first_present(&[]), None);
     }
 }
