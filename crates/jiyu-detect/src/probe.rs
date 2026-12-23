@@ -46,6 +46,7 @@ impl Classification {
 pub struct Timeouts {
     pub greeting: Duration,
     pub answer: Duration,
+    pub handshake_after_400: Duration,
 }
 
 impl Default for Timeouts {
@@ -53,6 +54,7 @@ impl Default for Timeouts {
         Self {
             greeting: Duration::from_millis(150),
             answer: Duration::from_secs(1),
+            handshake_after_400: Duration::from_millis(250),
         }
     }
 }
@@ -82,7 +84,12 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
         return Classification::Web(Scheme::Http);
     }
 
-    let tls = https(addr, timeouts).await;
+    let handshake = if plain == Answer::BadRequest {
+        timeouts.handshake_after_400
+    } else {
+        timeouts.answer
+    };
+    let tls = https(addr, timeouts, handshake).await;
     match (plain, tls) {
         (_, Answer::Http | Answer::BadRequest) => Classification::Web(Scheme::Https),
         (Answer::BadRequest, _) => Classification::Web(Scheme::Http),
@@ -144,7 +151,7 @@ const VERSION: usize = "HTTP/1.1".len();
 
 const STATUS_LINE_START: usize = "HTTP/1.1 400".len();
 
-async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
+async fn https(addr: SocketAddr, timeouts: Timeouts, handshake: Duration) -> Answer {
     let Ok(stream) = connect(addr, timeouts).await else {
         return Answer::Closed;
     };
@@ -152,7 +159,7 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     // speaks TLS, and sends no user data.
     let connector = TlsConnector::from(jiyu_pki::loopback::client_config());
     let name = ServerName::IpAddress(addr.ip().into());
-    match timeout(timeouts.answer, connector.connect(name, stream)).await {
+    match timeout(handshake, connector.connect(name, stream)).await {
         Ok(Ok(mut tls)) => exchange(&mut tls, timeouts).await,
         // A handshake fails either because the peer answered with something
         // that is not TLS, or because it went away mid-handshake. Only the
@@ -192,6 +199,7 @@ mod tests {
     const FAST: Timeouts = Timeouts {
         greeting: Duration::from_millis(50),
         answer: Duration::from_millis(300),
+        handshake_after_400: Duration::from_millis(300),
     };
 
     async fn serve<F, Fut>(handle: F) -> SocketAddr
@@ -305,6 +313,36 @@ mod tests {
         })
         .await;
         assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Https));
+    }
+
+    #[tokio::test]
+    async fn plain_http_that_refuses_the_probe_and_holds_a_client_hello_is_not_waited_on_for_long() {
+        let addr = serve(|mut stream| async move {
+            let mut buf = [0u8; 1024];
+            let Ok(n) = stream.read(&mut buf).await else {
+                return;
+            };
+            if buf[..n].first() == Some(&0x16) {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                return;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await;
+        })
+        .await;
+        let timeouts = Timeouts {
+            greeting: Duration::from_millis(50),
+            answer: Duration::from_secs(3),
+            handshake_after_400: Duration::from_millis(200),
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(classify(addr, timeouts).await, Classification::Web(Scheme::Http));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the TLS handshake after a 400 is given a short time, not the answer's: {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
