@@ -124,19 +124,19 @@ async fn tying_a_port_publishes_it_for_detection() {
     let mut ports = handles.tied_ports.clone();
     assert!(ports.borrow().ports.is_empty());
 
+    let (reply, answered) = tokio::sync::oneshot::channel();
     handles
         .tx
-        .send(
-            Msg::Ports {
-                change: jiyu_api::PortChange::Tie {
-                    port: 5173,
-                    dir: "/src/shop".into(),
-                },
-            }
-            .into(),
-        )
+        .send(state::Incoming::Ports {
+            change: jiyu_api::PortChange::Tie {
+                port: 5173,
+                dir: "/src/shop".into(),
+            },
+            reply,
+        })
         .await
         .unwrap();
+    assert_eq!(answered.await.unwrap().len(), 1);
     let published = changed(&mut ports).await;
     assert_eq!(published.ports.len(), 1);
     assert_eq!(published.ports[0].port, 5173);

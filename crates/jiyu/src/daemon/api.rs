@@ -21,10 +21,12 @@ use jiyu_api::{
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
+
+use super::state::Incoming as Asked;
 
 type Body = BoxBody<Bytes, Infallible>;
 
@@ -41,9 +43,9 @@ pub struct Api {
     pub events: broadcast::Sender<Event>,
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
     pub approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
-    pub core: Option<mpsc::Sender<super::state::Incoming>>,
-    pub rejections: Option<Arc<jiyu_proxy::compat::Rejections>>,
-    pub refusals: Option<Arc<jiyu_proxy::compat::Refusals>>,
+    pub core: mpsc::Sender<Asked>,
+    pub rejections: Arc<jiyu_proxy::compat::Rejections>,
+    pub refusals: Arc<jiyu_proxy::compat::Refusals>,
     pub own: Own,
 }
 
@@ -69,18 +71,18 @@ pub struct Own {
 
 impl Api {
     pub fn empty() -> Self {
-        let (_tx, servers) = watch::channel(Arc::new(Servers::default()));
-        let (events, _) = broadcast::channel(16);
-        let (_ports_tx, ports) = watch::channel(Arc::new(crate::registered::Ports::default()));
-        let (_approvals_tx, approvals) = watch::channel(Arc::new(crate::approval::Approvals::default()));
+        let handles = super::state::spawn(
+            jiyu_core::registry::Registry::new(jiyu_core::table::Table::new()),
+            jiyu_core::health::Health::default(),
+        );
         Self {
-            servers,
-            events,
-            ports,
-            approvals,
-            core: None,
-            rejections: None,
-            refusals: None,
+            servers: handles.view,
+            events: handles.events,
+            ports: handles.tied_ports,
+            approvals: handles.approvals,
+            core: handles.tx,
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: Own::default(),
         }
     }
@@ -203,45 +205,78 @@ fn peer_allowed(peer: Option<u32>, own: u32) -> bool {
 }
 
 async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
-    match (req.method(), req.uri().path()) {
-        (&Method::GET, STATUS_PATH) => json(&Status {
-            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-            api_version: API_VERSION,
-            usage: Some(usage()),
-            pid: Some(std::process::id()),
-            browser_proxy: api
-                .own
-                .browser_proxy
-                .as_ref()
-                .and_then(|addr| addr.borrow().clone()),
-        }),
-        (&Method::GET, SERVERS_PATH) => {
-            let why = ports_explanation(api).await;
-            let mut servers = servers(api, why.as_deref());
-            servers.reserved = api.own.reserved.now().await;
-            json(&servers)
-        }
-        (&Method::GET, PORTS_PATH) => json(&jiyu_core::state::tied(&api.ports.borrow())),
-        (&Method::GET, EVENTS_PATH) => events(api),
-        (&Method::GET, LOG_PATH) => log(api, req.uri().query()).await,
-        (&Method::GET, LOG_FOLLOW_PATH) => follow_log(api),
-        (&Method::POST, PORTS_PATH) => tie_ports(api, req).await,
-        (&Method::POST, CHOICES_PATH) => set_choices(api, req).await,
-        (&Method::POST, RESERVE_PATH) => reserve(api, req).await,
-        (&Method::GET, APPROVALS_PATH) => json(&**api.approvals.borrow()),
-        (&Method::GET, CORS_PATH) => json(&api.own.cors.as_ref().map_or_default(|seen| seen.now())),
-        (&Method::POST, APPROVALS_PATH) => approve(api, req).await,
-        (&Method::POST, TAKE_PATH) => match read_json::<jiyu_api::Take>(req).await {
-            Some(take) => json(&api.own.reserved.take(take.port, take.stop).await),
-            None => empty(StatusCode::BAD_REQUEST),
+    let method = req.method().clone();
+    match req.uri().path() {
+        STATUS_PATH => match method {
+            Method::GET => json(&Status {
+                daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                api_version: API_VERSION,
+                usage: Some(usage()),
+                pid: Some(std::process::id()),
+                browser_proxy: api
+                    .own
+                    .browser_proxy
+                    .as_ref()
+                    .and_then(|addr| addr.borrow().clone()),
+            }),
+            _ => not_allowed(),
         },
-        (
-            _,
-            STATUS_PATH | SERVERS_PATH | PORTS_PATH | EVENTS_PATH | LOG_PATH | LOG_FOLLOW_PATH | CHOICES_PATH
-            | RESERVE_PATH | APPROVALS_PATH | TAKE_PATH | CORS_PATH,
-        ) => empty(StatusCode::METHOD_NOT_ALLOWED),
+        SERVERS_PATH => match method {
+            Method::GET => {
+                let why = ports_explanation(api).await;
+                let mut servers = servers(api, why.as_deref());
+                servers.reserved = api.own.reserved.now().await;
+                json(&servers)
+            }
+            _ => not_allowed(),
+        },
+        PORTS_PATH => match method {
+            Method::GET => json(&jiyu_core::state::tied(&api.ports.borrow())),
+            Method::POST => tie_ports(api, req).await,
+            _ => not_allowed(),
+        },
+        EVENTS_PATH => match method {
+            Method::GET => events(api),
+            _ => not_allowed(),
+        },
+        LOG_PATH => match method {
+            Method::GET => log(api, req.uri().query()).await,
+            _ => not_allowed(),
+        },
+        LOG_FOLLOW_PATH => match method {
+            Method::GET => follow_log(api),
+            _ => not_allowed(),
+        },
+        CHOICES_PATH => match method {
+            Method::POST => set_choices(api, req).await,
+            _ => not_allowed(),
+        },
+        RESERVE_PATH => match method {
+            Method::POST => reserve(api, req).await,
+            _ => not_allowed(),
+        },
+        APPROVALS_PATH => match method {
+            Method::GET => json(&**api.approvals.borrow()),
+            Method::POST => approve(api, req).await,
+            _ => not_allowed(),
+        },
+        CORS_PATH => match method {
+            Method::GET => json(&api.own.cors.as_ref().map_or_default(|seen| seen.now())),
+            _ => not_allowed(),
+        },
+        TAKE_PATH => match method {
+            Method::POST => match read_json::<jiyu_api::Take>(req).await {
+                Some(take) => json(&api.own.reserved.take(take.port, take.stop).await),
+                None => empty(StatusCode::BAD_REQUEST),
+            },
+            _ => not_allowed(),
+        },
         _ => empty(StatusCode::NOT_FOUND),
     }
+}
+
+fn not_allowed() -> Response<Body> {
+    empty(StatusCode::METHOD_NOT_ALLOWED)
 }
 
 async fn ports_explanation(api: &Api) -> Option<String> {
@@ -334,8 +369,8 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
             .as_ref()
             .and_then(|shared| shared.names.get(host))
             .map(|name| format!("https://{name}"));
-        let turned = api.rejections.as_ref().and_then(|seen| seen.get(host));
-        let refused = api.refusals.as_ref().and_then(|seen| seen.get(host));
+        let turned = api.rejections.get(host);
+        let refused = api.refusals.get(host);
         if let Some(turned) = turned
             && server.pids.contains(&turned.pid)
         {
@@ -439,16 +474,14 @@ async fn approve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::Approve>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let Some(core) = &api.core else {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    let msg = super::state::Msg::Approve {
+    let asked = ask(&api.core, |reply| Asked::Approve {
         project: change.project,
         rewritten_from: change.rewritten_from,
-    };
-    match ask(core, msg).await {
-        Some(super::state::Answer::Approval(standing)) => json(&standing),
-        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
+        reply,
+    });
+    match asked.await {
+        Ok(standing) => json(&standing),
+        Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
@@ -456,12 +489,9 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::PortChange>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let Some(core) = &api.core else {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    match ask(core, super::state::Msg::Ports { change }).await {
-        Some(super::state::Answer::Ports(ports)) => json(&ports),
-        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
+    match ask(&api.core, |reply| Asked::Ports { change, reply }).await {
+        Ok(ports) => json(&ports),
+        Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
@@ -476,9 +506,6 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(asked) = read_json::<jiyu_api::Reserve>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let Some(core) = &api.core else {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    };
     let jiyu_api::Reserve {
         process,
         dir,
@@ -487,26 +514,28 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Ok(placement) = tokio::task::spawn_blocking(move || jiyu_detect::git::place(&dir)).await else {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let msg = super::state::Msg::Reserve {
+    let asked = ask(&api.core, |reply| Asked::Reserve {
         mark: process,
         command,
         placement: Box::new(placement),
-    };
-    match ask(core, msg).await {
-        Some(super::state::Answer::Reserved(Some(reserved))) => json(&reserved),
-        Some(super::state::Answer::Reserved(None)) => empty(StatusCode::INSUFFICIENT_STORAGE),
-        _ => empty(StatusCode::SERVICE_UNAVAILABLE),
+        reply,
+    });
+    match asked.await {
+        Ok(Some(reserved)) => json(&reserved),
+        Ok(None) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
-/// `None` when the core has stopped and cannot answer.
-async fn ask(
-    core: &mpsc::Sender<super::state::Incoming>,
-    msg: super::state::Msg,
-) -> Option<super::state::Answer> {
-    let (reply, answered) = tokio::sync::oneshot::channel();
-    core.send(super::state::Incoming::Ask { msg, reply }).await.ok()?;
-    answered.await.ok()
+struct Unavailable;
+
+async fn ask<T>(
+    core: &mpsc::Sender<Asked>,
+    question: impl FnOnce(oneshot::Sender<T>) -> Asked,
+) -> Result<T, Unavailable> {
+    let (reply, answered) = oneshot::channel();
+    core.send(question(reply)).await.map_err(|_| Unavailable)?;
+    answered.await.map_err(|_| Unavailable)
 }
 
 /// Records what the user accepted or turned down, so that the running
@@ -515,14 +544,11 @@ async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::ChoiceChange>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let Some(core) = &api.core else {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    };
     let msg = super::state::Msg::Declined {
         items: change.items,
         declined: change.declined,
     };
-    if core.send(msg.into()).await.is_err() {
+    if api.core.send(msg.into()).await.is_err() {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     }
     empty(StatusCode::NO_CONTENT)
