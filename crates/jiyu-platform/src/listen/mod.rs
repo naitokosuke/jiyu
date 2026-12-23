@@ -128,6 +128,10 @@ pub struct ProcessInfo {
 /// (ADR 0023).
 pub const RUN_MARKER: &str = "JIYU_RUN";
 
+fn is_the_run_marker(entry: &[u8]) -> bool {
+    entry.split(|byte| *byte == b'=').next() == Some(RUN_MARKER.as_bytes())
+}
+
 /// How far up the process tree to read. A dev server is a few levels below
 /// the shell that started it.
 const MAX_ANCESTORS: usize = 16;
@@ -377,11 +381,36 @@ mod tests {
     /// The process does not listen, so no daemon on this machine takes it
     /// for a dev server (#233).
     #[test]
+    fn only_a_variable_named_exactly_like_the_marker_is_the_marker() {
+        assert!(is_the_run_marker(b"JIYU_RUN=1"));
+        assert!(is_the_run_marker(b"JIYU_RUN="));
+        for entry in [
+            &b"JIYU_RUNNER=1"[..],
+            b"JIYU_RUN_ID=42",
+            b"XJIYU_RUN=1",
+            b"JIYU_RU=1",
+            b"",
+        ] {
+            assert!(!is_the_run_marker(entry), "{}", String::from_utf8_lossy(entry));
+        }
+    }
+
+    #[test]
     fn reads_the_marker_a_process_was_started_with() {
+        assert!(lineage_started_with(RUN_MARKER).marked);
+    }
+
+    #[test]
+    fn a_variable_that_only_starts_like_the_marker_does_not_mark_a_process() {
+        assert!(!lineage_started_with("JIYU_RUNNER").marked);
+    }
+
+    fn lineage_started_with(variable: &str) -> Lineage {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "listen::tests::helper_idle"])
             .env(IDLE, "1")
-            .env(RUN_MARKER, "1")
+            .env_remove(RUN_MARKER)
+            .env(variable, "1")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -405,7 +434,15 @@ mod tests {
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(lineage.marked, "{:?}", lineage.commands.first());
+        assert!(
+            lineage
+                .commands
+                .first()
+                .is_some_and(|command| command.iter().any(|word| word == "--exact")),
+            "the child was read after its exec: {:?}",
+            lineage.commands.first()
+        );
+        lineage
     }
 
     #[test]

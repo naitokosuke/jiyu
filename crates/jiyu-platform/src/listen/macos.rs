@@ -3,7 +3,7 @@ use std::ffi::{CStr, c_int, c_short, c_uchar, c_uint, c_ushort};
 use std::hash::{Hash as _, Hasher as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use super::{Lineage, ListeningSocket, MAX_ANCESTORS, RUN_MARKER};
+use super::{Lineage, ListeningSocket, MAX_ANCESTORS};
 
 const PROC_UID_ONLY: u32 = 4;
 
@@ -548,7 +548,7 @@ fn parse_proc_args(buf: &[u8]) -> Arguments {
     // that terminates it; what follows is dyld's own, not the user's.
     let marked = strings
         .take_while(|entry| !entry.is_empty())
-        .any(|entry| entry.split(|byte| *byte == b'=').next() == Some(RUN_MARKER.as_bytes()));
+        .any(super::is_the_run_marker);
     Arguments::Read { argv, marked }
 }
 
@@ -565,6 +565,7 @@ fn renamed(argv: &[String]) -> Arguments {
 mod properties {
     use proptest::prelude::*;
 
+    use super::super::RUN_MARKER;
     use super::*;
 
     fn word() -> impl Strategy<Value = String> {
