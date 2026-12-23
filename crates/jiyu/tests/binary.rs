@@ -569,6 +569,13 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
         here.stderr.contains(&machine.shop.display().to_string()),
         "{here:?}"
     );
+
+    let all = machine.jiyu(&["unregister", "--all"]);
+    assert_eq!(all.code, Some(1), "{all:?}");
+    assert!(
+        all.stderr.contains(&machine.shop.display().to_string()),
+        "{all:?}"
+    );
 }
 
 #[test]

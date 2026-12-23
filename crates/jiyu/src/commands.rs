@@ -86,15 +86,15 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
             }
             jiyu_api::PortChange::Untie { port }
         }
+        (None, _) if here_now.is_empty() => {
+            crate::report::error(format!(
+                "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
+                dir.display()
+            ));
+            return Ok(ExitCode::FAILURE);
+        }
         (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
         (None, false) => match here_now.as_slice() {
-            [] => {
-                crate::report::error(format!(
-                    "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
-                    dir.display()
-                ));
-                return Ok(ExitCode::FAILURE);
-            }
             [only] => jiyu_api::PortChange::Untie { port: *only },
             several => {
                 crate::report::error(format!(
