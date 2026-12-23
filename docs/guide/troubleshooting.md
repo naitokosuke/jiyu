@@ -312,6 +312,7 @@ error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be 
 `--fix` が起動し直すのは、launchd が起動したデーモンだけです。
 `jiyu daemon run` で起動したデーモンは止めず、その端末の Ctrl-C で止めてから起動し直すよう示します。
 自動起動の登録も、そのデーモンが動いている間は行いません。
+`jiyu daemon start` も、そのデーモンが動いている間は起動せず、同じ手順を示して失敗を返します。
 launchd が起動するデーモンと同時には動かせないためです。
 
 `500 Internal Server Error` のように、デーモン自身が失敗したことを示す答えの場合は、`jiyu logs` を案内します。
