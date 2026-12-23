@@ -11,7 +11,7 @@ The implementing PR adds an ADR that replaces the "how the download is checked" 
 * `jiyu self-update` downloads the archive and the bundle from the release, as it downloads the archive and `.sha256` today, and verifies the bundle in process and offline with the `sigstore-verify` crate (sigstore/sigstore-rust) and the Sigstore public-good trusted root that the crate embeds.
 * jiyu pins the signer: the OIDC issuer, the exact workflow identity `https://github.com/naitokosuke/jiyu/.github/workflows/release.yml@refs/tags/vX.Y.Z` for the tag being installed, the numeric repository and owner IDs, a GitHub-hosted runner, the `push` trigger, the SLSA provenance predicate type and the archive's name and digest.
 * Any failure leaves the binary untouched and tells the user how to install by hand. There is no flag to skip the check.
-* v0.2.0 is the first release signed this way, and the release after it ships the verifier ([Migration from v0.1.x](#migration-from-v01x)).
+* v0.2.0 is the first release signed this way, and the release after it ships the verifier ([Migration from v0.1.x](#migration-from-v0-1-x)).
 * The measured cost is 2.4 MB of binary size (17.4 MB to 19.9 MB) and 58 new crates, with `cargo deny check` still passing. Refreshing the trusted root online through TUF would add another 2.1 MB, a second HTTP client and an MPL-2.0 crate, so jiyu leaves TUF out ([Decisions](#decisions)).
 
 ## Context
