@@ -1049,18 +1049,16 @@ mod tests {
         assert!(state.routes().get("one-too-many.shop.localhost").is_none());
         assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
 
-        let effects = state.step(
-            Msg::Reserve {
-                mark: Process {
-                    pid: over + 1,
-                    started_at: u64::from(over + 1),
-                },
-                command: "pnpm dev".into(),
-                placement: Box::new(placement("held")),
+        let (answer, effects) = state.reserve(
+            Process {
+                pid: over + 1,
+                started_at: u64::from(over + 1),
             },
+            "pnpm dev".into(),
+            placement("held"),
             u64::from(over) + 1,
         );
-        assert_eq!(effects.answer, Some(Answer::Reserved(None)), "{effects:?}");
+        assert_eq!(answer, None, "{effects:?}");
         assert!(!effects.persist, "{effects:?}");
         assert!(state.routes().get("held.shop.localhost").is_none());
     }

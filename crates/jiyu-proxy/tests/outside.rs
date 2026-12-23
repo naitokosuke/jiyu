@@ -381,11 +381,9 @@ async fn a_forward_sends_nothing_while_the_oss_cas_cannot_be_read_and_reaches_th
 #[tokio::test]
 async fn an_upstream_that_does_not_answer_is_named_without_the_path_or_the_query() {
     let tls = tls();
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
     let upstream = format!("https://127.0.0.1:{}", closed.port());
     let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
 
