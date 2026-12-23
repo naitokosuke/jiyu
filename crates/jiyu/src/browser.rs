@@ -38,10 +38,10 @@ pub fn ca_dir() -> anyhow::Result<PathBuf> {
 pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let Ok(status) = crate::client::status(&socket).await else {
-        crate::report::error(
-            "The browser sends its HTTPS through the jiyu daemon, which is not running; \
-             `jiyu daemon start` starts it.",
-        );
+        crate::report::error(format_args!(
+            "The browser sends its HTTPS through the jiyu daemon, which is not running. {}",
+            crate::silence::Cause::read().say()
+        ));
         return Ok(ExitCode::FAILURE);
     };
     let Some(proxy) = status.browser_proxy else {
