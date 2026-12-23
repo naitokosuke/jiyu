@@ -121,9 +121,9 @@ impl Daemon {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: std::sync::Arc::default(),
+            refusals: std::sync::Arc::default(),
             own,
         };
         let (stop, stopped) = oneshot::channel();
