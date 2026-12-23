@@ -461,8 +461,14 @@ mod tests {
         let hosts = HostsFile::at(&link);
 
         let refused = hosts.add(&names(&["main.shop.localhost"])).unwrap_err();
-        assert!(matches!(refused, HostsError::Link(ref path) if *path == link), "{refused}");
-        assert!(refused.to_string().contains(&link.display().to_string()), "{refused}");
+        assert!(
+            matches!(refused, HostsError::Link(ref path) if *path == link),
+            "{refused}"
+        );
+        assert!(
+            refused.to_string().contains(&link.display().to_string()),
+            "{refused}"
+        );
         assert!(matches!(hosts.replace(THEIRS, "new\n"), Err(HostsError::Link(_))));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), THEIRS);
