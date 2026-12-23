@@ -2,7 +2,6 @@
 //! working (requirements: URL の受け取り方, 縮退と修復).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use jiyu_api::CorsRefusal;
 use jiyu_core::cors::Notified;
@@ -92,10 +91,10 @@ pub async fn run(
     mut notices: mpsc::UnboundedReceiver<Notice>,
     mut refusals: mpsc::Receiver<CorsRefusal>,
     mut told: Told,
-    config: Arc<crate::config::Live>,
+    config: crate::config::Watched,
 ) {
     let send = |message: Message| {
-        let on = config.get().notifications;
+        let on = config.borrow().notifications;
         async move {
             if on {
                 send(message).await;
