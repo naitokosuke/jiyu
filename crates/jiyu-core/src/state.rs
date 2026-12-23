@@ -831,7 +831,7 @@ mod tests {
     fn url_on(state: &State, port: u16) -> String {
         let view = state.view();
         let server = view.running.iter().find(|server| server.port == port);
-        server.map(|server| server.url.clone()).unwrap_or_default()
+        server.map_or_default(|server| server.url.clone())
     }
 
     #[test]
