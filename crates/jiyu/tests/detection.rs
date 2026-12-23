@@ -200,7 +200,6 @@ async fn ports_reported(server: &mut Helper, count: usize) -> Vec<(u16, Instant)
     ports
 }
 
-#[cfg(target_os = "macos")]
 fn spawn_server_serving_below(cwd: &Path, below: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(SERVE_BELOW, below).arg(STARTS_THE_SERVER);
@@ -874,9 +873,7 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
 }
 
 /// `wrangler dev` listens on ports the OS picked in the processes it starts
-/// below itself, and prints none of them (#274). macOS alone: Linux picks
-/// from 32768, below the range jiyu reads as picked.
-#[cfg(target_os = "macos")]
+/// below itself, and prints none of them (#274).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let tmp = tempfile::tempdir().unwrap();

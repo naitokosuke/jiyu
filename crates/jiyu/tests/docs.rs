@@ -883,7 +883,10 @@ fn the_ports_left_out_without_a_setting_are_the_code() {
     }
     let written = numbers_after(&guide, "OS が選んだポート (");
     let ephemeral = jiyu_core::judge::EPHEMERAL_PORTS;
-    if written != [*ephemeral.start(), *ephemeral.end()] {
+    if !written
+        .windows(2)
+        .any(|pair| pair == [*ephemeral.start(), *ephemeral.end()])
+    {
         mismatches.push(format!(
             "{CONFIG_GUIDE} writes the ports the OS picks as {written:?}, and the code has {ephemeral:?}"
         ));
