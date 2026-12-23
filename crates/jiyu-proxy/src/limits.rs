@@ -1,16 +1,19 @@
 use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use hyper::Response;
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use hyper_util::server::conn::auto;
+use hyper_util::server::graceful::GracefulConnection;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::accept::Patience;
 
@@ -20,6 +23,7 @@ const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
 pub struct Limits {
     pub connections: usize,
     pub header_read: Duration,
+    pub idle: Duration,
 }
 
 impl Default for Limits {
@@ -27,6 +31,7 @@ impl Default for Limits {
         Self {
             connections: 100,
             header_read: Duration::from_secs(30),
+            idle: Duration::from_secs(30),
         }
     }
 }
@@ -79,6 +84,87 @@ pub(crate) fn http1_builder(limits: &Limits) -> http1::Builder {
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read);
     builder
+}
+
+#[derive(Clone)]
+pub(crate) struct Idle(Arc<watch::Sender<usize>>);
+
+impl Idle {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(watch::Sender::new(0)))
+    }
+
+    pub(crate) fn busy(&self) -> Busy {
+        self.0.send_modify(|open| *open += 1);
+        Busy(self.0.clone())
+    }
+
+    async fn quiet_for(&self, limit: Duration) {
+        let mut open = self.0.subscribe();
+        loop {
+            let _ = open.wait_for(|open| *open == 0).await;
+            tokio::select! {
+                () = tokio::time::sleep(limit) => return,
+                _ = open.changed() => {}
+            }
+        }
+    }
+}
+
+pub(crate) struct Busy(Arc<watch::Sender<usize>>);
+
+impl Busy {
+    pub(crate) fn until_answered<B>(self, res: Response<B>) -> Response<Answering<B>> {
+        res.map(|body| Answering { body, _busy: self })
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.send_modify(|open| *open -= 1);
+    }
+}
+
+pub(crate) struct Answering<B> {
+    body: B,
+    _busy: Busy,
+}
+
+impl<B: Body + Unpin> Body for Answering<B> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+pub(crate) async fn until_idle<C: GracefulConnection>(
+    conn: C,
+    idle: &Idle,
+    limit: Duration,
+) -> Result<(), C::Error> {
+    let mut conn = pin!(conn);
+    tokio::select! {
+        res = conn.as_mut() => return res,
+        () = idle.quiet_for(limit) => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    tokio::select! {
+        res = conn => res,
+        () = idle.quiet_for(limit) => Ok(()),
+    }
 }
 
 pub(crate) struct Held {

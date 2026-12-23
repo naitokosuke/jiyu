@@ -30,7 +30,7 @@ use tokio_stream::StreamExt as _;
 use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
-use crate::limits::{Limits, Slots, accept, auto_builder};
+use crate::limits::{Idle, Limits, Slots, accept, auto_builder, until_idle};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -562,14 +562,15 @@ where
         let closed = closed.clone();
         tokio::spawn(until_closed(
             async move {
+                let idle = Idle::new();
+                let tracker = idle.clone();
                 let service = service_fn(move |req: Request<Incoming>| {
-                    let res = answer(&req);
+                    let res = tracker.busy().until_answered(answer(&req));
                     async move { Ok::<_, Infallible>(res) }
                 });
-                if let Err(err) = auto_builder(&limits)
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await
-                {
+                let builder = auto_builder(&limits);
+                let conn = builder.serve_connection(TokioIo::new(stream), service);
+                if let Err(err) = until_idle(conn, &idle, limits.idle).await {
                     tracing::debug!(%err, %peer, "connection ended with an error");
                 }
             },
@@ -669,12 +670,17 @@ async fn serve_connection(
     proxy: Arc<Proxy>,
 ) {
     let peer = conn.peer;
-    let builder = auto_builder(&proxy.limits);
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
-    if let Err(err) = builder
-        .serve_connection_with_upgrades(TokioIo::new(io), service)
-        .await
-    {
+    let limits = proxy.limits;
+    let builder = auto_builder(&limits);
+    let idle = Idle::new();
+    let tracker = idle.clone();
+    let service = service_fn(move |req| {
+        let busy = tracker.busy();
+        let answer = handle(proxy.clone(), req, conn.clone());
+        async move { answer.await.map(|res| busy.until_answered(res)) }
+    });
+    let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
+    if let Err(err) = until_idle(conn, &idle, limits.idle).await {
         tracing::debug!(%err, %peer, "connection ended with an error");
     }
 }

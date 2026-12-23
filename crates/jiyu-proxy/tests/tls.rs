@@ -14,7 +14,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_pki::{Authority, Resolver, ca};
 use jiyu_proxy::routes::shared;
-use jiyu_proxy::{Proxy, Route, Routes};
+use jiyu_proxy::{Limits, Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +29,10 @@ struct Setup {
 }
 
 async fn https_proxy_to(dev: SocketAddr) -> Setup {
+    https_proxy_limited(dev, Limits::default()).await
+}
+
+async fn https_proxy_limited(dev: SocketAddr, limits: Limits) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     ca::generate(dir.path(), &["localhost"]).unwrap();
     let authority = Authority::load(dir.path()).unwrap();
@@ -47,7 +51,7 @@ async fn https_proxy_to(dev: SocketAddr) -> Setup {
     let config = jiyu_proxy::tls_config(Arc::new(resolver));
     tokio::spawn(jiyu_proxy::serve_tls(
         listener,
-        Arc::new(Proxy::new(shared(routes))),
+        Arc::new(Proxy::new(shared(routes)).limited(limits)),
         config,
     ));
     Setup {
@@ -201,4 +205,74 @@ async fn an_http2_request_head_over_64_kib_is_answered_431() {
         let res = sender.send_request(req).await.unwrap();
         assert_eq!(res.status(), expected, "a cookie of {size} bytes");
     }
+}
+
+async fn h2_get(
+    tls: TlsStream<TcpStream>,
+    path: &str,
+) -> (
+    hyper::client::conn::http2::SendRequest<Empty<Bytes>>,
+    tokio::task::JoinHandle<()>,
+    Response<Incoming>,
+) {
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    let conn = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::get(format!("https://{HOST_NAME}{path}"))
+        .version(Version::HTTP_2)
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    (sender, conn, res)
+}
+
+#[tokio::test]
+async fn an_http2_connection_with_no_open_stream_gives_its_slot_back_after_the_idle_limit() {
+    let setup = https_proxy_limited(
+        dev_server("127.0.0.1:0").await,
+        Limits {
+            connections: 1,
+            idle: std::time::Duration::from_millis(300),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (_sender, first, res) = h2_get(tls, "/echo").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    body_text(res).await;
+
+    let waiting = tokio::spawn(async move {
+        let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+        let (_sender, _conn, res) = h2_get(tls, "/echo").await;
+        res.status()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), first)
+        .await
+        .expect("the idle connection was shut down while its peer still answered")
+        .unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("the connection waiting for the slot got it")
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_http2_stream_in_progress_is_not_cut_by_the_idle_limit() {
+    let setup = https_proxy_limited(
+        dev_server("127.0.0.1:0").await,
+        Limits {
+            idle: std::time::Duration::from_millis(200),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (_sender, _conn, res) = h2_get(tls, "/stream").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_text(res).await, "data: first\n\ndata: second\n\n");
 }

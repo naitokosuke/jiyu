@@ -140,3 +140,23 @@ async fn an_upgraded_connection_keeps_its_place_until_it_closes() {
     let (answer, _) = read_for(&mut second, Duration::from_secs(5)).await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
+
+#[tokio::test]
+async fn a_connection_that_sends_nothing_gives_its_slot_back_after_the_idle_limit() {
+    let proxy = proxy_limited(Limits {
+        connections: 1,
+        idle: Duration::from_millis(200),
+        ..Limits::default()
+    })
+    .await;
+    let mut silent = TcpStream::connect(proxy).await.unwrap();
+    let mut second = TcpStream::connect(proxy).await.unwrap();
+    second.write_all(get("").as_bytes()).await.unwrap();
+    let (answer, _) = read_for(&mut second, Duration::from_secs(5)).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let (answer, ended) = read_for(&mut silent, Duration::from_secs(1)).await;
+    assert!(
+        ended && answer.is_empty(),
+        "the silent connection was closed unanswered: {answer}"
+    );
+}
