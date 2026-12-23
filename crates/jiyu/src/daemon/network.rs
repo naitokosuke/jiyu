@@ -55,6 +55,7 @@ pub struct Parts {
     pub advertiser: Box<dyn Advertiser>,
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
+    pub dev_connections: jiyu_proxy::DevConnections,
 }
 
 /// Ends with the core.
@@ -69,6 +70,7 @@ pub async fn run(parts: Parts) {
         mut advertiser,
         interfaces,
         publish,
+        dev_connections,
     } = parts;
     let mut sharing = Sharing {
         tld,
@@ -90,7 +92,7 @@ pub async fn run(parts: Parts) {
         let check = if config.get().lan {
             let started = match serving.take() {
                 Some(serving) => Ok(serving),
-                None => Serving::start(&ca_dir, &addrs).await,
+                None => Serving::start(&ca_dir, &addrs, dev_connections.clone()).await,
             };
             match started {
                 Ok(started) => {
@@ -225,7 +227,11 @@ struct Serving {
 }
 
 impl Serving {
-    async fn start(ca_dir: &Path, addrs: &[String; 2]) -> Result<Self, String> {
+    async fn start(
+        ca_dir: &Path,
+        addrs: &[String; 2],
+        dev_connections: jiyu_proxy::DevConnections,
+    ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
         let authority = tokio::task::spawn_blocking(move || {
             crate::ca::ensure_network(&dir)?;
@@ -248,7 +254,11 @@ impl Serving {
         let lookup = routes.clone();
         let resolver =
             jiyu_pki::Resolver::new(authority, lan::TLD, move |host| lookup.load().get(host).is_some());
-        let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()).checking_owners(super::owner_check()));
+        let proxy = Arc::new(
+            jiyu_proxy::Proxy::new(routes.clone())
+                .sharing(dev_connections)
+                .checking_owners(super::owner_check()),
+        );
         let tls = jiyu_proxy::tls_config(Arc::new(resolver));
         tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
         Ok(Self {
@@ -350,7 +360,12 @@ mod tests {
     async fn serving() -> (Serving, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let addrs = ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()];
-        (Serving::start(dir.path(), &addrs).await.unwrap(), dir)
+        (
+            Serving::start(dir.path(), &addrs, jiyu_proxy::DevConnections::default())
+                .await
+                .unwrap(),
+            dir,
+        )
     }
 
     fn names(announced: &BTreeSet<Record>) -> Vec<&str> {
@@ -457,6 +472,7 @@ mod tests {
             advertiser: Box::new(Fake(network.clone())),
             interfaces: || wifi(5),
             publish,
+            dev_connections: jiyu_proxy::DevConnections::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");

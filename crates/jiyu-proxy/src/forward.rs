@@ -15,7 +15,7 @@ use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use jiyu_core::proxy as decide;
 use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
@@ -29,7 +29,7 @@ use tokio_stream::StreamExt as _;
 use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
-use crate::limits::{Limits, Slots, accept, auto_builder};
+use crate::limits::{DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Limits, Slots, accept, auto_builder};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -88,6 +88,7 @@ pub struct Proxy {
     http: Client<crate::owner::Checked, Body>,
     https: Client<HttpsConnector<crate::owner::Checked>, Body>,
     owners: crate::owner::Slot,
+    connect_timeout: Duration,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -122,29 +123,43 @@ pub struct Proxy {
 
 const MAX_SHAPES: usize = 256;
 
+type DevClients = (
+    Client<crate::owner::Checked, Body>,
+    Client<HttpsConnector<crate::owner::Checked>, Body>,
+);
+
+fn dev_clients(connect: Duration, owners: &crate::owner::Slot, connections: DevConnections) -> DevClients {
+    let mut connector = HttpConnector::new();
+    connector.set_nodelay(true);
+    connector.set_connect_timeout(Some(connect));
+    connector.enforce_http(false);
+    let connector = crate::owner::Checked::new(connector, Arc::clone(owners), connections);
+    let tls = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
+        .https_only()
+        .enable_http1()
+        .wrap_connector(connector.clone());
+    let mut builder = Client::builder(TokioExecutor::new());
+    builder
+        .pool_max_idle_per_host(IDLE_DEV_CONNECTIONS_PER_HOST)
+        .pool_timer(TokioTimer::new());
+    (builder.build(connector), builder.build(tls))
+}
+
 impl Proxy {
     pub fn new(routes: SharedRoutes) -> Self {
         Self::with_timeouts(routes, Timeouts::default())
     }
 
     pub fn with_timeouts(routes: SharedRoutes, timeouts: Timeouts) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.set_nodelay(true);
-        connector.set_connect_timeout(Some(timeouts.connect));
-        connector.enforce_http(false);
         let owners = crate::owner::Slot::default();
-        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
-        let tls = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
-            .https_only()
-            .enable_http1()
-            .wrap_connector(connector.clone());
-        let executor = TokioExecutor::new();
+        let (http, https) = dev_clients(timeouts.connect, &owners, DevConnections::default());
         Self {
             routes,
-            http: Client::builder(executor.clone()).build(connector),
-            https: Client::builder(executor).build(tls),
+            http,
+            https,
             owners,
+            connect_timeout: timeouts.connect,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -175,6 +190,12 @@ impl Proxy {
     #[must_use]
     pub fn limited(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    #[must_use]
+    pub fn sharing(mut self, connections: DevConnections) -> Self {
+        (self.http, self.https) = dev_clients(self.connect_timeout, &self.owners, connections);
         self
     }
 
