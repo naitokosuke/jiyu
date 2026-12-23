@@ -93,7 +93,14 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
             ),
         }
         if ports == Ports::Ipv4Only {
-            println!("  launchd could not open ::1, so names that resolve to IPv6 first may not connect.");
+            println!(
+                "  {} could not open ::1, so names that resolve to IPv6 first may not connect.",
+                if cfg!(target_os = "linux") {
+                    "jiyu"
+                } else {
+                    service::MANAGER
+                }
+            );
         }
     } else {
         Choices::set(&[Item::Autostart, Item::StandardPorts], true)?;
@@ -425,9 +432,11 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<bool> {
 }
 
 fn declined_start_said() -> String {
-    "- Skipped. Without launchd, jiyu has no ports 80 and 443, so it gives out no URLs.\n  \
-     Run `jiyu init` again, or `jiyu doctor --fix`, when you want jiyu.\n"
-        .to_owned()
+    format!(
+        "- Skipped. Without {}, jiyu has no ports 80 and 443, so it gives out no URLs.\n  \
+         Run `jiyu init` again, or `jiyu doctor --fix`, when you want jiyu.\n",
+        service::MANAGER
+    )
 }
 
 fn closing(notifies: bool, hook_added: bool) -> String {
@@ -937,6 +946,7 @@ mod tests {
         assert!(said.contains("`jiyu doctor --fix`"), "{said}");
         assert!(said.contains("`jiyu init`"), "{said}");
         assert!(!said.contains("daemon run"), "{said}");
+        assert!(said.contains(service::MANAGER), "{said}");
     }
 
     #[test]

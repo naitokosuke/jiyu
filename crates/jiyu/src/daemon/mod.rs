@@ -326,10 +326,11 @@ pub async fn run() -> anyhow::Result<u8> {
         tracing::error!(
             task = ended.name,
             panicked = ended.panicked,
-            "the daemon's task {:?} {how}, so jiyu exits and launchd starts it again; if this \
+            "the daemon's task {:?} {how}, so jiyu exits and {} starts it again; if this \
              repeats, `jiyu doctor` shows it, and the lines above in this log say what went wrong \
              and belong in a bug report at https://github.com/naitokosuke/jiyu/issues",
             ended.name,
+            jiyu_platform::service::MANAGER,
         );
         anyhow::bail!("the daemon's task {:?} {how}", ended.name);
     }

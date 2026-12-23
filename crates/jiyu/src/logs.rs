@@ -31,7 +31,11 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         Err(err) if err.is::<crate::client::NoAnswer>() => {
             crate::report::error("The daemon is not running, so its log cannot be asked for.");
             eprintln!("{}", crate::silence::Cause::read().say());
-            eprintln!("It writes to {} when launchd starts it.", path()?.display());
+            eprintln!(
+                "It writes to {} when {} starts it.",
+                path()?.display(),
+                jiyu_platform::service::MANAGER
+            );
             return Ok(ExitCode::FAILURE);
         }
         Err(err) => return Err(err),
