@@ -82,7 +82,7 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(plist, job.plist()).with_context(|| format!("writing {}", plist.display()))?;
+    service::write_plist(plist, &job.plist()).with_context(|| format!("writing {}", plist.display()))?;
     // launchd still holds a reloader from an earlier attempt, and would
     // refuse a second job under the same label.
     if service::reload_is_loaded()
