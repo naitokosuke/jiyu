@@ -35,9 +35,9 @@ impl Ca {
         Self::made_by(ca::generate_browser)
     }
 
-    fn made_by(make: impl FnOnce(&std::path::Path) -> Result<(), jiyu_pki::CaError>) -> Self {
+    fn made_by(make: impl FnOnce(&std::path::Path) -> Result<bool, jiyu_pki::CaError>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        make(dir.path()).unwrap();
+        assert!(make(dir.path()).unwrap());
         let authority = Authority::load(dir.path()).unwrap();
         Self { dir, authority }
     }
@@ -587,7 +587,7 @@ fn a_renewed_ca_is_the_same_kind_and_trusts_none_of_the_old_leaves() {
     let old_root = ca.root().clone();
     let old_leaf = ca.issue(host);
 
-    ca::generate(ca.dir.path(), &["localhost"]).unwrap();
+    ca::renew(ca.dir.path(), &["localhost"]).unwrap();
     let renewed = Ca {
         authority: Authority::load(ca.dir.path()).unwrap(),
         dir: ca.dir,

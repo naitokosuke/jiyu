@@ -193,3 +193,80 @@ mod tests {
         ));
     }
 }
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn any_scheme() -> Scheme {
+        if kani::any() { Scheme::Http } else { Scheme::Https }
+    }
+
+    fn any_not_http() -> NotHttp {
+        if kani::any() {
+            NotHttp::SpeaksFirst
+        } else {
+            NotHttp::Answered
+        }
+    }
+
+    fn any_answer() -> Answer {
+        match kani::any::<u8>() % 3 {
+            0 => Answer::Http(any_scheme()),
+            1 => Answer::NotHttp(any_not_http()),
+            _ => Answer::Unknown,
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn an_answer_decides_by_its_kind_alone() {
+        let pending = Pending {
+            unanswered: kani::any(),
+        };
+        let answer = any_answer();
+
+        match (answer, step(pending, answer)) {
+            (Answer::Http(scheme), next) => {
+                assert_eq!(next, Next::Decided(Verdict::Web(scheme)));
+            }
+            (Answer::NotHttp(why), next) => {
+                assert_eq!(next, Next::Decided(Verdict::NotHttp(why)));
+            }
+            (Answer::Unknown, next) => {
+                assert!(matches!(next, Next::Again { .. }));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn not_yet_known_is_never_terminal() {
+        let unanswered: u32 = kani::any();
+        let Next::Again {
+            after,
+            pending,
+            notice,
+        } = step(Pending { unanswered }, Answer::Unknown)
+        else {
+            panic!("nothing was learned, so nothing was decided");
+        };
+
+        assert_eq!(pending.unanswered(), unanswered.saturating_add(1));
+        assert!(FAST_INTERVAL <= after && after <= MAX_INTERVAL);
+        assert_eq!(notice.is_some(), pending.unanswered() == FAST_CHECKS);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn the_interval_never_shrinks() {
+        let pending = Pending {
+            unanswered: kani::any(),
+        };
+        let Next::Again { after, .. } = step(pending, Answer::Unknown) else {
+            panic!("nothing was learned, so nothing was decided");
+        };
+
+        assert!(pending.interval() <= after);
+    }
+}
