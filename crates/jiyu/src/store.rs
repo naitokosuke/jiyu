@@ -68,6 +68,31 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let first = path.with_extension("json.unreadable");
+    for n in 0..1000 {
+        let aside = if n == 0 {
+            first.clone()
+        } else {
+            let mut name = first.clone().into_os_string();
+            name.push(format!(".{n}"));
+            PathBuf::from(name)
+        };
+        match fs::hard_link(path, &aside) {
+            Ok(()) => {
+                fs::remove_file(path)?;
+                return Ok(aside);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} and the 999 names after it are all taken", first.display()),
+    ))
+}
+
 impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
@@ -98,14 +123,8 @@ impl Store {
         match serde_json::from_slice::<AssignmentsFile>(&bytes) {
             Ok(file) if file.version == SCHEMA_VERSION => Ok(Table::from_records(file.records)),
             outcome => {
-                let aside = self.path.with_extension("json.unreadable");
-                fs::rename(&self.path, &aside).with_context(|| {
-                    format!(
-                        "moving the unreadable {} aside to {}",
-                        self.path.display(),
-                        aside.display()
-                    )
-                })?;
+                let aside = move_aside(&self.path)
+                    .with_context(|| format!("moving the unreadable {} aside", self.path.display()))?;
                 let reason = match outcome {
                     Ok(file) => format!("unknown schema version {}", file.version),
                     Err(err) => err.to_string(),
@@ -350,5 +369,32 @@ mod tests {
         assert!(store.load().unwrap().is_empty());
         let aside = dir.path().join("jiyu/assignments.json.unreadable");
         assert_eq!(fs::read(aside).unwrap(), b"{ not json");
+    }
+
+    #[test]
+    fn a_second_unreadable_file_does_not_replace_the_one_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(dir.path().join("jiyu")).unwrap();
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ first").unwrap();
+        assert!(store.load().unwrap().is_empty());
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ second").unwrap();
+        assert!(store.load().unwrap().is_empty());
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ third").unwrap();
+        assert!(store.load().unwrap().is_empty());
+
+        assert!(!dir.path().join("jiyu/assignments.json").exists());
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable")).unwrap(),
+            b"{ first"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable.1")).unwrap(),
+            b"{ second"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable.2")).unwrap(),
+            b"{ third"
+        );
     }
 }
