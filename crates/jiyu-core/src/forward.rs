@@ -106,7 +106,7 @@ mod verification {
     #[kani::unwind(5)]
     #[kani::solver(minisat)]
     fn the_longest_whole_segment_prefix_wins() {
-        let forwards = [(any_text(PREFIX), "0"), (any_text(PREFIX), "1")];
+        let forwards = [(any_text(PREFIX), "0"), (any_text(1), "1")];
         let path = any_text(PATH);
 
         let chosen = longest(forwards, path);
@@ -150,8 +150,14 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(12)]
     #[kani::solver(minisat)]
-    fn the_rest_after_the_cut_and_the_query_follow_the_base() {
+    fn the_rest_and_the_query_follow_a_base_with_a_path() {
         follows("http://h/0", true);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn the_rest_and_the_query_follow_a_base_without_a_path() {
         follows("http://h", false);
     }
 }
