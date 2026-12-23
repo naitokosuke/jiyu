@@ -56,6 +56,15 @@ pub use api::{Api, ControlServer, Own};
 /// daemon that cannot stay up asks not to be started again ([`starts`]).
 pub async fn run() -> anyhow::Result<u8> {
     api::mark_start();
+    // Before any file is read. A CLI that finds no socket writes the file
+    // itself, and a daemon that had already read it would write its own
+    // copy over that at its next save. Bound here, the socket takes the
+    // CLI's request and holds it until `serve` answers it (ADR 0044).
+    let path = jiyu_platform::paths::control_socket()?;
+    let bound = match ControlServer::bind(&path).await {
+        Err(err) if err.is::<api::AlreadyRunning>() => return Err(err),
+        bound => bound,
+    };
     // Before the store, the config, and every watcher, so that a daemon
     // which panics in one of them has still recorded that it ran.
     if let Some(crashing) = starts::record() {
@@ -69,12 +78,7 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
-    // Before any file is read. A CLI that finds no socket writes the file
-    // itself, and a daemon that had already read it would write its own
-    // copy over that at its next save. Bound here, the socket takes the
-    // CLI's request and holds it until `serve` answers it (ADR 0044).
-    let path = jiyu_platform::paths::control_socket()?;
-    let server = ControlServer::bind(&path).await?;
+    let server = bound?;
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;

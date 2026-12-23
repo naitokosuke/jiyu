@@ -1053,3 +1053,20 @@ async fn the_daemon_binary_stays_up_answers_and_stops_on_sigterm() {
         daemon.log()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
+    let machine = Machine::new();
+    let mut first = Spawned::start(&machine);
+    first.answering(&machine).await;
+    for _ in 0..3 {
+        let refused = machine.jiyu_async(&["daemon", "run"]).await;
+        assert_eq!(refused.code, Some(1), "{refused:?}");
+        assert!(refused.stderr.contains("already running"), "{refused:?}");
+    }
+    first.terminate().await;
+
+    let mut second = Spawned::start(&machine);
+    second.answering(&machine).await;
+    second.terminate().await;
+}
