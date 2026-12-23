@@ -589,11 +589,20 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
             },
         }
     }
-    stream.await??;
+    stream_ended(stream.await?)?;
     crate::report::error(
         "The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.",
     );
     Ok(ExitCode::FAILURE)
+}
+
+/// The daemon never ends the event stream: one that stops or restarts cuts
+/// the chunked body off, which hyper reports as an error reading it.
+fn stream_ended(ended: anyhow::Result<()>) -> anyhow::Result<()> {
+    match ended {
+        Err(err) if err.is::<hyper::Error>() => Ok(()),
+        ended => ended,
+    }
 }
 
 pub async fn watch_output(
@@ -719,6 +728,35 @@ mod tests {
         assert!(!said.contains("Nothing listens"), "{said}");
         let said = waited_said(4000, &Waited::NothingListens);
         assert!(said.starts_with("Nothing listens on 4000 yet"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_the_daemon_cuts_off_reads_as_the_daemon_closing_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("jiyu.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 1024];
+            let _ = stream.read(&mut head).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                      transfer-encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let ended = client::events(&socket, |_| true).await;
+        assert!(ended.is_err(), "a cut-off stream is an error to hyper");
+        stream_ended(ended).expect("and the daemon closing the connection to watch");
+
+        let refused = client::events(&tmp.path().join("none.sock"), |_| true).await;
+        assert!(
+            stream_ended(refused).is_err(),
+            "no daemon at all is still an error"
+        );
     }
 
     #[tokio::test]
