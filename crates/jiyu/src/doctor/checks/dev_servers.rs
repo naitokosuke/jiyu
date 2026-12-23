@@ -55,6 +55,8 @@ pub(super) fn upgrade_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
         .iter()
         .filter_map(|server| {
             let refused = server.refused_upgrade?;
+            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            let tld = host.trim_end_matches('.').rsplit('.').next().unwrap_or_default();
             Some(Finding {
                 title: "WebSocket",
                 state: State::Failing,
@@ -64,7 +66,7 @@ pub(super) fn upgrade_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                      does this, because its development default names http://localhost:<port> and \
                      no https name. In Rails it is config.action_cable.allowed_request_origins:\n\
                      \x20Rails.application.configure do\n\
-                     +  config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.localhost/]\n\
+                     +  config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.{tld}/]\n\
                      \x20end\n\
                      If the path is one this dev server does not serve, it answers the same way \
                      and there is nothing to add.",
@@ -213,8 +215,23 @@ mod tests {
         assert!(detail.contains("404"), "{detail}");
         assert!(detail.contains("Origin"), "{detail}");
         assert!(
-            detail.contains("config.action_cable.allowed_request_origins"),
+            detail.contains("config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.localhost/]"),
             "{detail}"
         );
+    }
+
+    #[test]
+    fn the_websocket_line_names_the_tld_of_the_dev_server() {
+        let mut servers = jiyu_api::Servers {
+            running: vec![running("https://rails.main.shop.test")],
+            ..jiyu_api::Servers::default()
+        };
+        servers.running[0].refused_upgrade = Some(jiyu_api::UpgradeRefused { status: 404 });
+        let detail = &upgrade_findings(&servers)[0].detail;
+        assert!(
+            detail.contains("config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.test/]"),
+            "{detail}"
+        );
+        assert!(!detail.contains(".localhost"), "{detail}");
     }
 }
