@@ -1165,4 +1165,70 @@ mod tests {
         assert!(!repeated.each_once());
         assert!(Holders([Some(process), None, None, None, None, None, None, None]).each_once());
     }
+
+    fn process(pid: u32) -> Process {
+        Process {
+            pid,
+            started_at: u64::from(pid) * 10,
+        }
+    }
+
+    #[test]
+    fn holders_read_back_drop_a_repeated_process_and_keep_the_first_ones() {
+        let mut listed: Vec<serde_json::Value> = (1_u32..=10)
+            .map(|pid| serde_json::json!({ "pid": pid, "started_at": u64::from(pid) * 10 }))
+            .collect();
+        listed.insert(1, serde_json::json!({ "pid": 1, "started_at": 10 }));
+        let holders: Holders = serde_json::from_value(serde_json::Value::Array(listed)).unwrap();
+        assert_eq!(
+            holders.iter().collect::<Vec<_>>(),
+            (1..=8).map(process).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_row_records_the_first_processes_that_listen_for_it_and_no_more() {
+        let mut table: Table = Table::new();
+        let at = key("main", "/src/shop", 5173);
+        for pid in 1..=10 {
+            table
+                .assign(
+                    at.clone(),
+                    &base("main", None),
+                    Some(process(pid)),
+                    u64::from(pid),
+                )
+                .expect("room");
+        }
+        let recorded = table.get(&at).unwrap().processes;
+        assert_eq!(
+            recorded.iter().collect::<Vec<_>>(),
+            (1..=8).map(process).collect::<Vec<_>>()
+        );
+        assert_eq!(table.held_by(process(8), 5173), Some(&at));
+        assert_eq!(table.held_by(process(9), 5173), None);
+        assert_eq!(table.held_by(process(1), 3000), None, "another port");
+    }
+
+    #[test]
+    fn a_device_is_kept_until_another_is_known_and_never_makes_a_row() {
+        let mut table: Table = Table::new();
+        let at = key("main", "/src/shop", 5173);
+        assign(&mut table, at.clone(), &base("main", None), 1);
+        table.set_device(&at, Some(7));
+        assert_eq!(table.get(&at).unwrap().device, Some(7));
+        table.set_device(&at, None);
+        assert_eq!(
+            table.get(&at).unwrap().device,
+            Some(7),
+            "an unknown device keeps the one recorded"
+        );
+        table.set_device(&at, Some(9));
+        assert_eq!(table.get(&at).unwrap().device, Some(9));
+
+        let elsewhere = key("fix", "/src/shop", 3000);
+        table.set_device(&elsewhere, Some(7));
+        assert_eq!(table.get(&elsewhere), None);
+        assert_eq!(table.records().len(), 1);
+    }
 }
