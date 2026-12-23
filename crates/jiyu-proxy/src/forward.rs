@@ -384,7 +384,8 @@ impl Proxy {
 
     fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
-            return guide::page(host, situation, self.routes.load().running_hosts());
+            let routes = self.routes.load();
+            return guide::page(host, situation, routes.running_hosts(), self.routes.version());
         }
         match situation {
             Situation::Unassigned => text(
@@ -399,6 +400,10 @@ impl Proxy {
                 StatusCode::BAD_GATEWAY,
                 &format!("The dev server for {host} is not answering.\n"),
             ),
+            Situation::AnsweredBadly => text(
+                StatusCode::BAD_GATEWAY,
+                &format!("The dev server for {host} sent an answer jiyu could not read.\n"),
+            ),
         }
     }
 }
@@ -411,7 +416,11 @@ fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Bo
         );
     }
     if req.uri().path() == guide::EVENTS_PATH && req.method() == Method::GET {
-        return guide::events(proxy.routes.clone(), host);
+        return guide::events(
+            proxy.routes.clone(),
+            host,
+            guide::Waiting::from_query(req.uri().query()),
+        );
     }
     text(StatusCode::NOT_FOUND, "Not found.\n")
 }
@@ -875,8 +884,9 @@ async fn forward(
             tracing::debug!(%host, %err, "forwarding failed");
             if err.is_connect() {
                 proxy.mark_suspect(host, upstream.addr);
+                return proxy.unavailable(host, Situation::NotAnswering, navigation);
             }
-            return proxy.unavailable(host, Situation::NotAnswering, navigation);
+            return proxy.unavailable(host, Situation::AnsweredBadly, navigation);
         }
     };
     // What the dev server itself answered, which is what the request log
@@ -1003,7 +1013,7 @@ async fn forward(
             }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
-                return proxy.unavailable(host, Situation::NotAnswering, navigation);
+                return proxy.unavailable(host, Situation::AnsweredBadly, navigation);
             }
         };
         if let Some(page) = proxy.turned_away(host, parts.status, &bytes, pid) {
