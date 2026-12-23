@@ -30,6 +30,10 @@ pub enum HostsError {
     NotAName(String),
     #[error("{0} kept changing while jiyu was writing it, so jiyu left it as it was; run the command again")]
     KeptChanging(PathBuf),
+    #[error(
+        "{0} is a symbolic link, and jiyu will not replace the link with a file; edit the file it points to by hand"
+    )]
+    Link(PathBuf),
 }
 
 pub const PATH: &str = "/etc/hosts";
@@ -46,6 +50,8 @@ const SH: &str = "/bin/sh";
 
 const CHANGED: i32 = 3;
 
+const LINK: i32 = 4;
+
 const ATTEMPTS: usize = 5;
 
 const REPLACE: &str = r#"set -eu
@@ -57,6 +63,7 @@ trap 'exit 130' HUP INT TERM
 if [ -e "$hosts" ]; then cp -p "$hosts" "$tmp"; else chmod 644 "$tmp"; fi
 cat > "$tmp"
 sync
+if [ -L "$hosts" ]; then exit 4; fi
 if [ -e "$hosts" ]; then
   cmp -s "$expected" "$hosts" || exit 3
 elif [ -s "$expected" ]; then
@@ -118,6 +125,9 @@ impl HostsFile {
         if edit(&self.read()?).is_none() {
             return Ok(());
         }
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(HostsError::Link(self.path.clone()));
+        }
         if self.as_root {
             Self::authenticate()?;
         }
@@ -165,6 +175,7 @@ impl HostsFile {
         match status.code() {
             Some(0) => Ok(Replaced::Done),
             Some(CHANGED) => Ok(Replaced::Changed),
+            Some(LINK) => Err(HostsError::Link(self.path.clone())),
             _ if self.as_root => Err(HostsError::Refused(SH, status)),
             _ => Err(write_error(std::io::Error::other(format!(
                 "{SH} exited with {status}"
@@ -438,6 +449,24 @@ mod tests {
         assert_eq!(replaced, Replaced::Changed);
         assert_eq!(text(&hosts), theirs_now);
         assert_eq!(entries(dir.path()), ["hosts"]);
+    }
+
+    #[test]
+    fn a_hosts_file_that_is_a_link_is_refused_and_left_a_link() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let target = dir.path().join("real-hosts");
+        std::fs::write(&target, THEIRS).expect("writing the target");
+        let link = dir.path().join("hosts");
+        std::os::unix::fs::symlink(&target, &link).expect("linking");
+        let hosts = HostsFile::at(&link);
+
+        let refused = hosts.add(&names(&["main.shop.localhost"])).unwrap_err();
+        assert!(matches!(refused, HostsError::Link(ref path) if *path == link), "{refused}");
+        assert!(refused.to_string().contains(&link.display().to_string()), "{refused}");
+        assert!(matches!(hosts.replace(THEIRS, "new\n"), Err(HostsError::Link(_))));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), THEIRS);
+        assert_eq!(entries(dir.path()), ["hosts", "real-hosts"]);
     }
 
     #[test]
