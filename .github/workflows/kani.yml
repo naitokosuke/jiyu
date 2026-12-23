@@ -8,6 +8,9 @@ on:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/health.rs"
+      - "crates/jiyu-core/src/judge.rs"
+      - "crates/jiyu-core/src/probe.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -58,6 +61,22 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: health
+            harnesses: >-
+              --harness health::verification::report_moves_only_along_the_designed_transitions
+              --harness health::verification::a_loss_is_announced_at_most_once
+              --harness health::verification::declining_says_now_what_the_next_check_would_say
+          - group: judge
+            harnesses: >-
+              --harness judge::verification::the_order_is_own_process_then_reserved_then_tied
+              --harness judge::verification::the_cheap_facts_are_not_overruled_by_what_started_it
+              --harness judge::verification::what_started_it_decides_the_rest
+              --harness judge::verification::an_internal_port_is_one_the_os_picked_below_a_registered_command
+          - group: probe
+            harnesses: >-
+              --harness probe::verification::an_answer_decides_by_its_kind_alone
+              --harness probe::verification::not_yet_known_is_never_terminal
+              --harness probe::verification::the_interval_never_shrinks
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
