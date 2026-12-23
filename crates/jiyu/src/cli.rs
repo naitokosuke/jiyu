@@ -379,7 +379,7 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
 }
 
 fn title_of(item: &str) -> &str {
-    Item::from_name(item).map_or(item, |known| known.title())
+    Item::from_name(item).map_or(item, Item::title)
 }
 
 fn more_processes(server: &RunningServer) -> Option<String> {
