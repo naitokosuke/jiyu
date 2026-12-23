@@ -16,6 +16,8 @@ on:
       - "crates/jiyu-core/src/health.rs"
       - "crates/jiyu-core/src/judge.rs"
       - "crates/jiyu-core/src/probe.rs"
+      - "crates/jiyu-core/src/reserve.rs"
+      - "crates/jiyu-core/src/ports.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -105,6 +107,20 @@ jobs:
               --harness probe::verification::an_answer_decides_by_its_kind_alone
               --harness probe::verification::not_yet_known_is_never_terminal
               --harness probe::verification::the_interval_never_shrinks
+          - group: reserve
+            harnesses: >-
+              --harness reserve::verification::the_first_declaration_holds_its_port
+              --harness reserve::verification::a_second_declaration_names_the_holder_of_its_port
+              --harness reserve::verification::a_third_declaration_names_the_first_holder_of_its_port
+              --harness reserve::verification::a_third_project_on_a_held_port_names_the_first_holder
+          - group: ports-add
+            harnesses: >-
+              --harness ports::verification::add_to_a_table_of_one_ties_the_port_in_order
+              --harness ports::verification::add_to_a_table_of_two_ties_the_port_in_order
+          - group: ports-remove
+            harnesses: >-
+              --harness ports::verification::remove_from_a_table_of_two_frees_only_that_port
+              --harness ports::verification::remove_all_in_keeps_the_invariant_and_frees_what_it_held
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
