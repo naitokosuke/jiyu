@@ -33,7 +33,8 @@ pub fn port_of(origin: &str) -> Option<u16> {
     port.parse().ok().filter(|port| *port != 0)
 }
 
-fn is_loopback(host: &str) -> bool {
+#[must_use]
+pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 

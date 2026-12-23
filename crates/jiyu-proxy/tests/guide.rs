@@ -223,3 +223,28 @@ async fn other_sites_cannot_read_the_reserved_paths() {
         .unwrap();
     assert_eq!(send(proxy, req).await.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn a_host_outside_the_tld_is_told_nothing_of_the_running_names() {
+    let dev = dev_server("127.0.0.1:0").await;
+    let routes: Routes = [(OTHER.to_owned(), running(dev, 7))].into_iter().collect();
+    let (proxy, _) = proxy_with(routes, Duration::from_millis(200)).await;
+
+    for host in ["attacker.example", "attacker.example:8480", "localhost.example"] {
+        let res = send(proxy, navigate(host, "/")).await;
+        assert_eq!(res.status(), StatusCode::MISDIRECTED_REQUEST, "{host}");
+        assert!(
+            res.headers()[CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain"),
+            "{host}"
+        );
+        let body = body_text(res).await;
+        assert!(!body.contains("shop"), "{host}: {body}");
+    }
+
+    let res = send(proxy, navigate("nothing.localhost", "/")).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(res).await.contains(&format!("https://{OTHER}")));
+}
