@@ -1,4 +1,5 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 /// The port each project's unified origin is declared on (ADR 0008;
 /// requirements: 予約ポート).
@@ -75,14 +76,14 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
 pub(super) fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
     if status.ok {
         return Finding {
-            title: "Standard ports",
+            title: Item::StandardPorts.title(),
             state,
             detail: "serving https://<name>.localhost on ports 80 and 443".to_owned(),
             fix: None,
         };
     }
     Finding {
-        title: "Standard ports",
+        title: Item::StandardPorts.title(),
         state,
         detail: status.cause.unwrap_or_default(),
         fix: Some(Fix::Agent),

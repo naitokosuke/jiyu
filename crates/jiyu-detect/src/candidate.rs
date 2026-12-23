@@ -1,11 +1,3 @@
-//! Turning listening sockets into dev server candidates, and excluding the
-//! ones that are clearly not dev servers before anything connects to them.
-//!
-//! What excludes them is decided in the core, from the facts read here
-//! (`jiyu_core::judge`); this module reads the facts that cost nothing and
-//! leaves what started each process to the detector, which reads it only
-//! for the candidates that get that far.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -22,10 +14,6 @@ pub struct Candidate {
     pub executable: String,
     pub addrs: BTreeSet<IpAddr>,
     pub cwd: Option<PathBuf>,
-    /// When the listening process started, to the microsecond, which is
-    /// what tells it from a later process wearing the same pid; `None`
-    /// where the platform cannot say. The name a dev server is given is
-    /// recorded against this (#135).
     pub started_at: Option<u64>,
 }
 
@@ -36,12 +24,6 @@ impl Candidate {
     }
 }
 
-/// Groups `sockets` by process and port, and splits them into candidates
-/// and exclusions.
-///
-/// `processes` holds the owner and working directory of each PID; PIDs
-/// missing from it have exited and are dropped. `held` names, by port, the
-/// project whose unified origin jiyu answers on (ADR 0008).
 pub fn sort(
     sockets: &[ListeningSocket],
     processes: &BTreeMap<u32, ProcessInfo>,
@@ -55,9 +37,6 @@ pub fn sort(
             pid: socket.pid,
             port: socket.addr.port(),
         };
-        // The daemon's listener on a port it holds is the reservation itself,
-        // which `jiyu port` shows. Listed as a server, it would read as one
-        // sitting beside the reservation (#292).
         if id.pid == own_pid && held.contains_key(&id.port) {
             continue;
         }
@@ -91,12 +70,6 @@ pub fn sort(
     (candidates, excluded)
 }
 
-/// What the facts that cost nothing say about a candidate. `None` where
-/// they do not decide it, which leaves what started the process to be read
-/// (ADR 0023); the command lines are read only for the candidates that get
-/// this far, because reading them costs a command line per ancestor, and
-/// reading them first would read the lineage of every `postgres`,
-/// `redis-server` and `sshd` on the machines that run them (#151).
 fn exclusion(
     candidate: &Candidate,
     uid: Option<u32>,

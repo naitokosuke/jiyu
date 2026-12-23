@@ -3,7 +3,7 @@ use std::fmt::Write;
 use jiyu_api::{ExcludedServer, RunningServer, Servers, Whose};
 use jiyu_core::health::Reach;
 
-use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, unreachable};
+use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, title_of, unreachable};
 use crate::watch::Picks;
 
 pub fn ls(servers: &Servers, all: bool) -> String {
@@ -57,7 +57,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
     for problem in &problems {
         let cause = problem.cause.as_deref().unwrap_or("not working");
-        let _ = write!(out, "! {}: {cause}", problem.item);
+        let _ = write!(out, "! {}: {cause}", title_of(&problem.item));
         if let Some(fix) = &problem.fix {
             let _ = write!(out, "  → run `{fix}`");
         }
@@ -292,7 +292,7 @@ mod tests {
         }];
         let out = ls(&servers, false);
         assert!(
-            out.starts_with("! local network: macOS has not let jiyu use the local network"),
+            out.starts_with("! Local network: macOS has not let jiyu use the local network"),
             "{out}"
         );
         assert!(!out.contains("Shared on"), "{out}");
@@ -407,6 +407,27 @@ mod tests {
     }
 
     #[test]
+    fn ls_and_watch_call_each_part_what_jiyu_doctor_calls_it() {
+        for item in Item::ALL {
+            let servers = Servers {
+                health: vec![broken(item, false)],
+                ..monorepo()
+            };
+            let head = format!("! {}: ", item.title());
+            assert!(ls(&servers, false).starts_with(&head), "{}", item.title());
+            let problem = crate::watch::event_line(&jiyu_api::Event::Problem {
+                item: item.name().to_owned(),
+                cause: "broken".into(),
+            });
+            assert!(problem.starts_with(&head), "{problem}");
+            let recovered = crate::watch::event_line(&jiyu_api::Event::Recovered {
+                item: item.name().to_owned(),
+            });
+            assert_eq!(recovered, format!("✓ {} works again", item.title()));
+        }
+    }
+
+    #[test]
     fn ls_starts_with_problems_but_not_declined_items() {
         let health = |item: &str, declined: bool| jiyu_api::HealthStatus {
             item: item.into(),
@@ -421,8 +442,9 @@ mod tests {
             ..monorepo()
         };
         let out = ls(&servers, false);
-        assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
-        assert!(!out.contains("start at login"));
+        assert!(out.starts_with("! Trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
+        assert!(!out.contains("! Daemon:"), "{out}");
+        assert!(!out.contains("start at login is broken"), "{out}");
     }
 
     #[test]
