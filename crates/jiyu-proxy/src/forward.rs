@@ -1267,9 +1267,24 @@ impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
-            decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
-            decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
-            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
+            decide::Outcome::Kept(sent) => write!(f, "{} (kept)", Unqueried(sent)),
+            decide::Outcome::Changed { sent, presented } => {
+                write!(f, "{} -> {}", Unqueried(sent), Unqueried(presented))
+            }
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {}", Unqueried(presented)),
+        }
+    }
+}
+
+/// A `Referer` without its query, as the request log leaves it out
+/// ([`Asked`]): a login's `code` and API keys travel in it.
+struct Unqueried<'a>(&'a str);
+
+impl std::fmt::Display for Unqueried<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('?') {
+            Some((before, _)) => write!(f, "{before}?…"),
+            None => f.write_str(self.0),
         }
     }
 }
@@ -1633,5 +1648,21 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_rewrite_log_leaves_a_referers_query_out() {
+        let proxy = Proxy::new(crate::routes::shared(crate::Routes::default()));
+        let presented = jiyu_core::unified::present(
+            "http://localhost:3000",
+            None,
+            Some("https://main.shop.localhost/callback?code=SECRET&state=S"),
+        )
+        .unwrap();
+        let leaked = crate::logged::lines_about("SECRET", || {
+            let mut headers = HeaderMap::new();
+            proxy.present("main.shop.localhost", &mut headers, presented);
+        });
+        assert_eq!(leaked, 0, "a login's code stays out of daemon.log");
     }
 }
