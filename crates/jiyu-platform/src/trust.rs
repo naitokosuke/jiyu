@@ -18,6 +18,8 @@ pub enum TrustError {
     Spawn(#[from] std::io::Error),
     #[error("`sudo security add-trusted-cert` did not succeed ({0})")]
     Refused(std::process::ExitStatus),
+    #[error("`security` printed a \"{0}\" certificate with no SHA-1 fingerprint to delete it by")]
+    Unfingerprinted(String),
 }
 
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
@@ -96,7 +98,7 @@ pub fn unregister(common_name: &str) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
-    for (hash, certificate) in found(common_name) {
+    for (hash, certificate) in found(common_name)? {
         crate::feed(&mut untrust_command(), format!("{certificate}\n").as_bytes())?;
         let status = delete_command(&hash).status()?;
         if !status.success() {
@@ -109,21 +111,21 @@ pub fn unregister(common_name: &str) -> Result<(), TrustError> {
 /// There can be several: re-making the CA leaves the old ones behind.
 /// Removing by fingerprint takes exactly the certificates that are there,
 /// rather than trusting a name to mean one thing.
-pub fn installed(common_name: &str) -> Vec<String> {
-    found(common_name).into_iter().map(|(hash, _)| hash).collect()
+pub fn installed(common_name: &str) -> Result<Vec<String>, TrustError> {
+    Ok(found(common_name)?.into_iter().map(|(hash, _)| hash).collect())
 }
 
-fn found(common_name: &str) -> Vec<(String, String)> {
+fn found(common_name: &str) -> Result<Vec<(String, String)>, TrustError> {
     if !is_supported() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(output) = find_command(common_name).output() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     named_exactly(&String::from_utf8_lossy(&output.stdout), common_name)
 }
 
-fn named_exactly(printed: &str, common_name: &str) -> Vec<(String, String)> {
+fn named_exactly(printed: &str, common_name: &str) -> Result<Vec<(String, String)>, TrustError> {
     fingerprinted(printed)
         .filter(|(_, block)| {
             x509_parser::pem::parse_x509_pem(block.as_bytes()).is_ok_and(|(_, pem)| {
@@ -137,11 +139,14 @@ fn named_exactly(printed: &str, common_name: &str) -> Vec<(String, String)> {
                 })
             })
         })
-        .map(|(hash, block)| (hash.to_owned(), block.to_owned()))
+        .map(|(hash, block)| {
+            hash.map(|hash| (hash.to_owned(), block.to_owned()))
+                .ok_or_else(|| TrustError::Unfingerprinted(common_name.to_owned()))
+        })
         .collect()
 }
 
-fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
+fn fingerprinted(printed: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
     printed.split_inclusive(END).filter_map(|block| {
@@ -149,9 +154,10 @@ fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
         let hash = before
             .lines()
             .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-            .next_back()?
-            .trim();
-        (!hash.is_empty()).then_some((hash, certificate.trim()))
+            .next_back()
+            .map(str::trim)
+            .filter(|hash| !hash.is_empty());
+        Some((hash, certificate.trim()))
     })
 }
 
@@ -401,14 +407,36 @@ mod tests {
         let inside = include_str!("../testdata/inside.pem");
         let printed = format!(
             "SHA-256 hash: 01\nSHA-1 hash: 0A\n{longer}SHA-256 hash: 02\nSHA-1 hash: 0B\n{ours}\
-             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{ours}SHA-1 hash: \n{ours}"
+             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{longer}"
         );
-        let found = named_exactly(&printed, "jiyu Local Root CA");
+        let found = named_exactly(&printed, "jiyu Local Root CA").unwrap();
         let hashes: Vec<_> = found.iter().map(|(hash, _)| hash.as_str()).collect();
         assert_eq!(hashes, ["0B", "0D"]);
         assert!(found.iter().all(|(_, block)| block == ours.trim()));
-        assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
-        assert!(named_exactly(ours, "jiyu Local Root CA").is_empty());
+        assert!(named_exactly(&printed, "jiyu Local Root").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_root_printed_without_its_fingerprint_is_an_error_rather_than_nothing_to_delete() {
+        let ours = include_str!("../testdata/ours.pem");
+        for printed in [
+            ours.to_owned(),
+            format!("SHA-1 hash: 0B\n{ours}SHA-1 hash: \n{ours}"),
+        ] {
+            assert!(
+                matches!(
+                    named_exactly(&printed, "jiyu Local Root CA"),
+                    Err(TrustError::Unfingerprinted(name)) if name == "jiyu Local Root CA"
+                ),
+                "{printed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_certificate_of_another_name_without_a_fingerprint_is_not_an_error() {
+        let longer = include_str!("../testdata/longer.pem");
+        assert!(named_exactly(longer, "jiyu Local Root CA").unwrap().is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -428,6 +456,7 @@ mod tests {
             .trim()
             .to_owned();
         let found: Vec<_> = named_exactly(&printed, "ISRG Root X1")
+            .unwrap()
             .into_iter()
             .map(|(hash, _)| hash)
             .collect();

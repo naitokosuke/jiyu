@@ -38,13 +38,20 @@ pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
 /// A new CA for `tld` in place of the one in `dir`, with the old root taken
 /// out of the trust store first when `untrust_old`.
 pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
-    if untrust_old && !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty() {
-        trust::unregister(jiyu_pki::ca::ROOT_NAME)
-            .map_err(|err| anyhow::anyhow!("removing the old CA from the trust store failed: {err}"))?;
+    if untrust_old
+        && !trust::installed(jiyu_pki::ca::ROOT_NAME)
+            .map_err(|err| old_root_kept(&err))?
+            .is_empty()
+    {
+        trust::unregister(jiyu_pki::ca::ROOT_NAME).map_err(|err| old_root_kept(&err))?;
     }
     jiyu_pki::ca::remove(dir)
         .map_err(|(file, err)| anyhow::anyhow!("removing the old {file} from {}: {err}", dir.display()))?;
     ensure(dir, tld)
+}
+
+fn old_root_kept(err: &TrustError) -> anyhow::Error {
+    anyhow::anyhow!("removing the old CA from the trust store failed: {err}")
 }
 
 /// Registering is the one step of the setup whose answer can come from
@@ -122,7 +129,9 @@ fn outcome(registered: Result<(), TrustError>, trusted: impl FnOnce() -> bool) -
         Ok(()) => Trusted::NotYet,
         Err(TrustError::Unsupported(_)) => Trusted::Unsupported,
         Err(err @ TrustError::Refused(_)) => Trusted::Refused(err.to_string()),
-        Err(err @ TrustError::Spawn(_)) => Trusted::Unavailable(err.to_string()),
+        Err(err @ (TrustError::Spawn(_) | TrustError::Unfingerprinted(_))) => {
+            Trusted::Unavailable(err.to_string())
+        }
     }
 }
 
@@ -184,12 +193,19 @@ pub fn manual_steps(root: &Path) -> String {
 }
 
 /// What `jiyu untrust` says, and whether it did what it was asked.
-pub fn untrust(installed: usize, unregister: impl FnOnce() -> Result<(), TrustError>) -> (String, bool) {
-    if installed == 0 {
-        return (
-            "- No trust store holds jiyu's root CA; nothing to untrust.".to_owned(),
-            true,
-        );
+pub fn untrust(
+    installed: Result<usize, TrustError>,
+    unregister: impl FnOnce() -> Result<(), TrustError>,
+) -> (String, bool) {
+    match installed {
+        Ok(0) => {
+            return (
+                "- No trust store holds jiyu's root CA; nothing to untrust.".to_owned(),
+                true,
+            );
+        }
+        Err(err) => return (removal_failed(&err), false),
+        Ok(_) => {}
     }
     match unregister() {
         Ok(()) => (
@@ -333,7 +349,7 @@ mod tests {
     #[test]
     fn untrusting_takes_out_what_is_there_and_says_how_to_trust_again() {
         let mut asked = 0;
-        let (said, done) = untrust(2, || {
+        let (said, done) = untrust(Ok(2), || {
             asked += 1;
             Ok(())
         });
@@ -341,12 +357,21 @@ mod tests {
         assert!(said.contains("jiyu trust"), "{said}");
         assert!(said.contains("keep working"), "{said}");
 
-        let (said, done) = untrust(0, || panic!("nothing is there to take out"));
+        let (said, done) = untrust(Ok(0), || panic!("nothing is there to take out"));
         assert!(done, "{said}");
         assert!(said.contains("nothing to untrust"), "{said}");
 
-        let (said, done) = untrust(1, || Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))));
+        let (said, done) = untrust(Ok(1), || Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))));
         assert!(!done, "{said}");
+        assert!(said.contains("Keychain Access"), "{said}");
+    }
+
+    #[test]
+    fn untrusting_fails_without_asking_sudo_when_a_root_has_no_fingerprint() {
+        let unread = TrustError::Unfingerprinted(jiyu_pki::ca::ROOT_NAME.to_owned());
+        let (said, done) = untrust(Err(unread), || panic!("nothing can be deleted"));
+        assert!(!done, "{said}");
+        assert!(said.contains("SHA-1 fingerprint"), "{said}");
         assert!(said.contains("Keychain Access"), "{said}");
     }
 

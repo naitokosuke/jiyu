@@ -198,7 +198,13 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     // What the keychain holds decides, not what is left on disk: removing
     // jiyu's files first, or saying no to this step once, must not leave a
     // trusted certificate behind that nothing mentions again.
-    let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
+    let installed = match trust::installed(jiyu_pki::ca::ROOT_NAME) {
+        Ok(installed) => installed,
+        Err(err) => {
+            println!("{}", ca::removal_failed(&err));
+            return Ok(());
+        }
+    };
     if installed.is_empty() {
         println!("- The System keychain holds no jiyu CA; nothing to untrust.");
         return Ok(());
