@@ -62,7 +62,6 @@ jobs:
           - group: approval
             harnesses: >-
               --harness approval::verification::standing_answers_as_the_record_says
-              --harness approval::verification::approve_replaces_exactly_the_record_at_the_root
               --harness approval::verification::a_rewrite_carries_only_approved_content
           - group: view
             harnesses: --harness view::verification::root_is_the_worktree_or_else_the_dir

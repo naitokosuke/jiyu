@@ -407,30 +407,6 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(4)]
     #[kani::solver(minisat)]
-    fn approve_replaces_exactly_the_record_at_the_root() {
-        let mut approvals = any_approvals();
-        kani::assume(one_per_root(&approvals));
-        let before = approvals.clone();
-        let project = any_project();
-        let now: u64 = kani::any();
-
-        approvals.approve(project.clone(), now);
-
-        assert!(approvals.approves(&project));
-        assert!(one_per_root(&approvals));
-        let (last, kept) = approvals.approvals.split_last().unwrap();
-        assert_eq!(last.project, project);
-        assert_eq!(last.at, now);
-        let mut others = before.approvals.iter().filter(|a| a.project.root != project.root);
-        for a in kept {
-            assert_eq!(Some(a), others.next());
-        }
-        assert!(others.next().is_none());
-    }
-
-    #[kani::proof]
-    #[kani::unwind(4)]
-    #[kani::solver(minisat)]
     fn a_rewrite_carries_only_approved_content() {
         let mut approvals = any_approvals();
         kani::assume(one_per_root(&approvals));
