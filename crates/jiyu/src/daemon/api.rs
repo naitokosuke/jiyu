@@ -14,14 +14,14 @@ use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use jiyu_api::{
     API_VERSION, APPROVALS_PATH, CHOICES_PATH, CORS_PATH, EVENTS_PATH, Event, LAGGED_EVENT, LOG_FOLLOW_PATH,
     LOG_PATH, Lagged, PORTS_PATH, RESERVE_PATH, SERVERS_PATH, STATUS_PATH, Servers, Status, TAKE_PATH,
 };
 use jiyu_core::health::Item;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
@@ -31,6 +31,9 @@ type Body = BoxBody<Bytes, Infallible>;
 /// How often a comment is sent on an idle event stream, so that a client
 /// that went away is noticed rather than held forever.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+
+const CONNECTIONS: usize = 64;
+const HEADER_READ: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct Api {
@@ -92,6 +95,8 @@ pub struct ControlServer {
     /// take them: the second removed the first one's new socket, and the
     /// first went on running where no CLI could reach it (ADR 0044).
     _lock: fs::File,
+    connections: usize,
+    header_read: std::time::Duration,
 }
 
 impl ControlServer {
@@ -131,6 +136,8 @@ impl ControlServer {
             listener,
             path: path.to_owned(),
             _lock: lock,
+            connections: CONNECTIONS,
+            header_read: HEADER_READ,
         })
     }
 
@@ -140,12 +147,21 @@ impl ControlServer {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> anyhow::Result<()> {
         let mut shutdown = std::pin::pin!(shutdown);
+        let slots = Arc::new(Semaphore::new(self.connections));
         let mut patience = jiyu_proxy::accept::Patience::default();
         loop {
-            let accepted = patience.accept(|| self.listener.accept(), || self.path.display());
-            let (stream, _) = tokio::select! {
+            let (slot, (stream, _)) = tokio::select! {
                 () = &mut shutdown => break,
-                accepted = accepted => accepted,
+                accepted = async {
+                    let slot = slots.clone().acquire_owned().await;
+                    let accepted = patience
+                        .accept(|| self.listener.accept(), || self.path.display())
+                        .await;
+                    (slot, accepted)
+                } => accepted,
+            };
+            let Ok(slot) = slot else {
+                break;
             };
             // Read once, from the connection itself: the socket's own
             // permissions already keep others out, and this holds even if
@@ -156,12 +172,16 @@ impl ControlServer {
                 continue;
             }
             let api = api.clone();
+            let header_read = self.header_read;
             tokio::spawn(async move {
+                let _slot = slot;
                 let service = service_fn(move |req| {
                     let api = api.clone();
                     async move { Ok::<_, Infallible>(answer(&api, req).await) }
                 });
                 if let Err(err) = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(header_read)
                     .serve_connection(TokioIo::new(stream), service)
                     .await
                 {
@@ -780,5 +800,86 @@ mod tests {
         assert!(said.contains("already running on"), "{said}");
         assert!(said.contains("run/jiyu.sock"), "{said}");
         assert!(said.contains("`jiyu daemon stop`"), "{said}");
+    }
+
+    async fn served(server: ControlServer, socket: &Path) -> UnixStream {
+        tokio::spawn(server.serve(Api::empty(), std::future::pending()));
+        UnixStream::connect(socket).await.unwrap()
+    }
+
+    async fn answer_to(stream: &mut UnixStream, request: &[u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = stream.write_all(request).await;
+        let mut answer = Vec::new();
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_json_body_over_the_limit_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let mut stream = served(ControlServer::bind(&socket).await.unwrap(), &socket).await;
+        let body = "x".repeat(64 * 1024 + 1);
+        let request = format!(
+            "POST {APPROVALS_PATH} HTTP/1.1\r\nHost: jiyu\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let answer = answer_to(&mut stream, request.as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn more_than_a_hundred_header_fields_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let mut stream = served(ControlServer::bind(&socket).await.unwrap(), &socket).await;
+        let fields: String = "X-Field: x\r\n".repeat(101);
+        let request = format!("GET {STATUS_PATH} HTTP/1.1\r\nHost: jiyu\r\n{fields}\r\n");
+        let answer = answer_to(&mut stream, request.as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 431"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_request_head_not_sent_in_time_closes_the_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let mut server = ControlServer::bind(&socket).await.unwrap();
+        server.header_read = std::time::Duration::from_millis(200);
+        let mut stream = served(server, &socket).await;
+        let answer = answer_to(&mut stream, format!("GET {STATUS_PATH} HTTP/1.1\r\n").as_bytes()).await;
+        assert_eq!(answer, "");
+    }
+
+    #[tokio::test]
+    async fn a_connection_past_the_limit_waits_for_a_free_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("run/jiyu.sock");
+        let mut server = ControlServer::bind(&socket).await.unwrap();
+        server.connections = 1;
+        let first = served(server, &socket).await;
+        let mut second = UnixStream::connect(&socket).await.unwrap();
+        second
+            .write_all(
+                format!("GET {STATUS_PATH} HTTP/1.1\r\nHost: jiyu\r\nConnection: close\r\n\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            second.read_to_end(&mut answer),
+        )
+        .await;
+        assert!(
+            waited.is_err(),
+            "answered past the limit: {}",
+            String::from_utf8_lossy(&answer)
+        );
+        drop(first);
+        let answer = answer_to(&mut second, b"").await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
 }
