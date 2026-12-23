@@ -899,6 +899,8 @@ OS ごとに分かれるコードは、OS のトレイトの偽の実装を与�
 
 [応答性](../requirements.md#応答性)、[規模](../requirements.md#規模)、[常駐時の資源](../requirements.md#常駐時の資源) が挙げる数値には、それぞれ一つの計測を用意します。
 計測は、release ビルドで、要件が挙げる規模 (開発サーバー 50、URL 500) で行い、要件の閾値を assert します。
+release ビルドにするのは、数値が利用者の手元のバイナリのものだからです。
+ビルドが済めば、計測はおよそ 1 分で終わります。
 計測は、`test` の段階とは別のジョブで、負荷を共有しない環境で回します。
 計測を持たない数値の要件は、満たしているとは言いません。
 
@@ -939,12 +941,34 @@ OS ごとに分かれるコードは、OS のトレイトの偽の実装を与�
 Chromium が引数どおりにプロキシと鍵の指定を使い、ふだんのプロファイルと信頼ストアに何も残さないことは、実機で確認します。
 この確認は、統一 Origin や認証のリダイレクトとあわせて、利用者が `cargo xtask probe` で一度に行います ([実装時に確認する事項](../tech-notes/implementation-checks.md#拡張機能を本物のブラウザで))。
 
+### lint とビルドの設定
+
+lint は workspace の `Cargo.toml` に一か所で定め、各 crate は `[lints] workspace = true` で受け継ぎます。
+組み合わせは uv、ruff、oxc が共通して使うものに倣います。
+clippy の pedantic から公開ライブラリの API のための lint を除き、restriction の lint を一つずつ選んで加えます。
+
+* `must_use_candidate`、`missing_errors_doc`、`missing_panics_doc`、`module_name_repetitions` は外します。公開する crate の API のための作法であり、jiyu の crate は公開しません。
+* `similar_names` と `too_many_lines` は外します。助けになるより雑音になることが多いためです。
+* `assert_is_empty` は外します。この lint が勧める `assert_eq!(v, [] as [T; 0])` は、`assert!(v.is_empty())` より読みにくいためです。
+* `print_stdout` と `print_stderr` は警告にします。出力は tracing を通し、CLI が自身の出力を書く箇所だけで許します。
+* `undocumented_unsafe_blocks` は警告にします。`unsafe` の前の `// SAFETY:` の行はこの lint が読むもので、コメントではなく lint への指示として残します。
+* nursery からは `redundant_clone` だけを入れます。
+* `unexpected_cfgs` には `cfg(kani)` を登録します。`cargo kani` が回す有界の証明は、この cfg の下に置きます。
+
+dev プロファイルのデバッグ情報は行の表だけにし、依存する crate には持たせません。
+依存を含むすべての crate に完全なデバッグ情報を持たせたところ、一つのチェックアウトの `target/` が 18 GiB になりました ([#305](https://github.com/naitokosuke/jiyu/issues/305))。
+行の表があれば、panic のバックトレースにファイルと行が残ります。
+失うのは lldb で変数を見ることで、このリポジトリでは使いません。
+
 ### CI と費用
 
 CI は、macOS と Linux で、フォーマット、lint、テストを回します。
 
 miri は nightly を要するため、`cargo xtask ci` に入れません。
 別のジョブで、OS を呼ばずに生ポインタを触る `unsafe` を通るテストだけを回します。
+ほかの `unsafe` はすべて miri が呼べない外部関数の手前にあるため、それ以外のテストは回しません。
+解釈の対象は macOS にします。
+DNS-SD の応答を読むコードは macOS のものであり、miri の解釈には C のツールチェーンが要らないため、Linux のランナーで回せます。
 外部関数の手前で止まる `unsafe` は、miri が届かないものとして [検証の道具の記録](../tech-notes/verification-tools-2026-09.md#miri) に挙げます。
 
 Kani も `cargo xtask ci` に入れず、別のジョブにします。
@@ -959,6 +983,28 @@ PR で同じコードを証明しており、マージどうしの組み合わ�
 cargo-mutants は、PR では `--in-diff` で差分に触れる箇所だけを回します。
 全体は、Kani と同じ週の定期実行で、その週に `jiyu-core` が変わったときだけ回します。
 MISSED の生存率を PR に記し、生存率が増えた PR には理由を書きます。
+
+cargo-mutants は、既定では変異を入れた crate 自身のテストしか回しません。
+`jiyu-core` が公開し `crates/jiyu` が確かめている関数は、それでは検査が無いと報告されます。
+`--test-workspace=true` は変異ごとにワークスペース全体のテストを回すため、この誤りがありません。
+ただし時間がかかり、両方を測った PR では 4 分に対して 21 分でした。
+週の定期実行は、すべての変異にこの費用を払います。
+PR では、まず `jiyu-core` 自身のテストを回し、それが捕まえられなかった変異だけをワークスペース全体のテストで回し直します (`--iterate`)。
+`jiyu-core` 自身のテストだけで答えにしていたときは、全体のテストが確かめているコードで、PR の三つに一つが落ちていました ([#304](https://github.com/naitokosuke/jiyu/issues/304))。
+cargo-mutants が自身の基準の実行から決める時間切れは全体のテストには短すぎるため、`--timeout 120` を合わせて指定します。
+
+最初の実行が終了コード 2 (見逃し) か 3 (時間切れ) を返したときだけ、全体のテストへ進みます。
+それ以外の失敗は、ジョブ自身の失敗として扱います。
+全体のテストに対しては、時間切れは見逃しではなく捕捉です。
+その変異のもとではテストが終わらないためです ([検証の道具の記録](../tech-notes/verification-tools-2026-09.md) の `trim_hyphens` の `-=` を `/=` にした変異)。
+120 秒は、テスト全体の所要時間の百倍にあたります。
+cargo-mutants は、ほかの変異が見逃されたときにも終了コード 3 を返します。
+そのため、見逃しは終了コードではなく `mutants.out/missed.txt` から読みます ([#313](https://github.com/naitokosuke/jiyu/issues/313))。
+定期実行のジョブの上限は 300 分です。
+2026-11-16 の 695 の変異は、変異ごとに全体のテストを回すと 3 時間に収まりませんでした ([#313](https://github.com/naitokosuke/jiyu/issues/313))。
+
+GitHub のランナーには shellcheck が入っており、`install.sh` を検査します。
+手元の Mac では `nix shell nixpkgs#shellcheck` で同じ検査を回します。
 
 ## まだ実装していないもの
 
