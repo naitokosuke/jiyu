@@ -84,9 +84,7 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
 async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
-    if !crate::config::ProjectConfig::of(&file).needs_approval()
-        || crate::approval::current().await.ok()?.approves(&file.project)
-    {
+    if !file.needs_approval() || crate::approval::current().await.ok()?.approves(&file.project) {
         return None;
     }
     Some(format!(
