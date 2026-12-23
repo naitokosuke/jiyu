@@ -27,6 +27,24 @@ fn head_in_stack(dir: &Path) -> io::Result<Option<Head>> {
     Ok(None)
 }
 
+pub(super) fn has_ref(dir: &Path, name: &str) -> Option<bool> {
+    (0..3).find_map(|_| ref_in_stack(dir, name).ok()).flatten()
+}
+
+fn ref_in_stack(dir: &Path, name: &str) -> io::Result<Option<bool>> {
+    let list = fs::read_to_string(dir.join("tables.list"))?;
+    for table in list.lines().rev() {
+        let table = fs::read(dir.join(table))?;
+        match lookup(&table, name.as_bytes()) {
+            Some(Record::Absent) => {}
+            Some(Record::Deleted) => return Ok(Some(false)),
+            Some(Record::Object | Record::Symbolic(_)) => return Ok(Some(true)),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(false))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Record {
     Absent,
@@ -190,6 +208,26 @@ mod tests {
             assert!(git(&dir, &["checkout", "-q", "--detach"]));
             assert_eq!(head(&reftable), Some(Head::Detached), "{format}");
         }
+    }
+
+    #[test]
+    fn a_branch_is_there_until_a_newer_table_deletes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q", "--ref-format=reftable"]) {
+            return;
+        }
+        assert!(git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]));
+        assert!(git(dir, &["branch", "-q", "fix/cart"]));
+        let reftable = dir.join(".git/reftable");
+        assert_eq!(has_ref(&reftable, "refs/heads/fix/cart"), Some(true));
+        assert_eq!(has_ref(&reftable, "refs/heads/main"), Some(true));
+        assert_eq!(has_ref(&reftable, "refs/heads/never"), Some(false));
+
+        assert!(git(dir, &["branch", "-q", "-D", "fix/cart"]));
+        assert_eq!(has_ref(&reftable, "refs/heads/fix/cart"), Some(false));
+        assert_eq!(has_ref(&reftable, "refs/heads/main"), Some(true));
+        assert_eq!(has_ref(&dir.join("nowhere"), "refs/heads/main"), None);
     }
 
     #[test]
