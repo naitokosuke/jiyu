@@ -177,40 +177,71 @@ fn record(dir: &str, name: &Name) -> Record {
     }
 }
 
-/// Every operation keeps `Table::invariant` (the proofs in `table.rs`), and
-/// the table the daemon starts from is the one `from_records` builds from
-/// `assignments.json`. Nothing checks that what the file holds keeps the
-/// invariant, though the routes (one route per name) and `unique` rely on
-/// it, and the CLI writes that file as well as the daemon.
-///
-/// Counterexample: two records under one name, as a hand edit or a file
-/// merged by a dotfiles tool leaves them. Fixing it means `from_records`
-/// dropping (or renaming) a record that repeats a key or a name.
 #[test]
-fn counterexample_a_table_read_back_can_break_the_invariant() {
+fn a_table_read_back_keeps_the_invariant() {
     let name = Origin::Plain {
         dir: "shop".to_owned(),
     }
     .base_name();
-    let table: Table = Table::from_records([record("/src/shop", &name), record("/work/shop", &name)]);
-    assert!(
-        !table.invariant(),
-        "two rows under {name:?} were refused: fixed, so assert it is"
+    let mut older = record("/src/shop", &name);
+    older.entry.last_used = 1;
+    let mut newer = record("/work/shop", &name);
+    newer.entry.last_used = 2;
+    let mut repeated = record(
+        "/work/shop",
+        &Origin::Plain {
+            dir: "cart".to_owned(),
+        }
+        .base_name(),
     );
+    repeated.entry.last_used = 3;
+    let table: Table = Table::from_records([older, newer.clone(), repeated]);
+    assert!(table.invariant());
+    let kept: Vec<(String, u64)> = table
+        .records()
+        .into_iter()
+        .map(|r| (r.key.place.dir.display().to_string(), r.entry.last_used))
+        .collect();
+    assert_eq!(
+        kept,
+        [("/src/shop".to_owned(), 1), ("/work/shop".to_owned(), 3)],
+        "of the records repeating a key or a name, the one used last wins, and the rest keep their order"
+    );
+
+    let mut running = record("/src/shop", &name);
+    running.entry.running = true;
+    running.entry.last_used = 0;
+    let table: Table = Table::from_records([newer, running]);
+    assert!(table.invariant());
+    let kept: Vec<bool> = table.records().into_iter().map(|r| r.entry.running).collect();
+    assert_eq!(kept, [true], "a running record wins over a stopped one");
 }
 
-/// `Name::with_suffix` indexes the first label, so a name has one. Every
-/// name built by `Origin::base_name` does, but `Name` is also read from
-/// the file, where an empty list is accepted.
-///
-/// Counterexample: `"name": []` in a record. Fixing it means `Name`'s
-/// `Deserialize` refusing an empty list (and labels that are not labels).
 #[test]
-fn counterexample_a_name_read_from_a_file_can_have_no_label() {
-    let name: Name = serde_json::from_str("[]").expect("the file's form");
-    assert!(
-        name.labels().is_empty(),
-        "an empty name was refused: fixed, so assert it is"
+fn a_name_read_from_a_file_is_one_or_more_labels() {
+    let read = |json: &str| serde_json::from_str::<Name>(json);
+    assert!(read("[]").is_err());
+    assert!(read(r#"[""]"#).is_err());
+    assert!(read(r#"["Shop"]"#).is_err());
+    assert!(read(r#"["a.b"]"#).is_err());
+    assert!(read(r#"["-a"]"#).is_err());
+    assert!(read(r#"["a-"]"#).is_err());
+    assert!(read(&format!(r#"["{}"]"#, "a".repeat(MAX_LABEL_LEN + 1))).is_err());
+    let name = read(&format!(
+        r#"["{}", "fix--cart-2", "shop"]"#,
+        "a".repeat(MAX_LABEL_LEN)
+    ))
+    .unwrap();
+    assert_eq!(name.labels().len(), 3);
+    assert_eq!(
+        read(r#"["main","shop"]"#).unwrap(),
+        Origin::Git {
+            repo: "shop".into(),
+            branch: Some("main".into()),
+            worktree_dir: "shop".into(),
+            subdir: None,
+        }
+        .base_name()
     );
 }
 

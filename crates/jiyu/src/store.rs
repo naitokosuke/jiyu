@@ -341,6 +341,44 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_a_name_that_is_not_a_label_is_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        let file = r#"{"version":2,"records":[{"key":{"worktree":"/src/shop","branch":"main",
+               "dir":"/src/shop","slot":{"port":8932}},"entry":{"base":["main","shop"],
+               "name":[],"running":false,"last_used":7}}]}"#;
+        fs::write(&store.path, file).unwrap();
+
+        assert!(store.load().unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(store.path.with_extension("json.unreadable")).unwrap(),
+            file
+        );
+    }
+
+    #[test]
+    fn a_file_repeating_a_name_reads_back_as_one_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":2,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":7}},
+               {"key":{"worktree":"/work/shop","branch":"main","dir":"/work/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        assert!(table.invariant());
+        let dirs: Vec<_> = table.iter().map(|(key, _)| key.place.dir.clone()).collect();
+        assert_eq!(dirs, [std::path::PathBuf::from("/work/shop")]);
+    }
+
+    #[test]
     fn unreadable_file_is_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);

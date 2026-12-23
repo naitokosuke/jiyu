@@ -6,8 +6,29 @@ use crate::label;
 
 /// A host name without the TLD, as labels from the most specific to the
 /// least specific (`["api", "fix-cart", "shop"]`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Name(Vec<String>);
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let labels = Vec::<String>::deserialize(deserializer)?;
+        if labels.is_empty() || !labels.iter().all(|label| is_label(label)) {
+            return Err(serde::de::Error::custom(
+                "a name is one or more DNS labels of lowercase letters, digits and hyphens",
+            ));
+        }
+        Ok(Name(labels))
+    }
+}
+
+fn is_label(label: &str) -> bool {
+    (1..=label::MAX_LABEL_LEN).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
 
 impl Name {
     pub fn labels(&self) -> &[String] {
