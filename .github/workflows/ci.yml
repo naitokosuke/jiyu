@@ -5,8 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -18,6 +17,8 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
       # Installs the Rust in rust-toolchain.toml, and caches the build.
@@ -58,7 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status completed --limit 10 --json databaseId --jq '.[].databaseId')
+          runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status completed --limit 10 --json databaseId --jq '.[].databaseId') || runs=""
           for run in $runs; do
             if gh run download "$run" -R "$GITHUB_REPOSITORY" --name measurements --dir main-measurements; then
               echo "main's measurements from run $run"
@@ -69,6 +70,8 @@ jobs:
 
   check-macos:
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
@@ -81,6 +84,8 @@ jobs:
 
   formula:
     runs-on: macos-latest
+    permissions:
+      contents: read
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_FROM_API: "1"
@@ -98,6 +103,8 @@ jobs:
     # the tests that reach this kind are run. Interpreted for macOS, which
     # needs no C toolchain, because the DNS-SD replies are macOS code.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2

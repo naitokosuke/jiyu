@@ -9,7 +9,7 @@ use jiyu_core::unified::UnifiedOrigin;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
-use crate::approval::{Approvals, Project, ProjectFile, Standing};
+use crate::approval::{Approvals, ApprovedProjectFile, Project, ProjectFile, Standing};
 
 const EVERY: Duration = Duration::from_secs(3);
 
@@ -25,34 +25,37 @@ pub struct Config {
     pub path: PathBuf,
     pub project: Project,
     pub asks_approval: bool,
-    pub settings: Settings,
+    pub settings: Option<Settings>,
+}
+
+impl Settings {
+    fn of(file: &ApprovedProjectFile) -> Self {
+        let settings = file.settings();
+        let unified = settings.unified_origin();
+        Self {
+            rewrites: settings.proxy(),
+            unified_origin: unified.origin.is_some().then(|| unified.clone()),
+            intercept: settings
+                .intercept()
+                .iter()
+                .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
+                .filter(|domain| !domain.is_empty())
+                .collect(),
+        }
+    }
 }
 
 impl Config {
-    fn of(file: &ProjectFile) -> Self {
-        let config = crate::config::ProjectConfig::of(file);
-        let asks_approval = config.needs_approval();
-        let rewrites = config.approved();
-        let intercept = config
-            .intercept
-            .iter()
-            .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
-            .filter(|domain| !domain.is_empty())
-            .collect();
-        let unified_origin = config
-            .unified_origin
-            .origin
-            .is_some()
-            .then_some(config.unified_origin);
+    fn of(file: ProjectFile, approvals: &Approvals) -> Self {
+        let asks_approval = file.needs_approval();
+        let path = file.path.clone();
+        let project = file.project.clone();
+        let settings = crate::approval::if_approved(approvals, file).map(|file| Settings::of(&file));
         Self {
-            path: file.path.clone(),
-            project: file.project.clone(),
+            path,
+            project,
             asks_approval,
-            settings: Settings {
-                rewrites,
-                unified_origin,
-                intercept,
-            },
+            settings,
         }
     }
 
@@ -69,12 +72,13 @@ pub struct Configs {
 impl Configs {
     pub fn read(
         roots: impl IntoIterator<Item = PathBuf>,
+        approvals: &Approvals,
         reader: impl Fn(&Path) -> Option<ProjectFile>,
     ) -> Self {
         let by_root = roots
             .into_iter()
             .filter_map(|root| {
-                let config = Config::of(&reader(&root)?);
+                let config = Config::of(reader(&root)?, approvals);
                 Some((root, config))
             })
             .collect();
@@ -88,7 +92,7 @@ impl Configs {
     pub fn approved(&self, root: &Path, approvals: &Approvals) -> Option<&Settings> {
         self.get(root)
             .filter(|config| approvals.approves(&config.project))
-            .map(|config| &config.settings)
+            .and_then(|config| config.settings.as_ref())
     }
 }
 
@@ -114,7 +118,8 @@ pub async fn follow_with(
     mut approvals: watch::Receiver<Arc<Approvals>>,
 ) -> (Watched, impl Future<Output = ()> + Send + 'static) {
     let mut watched_roots = roots(&servers.borrow_and_update(), &approvals.borrow_and_update());
-    let first = read_off_the_runtime(Arc::clone(&reader), watched_roots.clone())
+    let approved = Arc::clone(&approvals.borrow());
+    let first = read_off_the_runtime(Arc::clone(&reader), watched_roots.clone(), approved)
         .await
         .unwrap_or_default();
     let (publish, configs) = watch::channel(Arc::new(first));
@@ -143,7 +148,10 @@ pub async fn follow_with(
                 _ = tick.tick() => {}
                 () = publish.closed() => return,
             }
-            if let Some(read) = read_off_the_runtime(Arc::clone(&reader), watched_roots.clone()).await {
+            let approved = Arc::clone(&approvals.borrow());
+            if let Some(read) =
+                read_off_the_runtime(Arc::clone(&reader), watched_roots.clone(), approved).await
+            {
                 publish.send_if_modified(|held| {
                     let changed = **held != read;
                     if changed {
@@ -157,8 +165,12 @@ pub async fn follow_with(
     (configs, following)
 }
 
-async fn read_off_the_runtime(reader: Reader, roots: BTreeSet<PathBuf>) -> Option<Configs> {
-    match tokio::task::spawn_blocking(move || Configs::read(roots, |root| reader(root))).await {
+async fn read_off_the_runtime(
+    reader: Reader,
+    roots: BTreeSet<PathBuf>,
+    approvals: Arc<Approvals>,
+) -> Option<Configs> {
+    match tokio::task::spawn_blocking(move || Configs::read(roots, &approvals, |root| reader(root))).await {
         Ok(configs) => Some(configs),
         Err(err) => {
             tracing::warn!(%err, "reading the project configs panicked; the last ones read stay in effect");
@@ -271,7 +283,7 @@ mod tests {
     }
 
     fn read(servers: &Servers, approvals: &Approvals) -> Configs {
-        Configs::read(roots(servers, approvals), crate::approval::read)
+        Configs::read(roots(servers, approvals), approvals, crate::approval::read)
     }
 
     #[test]
@@ -296,7 +308,7 @@ mod tests {
         );
 
         approvals.approve(crate::approval::read(shop.path()).unwrap().project, 1);
-        let table = approved_by_host(&servers, &configs, &approvals);
+        let table = approved_by_host(&servers, &read(&servers, &approvals), &approvals);
         assert!(table.allows_cors("api.main.shop.localhost", "api"));
         assert!(table.allows_cors("main.shop.localhost", "api"));
         assert!(!table.allows_cors("blog.localhost", "api"));
@@ -306,6 +318,32 @@ mod tests {
             approved_by_host(&servers, &read(&servers, &approvals), &approvals),
             ApprovedByHost::default(),
             "changed since it was approved"
+        );
+    }
+
+    #[test]
+    fn an_unapproved_config_is_held_without_its_gated_settings() {
+        let shop = tempfile::tempdir().unwrap();
+        std::fs::write(shop.path().join("jiyu.toml"), "[cors]\nallow = [\"api\"]\n").unwrap();
+        let servers = Servers {
+            running: vec![running("https://shop.localhost", shop.path())],
+            ..Servers::default()
+        };
+        let mut approvals = Approvals::default();
+        let unapproved = read(&servers, &approvals);
+        let held = unapproved.get(shop.path()).expect("a root with a name is read");
+        assert!(held.asks_approval);
+        assert_eq!(held.settings, None);
+
+        approvals.approve(crate::approval::read(shop.path()).unwrap().project, 1);
+        let approved = read(&servers, &approvals);
+        let held = approved.get(shop.path()).unwrap();
+        assert_eq!(held.settings.as_ref().unwrap().rewrites.allow_cors, ["api"]);
+
+        assert_eq!(
+            approved.approved(shop.path(), &Approvals::default()),
+            None,
+            "a withdrawn approval turns it off before the next read"
         );
     }
 
@@ -334,7 +372,7 @@ mod tests {
         );
 
         approvals.approve(crate::approval::read(&main).unwrap().project, 1);
-        let mut hosts: Vec<String> = unified_by_host(&servers, &configs, &approvals)
+        let mut hosts: Vec<String> = unified_by_host(&servers, &read(&servers, &approvals), &approvals)
             .into_keys()
             .collect();
         hosts.sort();

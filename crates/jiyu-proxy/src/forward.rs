@@ -23,6 +23,7 @@ use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
 
@@ -117,6 +118,8 @@ pub struct Proxy {
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    tld: jiyu_core::tld::Tld,
+    closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
 }
 
@@ -160,8 +163,28 @@ impl Proxy {
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             outside: outside::Outside::default(),
+            tld: jiyu_core::tld::Tld::default(),
+            closed: watch::Sender::new(false),
             limits: Limits::default(),
         }
+    }
+
+    #[must_use]
+    pub fn under(mut self, tld: jiyu_core::tld::Tld) -> Self {
+        self.tld = tld;
+        self
+    }
+
+    fn answers_for(&self, host: &str) -> bool {
+        self.tld.covers(host) || is_loopback(host)
+    }
+
+    pub fn close_connections(&self) {
+        self.closed.send_replace(true);
+    }
+
+    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
+        self.closed.subscribe()
     }
 
     /// The CAs the upstreams of forwards are checked against (ADR 0041).
@@ -506,7 +529,17 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
-    answer_each(listener, Limits::default(), redirect_to_https).await;
+    answer_each(
+        listener,
+        Limits::default(),
+        watch::channel(false).1,
+        redirect_to_https,
+    )
+    .await;
+}
+
+pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
+    answer_each(listener, proxy.limits, proxy.closed(), redirect_to_https).await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -516,7 +549,14 @@ pub async fn serve_redirect(listener: TcpListener) {
 /// and the page is what makes that visible to whoever opens it.
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
-    answer_each(listener, limits, move |req| {
+    let closed = proxy.closed();
+    answer_each(listener, limits, closed, move |req| {
+        if !request_host(req).is_some_and(|host| is_loopback(&host)) {
+            return text(
+                StatusCode::MISDIRECTED_REQUEST,
+                "This port answers only localhost.\n",
+            );
+        }
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
             jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
@@ -528,7 +568,7 @@ pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16,
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, limits: Limits, answer: F)
+async fn answer_each<F>(listener: TcpListener, limits: Limits, closed: watch::Receiver<bool>, answer: F)
 where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
@@ -537,18 +577,22 @@ where
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let answer = answer.clone();
-        tokio::spawn(async move {
-            let service = service_fn(move |req: Request<Incoming>| {
-                let res = answer(&req);
-                async move { Ok::<_, Infallible>(res) }
-            });
-            if let Err(err) = auto_builder(&limits)
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-            {
-                tracing::debug!(%err, %peer, "connection ended with an error");
-            }
-        });
+        let closed = closed.clone();
+        tokio::spawn(until_closed(
+            async move {
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let res = answer(&req);
+                    async move { Ok::<_, Infallible>(res) }
+                });
+                if let Err(err) = auto_builder(&limits)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await
+                {
+                    tracing::debug!(%err, %peer, "connection ended with an error");
+                }
+            },
+            closed,
+        ));
     }
 }
 
@@ -596,28 +640,44 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
-        tokio::spawn(async move {
-            let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                Ok(Ok(tls)) => tls,
-                Ok(Err(err)) => return tracing::debug!(%err, %peer, "TLS handshake failed"),
-                Err(_) => return tracing::debug!(%peer, "TLS handshake timed out"),
-            };
-            let sni = tls
-                .get_ref()
-                .1
-                .server_name()
-                .map(|name| Arc::from(name.to_ascii_lowercase()));
-            serve_connection(
-                tls,
-                Conn {
-                    peer,
-                    scheme: "https",
-                    sni,
-                },
-                proxy,
-            )
-            .await;
-        });
+        let closed = proxy.closed();
+        tokio::spawn(until_closed(
+            async move {
+                let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                    Ok(Ok(tls)) => tls,
+                    Ok(Err(err)) => return tracing::debug!(%err, %peer, "TLS handshake failed"),
+                    Err(_) => return tracing::debug!(%peer, "TLS handshake timed out"),
+                };
+                let sni = tls
+                    .get_ref()
+                    .1
+                    .server_name()
+                    .map(|name| Arc::from(name.to_ascii_lowercase()));
+                serve_connection(
+                    tls,
+                    Conn {
+                        peer,
+                        scheme: "https",
+                        sni,
+                    },
+                    proxy,
+                )
+                .await;
+            },
+            closed,
+        ));
+    }
+}
+
+async fn until_closed(work: impl Future<Output = ()>, mut closed: watch::Receiver<bool>) {
+    let closing = async move {
+        if closed.wait_for(|closed| *closed).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        () = work => {}
+        () = closing => {}
     }
 }
 
@@ -682,6 +742,13 @@ async fn forward(
         return text(
             StatusCode::MISDIRECTED_REQUEST,
             "This connection is for another name.\n",
+        );
+    }
+
+    if conn.scheme == "http" && !proxy.answers_for(host) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            &format!("This port answers only names under .{}.\n", proxy.tld),
         );
     }
 
@@ -874,7 +941,7 @@ async fn forward(
     if res.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(client_upgrade) = client_upgrade
     {
-        return splice(client_upgrade, res, |err| {
+        return splice(client_upgrade, res, proxy.closed(), |err| {
             tracing::debug!(%err, "upgrading the connection failed");
         });
     }
@@ -1091,6 +1158,10 @@ fn might_be_rejection<B>(res: &Response<B>) -> bool {
     compat::could_be_a_rejection(res.status().as_u16())
 }
 
+fn is_loopback(host: &str) -> bool {
+    jiyu_core::reserve::is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+}
+
 fn request_host<B>(req: &Request<B>) -> Option<String> {
     let raw = match req.headers().get(header::HOST) {
         Some(value) => value.to_str().ok()?.to_owned(),
@@ -1302,19 +1373,23 @@ pub(crate) fn path_and_query(uri: &Uri) -> &str {
 pub(crate) fn splice(
     client: hyper::upgrade::OnUpgrade,
     mut res: Response<Incoming>,
+    closed: watch::Receiver<bool>,
     failed: impl FnOnce(hyper::Error) + Send + 'static,
 ) -> Response<Body> {
     let upstream = hyper::upgrade::on(&mut res);
-    tokio::spawn(async move {
-        match tokio::try_join!(client, upstream) {
-            Ok((client, upstream)) => {
-                let mut client = TokioIo::new(client);
-                let mut upstream = TokioIo::new(upstream);
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    tokio::spawn(until_closed(
+        async move {
+            match tokio::try_join!(client, upstream) {
+                Ok((client, upstream)) => {
+                    let mut client = TokioIo::new(client);
+                    let mut upstream = TokioIo::new(upstream);
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                }
+                Err(err) => failed(err),
             }
-            Err(err) => failed(err),
-        }
-    });
+        },
+        closed,
+    ));
     let (parts, _) = res.into_parts();
     Response::from_parts(parts, empty())
 }

@@ -607,8 +607,10 @@ mod tests {
         let config = crate::config::Config::default();
         let mut approvals = crate::approval::Approvals::default();
         let proxy = no_proxy();
-        let configs = super::super::projects::Configs::read(roots.clone(), crate::approval::read);
-        let reservations = take(&config, &configs, &approvals, &proxy).await;
+        let read = |approvals: &crate::approval::Approvals| {
+            super::super::projects::Configs::read(roots.clone(), approvals, crate::approval::read)
+        };
+        let reservations = take(&config, &read(&approvals), &approvals, &proxy).await;
         assert!(
             reservations.rows().is_empty(),
             "a config nobody approved declares nothing"
@@ -616,11 +618,11 @@ mod tests {
 
         approvals.approve(crate::approval::read(&roots[0]).unwrap().project, 1);
         reservations
-            .add(declarations(&config, &configs, &approvals).await)
+            .add(declarations(&config, &read(&approvals), &approvals).await)
             .await;
         approvals.approve(crate::approval::read(&roots[1]).unwrap().project, 2);
         reservations
-            .add(declarations(&config, &configs, &approvals).await)
+            .add(declarations(&config, &read(&approvals), &approvals).await)
             .await;
 
         let rows = reservations.rows();

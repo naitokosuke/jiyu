@@ -70,17 +70,24 @@ pub async fn run(mut parts: Parts) {
         configs: parts.configs,
         approvals: parts.approvals,
     };
-    tokio::spawn(jiyu_proxy::serve_intercept(
+    parts.publish.send_replace(Some(addr));
+    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    jiyu_proxy::serve_intercept(
         listener,
         parts.proxy,
         jiyu_proxy::Intercept {
             is_target: Box::new(move |host| targets.contains(host)),
             ca_dir: parts.ca_dir,
             upstream_roots: Arc::new(jiyu_platform::trust::system_certificates),
+            is_own_client: client_check(),
         },
-    ));
-    parts.publish.send_replace(Some(addr));
-    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    )
+    .await;
+}
+
+fn client_check() -> jiyu_proxy::owner::OwnerCheck {
+    let owners = jiyu_platform::listen::ClientOwners::default();
+    Arc::new(move |local, peer| owners.is_this_user(local, peer))
 }
 
 /// The port the browser is pointed at, bound as `TcpListener::bind` would.
@@ -147,6 +154,7 @@ pub fn targets<'a>(
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use super::*;
 
@@ -156,8 +164,12 @@ mod tests {
         dir
     }
 
-    fn read<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Configs {
-        Configs::read(roots.into_iter().map(Path::to_path_buf), crate::approval::read)
+    fn read<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approvals) -> Configs {
+        Configs::read(
+            roots.into_iter().map(Path::to_path_buf),
+            approvals,
+            crate::approval::read,
+        )
     }
 
     fn approve(approvals: &mut Approvals, root: &Path) {
@@ -179,7 +191,7 @@ mod tests {
         let mut approvals = Approvals::default();
         approve(&mut approvals, shop.path());
         let (approved, approvals) = watch::channel(Arc::new(approvals));
-        let (_read, configs) = watch::channel(Arc::new(read([shop.path()])));
+        let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals.borrow())));
         let (_servers, servers) = watch::channel(Arc::new(Servers {
             stopped: vec![jiyu_api::StoppedName {
                 url: String::new(),
@@ -197,7 +209,7 @@ mod tests {
         let (core, mut rows) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
-        tokio::spawn(run(Parts {
+        let mut running = tokio::spawn(run(Parts {
             proxy: super::super::reserve::no_proxy(),
             servers,
             approvals,
@@ -235,13 +247,19 @@ mod tests {
         *freed.lock().unwrap() = Some(listener);
         assert_eq!(next_row(&mut rows).await, Check::Ok, "taken at the next check");
         assert_eq!(published.borrow().as_deref(), Some(addr.as_str()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut running)
+                .await
+                .is_err(),
+            "the task goes on serving the port it took"
+        );
     }
 
     #[test]
     fn declaring_a_domain_is_what_approving_turns_on() {
         let shop = project("intercept = [\"api.dev.example.com\"]\n");
         let file = crate::approval::read(shop.path()).unwrap();
-        assert!(crate::config::ProjectConfig::of(&file).needs_approval());
+        assert!(file.needs_approval());
     }
 
     #[test]
@@ -251,13 +269,13 @@ mod tests {
         let mut approvals = Approvals::default();
         let roots = [shop.path(), blog.path()];
         assert!(
-            targets(roots, &read(roots), &approvals).is_empty(),
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
             "nothing is approved yet"
         );
 
         approve(&mut approvals, shop.path());
         assert_eq!(
-            targets(roots, &read(roots), &approvals),
+            targets(roots, &read(roots, &approvals), &approvals),
             BTreeSet::from(["api.dev.example.com".to_owned()])
         );
 
@@ -267,7 +285,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            targets(roots, &read(roots), &approvals).is_empty(),
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
             "a config changed since it was approved declares nothing"
         );
     }

@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clap::CommandFactory;
+use jiyu::approval::{self, Approvals};
 use jiyu::args::Cli;
-use jiyu::config::{Config, Project, ProjectConfig};
+use jiyu::config::{Config, Project};
 use jiyu_core::rewrite::Rewrite;
 use jiyu_core::unknown::Unknown;
 
@@ -386,6 +387,136 @@ fn a_heading_is_read_as_its_commands() {
     assert!(commands[0].flags.is_empty());
 }
 
+fn command_lines(text: &str) -> Vec<String> {
+    let mut in_fence = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        for span in line.split('`').skip(1).step_by(2) {
+            for part in span.split("&&") {
+                let part = part.trim().trim_end_matches('\\');
+                if part == "jiyu" || part.starts_with("jiyu ") {
+                    out.push(part.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn command_line_mismatch(line: &str, cli: &clap::Command) -> Option<String> {
+    let mut tokens = line.split_whitespace().skip(1).peekable();
+    let mut command = cli;
+    while let Some(sub) = tokens.peek().and_then(|word| command.find_subcommand(word)) {
+        command = sub;
+        tokens.next();
+    }
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        let arg = if let Some(long) = token.strip_prefix("--") {
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, false), |(name, _)| (name, true));
+            let arg = command.get_arguments().find(|a| a.get_long() == Some(name));
+            if let Some(arg) = arg
+                && !inline
+                && arg.get_action().takes_values()
+            {
+                tokens.next();
+            }
+            arg
+        } else if let Some(shorts) = token.strip_prefix('-').filter(|s| !s.is_empty()) {
+            let mut found = None;
+            for short in shorts.chars() {
+                found = command.get_arguments().find(|a| a.get_short() == Some(short));
+                if found.is_none() {
+                    break;
+                }
+            }
+            if found.is_some_and(|a| a.get_action().takes_values()) {
+                tokens.next();
+            }
+            found
+        } else if command.has_subcommands() {
+            return Some(format!(
+                "`{line}`: `{token}` is no subcommand of `{}`",
+                command.get_name()
+            ));
+        } else {
+            continue;
+        };
+        if arg.is_none() {
+            return Some(format!("`{line}`: `{}` has no `{token}`", command.get_name()));
+        }
+    }
+    None
+}
+
+#[test]
+fn every_command_line_the_documents_write_is_one_clap_takes() {
+    let mut cli = Cli::command();
+    cli.build();
+    let mut pages = vec![REQUIREMENTS.to_owned()];
+    let guide = root().join("docs/guide");
+    let mut guides: Vec<String> = std::fs::read_dir(&guide)
+        .unwrap_or_else(|err| panic!("listing {}: {err}", guide.display()))
+        .map(|entry| PathBuf::from(entry.expect("an entry").file_name()))
+        .filter(|name| name.extension().is_some_and(|ext| ext == "md"))
+        .map(|name| format!("docs/guide/{}", name.display()))
+        .collect();
+    guides.sort();
+    pages.extend(guides);
+    let mut seen = 0;
+    let mut mismatches = Vec::new();
+    for page in &pages {
+        for line in command_lines(&read(page)) {
+            seen += 1;
+            if let Some(mismatch) = command_line_mismatch(&line, &cli) {
+                mismatches.push(format!("{page}: {mismatch}"));
+            }
+        }
+    }
+    assert!(seen > 0, "no command line was found; the reading is wrong");
+    assert_none("the command lines in the documents and clap", &mismatches);
+}
+
+#[test]
+fn a_command_line_is_held_to_its_command() {
+    let mut cli = Cli::command();
+    cli.build();
+    assert_eq!(
+        command_lines("run `jiyu daemon stop && jiyu daemon start`, not `jiyu-doctor.<tld>`"),
+        ["jiyu daemon stop", "jiyu daemon start"]
+    );
+    for good in [
+        "jiyu",
+        "jiyu --help",
+        "jiyu port --take 4000",
+        "jiyu logs -f -n 50",
+        "jiyu register <port>",
+        "jiyu run -- vite --port 3000",
+        "jiyu daemon reload",
+    ] {
+        assert_eq!(command_line_mismatch(good, &cli), None, "{good}");
+    }
+    for bad in [
+        "jiyu list",
+        "jiyu ls --everything",
+        "jiyu daemon restart",
+        "jiyu logs -x",
+    ] {
+        assert!(command_line_mismatch(bad, &cli).is_some(), "{bad}");
+    }
+}
+
 const README: &str = "README.md";
 
 fn readme_commands(text: &str) -> Vec<String> {
@@ -595,6 +726,23 @@ fn the_global_settings_are_what_the_guide_writes() {
     assert_none("the global settings and the guide", &mismatches);
 }
 
+fn project_value(text: &str) -> toml::Value {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("jiyu.toml"), text).unwrap();
+    let mut approvals = Approvals::default();
+    approvals.approve(approval::read(dir.path()).expect("a project file").project, 1);
+    let approved = approval::approved(&approvals, dir.path()).expect("approved as it reads");
+    let mut value = toml::Value::try_from(jiyu::config::project_config(dir.path()))
+        .expect("the project settings serialize");
+    let toml::Value::Table(gated) =
+        toml::Value::try_from(approved.settings()).expect("the approved settings serialize")
+    else {
+        panic!("the approved settings are a table");
+    };
+    value.as_table_mut().expect("a table").extend(gated);
+    value
+}
+
 #[test]
 fn the_project_settings_are_what_the_guide_lists() {
     let guide = read(PROJECT_CONFIG_GUIDE);
@@ -604,7 +752,7 @@ fn the_project_settings_are_what_the_guide_lists() {
         .step_by(2)
         .map(|code| code.trim_matches(|c| c == '[' || c == ']').to_owned())
         .collect();
-    let value = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let value = project_value("");
     let read: BTreeSet<String> = value.as_table().expect("a table").keys().cloned().collect();
     let mut mismatches = Vec::new();
     for key in read.difference(&listed) {
@@ -760,7 +908,7 @@ fn project_sample(key: &str) -> Option<&'static str> {
 #[test]
 fn the_project_settings_that_need_approval_are_what_the_guide_says() {
     let guide = read(PROJECT_CONFIG_GUIDE);
-    let default = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let default = project_value("");
     let mut mismatches = Vec::new();
     for line in section(&guide, 2, "いま書ける項目")
         .lines()
@@ -778,15 +926,14 @@ fn the_project_settings_that_need_approval_are_what_the_guide_says() {
             ));
             continue;
         };
-        let project: ProjectConfig = toml::from_str(sample).expect("a sample reads as a project file");
-        let value = toml::Value::try_from(&project).expect("the project settings serialize");
+        let value = project_value(sample);
         assert_ne!(
             value.get(&key),
             default.get(&key),
             "the sample of `{key}` sets nothing"
         );
         let said = line.contains("承認が要る");
-        if project.needs_approval() != said {
+        if approval::needs_approval(Path::new("jiyu.toml"), sample) != said {
             mismatches.push(format!(
                 "{PROJECT_CONFIG_GUIDE} says `{key}` {} approval, and it {}",
                 if said { "needs" } else { "needs no" },

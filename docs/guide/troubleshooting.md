@@ -146,6 +146,15 @@ jiyu は、その問い合わせにループバックのアドレスで答えま
 ほかの名前は拒否し、どこへも転送しません ([ADR 0003](../adr/0003-name-resolution.md))。
 書き込みに sudo のパスワードが必要なのは、最初の一度だけです。
 
+jiyu の書いたものではない `/etc/resolver/localhost` がすでにある場合、`jiyu doctor --fix` はそれを置き換えず、次のように伝えます。
+
+```
+! "Name resolution" could not be fixed: /etc/resolver/localhost is already there and is not the file jiyu writes, so jiyu will not replace it; if *.localhost should go to jiyu's DNS, move it out of /etc/resolver (`sudo mv /etc/resolver/localhost /etc/resolver.localhost.bak`) and run the command again
+```
+
+ほかのツールのファイルや、jiyu のファイルに行を書き足したものがこれに当たります。
+中身を残したまま jiyu の DNS を使うには、示されたとおりに `/etc/resolver` の外へ退けてから `jiyu doctor --fix` を実行し直してください。
+
 ファイルは置いてあるのに解決しない場合は、jiyu の DNS が立ち上がっていません。
 デーモンはこのファイルを起動時に読むため、ファイルより先に起動していると気付きません。
 この場合も `jiyu doctor` がそのことを示し、`jiyu doctor --fix` がデーモンを起動し直します。
@@ -304,6 +313,16 @@ error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be 
 よくある原因は、動いているデーモンが手元の jiyu と別の版であることです。
 デーモンは自分の起動元のバイナリが入れ替わると自分で入れ替わりますが、別の場所に入れた jiyu を実行した場合などは入れ替わりません。
 `jiyu doctor` の `Daemon binary` の行が二つの版を示し、`jiyu doctor --fix` がデーモンを起動し直します。
+
+`jiyu doctor --fix` は、稼働中のデーモンを止めてから、jiyu.app を手元の jiyu で作り直して起動します。
+そのため、起動し直したデーモンは手元の jiyu と同じ版になります。
+古いデーモンからは読み取れない `Standard ports` などの行は `?` で示され、`Daemon binary` の行を直すと読み取れるようになります。
+
+`--fix` が起動し直すのは、launchd が起動したデーモンだけです。
+`jiyu daemon run` で起動したデーモンは止めず、その端末の Ctrl-C で止めてから起動し直すよう示します。
+自動起動の登録も、そのデーモンが動いている間は行いません。
+`jiyu daemon start` も、そのデーモンが動いている間は起動せず、同じ手順を示して失敗を返します。
+launchd が起動するデーモンと同時には動かせないためです。
 
 `500 Internal Server Error` のように、デーモン自身が失敗したことを示す答えの場合は、`jiyu logs` を案内します。
 
