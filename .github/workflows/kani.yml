@@ -12,6 +12,7 @@ on:
       - "crates/jiyu-core/src/forward.rs"
       - "crates/jiyu-core/src/approval.rs"
       - "crates/jiyu-core/src/view.rs"
+      - "crates/jiyu-core/src/tld.rs"
       - "crates/jiyu-core/src/health.rs"
       - "crates/jiyu-core/src/judge.rs"
       - "crates/jiyu-core/src/probe.rs"
@@ -45,6 +46,9 @@ jobs:
               --harness label::verification::normalize_yields_a_label
               --harness label::verification::normalize_cuts_at_the_limit
               --harness label::verification::with_suffix_fits_and_keeps_the_suffix
+          - group: tld
+            harnesses: >-
+              --harness tld::verification::every_tld_is_a_label_that_parses_back
           # One job per table harness. Each takes minutes on the runner, and
           # two of them in one job ran past the thirty-minute cap.
           - group: table-stop
