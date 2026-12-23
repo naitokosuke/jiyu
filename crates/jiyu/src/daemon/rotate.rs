@@ -34,19 +34,15 @@ pub async fn watch(path: PathBuf, config: crate::config::Watched) {
         // lowers takes effect without a restart.
         let limit = config.borrow().logs.max_size.bytes();
         let log = path.clone();
-        match tokio::task::spawn_blocking(move || rotate_if_large(&log, limit)).await {
-            Ok(Ok(Some(bytes))) => tracing::info!(bytes, "rotated the daemon's log"),
-            Ok(Ok(None)) => {}
-            Ok(Err(err)) => tracing::warn!(
+        match super::tasks::off_the_runtime(move || rotate_if_large(&log, limit)).await {
+            Ok(Some(bytes)) => tracing::info!(bytes, "rotated the daemon's log"),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(
                 %err,
                 file = %path.display(),
                 previous = %crate::daemon::logfile::previous_path(&path).display(),
                 "rotating the daemon's log failed, so it keeps growing; check that the disk has room and that both files are yours"
             ),
-            Err(err) => {
-                tracing::error!(%err, "rotating the daemon's log panicked");
-                return;
-            }
         }
     }
 }

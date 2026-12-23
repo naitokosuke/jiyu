@@ -126,6 +126,22 @@ impl Tasks {
     }
 }
 
+pub async fn off_the_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => done,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => std::future::pending().await,
+    }
+}
+
+pub async fn joined(handle: tokio::task::JoinHandle<()>) {
+    if let Err(err) = handle.await
+        && err.is_panic()
+    {
+        std::panic::resume_unwind(err.into_panic());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +158,37 @@ mod tests {
                 panicked: true
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_panic_off_the_runtime_or_in_a_joined_task_is_noticed_as_a_panic() {
+        let mut tasks = Tasks::default();
+        tasks.spawn("waits", std::future::pending());
+        tasks.spawn("reads", async {
+            off_the_runtime(|| -> u8 { panic!("on purpose") }).await;
+        });
+        assert_eq!(
+            tasks.failed().await,
+            Ended {
+                name: "reads",
+                panicked: true
+            }
+        );
+
+        let mut tasks = Tasks::default();
+        tasks.spawn("waits", std::future::pending());
+        tasks.spawn(
+            "keeps the state",
+            joined(tokio::spawn(async { panic!("on purpose") })),
+        );
+        assert_eq!(
+            tasks.failed().await,
+            Ended {
+                name: "keeps the state",
+                panicked: true
+            }
+        );
+        assert_eq!(off_the_runtime(|| 7).await, 7);
     }
 
     #[tokio::test]

@@ -100,9 +100,7 @@ pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(interval);
     loop {
         tick.tick().await;
-        let Ok(checks) = tokio::task::spawn_blocking(setup_checks).await else {
-            return;
-        };
+        let checks = super::tasks::off_the_runtime(setup_checks).await;
         for (item, check) in checks {
             if !send(&core, item, check).await {
                 return;
@@ -201,49 +199,44 @@ async fn watch_resolution(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let Some(check) = resolution(dns_error.as_deref(), tld, &routes, ask).await else {
-            return;
-        };
+        let check = resolution(dns_error.as_deref(), tld, &routes, ask).await;
         if !send(&core, Item::NameResolution, check).await {
             return;
         }
     }
 }
 
-async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Option<Check> {
-    if resolves(ask, tld).await? {
-        return Some(Check::Ok);
+async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Check {
+    if resolves(ask, tld).await {
+        return Check::Ok;
     }
     tokio::time::sleep(RESOLUTION_CONFIRM_AFTER).await;
-    if resolves(ask, tld).await? {
-        return Some(Check::Ok);
+    if resolves(ask, tld).await {
+        return Check::Ok;
     }
-    // Only now, because reading them is only worth a syscall when there is
-    // a failure to explain.
-    let (ours, registered) = tokio::task::spawn_blocking(move || {
+    let (ours, registered) = super::tasks::off_the_runtime(move || {
         (
             jiyu_platform::resolver::points_at(tld.as_str(), super::dns::PORT),
             HostsFile::system().registered().unwrap_or_default(),
         )
     })
-    .await
-    .ok()?;
+    .await;
     let routes = routes.load();
     let lacking = crate::hosts::lacking(&registered, routes.hosts());
-    Some(resolution_check(
+    resolution_check(
         tld,
         ours,
         jiyu_platform::resolver::is_supported(),
         dns_error,
         lacking.as_deref(),
-    ))
+    )
 }
 
 /// One `getaddrinfo`, off the runtime's threads: it can wait on another
 /// process, and on a machine that cannot resolve these names it waits out
 /// a resolver's timeout.
-async fn resolves(ask: Ask, tld: Tld) -> Option<bool> {
-    tokio::task::spawn_blocking(move || ask(tld)).await.ok()
+async fn resolves(ask: Ask, tld: Tld) -> bool {
+    super::tasks::off_the_runtime(move || ask(tld)).await
 }
 
 /// The cause for names that do not resolve, given what jiyu knows about
@@ -440,11 +433,11 @@ mod tests {
         }
         assert_eq!(
             resolution(None, Tld::LOCALHOST, &no_names(), yes).await,
-            Some(Check::Ok)
+            Check::Ok
         );
         assert_eq!(
             resolution(Some("Address already in use"), Tld::LOCALHOST, &no_names(), yes).await,
-            Some(Check::Ok)
+            Check::Ok
         );
     }
 
@@ -456,7 +449,7 @@ mod tests {
         }
         assert_eq!(
             resolution(None, Tld::LOCALHOST, &no_names(), flicker).await,
-            Some(Check::Ok)
+            Check::Ok
         );
     }
 
@@ -465,7 +458,7 @@ mod tests {
         fn no(_: Tld) -> bool {
             false
         }
-        let Some(Check::Failing { cause }) = resolution(None, Tld::LOCALHOST, &no_names(), no).await else {
+        let Check::Failing { cause } = resolution(None, Tld::LOCALHOST, &no_names(), no).await else {
             panic!("a machine that resolves nothing is a failing row");
         };
         assert!(cause.contains("does not resolve to loopback"), "{cause}");
