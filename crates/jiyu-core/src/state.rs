@@ -860,6 +860,22 @@ mod tests {
     }
 
     #[test]
+    fn a_run_still_starting_keeps_its_name_from_another_server_in_its_place() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(up_on(9001, 5173, "main"), 2);
+        assert_ne!(
+            url_on(&state, 5173),
+            held.url,
+            "the run is alive, so its name waits for it"
+        );
+    }
+
+    #[test]
     fn a_withheld_server_without_the_mark_takes_the_name_of_a_run_that_ended() {
         let mut state = ended_runs();
         let mark = Process {
