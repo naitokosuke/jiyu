@@ -660,6 +660,9 @@ impl<'a> Der<'a> {
     }
 }
 
+#[cfg(test)]
+mod der;
+
 fn at(path: &Path) -> impl FnOnce(io::Error) -> CaError {
     let path = path.to_owned();
     move |source| CaError::Io { path, source }
