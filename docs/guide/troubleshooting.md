@@ -305,6 +305,16 @@ error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be 
 デーモンは自分の起動元のバイナリが入れ替わると自分で入れ替わりますが、別の場所に入れた jiyu を実行した場合などは入れ替わりません。
 `jiyu doctor` の `Daemon binary` の行が二つの版を示し、`jiyu doctor --fix` がデーモンを起動し直します。
 
+`jiyu doctor --fix` は、稼働中のデーモンを止めてから、jiyu.app を手元の jiyu で作り直して起動します。
+そのため、起動し直したデーモンは手元の jiyu と同じ版になります。
+古いデーモンからは読み取れない `Standard ports` などの行は `?` で示され、`Daemon binary` の行を直すと読み取れるようになります。
+
+`--fix` が起動し直すのは、launchd が起動したデーモンだけです。
+`jiyu daemon run` で起動したデーモンは止めず、その端末の Ctrl-C で止めてから起動し直すよう示します。
+自動起動の登録も、そのデーモンが動いている間は行いません。
+`jiyu daemon start` も、そのデーモンが動いている間は起動せず、同じ手順を示して失敗を返します。
+launchd が起動するデーモンと同時には動かせないためです。
+
 `500 Internal Server Error` のように、デーモン自身が失敗したことを示す答えの場合は、`jiyu logs` を案内します。
 
 ## sudo を求める操作が失敗した
