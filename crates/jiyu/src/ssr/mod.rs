@@ -164,6 +164,17 @@ impl Files {
         write_atomically(&self.bundle, &jiyu_platform::trust::bundle(&anchors, &root))
     }
 
+    pub fn bundle_holds_the_root(&self) -> bool {
+        let unwrapped = |text: String| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        match (fs::read_to_string(&self.bundle), fs::read_to_string(&self.root)) {
+            (Ok(bundle), Ok(root)) => {
+                let root = unwrapped(root);
+                !root.is_empty() && unwrapped(bundle).contains(&root)
+            }
+            _ => false,
+        }
+    }
+
     pub fn write_repos(&self, records: &[Record]) -> anyhow::Result<()> {
         let mut text = String::new();
         for root in repo_roots(records) {
@@ -232,7 +243,7 @@ pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String 
 
 pub fn ensure(files: &Files) -> anyhow::Result<()> {
     crate::ca::ensure(&crate::ca::dir()?, crate::tld::current())?;
-    if !files.bundle.is_file() {
+    if !files.bundle_holds_the_root() {
         files.write_bundle()?;
     }
     Ok(())
@@ -438,6 +449,31 @@ mod tests {
     use jiyu_core::table::{Entry, Holders, Key, Place};
 
     use super::*;
+
+    #[test]
+    fn the_bundle_is_current_only_while_it_holds_the_root_that_is_there_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        fs::create_dir_all(files.root.parent().unwrap()).unwrap();
+        fs::create_dir_all(files.bundle.parent().unwrap()).unwrap();
+        let old = "-----BEGIN CERTIFICATE-----\nT0xE\nUk9PVA==\n-----END CERTIFICATE-----\n";
+        let new = "-----BEGIN CERTIFICATE-----\nTkVX\nUk9PVA==\n-----END CERTIFICATE-----\n";
+        fs::write(&files.root, old).unwrap();
+        assert!(!files.bundle_holds_the_root(), "no bundle yet");
+
+        let rewrapped = "-----BEGIN CERTIFICATE-----\nT0xEUk9PVA==\n-----END CERTIFICATE-----\n";
+        fs::write(&files.bundle, format!("SYSTEM\n{rewrapped}")).unwrap();
+        assert!(files.bundle_holds_the_root());
+
+        fs::write(&files.root, new).unwrap();
+        assert!(
+            !files.bundle_holds_the_root(),
+            "made for the root that was renewed away"
+        );
+
+        fs::remove_file(&files.root).unwrap();
+        assert!(!files.bundle_holds_the_root(), "no root to hold");
+    }
 
     #[test]
     fn a_command_that_is_not_there_is_named() {
