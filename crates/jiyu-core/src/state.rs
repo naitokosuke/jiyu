@@ -152,7 +152,10 @@ impl State {
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
-        if self.approvals.apply(project.clone(), rewritten_from, now) {
+        if self
+            .approvals
+            .apply(project.clone(), rewritten_from.map(str::to_owned), now)
+        {
             tracing::info!(root = %project.root.display(), "approved the project config");
         }
         self.approvals.standing(project)

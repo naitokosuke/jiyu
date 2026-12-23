@@ -103,7 +103,7 @@ pub async fn approve_at(
         let mut approvals = load_from(record);
         if approvals.apply(
             change.project.clone(),
-            change.rewritten_from.as_deref(),
+            change.rewritten_from.clone(),
             crate::daemon::starts::now(),
         ) {
             write_json(record, &approvals)?;
