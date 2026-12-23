@@ -166,6 +166,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             // The configured one, which the check was made for.
             let tld = crate::tld::configured();
             let port = crate::daemon::dns::PORT;
+            jiyu_platform::resolver::may_write(tld.as_str(), port)?;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
                  sudo will ask for your password.",

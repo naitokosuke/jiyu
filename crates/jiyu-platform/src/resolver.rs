@@ -28,6 +28,11 @@ pub enum ResolverError {
     Refused(&'static str, std::process::ExitStatus),
     #[error("{0:?} is not a domain name, so jiyu will not write a file named after it under /etc")]
     NotADomain(String),
+    #[error(
+        "{file} is already there and is not the file jiyu writes, so jiyu will not replace it; if *.{domain} should go to jiyu's DNS, move it aside (`sudo mv {file} {file}.bak`) and run the command again",
+        file = path(.domain).display()
+    )]
+    Foreign { domain: String },
 }
 
 pub const DIR: &str = "/etc/resolver";
@@ -84,27 +89,30 @@ pub fn contents(domain: &str, port: u16) -> String {
 /// else wrote for the same domain points somewhere else, and jiyu must
 /// neither count it as its own nor answer on a port nothing asks.
 pub fn points_at(domain: &str, port: u16) -> bool {
-    let Ok(text) = std::fs::read_to_string(path(domain)) else {
-        return false;
-    };
-    names_jiyu(&text, port)
+    std::fs::read(path(domain)).is_ok_and(|text| names_jiyu(&text, domain, port))
 }
 
-fn names_jiyu(text: &str, port: u16) -> bool {
-    let mut nameserver = false;
-    let mut on_port = false;
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        let Some((key, value)) = line.split_once(char::is_whitespace) else {
-            continue;
-        };
-        match key {
-            "nameserver" => nameserver |= value.trim() == NAMESERVER,
-            "port" => on_port |= value.trim().parse() == Ok(port),
-            _ => {}
-        }
+fn names_jiyu(text: &[u8], domain: &str, port: u16) -> bool {
+    text == contents(domain, port).as_bytes()
+}
+
+fn foreign(read: std::io::Result<Vec<u8>>, domain: &str, port: u16) -> bool {
+    match read {
+        Ok(text) => !names_jiyu(&text, domain, port),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
-    nameserver && on_port
+}
+
+pub fn may_write(domain: &str, port: u16) -> Result<(), ResolverError> {
+    if !is_domain(domain) {
+        return Err(ResolverError::NotADomain(domain.to_owned()));
+    }
+    if foreign(std::fs::read(path(domain)), domain, port) {
+        return Err(ResolverError::Foreign {
+            domain: domain.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// `tee` rather than a redirection, because a redirection would need a
@@ -121,6 +129,7 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
     if !is_supported() {
         return Err(ResolverError::Unsupported);
     }
+    may_write(domain, port)?;
     if !Path::new(DIR).is_dir() {
         let status = mkdir_command()
             .status()
@@ -193,13 +202,113 @@ mod tests {
     }
 
     #[test]
+    fn the_bytes_jiyu_writes_stay_what_files_on_disk_already_hold() {
+        assert_eq!(
+            contents("localhost", 8453),
+            "# Written by jiyu, so that *.localhost resolves to loopback on a machine\n\
+             # whose resolver does not do it by itself.\n\
+             # jiyu's DNS answers for localhost and for nothing else, always with a\n\
+             # loopback address, and never forwards a query anywhere.\n\
+             # `jiyu uninstall` removes this file.\n\
+             nameserver 127.0.0.1\n\
+             port 8453\n"
+        );
+    }
+
+    #[test]
     fn a_resolver_file_pointing_elsewhere_is_not_jiyus() {
-        assert!(names_jiyu(&contents("localhost", 8453), 8453));
-        assert!(!names_jiyu(&contents("localhost", 8453), 5353));
-        assert!(!names_jiyu("nameserver 8.8.8.8\nport 8453\n", 8453));
-        assert!(!names_jiyu("nameserver 127.0.0.1\n", 8453));
-        assert!(!names_jiyu("", 8453));
-        assert!(!names_jiyu("# nameserver 127.0.0.1\n# port 8453\n", 8453));
+        let ours = contents("localhost", 8453);
+        assert!(names_jiyu(ours.as_bytes(), "localhost", 8453));
+        assert!(!names_jiyu(ours.as_bytes(), "localhost", 5353));
+        assert!(!names_jiyu(b"nameserver 8.8.8.8\nport 8453\n", "localhost", 8453));
+        assert!(!names_jiyu(b"nameserver 127.0.0.1\n", "localhost", 8453));
+        assert!(!names_jiyu(b"", "localhost", 8453));
+        assert!(!names_jiyu(
+            b"# nameserver 127.0.0.1\n# port 8453\n",
+            "localhost",
+            8453
+        ));
+    }
+
+    #[test]
+    fn a_file_naming_another_server_beside_jiyus_is_not_jiyus() {
+        let mixed = b"nameserver 8.8.8.8\nnameserver 127.0.0.1\nport 8453\n";
+        assert!(!names_jiyu(mixed, "localhost", 8453));
+    }
+
+    #[test]
+    fn jiyus_file_with_a_line_added_by_hand_is_not_jiyus() {
+        let edited = format!("{}nameserver 192.168.1.53\n", contents("test", 8453));
+        assert!(!names_jiyu(edited.as_bytes(), "test", 8453));
+    }
+
+    #[test]
+    fn jiyus_file_followed_by_another_port_is_not_jiyus() {
+        let edited = format!("{}port 5353\n", contents("test", 8453));
+        assert!(!names_jiyu(edited.as_bytes(), "test", 8453));
+    }
+
+    #[test]
+    fn a_bare_file_with_jiyus_two_lines_is_not_jiyus() {
+        assert!(!names_jiyu(b"nameserver 127.0.0.1\nport 8453\n", "test", 8453));
+    }
+
+    #[test]
+    fn the_file_jiyu_writes_for_another_tld_is_not_jiyus_for_this_one() {
+        let other = contents("localhost", 8453);
+        assert!(!names_jiyu(other.as_bytes(), "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_writes_the_file_where_there_is_none() {
+        let missing = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(!foreign(missing, "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_may_write_again_the_file_it_wrote_itself() {
+        assert!(!foreign(Ok(contents("test", 8453).into_bytes()), "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_refuses_to_replace_a_resolver_file_it_did_not_write() {
+        assert!(foreign(Ok(b"nameserver 10.0.0.53\n".to_vec()), "test", 8453));
+        assert!(foreign(Ok(Vec::new()), "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_refuses_to_replace_its_own_file_once_a_line_was_added_by_hand() {
+        let edited = format!("{}nameserver 192.168.1.53\n", contents("test", 8453));
+        assert!(foreign(Ok(edited.into_bytes()), "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_refuses_to_replace_its_file_for_another_port() {
+        assert!(foreign(Ok(contents("test", 5353).into_bytes()), "test", 8453));
+    }
+
+    #[test]
+    fn jiyu_refuses_to_replace_a_resolver_file_it_cannot_read() {
+        let denied = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(foreign(denied, "test", 8453));
+        let directory = Err(std::io::Error::from(std::io::ErrorKind::IsADirectory));
+        assert!(foreign(directory, "test", 8453));
+        let mut not_text = contents("test", 8453).into_bytes();
+        not_text.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        assert!(foreign(Ok(not_text), "test", 8453));
+    }
+
+    #[test]
+    fn the_refusal_names_the_file_and_how_to_move_it_aside() {
+        let refusal = ResolverError::Foreign {
+            domain: "test".to_owned(),
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "/etc/resolver/test is already there and is not the file jiyu writes, so jiyu will not \
+             replace it; if *.test should go to jiyu's DNS, move it aside \
+             (`sudo mv /etc/resolver/test /etc/resolver/test.bak`) and run the command again"
+        );
     }
 
     #[test]
@@ -242,6 +351,8 @@ mod tests {
         assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
         let refused = remove("../../etc/sudoers").expect_err("a path is not a domain");
         assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
+        let refused = may_write("../../etc/sudoers", 8453).expect_err("a path is not a domain");
+        assert!(matches!(refused, ResolverError::NotADomain(_)), "{refused}");
     }
 }
 
@@ -266,8 +377,24 @@ mod properties {
         ) {
             prop_assert!(is_domain(&domain));
             let text = contents(&domain, port);
-            prop_assert!(names_jiyu(&text, port));
-            prop_assert_eq!(names_jiyu(&text, other), other == port);
+            prop_assert!(names_jiyu(text.as_bytes(), &domain, port));
+            prop_assert_eq!(names_jiyu(text.as_bytes(), &domain, other), other == port);
+            prop_assert!(!foreign(Ok(text.into_bytes()), &domain, port));
+        }
+
+        #[test]
+        fn any_line_added_to_the_file_jiyu_writes_makes_it_not_jiyus(
+            domain in domain(),
+            port in any::<u16>(),
+            line in "\\PC{0,40}",
+            at in any::<prop::sample::Index>(),
+        ) {
+            let ours = contents(&domain, port);
+            let mut lines: Vec<&str> = ours.lines().collect();
+            lines.insert(at.index(lines.len() + 1), &line);
+            let edited = format!("{}\n", lines.join("\n"));
+            prop_assert!(!names_jiyu(edited.as_bytes(), &domain, port));
+            prop_assert!(foreign(Ok(edited.into_bytes()), &domain, port));
         }
 
         #[test]
@@ -281,7 +408,7 @@ mod properties {
 
         #[test]
         fn any_resolver_file_is_read_without_panicking(text in "(\\PC|\\n|nameserver |port ){0,80}", port in any::<u16>()) {
-            let _ = names_jiyu(&text, port);
+            let _ = names_jiyu(text.as_bytes(), "localhost", port);
         }
     }
 }
