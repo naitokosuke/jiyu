@@ -280,15 +280,47 @@ pub fn project_config(root: &Path) -> ProjectConfig {
 
 /// The defaults when the text does not read as a project config.
 pub fn project_settings(path: &Path, text: &str) -> ProjectConfig {
-    let parsed = if is_json(path) {
-        serde_json::from_str(text).map_err(|err| (err.line(), err.column()))
-    } else {
-        toml::from_str(text).map_err(|err| line_and_column(text, err.span().map_or(0, |span| span.start)))
-    };
-    parsed.unwrap_or_else(|(line, column)| {
-        tracing::warn!(file = %path.display(), line, column, "the project config could not be read");
+    read_project_settings(path, text).unwrap_or_else(|err| {
+        tracing::warn!(
+            file = %path.display(),
+            line = err.line,
+            column = err.column,
+            "the project config could not be read"
+        );
         ProjectConfig::default()
     })
+}
+
+#[derive(Debug)]
+pub struct Unreadable {
+    line: usize,
+    column: usize,
+    why: String,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+pub fn read_project_settings(path: &Path, text: &str) -> Result<ProjectConfig, Unreadable> {
+    if is_json(path) {
+        serde_json::from_str(text).map_err(|err| Unreadable {
+            line: err.line(),
+            column: err.column(),
+            why: err.to_string(),
+        })
+    } else {
+        toml::from_str(text).map_err(|err| {
+            let (line, column) = line_and_column(text, err.span().map_or(0, |span| span.start));
+            Unreadable {
+                line,
+                column,
+                why: format!("{} at line {line} column {column}", err.message().trim_end()),
+            }
+        })
+    }
 }
 
 fn line_and_column(text: &str, offset: usize) -> (usize, usize) {

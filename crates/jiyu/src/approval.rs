@@ -43,7 +43,7 @@ pub fn checked(root: &Path) -> Result<Option<ProjectFile>, crate::projectfile::R
     Ok(crate::projectfile::read(root)?.map(|(path, bytes)| file_of(root, path, &bytes)))
 }
 
-fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
+pub(crate) fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
     ProjectFile {
         project: Project {
             root: root.to_owned(),
