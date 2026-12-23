@@ -145,7 +145,7 @@ pub fn targets<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approv
     roots
         .into_iter()
         .filter_map(|root| crate::approval::approved(approvals, root))
-        .flat_map(|file| crate::config::ProjectConfig::of(&file).intercept)
+        .flat_map(|file| file.settings().intercept().to_vec())
         .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
         .filter(|domain| !domain.is_empty())
         .collect()
@@ -246,7 +246,7 @@ mod tests {
     fn declaring_a_domain_is_what_approving_turns_on() {
         let shop = project("intercept = [\"api.dev.example.com\"]\n");
         let file = crate::approval::read(shop.path()).unwrap();
-        assert!(crate::config::ProjectConfig::of(&file).needs_approval());
+        assert!(file.needs_approval());
     }
 
     #[test]
