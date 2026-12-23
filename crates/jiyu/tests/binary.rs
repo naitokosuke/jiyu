@@ -359,7 +359,11 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         );
         assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
-        assert!(ran.stderr.contains("jiyu doctor"), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("Run `jiyu init`"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            !ran.stderr.contains("jiyu doctor --fix"),
+            "jiyu {args:?}\n{ran:?}"
+        );
         assert!(ran.stderr.starts_with("error: "), "jiyu {args:?}\n{ran:?}");
         assert!(!ran.stderr.contains("Caused by"), "jiyu {args:?}\n{ran:?}");
     }
