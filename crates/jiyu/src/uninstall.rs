@@ -26,10 +26,12 @@ pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
     println!("jiyu uninstall takes back what jiyu init set up. Each step asks first.\n");
     let home = crate::home()?;
 
-    agent_step(&ask, &home).await?;
-    ca_step(&ask)?;
-    resolver_step(&ask)?;
+    let mut failed = false;
+    agent_step(&ask, &home, &mut failed).await?;
+    ca_step(&ask, &mut failed)?;
+    resolver_step(&ask, &mut failed)?;
     if let Err(err) = crate::hosts::remove_step(&ask, &jiyu_platform::hosts::HostsFile::system()) {
+        failed = true;
         println!(
             "! Removing them failed: {err:#}\n  Deleting the lines that end in `{}` from {} does \
              the same by hand.",
@@ -37,15 +39,29 @@ pub async fn uninstall(assume_yes: bool) -> anyhow::Result<ExitCode> {
             jiyu_platform::hosts::PATH
         );
     }
-    hooks_step(&ask, &home)?;
+    hooks_step(&ask, &home, &mut failed)?;
     let files_gone = files_step(&ask)?;
     settings_step(&ask)?;
 
     if files_gone {
         println!("\n{}", open_shells_note());
     }
-    println!("\nDone. The jiyu binary itself is where you put it; remove it as you installed it.");
-    Ok(ExitCode::SUCCESS)
+    println!("\n{}", ending(failed));
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn ending(failed: bool) -> &'static str {
+    if failed {
+        "Not everything was taken back: the lines marked ! above say what is left and how to \
+         remove it by hand. The jiyu binary itself is where you put it; remove it as you \
+         installed it."
+    } else {
+        "Done. The jiyu binary itself is where you put it; remove it as you installed it."
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,7 +71,7 @@ struct Daemon {
     pid: Option<u32>,
 }
 
-async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
+async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Result<()> {
     let plist = service::plist_path(home);
     let loaded = service::is_loaded();
     // launchd knows nothing about a daemon started by hand, so the control
@@ -98,9 +114,14 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         }
         println!("✓ jiyu no longer starts at login.");
     }
+    if found.at_login && (service::is_loaded() || service::reload_is_loaded()) {
+        *failed = true;
+    }
     // `by_hand` is only set when the socket answered, so there is one here.
-    if let Some(socket) = socket.filter(|_| found.by_hand) {
-        stop_by_hand(&socket, found.pid).await;
+    if let Some(socket) = socket.filter(|_| found.by_hand)
+        && !stop_by_hand(&socket, found.pid).await
+    {
+        *failed = true;
     }
     Ok(())
 }
@@ -139,22 +160,24 @@ fn agent_kept(found: Daemon) -> String {
 /// anything that reaches the socket stop jiyu. `SIGTERM` is the same way in
 /// through the same permission check the socket has: the process is this
 /// user's own.
-async fn stop_by_hand(socket: &Path, pid: Option<u32>) {
+async fn stop_by_hand(socket: &Path, pid: Option<u32>) -> bool {
     let Some(pid) = pid else {
         println!(
             "! A jiyu daemon is running but is older than this jiyu and does not say \
              which process it is. Stop it where you started it."
         );
-        return;
+        return false;
     };
     if let Err(err) = service::terminate(pid) {
         println!("! Stopping the jiyu daemon you started by hand (pid {pid}) failed: {err}");
-        return;
+        return false;
     }
     if stopped(socket).await {
         println!("✓ Stopped the jiyu daemon you started by hand (pid {pid}).");
+        true
     } else {
         println!("! The jiyu daemon (pid {pid}) was asked to stop and has not; `kill {pid}` asks again.");
+        false
     }
 }
 
@@ -194,7 +217,7 @@ fn open_shells_note() -> String {
     )
 }
 
-fn ca_step(ask: &Asker) -> anyhow::Result<()> {
+fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
     let dir = ca::dir()?;
     let root = jiyu_pki::ca::root_path(&dir);
     // What the keychain holds decides, not what is left on disk: removing
@@ -218,7 +241,10 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
     }
     match trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME) {
         Ok(()) => println!("✓ jiyu's root CA is out of the System keychain."),
-        Err(err) => println!("{}", ca::removal_failed(&err)),
+        Err(err) => {
+            *failed = true;
+            println!("{}", ca::removal_failed(&err));
+        }
     }
     Ok(())
 }
@@ -231,7 +257,7 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
 /// asked for like every other privileged step. What is there decides: a
 /// resolver file for the same domain that points somewhere else belongs to
 /// another tool, and jiyu leaves it alone.
-fn resolver_step(ask: &Asker) -> anyhow::Result<()> {
+fn resolver_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
     let tld = crate::tld::current().as_str();
     let file = jiyu_platform::resolver::path(tld);
     if !jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT) {
@@ -253,15 +279,18 @@ fn resolver_step(ask: &Asker) -> anyhow::Result<()> {
     }
     match jiyu_platform::resolver::remove(tld) {
         Ok(()) => println!("✓ Removed {}.", file.display()),
-        Err(err) => println!(
-            "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
-            file.display()
-        ),
+        Err(err) => {
+            *failed = true;
+            println!(
+                "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
+                file.display()
+            );
+        }
     }
     Ok(())
 }
 
-fn hooks_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
+fn hooks_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Result<()> {
     let installed: Vec<ssr::Shell> = ssr::Shell::ALL
         .into_iter()
         .filter(|shell| ssr::is_installed(home, *shell))
@@ -278,15 +307,22 @@ fn hooks_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         println!("- Kept. SSR runtimes started from those shells still trust jiyu's CA.");
         return Ok(());
     }
-    for shell in installed {
+    take_lines_out(home, installed, failed)
+}
+
+fn take_lines_out(home: &Path, shells: Vec<ssr::Shell>, failed: &mut bool) -> anyhow::Result<()> {
+    for shell in shells {
         match ssr::uninstall(home, shell)? {
             ssr::Removed::Removed(path) => println!("✓ Removed jiyu's line from {}.", path.display()),
             ssr::Removed::NotThere => {}
-            ssr::Removed::Managed { path, target } => println!(
-                "! {} is managed by another tool ({}); remove jiyu's line from its source.",
-                path.display(),
-                target.display()
-            ),
+            ssr::Removed::Managed { path, target } => {
+                *failed = true;
+                println!(
+                    "! {} is managed by another tool ({}); remove jiyu's line from its source.",
+                    path.display(),
+                    target.display()
+                );
+            }
         }
     }
     Ok(())
@@ -355,6 +391,44 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_file_another_tool_manages_is_a_step_left_undone() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let line = format!("echo kept\n. ~/.jiyu/hook {}\n", ssr::MARKER);
+        let managed = elsewhere.path().join("bashrc");
+        fs::write(&managed, &line).unwrap();
+        std::os::unix::fs::symlink(&managed, home.path().join(".bashrc")).unwrap();
+        let mut failed = false;
+        take_lines_out(home.path(), vec![ssr::Shell::Bash], &mut failed).unwrap();
+        assert!(failed);
+        assert_eq!(fs::read_to_string(&managed).unwrap(), line);
+
+        fs::remove_file(home.path().join(".bashrc")).unwrap();
+        fs::write(home.path().join(".bashrc"), &line).unwrap();
+        let mut failed = false;
+        take_lines_out(home.path(), vec![ssr::Shell::Bash], &mut failed).unwrap();
+        assert!(!failed);
+        assert_eq!(
+            fs::read_to_string(home.path().join(".bashrc")).unwrap(),
+            "echo kept\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_does_not_say_which_process_it_is_is_not_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!stop_by_hand(&dir.path().join("jiyu.sock"), None).await);
+    }
+
+    #[test]
+    fn the_last_line_says_whether_everything_was_taken_back() {
+        assert!(ending(false).starts_with("Done."));
+        let left = ending(true);
+        assert!(!left.contains("Done."), "{left}");
+        assert!(left.contains("marked !"), "{left}");
+    }
 
     #[test]
     fn a_daemon_started_by_hand_is_offered_by_its_pid() {
