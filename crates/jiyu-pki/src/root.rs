@@ -332,6 +332,16 @@ mod tests {
     }
 
     #[test]
+    fn a_root_that_constrains_only_addresses_vouches_for_any_name() {
+        let dir = in_dir(&certificate(ROOT_NAME, true, loopback()));
+        let scope = scope(dir.path()).expect("the root is read");
+        assert_eq!(scope.tlds(), None);
+        assert!(scope.said().starts_with("any name"), "{}", scope.said());
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("any name"), "{err}");
+    }
+
+    #[test]
     fn a_certificate_that_says_outright_it_is_not_a_ca_is_refused() {
         let mut params = CertificateParams::default();
         let mut name = DistinguishedName::new();
