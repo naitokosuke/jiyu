@@ -9,6 +9,16 @@ use jiyu_api::{EVENTS_PATH, LAGGED_EVENT, SERVERS_PATH, STATUS_PATH, Servers, St
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
+pub async fn or_offline<T>(
+    ask: impl Future<Output = anyhow::Result<T>>,
+    offline: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match ask.await {
+        Err(err) if err.is::<NoAnswer>() => offline(),
+        answered => answered,
+    }
+}
+
 pub async fn status(socket: &Path) -> anyhow::Result<Status> {
     get_json(socket, STATUS_PATH).await
 }
