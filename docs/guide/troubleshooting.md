@@ -157,7 +157,7 @@ systemd-resolved のある環境なら、追加の設定は必要ありません
 Linux で解決できないときと、`/etc/resolver/localhost` を断ったときに、`jiyu doctor` がこの方法を示します。
 書き込むたびに sudo のパスワードが必要です。
 また、あとから割り当てた名前は、もう一度実行するまで解決しません。
-足りない名前は、`jiyu doctor` と `jiyu ls` の `name resolution` の行に挙がります。
+足りない名前は、`jiyu doctor` と `jiyu ls` の `Name resolution` の行に挙がります。
 
 ```
 ✗ Name resolution  *.localhost does not resolve to loopback by itself, and /etc/hosts has jiyu's names but not fix.shop.localhost, which Safari, curl, and SSR cannot reach; `jiyu hosts add` writes them

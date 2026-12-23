@@ -78,7 +78,7 @@ fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut Picks>) -> S
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
     for problem in &problems {
         let cause = problem.cause.as_deref().unwrap_or("not working");
-        let _ = write!(out, "! {}: {cause}", problem.item);
+        let _ = write!(out, "! {}: {cause}", title_of(&problem.item));
         if let Some(fix) = &problem.fix {
             let _ = write!(out, "  → run `{fix}`");
         }
@@ -280,7 +280,7 @@ pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     };
     Some(Unreachable {
         reach,
-        with_cause: format!("{consequence}\n{item}: {cause}"),
+        with_cause: format!("{consequence}\n{}: {cause}", title_of(item)),
         consequence,
         at_the_head: !row.declined,
     })
@@ -363,9 +363,13 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
         Event::Assigned { url, first: false } => format!("+ {url}"),
         Event::Stopped { url } => format!("- {url}  (stopped)"),
         Event::Reclaimed { url } => format!("x {url}  (removed: its worktree, branch, or directory is gone)"),
-        Event::Problem { item, cause } => format!("! {item}: {cause}"),
-        Event::Recovered { item } => format!("✓ {item} works again"),
+        Event::Problem { item, cause } => format!("! {}: {cause}", title_of(item)),
+        Event::Recovered { item } => format!("✓ {} works again", title_of(item)),
     }
+}
+
+fn title_of(item: &str) -> &str {
+    Item::from_name(item).map_or(item, |known| known.title())
 }
 
 fn more_processes(server: &RunningServer) -> Option<String> {
@@ -578,7 +582,7 @@ mod tests {
         }];
         let out = ls(&servers, false);
         assert!(
-            out.starts_with("! local network: macOS has not let jiyu use the local network"),
+            out.starts_with("! Local network: macOS has not let jiyu use the local network"),
             "{out}"
         );
         assert!(!out.contains("Shared on"), "{out}");
@@ -798,6 +802,27 @@ mod tests {
     }
 
     #[test]
+    fn ls_and_watch_call_each_part_what_jiyu_doctor_calls_it() {
+        for item in Item::ALL {
+            let servers = Servers {
+                health: vec![broken(item, false)],
+                ..monorepo()
+            };
+            let head = format!("! {}: ", item.title());
+            assert!(ls(&servers, false).starts_with(&head), "{}", item.title());
+            let problem = event_line(&jiyu_api::Event::Problem {
+                item: item.name().to_owned(),
+                cause: "broken".into(),
+            });
+            assert!(problem.starts_with(&head), "{problem}");
+            let recovered = event_line(&jiyu_api::Event::Recovered {
+                item: item.name().to_owned(),
+            });
+            assert_eq!(recovered, format!("✓ {} works again", item.title()));
+        }
+    }
+
+    #[test]
     fn ls_starts_with_problems_but_not_declined_items() {
         let health = |item: &str, declined: bool| jiyu_api::HealthStatus {
             item: item.into(),
@@ -812,7 +837,7 @@ mod tests {
             ..monorepo()
         };
         let out = ls(&servers, false);
-        assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
+        assert!(out.starts_with("! Trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
         assert!(!out.contains("start at login"));
     }
 
@@ -995,7 +1020,7 @@ mod tests {
                 item: "trust".into(),
                 cause: "untrusted".into()
             }),
-            "! trust: untrusted"
+            "! Trust: untrusted"
         );
         assert_eq!(
             event_line(&Event::Reclaimed { url: url() }),
@@ -1003,7 +1028,7 @@ mod tests {
         );
         assert_eq!(
             event_line(&Event::Recovered { item: "trust".into() }),
-            "✓ trust works again"
+            "✓ Trust works again"
         );
     }
 
@@ -1264,6 +1289,6 @@ mod tests {
             },
             &mut picks,
         );
-        assert_eq!(problem, "! trust: gone");
+        assert_eq!(problem, "! Trust: gone");
     }
 }

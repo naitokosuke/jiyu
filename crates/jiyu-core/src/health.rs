@@ -64,12 +64,25 @@ impl Item {
         match self {
             Item::Trust => "trust",
             Item::StandardPorts => "standard ports",
-            Item::Autostart => "start at login",
+            Item::Autostart => "daemon",
             Item::Notifications => "notifications",
-            Item::ShellHook => "shell hook",
+            Item::ShellHook => "SSR trust",
             Item::NameResolution => "name resolution",
             Item::Network => "local network",
             Item::Interception => "interception",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Item::Trust => "Trust",
+            Item::StandardPorts => "Standard ports",
+            Item::Autostart => "Daemon",
+            Item::Notifications => "Notifications",
+            Item::ShellHook => "SSR trust",
+            Item::NameResolution => "Name resolution",
+            Item::Network => "Local network",
+            Item::Interception => "Interception",
         }
     }
 
@@ -419,6 +432,21 @@ mod tests {
             assert_eq!(Item::from_name(item.name()), Some(item), "{}", item.name());
         }
         assert_eq!(Item::from_name("quantum entanglement"), None);
+    }
+
+    #[test]
+    fn a_rows_title_is_its_name_with_a_capital_letter() {
+        for item in Item::ALL {
+            let (name, title) = (item.name(), item.title());
+            let mut chars = name.chars();
+            let capitalized: String = chars
+                .next()
+                .map(|first| first.to_ascii_uppercase())
+                .into_iter()
+                .chain(chars)
+                .collect();
+            assert_eq!(title, capitalized, "{name}");
+        }
     }
 
     #[test]

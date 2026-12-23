@@ -63,7 +63,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
     } else {
         match (&daemon, agent_loaded) {
             (Some(status), true) => Finding {
-                title: "Daemon",
+                title: Item::Autostart.title(),
                 state: State::Ok,
                 detail: format!(
                     "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
@@ -73,7 +73,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
                 fix: None,
             },
             (Some(status), false) => Finding {
-                title: "Daemon",
+                title: Item::Autostart.title(),
                 state: state_for(false, Item::Autostart),
                 detail: format!(
                     "running by hand (jiyu {}){}; it will not start at login",
@@ -83,7 +83,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
                 fix: Some(Fix::Agent),
             },
             (None, _) => Finding {
-                title: "Daemon",
+                title: Item::Autostart.title(),
                 state: state_for(false, Item::Autostart),
                 detail: if agent_installed {
                     "not running; `jiyu daemon start` starts it".to_owned()
@@ -110,12 +110,12 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         .as_ref()
         .map(|servers| servers.health_of(Item::StandardPorts).cloned());
     findings.push(match ports {
-        Some(None) => older_daemon("Standard ports"),
+        Some(None) => older_daemon(Item::StandardPorts.title()),
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
             ports_finding(status, state)
         }
-        None => no_daemon("Standard ports"),
+        None => no_daemon(Item::StandardPorts.title()),
     });
 
     let ca_dir = ca::dir()?;

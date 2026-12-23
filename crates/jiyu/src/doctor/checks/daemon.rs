@@ -1,10 +1,11 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
     use crate::daemon::starts::{ago, seconds};
 
     Finding {
-        title: "Daemon",
+        title: Item::Autostart.title(),
         state: State::Failing,
         detail: format!(
             "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
