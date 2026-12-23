@@ -149,11 +149,11 @@ jiyu は、その問い合わせにループバックのアドレスで答えま
 jiyu の書いたものではない `/etc/resolver/localhost` がすでにある場合、`jiyu doctor --fix` はそれを置き換えず、次のように伝えます。
 
 ```
-! "Name resolution" could not be fixed: /etc/resolver/localhost is already there and is not the file jiyu writes, so jiyu will not replace it; if *.localhost should go to jiyu's DNS, move it aside (`sudo mv /etc/resolver/localhost /etc/resolver/localhost.bak`) and run the command again
+! "Name resolution" could not be fixed: /etc/resolver/localhost is already there and is not the file jiyu writes, so jiyu will not replace it; if *.localhost should go to jiyu's DNS, move it out of /etc/resolver (`sudo mv /etc/resolver/localhost /etc/resolver.localhost.bak`) and run the command again
 ```
 
 ほかのツールのファイルや、jiyu のファイルに行を書き足したものがこれに当たります。
-中身を残したまま jiyu の DNS を使うには、示されたとおりに退けてから `jiyu doctor --fix` を実行し直してください。
+中身を残したまま jiyu の DNS を使うには、示されたとおりに `/etc/resolver` の外へ退けてから `jiyu doctor --fix` を実行し直してください。
 
 ファイルは置いてあるのに解決しない場合は、jiyu の DNS が立ち上がっていません。
 デーモンはこのファイルを起動時に読むため、ファイルより先に起動していると気付きません。

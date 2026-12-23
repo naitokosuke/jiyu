@@ -29,7 +29,7 @@ pub enum ResolverError {
     #[error("{0:?} is not a domain name, so jiyu will not write a file named after it under /etc")]
     NotADomain(String),
     #[error(
-        "{file} is already there and is not the file jiyu writes, so jiyu will not replace it; if *.{domain} should go to jiyu's DNS, move it aside (`sudo mv {file} {file}.bak`) and run the command again",
+        "{file} is already there and is not the file jiyu writes, so jiyu will not replace it; if *.{domain} should go to jiyu's DNS, move it out of /etc/resolver (`sudo mv {file} /etc/resolver.{domain}.bak`) and run the command again",
         file = path(.domain).display()
     )]
     Foreign { domain: String },
@@ -299,15 +299,15 @@ mod tests {
     }
 
     #[test]
-    fn the_refusal_names_the_file_and_how_to_move_it_aside() {
+    fn the_refusal_names_the_file_and_how_to_move_it_out_of_the_directory() {
         let refusal = ResolverError::Foreign {
             domain: "test".to_owned(),
         };
         assert_eq!(
             refusal.to_string(),
             "/etc/resolver/test is already there and is not the file jiyu writes, so jiyu will not \
-             replace it; if *.test should go to jiyu's DNS, move it aside \
-             (`sudo mv /etc/resolver/test /etc/resolver/test.bak`) and run the command again"
+             replace it; if *.test should go to jiyu's DNS, move it out of /etc/resolver \
+             (`sudo mv /etc/resolver/test /etc/resolver.test.bak`) and run the command again"
         );
     }
 

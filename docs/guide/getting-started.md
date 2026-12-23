@@ -85,7 +85,7 @@ jiyu の DNS が答えるのは `.localhost` の名前だけで、答えは常�
 それ以外の名前は拒否するため、マシンの名前解決がこの DNS を経由するようにはなりません。
 
 同じ場所に jiyu の書いたものではないファイルがすでにある場合は、尋ねずに、置き換えないことを伝えます。
-`*.localhost` を jiyu の DNS へ送りたいときは、`sudo mv /etc/resolver/localhost /etc/resolver/localhost.bak` で退けてから実行し直してください。
+`*.localhost` を jiyu の DNS へ送りたいときは、`sudo mv /etc/resolver/localhost /etc/resolver.localhost.bak` で `/etc/resolver` の外へ退けてから実行し直してください。
 
 このファイルの書き込みには、sudo のパスワードが必要です。
 パスワードが必要なのは最初の一度だけです。
