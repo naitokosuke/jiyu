@@ -25,11 +25,13 @@ pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
     let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
         .context("the Sigstore trusted root built into this jiyu does not parse")?;
     let policy = VerificationPolicy::new(IdentityMatcher::Uri(signer(tag)), ISSUER);
-    let result = sigstore_verify::verify(archive, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
+    let result =
+        sigstore_verify::verify(archive, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
     if !(result.certificate_verified()
         && result.sct_verified()
         && result.tlog_verified()
-        && result.identity_policy_checked()) {
+        && result.identity_policy_checked())
+    {
         bail!("{tag} was not fully verified against its signature bundle; nothing was changed");
     }
     let certificate = result
@@ -39,14 +41,21 @@ pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
         Some(SubjectAltName::Uri(uri)) => Some(uri.as_str()),
         _ => None,
     };
-    check_claims(tag, identity, &certificate.ci_claims)?;
+    check_claims(
+        tag,
+        identity,
+        certificate.issuer.as_deref(),
+        &certificate.ci_claims,
+    )?;
     check_statement(tag, &statement(tag, &bundle)?, &crate::approval::digest(archive))
 }
 
 fn refusal(tag: &str, err: &Error) -> anyhow::Error {
     match err {
         Error::ArtifactMismatch { .. } => {
-            anyhow::anyhow!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed")
+            anyhow::anyhow!(
+                "{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed"
+            )
         }
         Error::IdentityMismatch { actual, .. } => anyhow::anyhow!(
             "{tag} was signed by {}, not by naitokosuke/jiyu's release.yml at refs/tags/{tag}; nothing was changed",
@@ -77,15 +86,32 @@ fn statement(tag: &str, bundle: &Bundle) -> anyhow::Result<Statement> {
         .with_context(|| format!("the attestation in {BUNDLE} of {tag} does not parse; nothing was changed"))
 }
 
-pub fn check_claims(tag: &str, identity: Option<&str>, claims: &FulcioCiClaims) -> anyhow::Result<()> {
+pub fn check_claims(
+    tag: &str,
+    identity: Option<&str>,
+    issuer: Option<&str>,
+    claims: &FulcioCiClaims,
+) -> anyhow::Result<()> {
     let signer = signer(tag);
     let source_ref = format!("refs/tags/{tag}");
     let expected = [
         ("the identity", identity, signer.as_str()),
-        ("the OIDC issuer", claims.issuer.as_deref(), ISSUER),
-        ("the build signer", claims.build_signer_uri.as_deref(), signer.as_str()),
-        ("the build config", claims.build_config_uri.as_deref(), signer.as_str()),
-        ("the source ref", claims.source_repository_ref.as_deref(), source_ref.as_str()),
+        ("the OIDC issuer", issuer, ISSUER),
+        (
+            "the build signer",
+            claims.build_signer_uri.as_deref(),
+            signer.as_str(),
+        ),
+        (
+            "the build config",
+            claims.build_config_uri.as_deref(),
+            signer.as_str(),
+        ),
+        (
+            "the source ref",
+            claims.source_repository_ref.as_deref(),
+            source_ref.as_str(),
+        ),
         (
             "the repository ID",
             claims.source_repository_identifier.as_deref(),
@@ -134,7 +160,14 @@ pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow
             subject.name
         );
     }
-    if subject.digest.sha256.as_ref().map(|hash| hash.to_hex()).as_deref() != Some(digest) {
+    if subject
+        .digest
+        .sha256
+        .as_ref()
+        .map(sigstore_verify::types::Sha256Hash::to_hex)
+        .as_deref()
+        != Some(digest)
+    {
         bail!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed");
     }
     Ok(())
@@ -148,7 +181,6 @@ mod tests {
 
     fn claims() -> FulcioCiClaims {
         let mut claims = FulcioCiClaims::default();
-        claims.issuer = Some(ISSUER.to_owned());
         claims.build_signer_uri = Some(signer(TAG));
         claims.build_config_uri = Some(signer(TAG));
         claims.source_repository_ref = Some(format!("refs/tags/{TAG}"));
@@ -189,32 +221,54 @@ mod tests {
 
     #[test]
     fn the_release_workflows_claims_pass() {
-        check_claims(TAG, Some(&signer(TAG)), &claims()).unwrap();
+        check_claims(TAG, Some(&signer(TAG)), Some(ISSUER), &claims()).unwrap();
+    }
+
+    fn refused_with(needle: &str, change: impl FnOnce(&mut FulcioCiClaims)) {
+        let mut claims = claims();
+        change(&mut claims);
+        refused(
+            check_claims(TAG, Some(&signer(TAG)), Some(ISSUER), &claims),
+            needle,
+        );
     }
 
     #[test]
     fn each_claim_that_differs_is_refused() {
         let other = signer("v0.2.0");
-        let cases: Vec<(&str, fn(&mut FulcioCiClaims))> = vec![
-            ("1340210622", |c| c.source_repository_identifier = Some("1340210622".to_owned())),
-            ("102337894", |c| c.source_repository_owner_identifier = Some("102337894".to_owned())),
-            ("refs/heads/main", |c| c.source_repository_ref = Some("refs/heads/main".to_owned())),
-            ("self-hosted", |c| c.runner_environment = Some("self-hosted".to_owned())),
-            ("unnamed", |c| c.runner_environment = None),
-            ("workflow_dispatch", |c| c.build_trigger = Some("workflow_dispatch".to_owned())),
-            ("missing", |c| c.issuer = None),
-            ("other.yml", |c| {
-                c.build_config_uri =
-                    Some("https://github.com/naitokosuke/jiyu/.github/workflows/other.yml@refs/tags/v0.3.0".to_owned());
-            }),
-        ];
-        for (needle, change) in cases {
-            let mut claims = claims();
-            change(&mut claims);
-            refused(check_claims(TAG, Some(&signer(TAG)), &claims), needle);
-        }
-        refused(check_claims(TAG, Some(&other), &claims()), &other);
-        refused(check_claims(TAG, None, &claims()), "missing");
+        refused_with("1340210622", |c| {
+            c.source_repository_identifier = Some("1340210622".to_owned());
+        });
+        refused_with("102337894", |c| {
+            c.source_repository_owner_identifier = Some("102337894".to_owned());
+        });
+        refused_with("refs/heads/main", |c| {
+            c.source_repository_ref = Some("refs/heads/main".to_owned());
+        });
+        refused_with("self-hosted", |c| {
+            c.runner_environment = Some("self-hosted".to_owned());
+        });
+        refused_with("unnamed", |c| c.runner_environment = None);
+        refused_with("workflow_dispatch", |c| {
+            c.build_trigger = Some("workflow_dispatch".to_owned());
+        });
+        refused_with("other.yml", |c| {
+            c.build_config_uri = Some(
+                "https://github.com/naitokosuke/jiyu/.github/workflows/other.yml@refs/tags/v0.3.0".to_owned(),
+            );
+        });
+        refused(check_claims(TAG, Some(&other), Some(ISSUER), &claims()), &other);
+        refused(check_claims(TAG, None, Some(ISSUER), &claims()), "missing");
+        refused(check_claims(TAG, Some(&signer(TAG)), None, &claims()), "missing");
+        refused(
+            check_claims(
+                TAG,
+                Some(&signer(TAG)),
+                Some("https://accounts.google.com"),
+                &claims(),
+            ),
+            "accounts.google.com",
+        );
     }
 
     #[test]
@@ -223,12 +277,15 @@ mod tests {
         let mut claims = claims();
         claims.build_signer_uri = Some(renamed.to_owned());
         claims.build_config_uri = Some(renamed.to_owned());
-        refused(check_claims(TAG, Some(renamed), &claims), renamed);
+        refused(check_claims(TAG, Some(renamed), Some(ISSUER), &claims), renamed);
     }
 
     #[test]
     fn another_tags_claims_are_refused() {
-        refused(check_claims("v0.4.0", Some(&signer(TAG)), &claims()), "v0.4.0");
+        refused(
+            check_claims("v0.4.0", Some(&signer(TAG)), Some(ISSUER), &claims()),
+            "v0.4.0",
+        );
     }
 
     #[test]
@@ -237,16 +294,31 @@ mod tests {
         check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest)]), &digest).unwrap();
         let zeros = "0".repeat(64);
         refused(
-            check_statement(TAG, &statement("https://spdx.dev/Document/v2.3", &[(ARCHIVE, &digest)]), &digest),
+            check_statement(
+                TAG,
+                &statement("https://spdx.dev/Document/v2.3", &[(ARCHIVE, &digest)]),
+                &digest,
+            ),
             "spdx",
         );
         refused(
-            check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest), ("jiyu.cdx.json", &zeros)]), &digest),
+            check_statement(
+                TAG,
+                &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest), ("jiyu.cdx.json", &zeros)]),
+                &digest,
+            ),
             "2 files",
         );
-        refused(check_statement(TAG, &statement(PREDICATE_TYPE, &[]), &digest), "0 files");
         refused(
-            check_statement(TAG, &statement(PREDICATE_TYPE, &[("jiyu.tar.gz", &digest)]), &digest),
+            check_statement(TAG, &statement(PREDICATE_TYPE, &[]), &digest),
+            "0 files",
+        );
+        refused(
+            check_statement(
+                TAG,
+                &statement(PREDICATE_TYPE, &[("jiyu.tar.gz", &digest)]),
+                &digest,
+            ),
             "jiyu.tar.gz",
         );
         refused(
@@ -277,7 +349,6 @@ mod properties {
             asked in "v[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}",
         ) {
             let mut claims = FulcioCiClaims::default();
-            claims.issuer = Some(ISSUER.to_owned());
             claims.build_signer_uri = Some(signer(&issued));
             claims.build_config_uri = Some(signer(&issued));
             claims.source_repository_ref = Some(format!("refs/tags/{issued}"));
@@ -285,7 +356,7 @@ mod properties {
             claims.source_repository_owner_identifier = Some(OWNER_ID.to_owned());
             claims.runner_environment = Some("github-hosted".to_owned());
             claims.build_trigger = Some("push".to_owned());
-            prop_assert_eq!(check_claims(&asked, Some(&signer(&issued)), &claims).is_ok(), issued == asked);
+            prop_assert_eq!(check_claims(&asked, Some(&signer(&issued)), Some(ISSUER), &claims).is_ok(), issued == asked);
         }
 
         #[test]

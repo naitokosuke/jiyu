@@ -214,7 +214,8 @@ fn replace(binary: &Path, archive: &[u8], version: (u64, u64, u64)) -> anyhow::R
         bail!("tar could not unpack {ARCHIVE} ({status})");
     }
     let unpacked = work.0.join("jiyu");
-    let metadata = std::fs::symlink_metadata(&unpacked).with_context(|| format!("{ARCHIVE} holds no jiyu"))?;
+    let metadata =
+        std::fs::symlink_metadata(&unpacked).with_context(|| format!("{ARCHIVE} holds no jiyu"))?;
     if !metadata.file_type().is_file() {
         bail!("jiyu in {ARCHIVE} is not a regular file");
     }
@@ -366,9 +367,15 @@ mod tests {
     #[test]
     fn only_github_release_hosts_over_https_are_followed() {
         let uri = |text: &str| text.parse::<Uri>().unwrap();
-        assert!(is_release_host(&uri(&format!("{RELEASES}/download/v0.2.0/{ARCHIVE}"))));
-        assert!(is_release_host(&uri("https://release-assets.githubusercontent.com/x?y=z")));
-        assert!(is_release_host(&uri("https://objects.githubusercontent.com:443/x")));
+        assert!(is_release_host(&uri(&format!(
+            "{RELEASES}/download/v0.2.0/{ARCHIVE}"
+        ))));
+        assert!(is_release_host(&uri(
+            "https://release-assets.githubusercontent.com/x?y=z"
+        )));
+        assert!(is_release_host(&uri(
+            "https://objects.githubusercontent.com:443/x"
+        )));
         assert!(!is_release_host(&uri("http://github.com/x")));
         assert!(!is_release_host(&uri("https://github.com:8443/x")));
         assert!(!is_release_host(&uri("https://github.com.example.com/x")));
@@ -379,7 +386,10 @@ mod tests {
     #[tokio::test]
     async fn a_body_up_to_the_limit_is_read() {
         let body = http_body_util::Full::new(Bytes::from_static(b"12345678"));
-        assert_eq!(read_capped(body, 8).await.unwrap(), Bytes::from_static(b"12345678"));
+        assert_eq!(
+            read_capped(body, 8).await.unwrap(),
+            Bytes::from_static(b"12345678")
+        );
     }
 
     #[tokio::test]
