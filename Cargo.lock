@@ -734,6 +734,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "proptest",
+ "socket2",
  "sysinfo",
  "tempfile",
  "thiserror",
