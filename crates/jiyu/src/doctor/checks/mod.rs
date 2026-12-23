@@ -87,7 +87,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         Some(None) => older_daemon("Standard ports"),
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
-            ports_finding(status, state)
+            ports_finding(status, state, crate::tld::current())
         }
         None => no_daemon("Standard ports"),
     });
