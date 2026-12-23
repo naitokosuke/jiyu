@@ -105,17 +105,31 @@ pub fn unregister(common_name: &str) -> Result<(), TrustError> {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
     for (hash, certificate) in found(common_name)? {
-        fed(
+        let untrusted = fed(
             &mut untrust_command(),
             format!("{certificate}\n").as_bytes(),
             "remove-trusted-cert",
-        )?;
-        let status = delete_command(&hash).status()?;
-        if !status.success() {
-            return Err(TrustError::Refused(DELETE, status));
-        }
+        );
+        removed(untrusted, || {
+            let status = delete_command(&hash).status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(TrustError::Refused(DELETE, status))
+            }
+        })?;
     }
     Ok(())
+}
+
+fn removed(
+    untrusted: Result<(), TrustError>,
+    delete: impl FnOnce() -> Result<(), TrustError>,
+) -> Result<(), TrustError> {
+    match (untrusted, delete()) {
+        (_, Ok(())) => Ok(()),
+        (Err(err), Err(_)) | (Ok(()), Err(err)) => Err(err),
+    }
 }
 
 /// There can be several: re-making the CA leaves the old ones behind.
@@ -489,6 +503,38 @@ mod tests {
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("pem"))),
             "{args:?}"
         );
+    }
+
+    #[test]
+    fn a_certificate_left_without_trust_settings_is_still_deleted_and_the_first_refusal_is_named() {
+        use std::os::unix::process::ExitStatusExt;
+        let refused = |step| {
+            Err(TrustError::Refused(
+                step,
+                std::process::ExitStatus::from_raw(1 << 8),
+            ))
+        };
+        let mut deleted = false;
+        assert!(
+            removed(refused("remove-trusted-cert"), || {
+                deleted = true;
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(
+            deleted,
+            "a certificate with no trust settings left is still deleted"
+        );
+        assert!(matches!(
+            removed(refused("remove-trusted-cert"), || refused(DELETE)),
+            Err(TrustError::Refused("remove-trusted-cert", _))
+        ));
+        assert!(matches!(
+            removed(Ok(()), || refused(DELETE)),
+            Err(TrustError::Refused(DELETE, _))
+        ));
+        assert!(removed(Ok(()), || Ok(())).is_ok());
     }
 
     #[test]
