@@ -679,6 +679,7 @@ fn cors_refusals_are_pinned() {
         (CorsReason::OtherOrigin, "other_origin"),
         (CorsReason::Wildcard, "wildcard"),
         (CorsReason::NoCredentials, "no_credentials"),
+        (CorsReason::SeveralOrigins, "several_origins"),
     ];
     for (reason, spelled) in reasons {
         pinned(&reason, &json!(spelled));

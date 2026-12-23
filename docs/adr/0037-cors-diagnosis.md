@@ -35,7 +35,8 @@ jiyu を通る要求のうち、CORS が関わるのは次の二つです。
 `Sec-Fetch-Mode` が `cors` 以外の要求は、ブラウザが判定しないため見ません。
 プリフライト (`Access-Control-Request-Method` 付きの `OPTIONS`) の応答が `2xx` でなければ、拒否とします。
 `Access-Control-Allow-Origin` がなければ、どの Origin も許していないとして拒否とします。
-値がページの Origin と異なれば、別の Origin を許しているとして拒否とします。
+値がカンマで並べた複数の Origin で、その中にページの Origin があれば、ヘッダーは Origin を一つしか名乗れないとして拒否とします。
+それ以外で値がページの Origin と異なれば、別の Origin を許しているとして拒否とします。
 `*` は、要求に `Cookie` があるときだけ拒否とします。
 ページの Origin と一致していても、要求に `Cookie` があり、`Access-Control-Allow-Credentials: true` がなければ拒否とします。
 
