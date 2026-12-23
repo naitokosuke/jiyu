@@ -20,10 +20,11 @@ const DAEMON: u32 = 10;
 const PIDS: [u32; 4] = [DAEMON, 1, 2, 3];
 const PORTS: [u16; 5] = [80, 443, 3000, 5173, 54952];
 const NAMES: [&str; 3] = ["jiyu", "node", "postgres"];
-const ADDRS: [IpAddr; 3] = [
+const ADDRS: [IpAddr; 4] = [
     IpAddr::V4(Ipv4Addr::LOCALHOST),
     IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     IpAddr::V6(Ipv6Addr::LOCALHOST),
+    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
 ];
 
 fn any_socket() -> impl Strategy<Value = ListeningSocket> {

@@ -8,12 +8,16 @@ use crate::rewrite::Rewrite;
 pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Option<SocketAddr> {
     let mut v4 = false;
     let mut v6 = false;
+    let mut loopback = None;
     let mut first = None;
     for ip in addrs {
         first.get_or_insert(ip);
         match ip {
-            IpAddr::V4(ip) if ip.is_loopback() || ip.is_unspecified() => v4 = true,
+            IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST || ip.is_unspecified() => v4 = true,
             IpAddr::V6(ip) if ip.is_loopback() || ip.is_unspecified() => v6 = true,
+            IpAddr::V4(ip) if ip.is_loopback() => {
+                loopback.get_or_insert(IpAddr::V4(ip));
+            }
             _ => {}
         }
     }
@@ -22,7 +26,7 @@ pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Op
     } else if v6 {
         Ipv6Addr::LOCALHOST.into()
     } else {
-        first?
+        loopback.or(first)?
     };
     Some(SocketAddr::new(ip, port))
 }
@@ -348,6 +352,28 @@ mod tests {
             Some("192.168.1.5:8080".parse().unwrap())
         );
         assert_eq!(connect_address(80, []), None);
+    }
+
+    #[test]
+    fn a_listener_on_another_loopback_address_is_reached_there() {
+        let other: IpAddr = "127.0.0.2".parse().unwrap();
+        let lan: IpAddr = "10.0.0.5".parse().unwrap();
+        assert_eq!(
+            connect_address(3000, [other]),
+            Some("127.0.0.2:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [lan, other]),
+            Some("127.0.0.2:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [other, Ipv4Addr::LOCALHOST.into()]),
+            Some("127.0.0.1:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [other, Ipv6Addr::LOCALHOST.into()]),
+            Some("[::1]:3000".parse().unwrap())
+        );
     }
 
     #[test]
