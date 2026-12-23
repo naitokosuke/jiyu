@@ -62,6 +62,7 @@ pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
+const INSPECTION_PATIENCE: Duration = Duration::from_secs(2);
 
 struct Suspect {
     addr: SocketAddr,
@@ -986,7 +987,7 @@ async fn forward(
         && might_be_rejection(&res)
     {
         let (parts, body) = res.into_parts();
-        let bytes = match read_capped(body, compat::MAX_BODY).await {
+        let bytes = match read_capped(body, compat::MAX_BODY, INSPECTION_PATIENCE).await {
             Ok(Read::Whole(bytes)) => bytes,
             // Longer than the cap, so the body is sent on as it comes —
             // but what was read of it is still looked at, because a
@@ -1117,27 +1118,22 @@ enum Read {
     Streaming { prefix: Bytes, body: Body },
 }
 
-async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
+async fn read_capped(body: Incoming, cap: usize, patience: Duration) -> Result<Read, hyper::Error> {
+    let deadline = tokio::time::Instant::now() + patience;
     let mut stream = http_body_util::BodyStream::new(body);
     let mut frames: Vec<Frame<Bytes>> = Vec::new();
     let mut read = 0;
-    while let Some(frame) = stream.next().await {
-        let frame = frame?;
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next()).await;
+        let frame = match next {
+            Ok(Some(frame)) => frame?,
+            Ok(None) => break,
+            Err(_) => return Ok(streaming(frames, read, stream)),
+        };
         read += frame.data_ref().map_or(0, Bytes::len);
         frames.push(frame);
         if read > cap {
-            let mut prefix = Vec::with_capacity(read);
-            for frame in &frames {
-                if let Some(data) = frame.data_ref() {
-                    prefix.extend_from_slice(data);
-                }
-            }
-            let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
-            let body = StreamBody::new(buffered.chain(stream)).boxed();
-            return Ok(Read::Streaming {
-                prefix: Bytes::from(prefix),
-                body,
-            });
+            return Ok(streaming(frames, read, stream));
         }
     }
     let mut whole = Vec::with_capacity(read);
@@ -1147,6 +1143,20 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
         }
     }
     Ok(Read::Whole(Bytes::from(whole)))
+}
+
+fn streaming(frames: Vec<Frame<Bytes>>, read: usize, rest: http_body_util::BodyStream<Incoming>) -> Read {
+    let mut prefix = Vec::with_capacity(read);
+    for frame in &frames {
+        if let Some(data) = frame.data_ref() {
+            prefix.extend_from_slice(data);
+        }
+    }
+    let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
+    Read::Streaming {
+        prefix: Bytes::from(prefix),
+        body: StreamBody::new(buffered.chain(rest)).boxed(),
+    }
 }
 
 /// The status is the whole of it. A `Content-Length` is not required: Node

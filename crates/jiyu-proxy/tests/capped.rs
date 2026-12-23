@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::future::Future as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use jiyu_proxy::compat::MAX_BODY;
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Proxy, Route, Routes};
 use tokio::net::{TcpListener, TcpStream};
+
 use tokio_stream::StreamExt as _;
 
 const HOST_NAME: &str = "main.shop.localhost";
@@ -39,8 +41,37 @@ async fn dev_route(req: Request<Incoming>) -> Result<Response<TestBody>, Infalli
             let frames = tokio_stream::iter([Ok(first)]).chain(tokio_stream::pending());
             forbidden(StreamBody::new(frames).boxed())
         }
+        "/own-403-that-stalls" => {
+            let first = Frame::data(Bytes::from(vec![b'x'; 1024]));
+            let rest = Later {
+                sleep: Box::pin(tokio::time::sleep(STALL)),
+                frame: Some(Frame::data(Bytes::from_static(b"the rest"))),
+            };
+            forbidden(StreamBody::new(tokio_stream::iter([Ok(first)]).chain(rest)).boxed())
+        }
         _ => Response::new(Empty::new().boxed()),
     })
+}
+
+const STALL: Duration = Duration::from_secs(6);
+
+struct Later {
+    sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+    frame: Option<Frame<Bytes>>,
+}
+
+impl tokio_stream::Stream for Later {
+    type Item = Result<Frame<Bytes>, Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        match self.sleep.as_mut().poll(cx) {
+            std::task::Poll::Ready(()) => std::task::Poll::Ready(self.frame.take().map(Ok)),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
 }
 
 async fn dev_server() -> SocketAddr {
@@ -126,4 +157,24 @@ async fn a_page_longer_than_the_cap_is_handed_on_before_it_ends() {
         read += frame.data_ref().map_or(0, Bytes::len);
     }
     assert_eq!(read, MAX_BODY + 1);
+}
+
+#[tokio::test]
+async fn a_page_that_stalls_is_handed_on_with_what_it_sent_and_the_rest_follows() {
+    let (addr, proxy) = proxy().await;
+    let res = tokio::time::timeout(Duration::from_secs(4), navigate(addr, "/own-403-that-stalls"))
+        .await
+        .expect("the answer is handed on before the dev server sends the rest");
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let mut body = res.into_body();
+    let first = tokio::time::timeout(Duration::from_secs(1), body.frame())
+        .await
+        .expect("what was read is passed on at once")
+        .expect("a first frame")
+        .unwrap();
+    assert_eq!(first.data_ref().map_or(0, Bytes::len), 1024);
+    let rest = body.collect().await.unwrap().to_bytes();
+    assert_eq!(rest, Bytes::from_static(b"the rest"));
+    assert!(proxy.rejections().get(HOST_NAME).is_none());
 }
