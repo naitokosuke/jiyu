@@ -121,7 +121,7 @@ impl HostsFile {
         self.update(without_jiyus)
     }
 
-    fn update(&self, edit: impl Fn(&str) -> Option<String>) -> Result<(), HostsError> {
+    fn update(&self, edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Result<(), HostsError> {
         if edit(&self.read()?).is_none() {
             return Ok(());
         }
@@ -143,10 +143,10 @@ impl HostsFile {
         Err(HostsError::KeptChanging(self.path.clone()))
     }
 
-    fn read(&self) -> Result<String, HostsError> {
-        match std::fs::read_to_string(&self.path) {
+    fn read(&self) -> Result<Vec<u8>, HostsError> {
+        match std::fs::read(&self.path) {
             Ok(text) => Ok(text),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(err) => Err(HostsError::Read(self.path.clone(), err)),
         }
     }
@@ -163,14 +163,14 @@ impl HostsFile {
         }
     }
 
-    fn replace(&self, expected: &str, text: &str) -> Result<Replaced, HostsError> {
+    fn replace(&self, expected: &[u8], text: &[u8]) -> Result<Replaced, HostsError> {
         let write_error = |err| HostsError::Write(self.path.clone(), err);
         let mut original = tempfile::NamedTempFile::new().map_err(write_error)?;
         original
-            .write_all(expected.as_bytes())
+            .write_all(expected)
             .and_then(|()| original.flush())
             .map_err(write_error)?;
-        let status = crate::feed(&mut self.replace_command(original.path()), text.as_bytes())
+        let status = crate::feed(&mut self.replace_command(original.path()), text)
             .map_err(|err| HostsError::Spawn(SH, err))?;
         match status.code() {
             Some(0) => Ok(Replaced::Done),
@@ -208,41 +208,44 @@ pub fn lines(name: &str) -> String {
     format!("{v4}\t{name}\t{MARK}\n{v6}\t{name}\t{MARK}\n")
 }
 
-fn with_names(text: &str, names: &BTreeSet<String>) -> Option<String> {
+fn with_names(text: &[u8], names: &BTreeSet<String>) -> Option<Vec<u8>> {
     let have = registered(text);
     let new: Vec<&String> = names.iter().filter(|name| !have.contains(*name)).collect();
     if new.is_empty() {
         return None;
     }
     let mut text = text.to_owned();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
     }
     for name in new {
-        text.push_str(&lines(name));
+        text.extend_from_slice(lines(name).as_bytes());
     }
     Some(text)
 }
 
-fn without_jiyus(text: &str) -> Option<String> {
+fn without_jiyus(text: &[u8]) -> Option<Vec<u8>> {
     if registered(text).is_empty() {
         return None;
     }
     Some(
-        text.split_inclusive('\n')
+        text.split_inclusive(|byte| *byte == b'\n')
             .filter(|line| !is_jiyus(line))
+            .flatten()
+            .copied()
             .collect(),
     )
 }
 
-fn is_jiyus(line: &str) -> bool {
-    line.trim_end().ends_with(MARK)
+fn is_jiyus(line: &[u8]) -> bool {
+    line.trim_ascii_end().ends_with(MARK.as_bytes())
 }
 
-fn registered(text: &str) -> BTreeSet<String> {
-    text.lines()
+fn registered(text: &[u8]) -> BTreeSet<String> {
+    text.split(|byte| *byte == b'\n')
         .filter(|line| is_jiyus(line))
         .flat_map(|line| {
+            let line = String::from_utf8_lossy(line);
             let entry = line.split('#').next().unwrap_or_default();
             entry
                 .split_whitespace()
@@ -259,6 +262,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    fn with_names(text: &str, names: &BTreeSet<String>) -> Option<String> {
+        super::with_names(text.as_bytes(), names).map(|edited| String::from_utf8(edited).unwrap())
+    }
+
+    fn without_jiyus(text: &str) -> Option<String> {
+        super::without_jiyus(text.as_bytes()).map(|edited| String::from_utf8(edited).unwrap())
+    }
 
     const THEIRS: &str = "##\n# Host Database\n##\n127.0.0.1\tlocalhost\n255.255.255.255\tbroadcasthost\n::1             localhost\n";
 
@@ -428,7 +439,7 @@ mod tests {
         std::fs::set_permissions(hosts.path(), std::fs::Permissions::from_mode(0o640))
             .expect("setting the mode");
 
-        let replaced = hosts.replace(THEIRS, "new\n").expect("replacing");
+        let replaced = hosts.replace(THEIRS.as_bytes(), b"new\n").expect("replacing");
         assert_eq!(replaced, Replaced::Done);
         assert_eq!(text(&hosts), "new\n");
         let mode = std::fs::metadata(hosts.path())
@@ -445,7 +456,7 @@ mod tests {
         let theirs_now = format!("{THEIRS}10.0.0.1\tvpn.corp\n");
         std::fs::write(hosts.path(), &theirs_now).expect("another tool writing");
 
-        let replaced = hosts.replace(THEIRS, "new\n").expect("replacing");
+        let replaced = hosts.replace(THEIRS.as_bytes(), b"new\n").expect("replacing");
         assert_eq!(replaced, Replaced::Changed);
         assert_eq!(text(&hosts), theirs_now);
         assert_eq!(entries(dir.path()), ["hosts"]);
@@ -469,7 +480,10 @@ mod tests {
             refused.to_string().contains(&link.display().to_string()),
             "{refused}"
         );
-        assert!(matches!(hosts.replace(THEIRS, "new\n"), Err(HostsError::Link(_))));
+        assert!(matches!(
+            hosts.replace(THEIRS.as_bytes(), b"new\n"),
+            Err(HostsError::Link(_))
+        ));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), THEIRS);
         assert_eq!(entries(dir.path()), ["hosts", "real-hosts"]);
@@ -479,7 +493,7 @@ mod tests {
     fn replacing_a_missing_file_creates_it_readable_by_everyone() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let hosts = HostsFile::at(dir.path().join("hosts"));
-        assert_eq!(hosts.replace("", "new\n").expect("replacing"), Replaced::Done);
+        assert_eq!(hosts.replace(b"", b"new\n").expect("replacing"), Replaced::Done);
         assert_eq!(text(&hosts), "new\n");
         let mode = std::fs::metadata(hosts.path())
             .expect("metadata")
@@ -489,7 +503,7 @@ mod tests {
 
         let gone = HostsFile::at(dir.path().join("gone"));
         assert_eq!(
-            gone.replace("old\n", "new\n").expect("replacing"),
+            gone.replace(b"old\n", b"new\n").expect("replacing"),
             Replaced::Changed
         );
         assert!(!gone.path().exists());
@@ -504,7 +518,7 @@ mod tests {
 
         hosts
             .update(|text| {
-                let edited = with_names(text, &wanted);
+                let edited = super::with_names(text, &wanted);
                 calls.set(calls.get() + 1);
                 if calls.get() == 2 {
                     let mut file = std::fs::OpenOptions::new()
@@ -531,11 +545,34 @@ mod tests {
                 writes.set(writes.get() + 1);
                 std::fs::write(hosts.path(), format!("{THEIRS}# {}\n", writes.get()))
                     .expect("another tool writing");
-                Some(format!("{text}{}", lines("main.shop.localhost")))
+                Some([text, lines("main.shop.localhost").as_bytes()].concat())
             })
             .expect_err("the file kept changing");
         assert!(matches!(refused, HostsError::KeptChanging(_)), "{refused}");
         assert!(!text(&hosts).contains(MARK), "{}", text(&hosts));
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_edited_and_given_back_byte_for_byte() {
+        let original: &[u8] = b"# caf\xe9\n127.0.0.1\tlocalhost\n# \xff\xfe no newline";
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, original).expect("writing the hosts file");
+        let hosts = HostsFile::at(&path);
+
+        hosts.add(&names(&["main.shop.localhost"])).expect("adding");
+        let added = std::fs::read(&path).expect("reading");
+        assert!(added.starts_with(original));
+        assert_eq!(
+            hosts.registered().expect("reading"),
+            names(&["main.shop.localhost"])
+        );
+
+        hosts.remove().expect("removing");
+        let mut expected = original.to_vec();
+        expected.push(b'\n');
+        assert_eq!(std::fs::read(&path).expect("reading"), expected);
+        assert!(hosts.registered().expect("reading").is_empty());
     }
 
     #[test]
@@ -567,16 +604,16 @@ mod properties {
             names in prop::collection::btree_set(name(), 0..4),
             others in prop::collection::vec("[ -~\t]{0,40}", 0..4),
         ) {
-            let others: Vec<String> = others.into_iter().filter(|line| !is_jiyus(line)).collect();
+            let others: Vec<String> = others.into_iter().filter(|line| !is_jiyus(line.as_bytes())).collect();
             let mut text: String = others.iter().flat_map(|line| [line.as_str(), "\n"]).collect();
             for name in &names {
                 text.push_str(&lines(name));
             }
-            prop_assert_eq!(registered(&text), names);
+            prop_assert_eq!(registered(text.as_bytes()), names);
         }
 
         #[test]
-        fn any_hosts_file_is_read_without_panicking(text in "(\\PC|\\n|\\t){0,120}") {
+        fn any_hosts_file_is_read_without_panicking(text in prop::collection::vec(any::<u8>(), 0..160)) {
             for name in registered(&text) {
                 prop_assert!(!name.contains(char::is_whitespace));
                 prop_assert!(!name.contains('#'));
