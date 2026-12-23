@@ -72,6 +72,10 @@ macOS は `tar` を常に備えています。
 署名と公証のないバイナリでも、このコマンドで取得したものには隔離の属性が付きません。
 そのため、Gatekeeper の確認は受けません。
 
+v0.2.0 からのリリースには、アーカイブのビルドの来歴を示す GitHub の attestation があります。
+このコマンドは attestation を確かめず、TLS の上で SHA-256 を照合するだけです。
+アーカイブがこのリポジトリのワークフローでビルドされたことは、利用者が `gh attestation verify` で手で確かめます ([要件定義書](../requirements.md#配布形式))。
+
 ## 参照
 
 [`jiyu` 要件定義書](../requirements.md#jiyu-self-update)、[macOS では jiyu init で最小の app bundle を生成し、通知の送信元とする](0019-macos-app-bundle.md)、[承認済みのプロジェクト設定が挙げたパスへの要求を、開発サーバーの代わりに jiyu が設定の URL へ転送する](0041-path-forward.md)。

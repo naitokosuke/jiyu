@@ -376,7 +376,7 @@ Developer ID には、リポジトリの所有者の Apple Developer Program の
 binary は、macOS のランナーでビルドします。
 `ring` と `aws-lc-rs` が対象の環境向けに C をビルドするため、Linux からのクロスビルドはできません ([#182](https://github.com/naitokosuke/jiyu/issues/182))。
 
-リリースには、アーカイブと SHA-256 のほかに、binary の依存関係の SBOM (`jiyu-aarch64-apple-darwin.cdx.json`、CycloneDX の JSON) を添付します ([#401](https://github.com/naitokosuke/jiyu/issues/401))。
+v0.2.0 からのリリースには、アーカイブと SHA-256 のほかに、binary の依存関係の SBOM (`jiyu-aarch64-apple-darwin.cdx.json`、CycloneDX の JSON) を添付します ([#401](https://github.com/naitokosuke/jiyu/issues/401))。
 SBOM は `Cargo.lock` から cargo-cyclonedx で生成し、ビルド時だけの依存関係を含みません。
 SHA-256 はアーカイブと同じ場所から取得するため、破損は検出できても、差し替えは検出できません。
 そこで、ワークフローはアーカイブのビルドの来歴 (build provenance) を GitHub の attestation として記録します。
@@ -386,6 +386,7 @@ v0.2.0 からは、その attestation の Sigstore bundle も `jiyu-aarch64-appl
 リリースは immutable releases の設定の下で公開するため、`gh release create` は下書きにすべての添付物を載せてから公開します。
 
 最初のリリースは v0.1.0 です。
+v0.1.0 と v0.1.1 には、SBOM も attestation もありません。
 
 Homebrew の formula は、このリポジトリの `Formula/jiyu.rb` です。
 別の tap のリポジトリは作らず、`brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu` でこのリポジトリを tap にします。
