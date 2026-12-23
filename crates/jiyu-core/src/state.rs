@@ -818,6 +818,67 @@ mod tests {
         assert!(view.stopped.is_empty(), "{:?}", view.stopped);
     }
 
+    fn ended_runs() -> State {
+        State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        )
+    }
+
+    fn url_on(state: &State, port: u16) -> String {
+        let view = state.view();
+        let server = view.running.iter().find(|server| server.port == port);
+        server.map(|server| server.url.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_server_withheld_with_an_ended_runs_mark_still_gets_the_name_it_was_promised() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        let mut marked = up_on(9002, 5174, "main");
+        if let Msg::Up { seen, .. } = &mut marked {
+            seen.run = Some(mark);
+        }
+        state.step(marked, 4);
+        state.step(standard_ports(Check::Ok), 5);
+
+        assert_eq!(
+            url_on(&state, 5174),
+            held.url,
+            "the run's own server keeps its name"
+        );
+        assert_ne!(url_on(&state, 5173), held.url);
+    }
+
+    #[test]
+    fn a_withheld_server_without_the_mark_takes_the_name_of_a_run_that_ended() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        state.step(standard_ports(Check::Ok), 4);
+
+        assert_eq!(
+            url_on(&state, 5173),
+            held.url,
+            "nothing carries the mark any more"
+        );
+        assert!(state.view().stopped.is_empty(), "{:?}", state.view().stopped);
+    }
+
     #[test]
     fn view_shows_running_suffixed_stopped_and_excluded() {
         let mut state = state();
