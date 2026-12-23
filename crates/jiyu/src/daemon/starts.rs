@@ -113,6 +113,17 @@ pub fn note_handover() {
     }
 }
 
+pub fn withdraw_handover() {
+    let Some(path) = path() else { return };
+    if let Err(err) = withdraw_handover_at(&path) {
+        tracing::warn!(
+            %err,
+            file = %path.display(),
+            "could not withdraw the handover; the next crash counts as a planned start"
+        );
+    }
+}
+
 fn record_at(path: &Path) -> Option<Crashing> {
     let mut record: Record = read_json_or_default(path);
     record.starts.push(Start {
@@ -133,8 +144,16 @@ fn record_at(path: &Path) -> Option<Crashing> {
 }
 
 fn mark_handover_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, true)
+}
+
+fn withdraw_handover_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, false)
+}
+
+fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
     let mut record: Record = read_json_or_default(path);
-    record.handover = true;
+    record.handover = handover;
     write_json(path, &record)
 }
 
@@ -279,6 +298,24 @@ mod tests {
         let record: Record = read_json_or_default(&path);
         assert!(!record.handover);
         assert!(record.starts.iter().all(|start| start.planned));
+    }
+
+    #[test]
+    fn a_withdrawn_handover_leaves_the_next_start_counted_as_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starts.json");
+
+        mark_handover_at(&path).unwrap();
+        withdraw_handover_at(&path).unwrap();
+        for _ in 1..IN_A_ROW {
+            assert_eq!(record_at(&path), None);
+        }
+        assert!(
+            record_at(&path).is_some(),
+            "the handover that never happened is not spent by a crash"
+        );
+        let record: Record = read_json_or_default(&path);
+        assert!(record.starts.iter().all(|start| !start.planned));
     }
 
     #[test]
