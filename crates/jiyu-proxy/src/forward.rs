@@ -619,6 +619,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     let Some(host) = request_host(req) else {
         return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
     };
+    if let Some(res) = asterisk_form(req) {
+        return res;
+    }
     let path = path_and_query(req.uri());
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
         return text(
@@ -630,6 +633,24 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     *res.status_mut() = StatusCode::TEMPORARY_REDIRECT;
     res.headers_mut().insert(header::LOCATION, location);
     res
+}
+
+fn asterisk_form<B>(req: &Request<B>) -> Option<Response<Body>> {
+    if req
+        .uri()
+        .path_and_query()
+        .is_none_or(|target| target.as_str() != "*")
+    {
+        return None;
+    }
+    Some(if req.method() == Method::OPTIONS {
+        let mut res = Response::new(empty());
+        res.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        res
+    } else {
+        text(StatusCode::BAD_REQUEST, "The target * is only for OPTIONS.\n")
+    })
 }
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
@@ -750,6 +771,10 @@ async fn forward(
             StatusCode::MISDIRECTED_REQUEST,
             &format!("This port answers only names under .{}.\n", proxy.tld),
         );
+    }
+
+    if let Some(res) = asterisk_form(&req) {
+        return res;
     }
 
     let hops = hops(req.headers());
@@ -1496,6 +1521,26 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn the_asterisk_form_is_answered_without_a_redirect() {
+        let asking = |method: Method| {
+            Request::builder()
+                .method(method)
+                .uri("*")
+                .header(header::HOST, "main.shop.localhost")
+                .body(())
+                .unwrap()
+        };
+        let res = redirect_to_https(&asking(Method::OPTIONS));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::LOCATION).is_none());
+        assert_eq!(
+            redirect_to_https(&asking(Method::GET)).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(asterisk_form(&Request::get("/").body(()).unwrap()).is_none());
     }
 
     #[test]
