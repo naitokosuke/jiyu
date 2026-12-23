@@ -245,6 +245,10 @@ fn project_name(root: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
+const LOST: &str = "two projects declare this unified origin; it is the one declared first's to \
+                    hold, so give the other a port of its own in the `origin` that declares it: \
+                    `[unified_origin]` in its jiyu.toml, or `[projects.<name>.rewrite]` in the config";
+
 impl Reservations {
     async fn add(&self, declarations: Vec<Declaration>) {
         for Declaration {
@@ -267,7 +271,7 @@ impl Reservations {
                     port,
                     %project,
                     holder = %to,
-                    "two projects declare this unified origin; the one declared first holds it, so give the other another port in the `origin` of its `[unified_origin]`"
+                    "{LOST}"
                 );
                 Standing::Lost { to }
             } else {
@@ -658,6 +662,13 @@ mod tests {
         let reservations = declared(port).listing(failing());
         assert_eq!(reservations.take(port, None).await, Taking::InUse { by: None });
         assert_eq!(reservations.rows()[0].standing, Standing::Taken { by: None });
+    }
+
+    #[test]
+    fn a_lost_declaration_is_sent_to_either_place_a_port_is_declared() {
+        assert!(LOST.contains("`[unified_origin]`"), "{LOST}");
+        assert!(LOST.contains("`[projects.<name>.rewrite]`"), "{LOST}");
+        assert!(!LOST.contains("holds it"), "{LOST}");
     }
 
     #[tokio::test]
