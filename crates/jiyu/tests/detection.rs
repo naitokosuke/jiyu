@@ -821,7 +821,7 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
         .expect("a URL of at least two labels");
     assert_eq!(suffixed.url, format!("https://{label}-2.{rest}"));
 
-    let out = jiyu::cli::ls(&servers, false);
+    let out = jiyu::ls::ls(&servers, false);
     let line = out
         .lines()
         .find(|line| line.starts_with(&suffixed.url))
