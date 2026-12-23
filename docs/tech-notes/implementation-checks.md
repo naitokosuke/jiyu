@@ -20,6 +20,7 @@ macOS 15 以前では、`jiyu init` で `/etc/resolver/localhost` を設置し�
 ## launchd のソケット渡しで 127.0.0.1 の 80 / 443 を取得できるか
 
 この事項は、`tools/probes/launchd-socket.sh` で確かめます。
+スクリプトは sudo 無しで一時的な LaunchAgent を登録し、ソケットを受け取れるかを試し、終わると必ず登録を取り除きます。
 macOS 27.0 では、`127.0.0.1` と `::1` の 80 番と 443 番をいずれも取得できました ([実機検証の記録](verification-2026-09.md))。
 
 * 取得できる場合は、利用者の LaunchAgent だけで、sudo 無しにループバックの 80 と 443 を使用します。
