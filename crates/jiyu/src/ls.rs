@@ -43,9 +43,14 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
                      → run `jiyu port --take {port}` to hold it"
                 )),
                 jiyu_api::Standing::Lost { to } => Some(format!(
-                    "port {port} is declared by `{project}` and by `{to}`, and `{to}` has it  \
+                    "port {port} is declared by `{project}` and by `{to}`, and `{to}` {}  \
                      → give `{project}` a number of its own in `projects.{project}.rewrite` \
-                     or in its project config's `unified_origin`"
+                     or in its project config's `unified_origin`",
+                    if crate::cli::held_for(servers, port, to) {
+                        "has it"
+                    } else {
+                        "declared it first"
+                    }
                 )),
             }
         })
@@ -327,6 +332,39 @@ mod tests {
         assert!(out.contains("jiyu port --take 4000"), "{out}");
         assert!(out.contains("`admin` and by `shop`, and `shop` has it"), "{out}");
         assert!(out.contains("projects.admin.rewrite"), "{out}");
+    }
+
+    #[test]
+    fn a_lost_port_names_the_first_project_as_its_holder_only_when_jiyu_holds_it() {
+        let servers = Servers {
+            reserved: vec![
+                reserved(
+                    3000,
+                    "shop",
+                    jiyu_api::Standing::Taken {
+                        by: Some(jiyu_api::Holder {
+                            pid: 812,
+                            process_name: "node".into(),
+                        }),
+                    },
+                ),
+                reserved(
+                    3000,
+                    "admin",
+                    jiyu_api::Standing::Lost {
+                        to: "shop".to_owned(),
+                    },
+                ),
+            ],
+            ..Servers::default()
+        };
+        let out = ls(&servers, false);
+        assert!(out.contains("held by node (pid 812), not by jiyu"), "{out}");
+        assert!(!out.contains("`shop` has it"), "{out}");
+        assert!(
+            out.contains("`admin` and by `shop`, and `shop` declared it first"),
+            "{out}"
+        );
     }
 
     #[test]

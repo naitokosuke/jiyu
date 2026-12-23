@@ -90,7 +90,10 @@ fn standing(servers: &Servers, row: &ReservedPort) -> String {
             "free, and not held by jiyu  → run `jiyu port --take {}`",
             row.port
         ),
-        Standing::Lost { to } => format!("declared by `{to}` too, which holds it"),
+        Standing::Lost { to } if crate::cli::held_for(servers, row.port, to) => {
+            format!("declared by `{to}` too, which holds it")
+        }
+        Standing::Lost { to } => format!("declared by `{to}` first"),
     }
 }
 
@@ -210,6 +213,22 @@ mod tests {
             "port 3000  shop  held by jiyu\n    https://main.shop.localhost\n    https://fix-cart.shop.localhost\n\
              port 4000  docs  used by node (pid 4121), not by jiyu  → run `jiyu port --take 4000`\n\
              port 3000  admin  declared by `shop` too, which holds it\n"
+        );
+    }
+
+    #[test]
+    fn a_lost_port_says_the_first_project_holds_it_only_when_jiyu_does() {
+        let servers = Servers {
+            reserved: vec![
+                row(3000, "shop", Standing::Free),
+                row(3000, "admin", Standing::Lost { to: "shop".into() }),
+            ],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 3000  shop  free, and not held by jiyu  → run `jiyu port --take 3000`\n\
+             port 3000  admin  declared by `shop` first\n"
         );
     }
 
