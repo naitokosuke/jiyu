@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -228,6 +229,10 @@ fn first_present<'a>(candidates: &[&'a str]) -> Option<&'a str> {
     candidates.iter().copied().find(|path| Path::new(path).is_file())
 }
 
+fn held(file: &fs::File) -> PathBuf {
+    PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()))
+}
+
 pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
     let file = match open_copy(copy) {
         Ok(file) => file,
@@ -250,7 +255,7 @@ pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
     let status = Command::new(sudo)
         .arg("setcap")
         .arg(CAPABILITY)
-        .arg(&real)
+        .arg(held(&file))
         .stdin(Stdio::inherit())
         .status()
         .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))?;
