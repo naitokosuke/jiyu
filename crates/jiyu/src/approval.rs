@@ -48,7 +48,7 @@ fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
         project: Project {
             root: root.to_owned(),
             repository: jiyu_detect::git::repository(root),
-            digest: digest(bytes),
+            digest: jiyu_pki::outbound::sha256_hex(bytes),
         },
         text: String::from_utf8_lossy(bytes).into_owned(),
         path,
@@ -58,18 +58,6 @@ fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
 /// The project's config, when the user approved it as it reads now.
 pub fn approved(approvals: &Approvals, root: &Path) -> Option<ProjectFile> {
     read(root).filter(|file| approvals.approves(&file.project))
-}
-
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
 }
 
 /// Records the change through the daemon, or in the file when no daemon
@@ -132,8 +120,9 @@ mod tests {
 
     #[test]
     fn the_digest_is_sha256_of_the_bytes() {
+        let file = file_of(Path::new("/project"), PathBuf::from("/project/jiyu.toml"), b"abc");
         assert_eq!(
-            digest(b"abc"),
+            file.project.digest,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }

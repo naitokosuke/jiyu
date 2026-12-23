@@ -646,7 +646,6 @@ name = "jiyu"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
  "clap",
  "http-body-util",
  "hyper",
