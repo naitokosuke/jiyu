@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use jiyu_api::{CorsRefusal, Servers};
+use jiyu_api::{CorsReason, CorsRefusal, Servers};
 
 use crate::approval::{self, ProjectFile, Standing};
 use crate::{client, silence};
@@ -160,11 +160,22 @@ pub fn shown(refusals: &[CorsRefusal]) -> String {
             "    Probably refused: {}",
             refusal.reason.explain(&refusal.origin, refusal.status)
         );
+        let names_none = matches!(
+            refusal.reason,
+            CorsReason::NoAllowedOrigin | CorsReason::OtherOrigin | CorsReason::PreflightStatus
+        );
+        let answers_no_cors = matches!(
+            refusal.reason,
+            CorsReason::NoAllowedOrigin | CorsReason::PreflightStatus
+        );
         if refusal.allowed.is_empty() {
+            if !names_none {
+                continue;
+            }
             let _ = writeln!(out, "    The answer names no origin the API allows.");
             // Headers only the browser reads, so no help for an API the
             // dev server forwards to; and the interception adds none.
-            if !refusal.api.starts_with('/') && !refusal.intercepted {
+            if answers_no_cors && !refusal.api.starts_with('/') && !refusal.intercepted {
                 let _ = writeln!(
                     out,
                     "    For an API that answers no CORS itself, `allow = [\"{}\"]` under `[cors]` in the \
@@ -215,6 +226,37 @@ mod tests {
              Probably refused: the answer allows another origin than https://main.shop.localhost\n    \
              The API allows: http://localhost:3000\n"
         );
+    }
+
+    #[test]
+    fn an_answer_that_allowed_an_origin_is_not_said_to_name_none() {
+        let refusal = |reason| CorsRefusal {
+            project: "shop".into(),
+            api: "api".into(),
+            host: "api.main.shop.localhost".into(),
+            path: "/v1/cart".into(),
+            method: "GET".into(),
+            origin: "https://main.shop.localhost".into(),
+            status: 200,
+            preflight: false,
+            reason,
+            allowed: Vec::new(),
+            intercepted: false,
+        };
+        for reason in [CorsReason::Wildcard, CorsReason::NoCredentials] {
+            let out = shown(&[refusal(reason)]);
+            assert!(!out.contains("names no origin"), "{out}");
+            assert!(!out.contains("answers no CORS itself"), "{out}");
+            assert!(out.contains("Probably refused"), "{out}");
+        }
+        for reason in [CorsReason::NoAllowedOrigin, CorsReason::PreflightStatus] {
+            let out = shown(&[refusal(reason)]);
+            assert!(out.contains("names no origin"), "{out}");
+            assert!(out.contains("`allow = [\"api\"]`"), "{out}");
+        }
+        let out = shown(&[refusal(CorsReason::OtherOrigin)]);
+        assert!(out.contains("names no origin"), "{out}");
+        assert!(!out.contains("answers no CORS itself"), "{out}");
     }
 
     /// An API's own domain in the browser `jiyu browser` starts (ADR 0039):
