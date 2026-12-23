@@ -73,7 +73,9 @@ pub async fn run(mut parts: Parts) {
         approvals: parts.approvals,
         held: Mutex::new(None),
     };
-    tokio::spawn(jiyu_proxy::serve_intercept(
+    parts.publish.send_replace(Some(addr));
+    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    jiyu_proxy::serve_intercept(
         listener,
         parts.proxy,
         jiyu_proxy::Intercept {
@@ -81,9 +83,8 @@ pub async fn run(mut parts: Parts) {
             ca_dir: parts.ca_dir,
             upstream_roots: Arc::new(jiyu_platform::trust::system_certificates),
         },
-    ));
-    parts.publish.send_replace(Some(addr));
-    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    )
+    .await;
 }
 
 /// The port the browser is pointed at, bound as `TcpListener::bind` would.
@@ -144,7 +145,7 @@ pub fn targets<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approv
     roots
         .into_iter()
         .filter_map(|root| crate::approval::approved(approvals, root))
-        .flat_map(|file| crate::config::ProjectConfig::of(&file).intercept)
+        .flat_map(|file| file.settings().intercept().to_vec())
         .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
         .filter(|domain| !domain.is_empty())
         .collect()
@@ -196,7 +197,7 @@ mod tests {
         let (core, mut rows) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
-        tokio::spawn(run(Parts {
+        let mut running = tokio::spawn(run(Parts {
             proxy: super::super::reserve::no_proxy(),
             servers,
             approvals,
@@ -233,13 +234,19 @@ mod tests {
         *freed.lock().unwrap() = Some(listener);
         assert_eq!(next_row(&mut rows).await, Check::Ok, "taken at the next check");
         assert_eq!(published.borrow().as_deref(), Some(addr.as_str()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut running)
+                .await
+                .is_err(),
+            "the task goes on serving the port it took"
+        );
     }
 
     #[test]
     fn declaring_a_domain_is_what_approving_turns_on() {
         let shop = project("intercept = [\"api.dev.example.com\"]\n");
         let file = crate::approval::read(shop.path()).unwrap();
-        assert!(crate::config::ProjectConfig::of(&file).needs_approval());
+        assert!(file.needs_approval());
     }
 
     #[test]

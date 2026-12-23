@@ -253,7 +253,7 @@ mod tests {
             "port 4000  docs  free, and not held by jiyu  → run `jiyu port --take 4000`\n"
         );
         assert!(
-            crate::cli::ls(&servers, false).contains("jiyu port --take 4000"),
+            crate::ls::ls(&servers, false).contains("jiyu port --take 4000"),
             "`jiyu ls` says it too"
         );
     }

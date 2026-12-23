@@ -157,6 +157,15 @@ jiyu は、その問い合わせにループバックのアドレスで答えま
 ほかの名前は拒否し、どこへも転送しません ([ADR 0003](../adr/0003-name-resolution.md))。
 書き込みに sudo のパスワードが必要なのは、最初の一度だけです。
 
+jiyu の書いたものではない `/etc/resolver/localhost` がすでにある場合、`jiyu doctor --fix` はそれを置き換えず、次のように伝えます。
+
+```
+! "Name resolution" could not be fixed: /etc/resolver/localhost is already there and is not the file jiyu writes, so jiyu will not replace it; if *.localhost should go to jiyu's DNS, move it out of /etc/resolver (`sudo mv /etc/resolver/localhost /etc/resolver.localhost.bak`) and run the command again
+```
+
+ほかのツールのファイルや、jiyu のファイルに行を書き足したものがこれに当たります。
+中身を残したまま jiyu の DNS を使うには、示されたとおりに `/etc/resolver` の外へ退けてから `jiyu doctor --fix` を実行し直してください。
+
 ファイルは置いてあるのに解決しない場合は、jiyu の DNS が立ち上がっていません。
 デーモンはこのファイルを起動時に読むため、ファイルより先に起動していると気付きません。
 この場合も `jiyu doctor` がそのことを示し、`jiyu doctor --fix` がデーモンを起動し直します。
