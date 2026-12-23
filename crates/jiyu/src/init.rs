@@ -515,12 +515,22 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let socket = jiyu_platform::paths::control_socket()?;
-    if service::is_loaded() {
-        if client::status(&socket).await.is_ok() {
+    let loaded = service::is_loaded();
+    let answering = client::status(&socket).await.is_ok();
+    match starting(loaded, answering) {
+        Starting::AlreadyRunning => {
             println!("The jiyu daemon is already running.");
             return Ok(ExitCode::SUCCESS);
         }
-        stop_agent()?;
+        Starting::ByHand => {
+            eprintln!(
+                "A jiyu daemon started with `jiyu daemon run` is running, and launchd cannot start one \
+                 beside it; stop it with Ctrl-C where it runs, then run `jiyu daemon start` again."
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        Starting::Reload => stop_agent()?,
+        Starting::Load => {}
     }
     // This is the user saying to try again, so a daemon that stopped itself
     // starts with a clean record rather than stopping again at once.
@@ -544,6 +554,23 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     wait_for_daemon(&socket).await?;
     println!("The jiyu daemon is running.");
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Starting {
+    AlreadyRunning,
+    ByHand,
+    Reload,
+    Load,
+}
+
+fn starting(loaded: bool, answering: bool) -> Starting {
+    match (loaded, answering) {
+        (true, true) => Starting::AlreadyRunning,
+        (false, true) => Starting::ByHand,
+        (true, false) => Starting::Reload,
+        (false, false) => Starting::Load,
+    }
 }
 
 pub fn stop() -> anyhow::Result<ExitCode> {
@@ -813,6 +840,14 @@ mod tests {
         assert!(err.to_string().contains("No such process"), "{err}");
 
         assert!(booted_out(Ok(()), false).is_ok());
+    }
+
+    #[test]
+    fn start_leaves_a_running_daemon_alone_and_refuses_beside_one_run_by_hand() {
+        assert_eq!(starting(true, true), Starting::AlreadyRunning);
+        assert_eq!(starting(true, false), Starting::Reload);
+        assert_eq!(starting(false, false), Starting::Load);
+        assert_eq!(starting(false, true), Starting::ByHand);
     }
 
     #[test]

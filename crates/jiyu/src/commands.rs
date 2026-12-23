@@ -27,9 +27,14 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
+pub async fn register(port: Option<u16>, json: bool) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
-        return Ok(list_registered(&ties().await?));
+        let ports = ties().await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&ports)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Ok(list_registered(&ports));
     };
     let dir = here()?;
     change_ties(jiyu_api::PortChange::Tie {
@@ -658,6 +663,26 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn the_json_list_of_ties_has_each_port_and_its_directory() {
+        let mut ports = crate::registered::Ports::default();
+        ports.add(3000, PathBuf::from("/src/shop"));
+        ports.add(8080, PathBuf::from("/src/api"));
+        assert_eq!(
+            serde_json::to_value(&ports).unwrap(),
+            serde_json::json!({
+                "ports": [
+                    { "port": 3000, "dir": "/src/shop" },
+                    { "port": 8080, "dir": "/src/api" },
+                ]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(crate::registered::Ports::default()).unwrap(),
+            serde_json::json!({ "ports": [] })
+        );
+    }
 
     fn running(worktree: Option<&Path>, branch: Option<&str>) -> Servers {
         let dir = worktree.map_or_else(|| PathBuf::from("/src/scratch"), Path::to_path_buf);

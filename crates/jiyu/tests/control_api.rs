@@ -8,7 +8,7 @@ use jiyu::daemon::{Api, ControlServer};
 use jiyu_api::{API_VERSION, Event, ExcludedServer, Servers, Streamed};
 use jiyu_core::registry::Registry;
 use jiyu_core::table::Table;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
 struct Running {
@@ -89,6 +89,38 @@ async fn answers_an_unknown_path_and_a_wrong_method() {
         StatusCode::METHOD_NOT_ALLOWED
     );
 
+    let routes = [
+        (jiyu_api::STATUS_PATH, &[Method::GET][..]),
+        (jiyu_api::SERVERS_PATH, &[Method::GET]),
+        (jiyu_api::PORTS_PATH, &[Method::GET, Method::POST]),
+        (jiyu_api::EVENTS_PATH, &[Method::GET]),
+        (jiyu_api::LOG_PATH, &[Method::GET]),
+        (jiyu_api::LOG_FOLLOW_PATH, &[Method::GET]),
+        (jiyu_api::CHOICES_PATH, &[Method::POST]),
+        (jiyu_api::RESERVE_PATH, &[Method::POST]),
+        (jiyu_api::APPROVALS_PATH, &[Method::GET, Method::POST]),
+        (jiyu_api::CORS_PATH, &[Method::GET]),
+        (jiyu_api::TAKE_PATH, &[Method::POST]),
+    ];
+    for (target, allowed) in routes {
+        for method in [
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::PATCH,
+        ] {
+            if allowed.contains(&method) {
+                continue;
+            }
+            assert_eq!(
+                send(method.clone(), target).await,
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {target}"
+            );
+        }
+    }
+
     daemon.stop().await;
 }
 
@@ -107,9 +139,9 @@ async fn ties_are_made_and_undone_through_the_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -158,9 +190,9 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -211,9 +243,9 @@ async fn a_part_turned_down_is_told_to_the_running_daemon() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -310,19 +342,11 @@ async fn serves_the_latest_view_of_servers() {
     let dir = tempfile::tempdir().unwrap();
     let path = socket_in(&dir);
     let (tx, servers) = watch::channel(Arc::new(Servers::default()));
-    let events = Api::empty().events;
-    let (_ports_tx, ports) = tokio::sync::watch::channel(Arc::new(jiyu::registered::Ports::default()));
     let daemon = Running::start_with(
         &path,
         Api {
             servers,
-            events,
-            ports,
-            approvals: Api::empty().approvals,
-            core: None,
-            rejections: None,
-            refusals: None,
-            own: jiyu::daemon::Own::default(),
+            ..Api::empty()
         },
     )
     .await;
@@ -370,7 +394,7 @@ async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     let (tx, servers) = watch::channel(Arc::new(view));
     let api = Api {
         servers,
-        rejections: Some(Arc::clone(&rejections)),
+        rejections: Arc::clone(&rejections),
         ..Api::empty()
     };
     let daemon = Running::start_with(&path, api).await;
@@ -417,7 +441,7 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     let (tx, servers) = watch::channel(Arc::new(view));
     let api = Api {
         servers,
-        refusals: Some(Arc::clone(&refusals)),
+        refusals: Arc::clone(&refusals),
         own: jiyu::daemon::Own::default(),
         ..Api::empty()
     };
@@ -568,11 +592,12 @@ async fn a_subscriber_that_falls_behind_is_told_and_the_watcher_lists_again() {
         running: vec![running_server("main.shop.localhost", 7)],
         ..Servers::default()
     }));
+    let (sender, _) = broadcast::channel(16);
     let api = Api {
         servers,
+        events: sender.clone(),
         ..Api::empty()
     };
-    let sender = api.events.clone();
     let daemon = Running::start_with(&path, api).await;
 
     let reader = tokio::spawn({
@@ -637,9 +662,9 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -649,6 +674,7 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     // DNS, so no socket was ever asked for.
     let watcher = tokio::spawn(jiyu::daemon::health::watch_name_resolution(
         None,
+        jiyu::tld::Tld::default(),
         handles.routes.clone(),
         handles.tx.clone(),
     ));
@@ -688,9 +714,9 @@ async fn names_that_do_not_resolve_leave_jiyu_no_url_for_an_agent() {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -891,9 +917,9 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
@@ -997,9 +1023,9 @@ async fn a_config_that_sets_what_needs_approval_asks_for_it_until_it_is_approved
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
-            core: Some(handles.tx.clone()),
-            rejections: None,
-            refusals: None,
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
             own: jiyu::daemon::Own::default(),
         },
     )
