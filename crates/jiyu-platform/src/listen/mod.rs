@@ -94,6 +94,17 @@ impl ClientOwners {
         }
         found
     }
+
+    pub fn is_this_user(&self, local: SocketAddr, peer: SocketAddr) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.owner(local, peer).is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            procnet::connecting_uid(local, peer) == Some(crate::current_uid())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,6 +357,71 @@ mod tests {
             own,
             "a stranger changes nothing for the next client"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    const UNDUMPABLE_CONNECT: &str = "JIYU_TEST_UNDUMPABLE_CONNECT";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "prctl with PR_SET_DUMPABLE takes plain integers and touches no memory of this process"
+    )]
+    fn helper_undumpable_client() {
+        let Some(target) = std::env::var_os(UNDUMPABLE_CONNECT) else {
+            return;
+        };
+        let target: SocketAddr = target.to_str().unwrap().parse().unwrap();
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        let _stream = std::net::TcpStream::connect(target).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_client_of_this_user_that_is_not_dumpable_is_still_this_user() {
+        use std::os::unix::fs::MetadataExt;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "listen::tests::helper_undumpable_client"])
+            .env(UNDUMPABLE_CONNECT, listener.local_addr().unwrap().to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let accepted = loop {
+            match listener.accept() {
+                Ok(accepted) => break Ok(accepted),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => break Err(error),
+            }
+        };
+        let (accepted, client) = accepted.unwrap_or_else(|error| {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the helper never connected: {error}");
+        });
+        let local = accepted.local_addr().unwrap();
+        let fds_owner = std::fs::metadata(format!("/proc/{}/fd", child.id())).map(|meta| meta.uid());
+        let owners = ClientOwners::default();
+        let this_user = owners.is_this_user(local, client);
+        let stranger = SocketAddr::from(([127, 0, 0, 1], client.port().wrapping_add(1)));
+        let nobody = owners.is_this_user(local, stranger);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(fds_owner.unwrap(), 0, "the client is not dumpable");
+        assert!(this_user);
+        assert!(!nobody, "no row connects from there");
     }
 
     #[test]
