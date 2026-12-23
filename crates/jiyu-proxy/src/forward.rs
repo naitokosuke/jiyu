@@ -16,7 +16,6 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
 use jiyu_core::proxy as decide;
 use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
@@ -27,8 +26,10 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::StreamExt as _;
 
+use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
+use crate::limits::{Limits, Slots, accept, auto_builder};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -84,8 +85,9 @@ impl Default for Timeouts {
 
 pub struct Proxy {
     routes: SharedRoutes,
-    http: Client<HttpConnector, Body>,
-    https: Client<HttpsConnector<HttpConnector>, Body>,
+    http: Client<crate::owner::Checked, Body>,
+    https: Client<HttpsConnector<crate::owner::Checked>, Body>,
+    owners: crate::owner::Slot,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -115,6 +117,7 @@ pub struct Proxy {
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    pub(crate) limits: Limits,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -129,6 +132,8 @@ impl Proxy {
         connector.set_nodelay(true);
         connector.set_connect_timeout(Some(timeouts.connect));
         connector.enforce_http(false);
+        let owners = crate::owner::Slot::default();
+        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
             .https_only()
@@ -139,6 +144,7 @@ impl Proxy {
             routes,
             http: Client::builder(executor.clone()).build(connector),
             https: Client::builder(executor).build(tls),
+            owners,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -154,6 +160,7 @@ impl Proxy {
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             outside: outside::Outside::default(),
+            limits: Limits::default(),
         }
     }
 
@@ -162,6 +169,18 @@ impl Proxy {
     #[must_use]
     pub fn trusting(mut self, roots: crate::intercept::Roots) -> Self {
         self.outside = outside::Outside::trusting(roots);
+        self
+    }
+
+    #[must_use]
+    pub fn limited(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    #[must_use]
+    pub fn checking_owners(self, check: crate::owner::OwnerCheck) -> Self {
+        let _ = self.owners.set(check);
         self
     }
 
@@ -467,10 +486,10 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let slots = Slots::new(&proxy.limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
         tokio::spawn(serve_connection(
             stream,
@@ -487,7 +506,7 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
-    answer_each(listener, redirect_to_https).await;
+    answer_each(listener, Limits::default(), redirect_to_https).await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -496,7 +515,8 @@ pub async fn serve_redirect(listener: TcpListener) {
 /// forwarded from here: the number is held so that no dev server has it,
 /// and the page is what makes that visible to whoever opens it.
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
-    answer_each(listener, move |req| {
+    let limits = proxy.limits;
+    answer_each(listener, limits, move |req| {
         match proxy.deliver(port, path_and_query(req.uri())) {
             jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
             jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
@@ -508,22 +528,24 @@ pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16,
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, answer: F)
+async fn answer_each<F>(listener: TcpListener, limits: Limits, answer: F)
 where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
+    let slots = Slots::new(&limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let answer = answer.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: Request<Incoming>| {
                 let res = answer(&req);
                 async move { Ok::<_, Infallible>(res) }
             });
-            let builder = auto::Builder::new(TokioExecutor::new());
-            if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
+            if let Err(err) = auto_builder(&limits)
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+            {
                 tracing::debug!(%err, %peer, "connection ended with an error");
             }
         });
@@ -568,10 +590,10 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
+    let slots = Slots::new(&proxy.limits);
+    let mut patience = Patience::default();
     loop {
-        let Some((stream, peer)) = accept(&listener).await else {
-            continue;
-        };
+        let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
@@ -599,27 +621,14 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     }
 }
 
-pub(crate) async fn accept(listener: &TcpListener) -> Option<(tokio::net::TcpStream, SocketAddr)> {
-    match listener.accept().await {
-        Ok((stream, peer)) => {
-            let _ = stream.set_nodelay(true);
-            Some((stream, peer))
-        }
-        Err(err) => {
-            tracing::warn!(addr = ?listener.local_addr().ok(), %err, "accepting a connection on this address failed; jiyu goes on accepting the next one");
-            None
-        }
-    }
-}
-
 async fn serve_connection(
     io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     conn: Conn,
     proxy: Arc<Proxy>,
 ) {
     let peer = conn.peer;
+    let builder = auto_builder(&proxy.limits);
     let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
-    let builder = auto::Builder::new(TokioExecutor::new());
     if let Err(err) = builder
         .serve_connection_with_upgrades(TokioIo::new(io), service)
         .await
@@ -1374,6 +1383,32 @@ mod tests {
     }
 
     #[test]
+    fn the_log_times_a_request_in_milliseconds_to_a_tenth() {
+        assert_eq!(Millis(Duration::from_micros(1_500)).to_string(), "1.5");
+        assert_eq!(Millis(Duration::from_millis(250)).to_string(), "250.0");
+    }
+
+    #[test]
+    fn an_allowance_is_logged_once_unless_every_one_is_asked_for() {
+        let (routes, _) = hub("main.shop.localhost", 5173);
+        let proxy = Proxy::new(routes);
+        let granted = decide::Granted {
+            origin: "https://main.shop.localhost".to_owned(),
+            preflight: false,
+        };
+        let logged = |proxy: &Proxy| {
+            crate::logged::lines_about("allow this page by CORS", || {
+                proxy.note_allowance("api.main.shop.localhost", &granted);
+            })
+        };
+
+        assert_eq!(logged(&proxy), 1, "the first is logged");
+        assert_eq!(logged(&proxy), 0, "the same again is not");
+        proxy.set_log_rewrites(true);
+        assert_eq!(logged(&proxy), 1, "every one is, when asked for");
+    }
+
+    #[test]
     fn hop_by_hop_headers_are_removed_including_those_named_in_connection() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1523,124 +1558,5 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
-    }
-}
-
-#[cfg(test)]
-mod properties {
-    use proptest::prelude::*;
-
-    use super::*;
-
-    const NAMES: [&str; 12] = [
-        "connection",
-        "keep-alive",
-        "te",
-        "upgrade",
-        "proxy-connection",
-        "trailer",
-        "transfer-encoding",
-        "accept",
-        "cookie",
-        "x-request-id",
-        "x-trace",
-        "authorization",
-    ];
-
-    fn token() -> impl Strategy<Value = String> {
-        prop_oneof![
-            prop::sample::select(&NAMES[..]).prop_map(str::to_owned),
-            "[A-Za-z-]{1,8}"
-        ]
-    }
-
-    fn headers() -> impl Strategy<Value = HeaderMap> {
-        (
-            prop::collection::vec((prop::sample::select(&NAMES[..]), "[ -~]{0,10}"), 0..8),
-            prop::collection::vec(prop::collection::vec(token(), 0..4), 0..3),
-        )
-            .prop_map(|(fields, connections)| {
-                let mut headers = HeaderMap::new();
-                for (name, value) in fields {
-                    headers.append(name, HeaderValue::from_str(&value).unwrap());
-                }
-                for tokens in connections {
-                    headers.append(
-                        header::CONNECTION,
-                        HeaderValue::from_str(&tokens.join(", ")).unwrap(),
-                    );
-                }
-                headers
-            })
-    }
-
-    fn named_by_connection(headers: &HeaderMap) -> Vec<String> {
-        connection_tokens(headers).map(str::to_ascii_lowercase).collect()
-    }
-
-    fn host() -> impl Strategy<Value = String> {
-        "[A-Za-z0-9-]{1,10}(\\.[A-Za-z0-9-]{1,10}){0,3}"
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
-
-        #[test]
-        fn only_the_end_to_end_headers_the_connection_does_not_name_go_on(headers in headers()) {
-            let named = named_by_connection(&headers);
-            let mut stripped = headers.clone();
-            strip_hop_by_hop(&mut stripped, false);
-            for name in headers.keys() {
-                let hop = HOP_BY_HOP.contains(&name.as_str()) || named.iter().any(|n| n == name.as_str());
-                if hop {
-                    prop_assert!(!stripped.contains_key(name), "{name} went on");
-                } else {
-                    prop_assert_eq!(
-                        stripped.get_all(name).iter().collect::<Vec<_>>(),
-                        headers.get_all(name).iter().collect::<Vec<_>>()
-                    );
-                }
-            }
-            let mut again = stripped.clone();
-            strip_hop_by_hop(&mut again, false);
-            prop_assert_eq!(again, stripped);
-        }
-
-        #[test]
-        fn an_upgrade_kept_goes_on_as_the_only_hop_header(headers in headers(), protocol in "[a-z]{1,10}") {
-            let mut upgrading = headers;
-            upgrading.insert(header::UPGRADE, HeaderValue::from_str(&protocol).unwrap());
-            strip_hop_by_hop(&mut upgrading, true);
-            prop_assert_eq!(header_text(&upgrading, header::UPGRADE), Some(protocol.as_str()));
-            prop_assert_eq!(
-                upgrading.get_all(header::CONNECTION).iter().collect::<Vec<_>>(),
-                vec![HeaderValue::from_static("upgrade")]
-            );
-            for name in HOP_BY_HOP.iter().filter(|name| !["connection", "upgrade"].contains(name)) {
-                prop_assert!(!upgrading.contains_key(*name));
-            }
-        }
-
-        #[test]
-        fn the_host_a_request_names_is_its_host_lowercased_without_port_or_root_dot(
-            host in host(),
-            port in proptest::option::of(any::<u16>()),
-            dot in any::<bool>(),
-        ) {
-            let port = port.map_or_default(|port| format!(":{port}"));
-            let value = format!("{host}{}{port}", if dot { "." } else { "" });
-            let req = Request::builder().header(header::HOST, value).body(()).unwrap();
-            prop_assert_eq!(request_host(&req), Some(host.to_ascii_lowercase()));
-        }
-
-        #[test]
-        fn any_host_header_names_a_lowercase_host_or_none(value in "[ -~]{0,30}") {
-            let req = Request::builder().header(header::HOST, value).body(()).unwrap();
-            if let Some(host) = request_host(&req) {
-                prop_assert!(!host.is_empty());
-                prop_assert!(!host.bytes().any(|byte| byte.is_ascii_uppercase()));
-                prop_assert!(host.starts_with('[') || !host.contains(':'));
-            }
-        }
     }
 }

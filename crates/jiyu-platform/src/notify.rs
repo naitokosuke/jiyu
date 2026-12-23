@@ -290,3 +290,25 @@ mod other {
         Err(unsupported())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outside_the_app_bundle_every_entry_point_refuses_instead_of_aborting() {
+        assert!(!available());
+        let refused = |err: io::Error| assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+        refused(permission().unwrap_err());
+        refused(request_permission(Duration::from_millis(1)).unwrap_err());
+        refused(
+            send(
+                "jiyu",
+                "https://main.shop.localhost",
+                "https://main.shop.localhost",
+            )
+            .unwrap_err(),
+        );
+        refused(handle_clicks(|_| {}).unwrap_err());
+    }
+}

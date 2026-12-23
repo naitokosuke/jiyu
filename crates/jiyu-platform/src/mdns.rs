@@ -525,6 +525,23 @@ mod bonjour {
             let heard = heard.lock().unwrap();
             assert_eq!(heard.conflicts, BTreeSet::from(["main-shop.local".to_owned()]));
         }
+
+        #[test]
+        fn any_other_error_is_reported_with_its_code() {
+            let heard = Arc::new(Mutex::new(Heard::default()));
+            let slot = Owned::new(Slot {
+                name: "main-shop.local".to_owned(),
+                heard: heard.clone(),
+            });
+            let none = std::ptr::null_mut();
+            replied(none, none, 0, -65537, slot.context());
+            let refusal = heard.lock().unwrap().refusal.clone().unwrap();
+            assert_eq!(
+                refusal.to_string(),
+                "mDNSResponder refused the names (DNS-SD error -65537)"
+            );
+            assert!(heard.lock().unwrap().conflicts.is_empty());
+        }
     }
 }
 
@@ -589,6 +606,16 @@ mod tests {
     }
 
     const UP: libc::c_int = libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_MULTICAST;
+
+    #[test]
+    fn a_refusal_says_where_to_give_the_permission_or_what_failed() {
+        assert!(
+            Refusal::NoPermission
+                .to_string()
+                .contains("Privacy & Security, Local Network")
+        );
+        assert_eq!(Refusal::Failed("it broke".into()).to_string(), "it broke");
+    }
 
     #[test]
     fn reading_the_list_keeps_only_the_interfaces_a_device_could_reach() {
