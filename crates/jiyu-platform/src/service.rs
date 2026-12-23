@@ -484,6 +484,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_service_is_its_label_in_this_users_gui_domain() {
         assert_eq!(
