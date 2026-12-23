@@ -15,7 +15,7 @@ mod settings;
 use std::path::{Path, PathBuf};
 
 pub use jiyu_core::approval::{Approvals, Project, Standing};
-pub use settings::{ApprovedSettings, needs_approval, with_origin};
+pub use settings::{ApprovedSettings, Kind, needs_approval, summary, with_origin};
 
 use crate::client;
 use crate::store::{read_json_or_default, write_json};
