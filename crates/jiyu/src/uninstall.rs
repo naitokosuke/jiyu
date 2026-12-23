@@ -93,7 +93,7 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
         {
             println!("! Removing jiyu's reload job from launchd failed: {err}");
         }
-        if let Err(err) = service::unregister()? {
+        if let Err(err) = service::unregister().unwrap_or_else(|err| Err(err.to_string())) {
             println!("! Taking jiyu out of the services that start at login failed: {err}");
         }
         if plist.exists() {
@@ -112,7 +112,7 @@ async fn agent_step(ask: &Asker, home: &Path) -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn remove_daemon_copy() -> anyhow::Result<()> {
-    if let Err(err) = jiyu_platform::systemd::forget()? {
+    if let Err(err) = jiyu_platform::systemd::forget().unwrap_or_else(|err| Err(err.to_string())) {
         println!("! systemd could not reload its units: {err}");
     }
     let copy = jiyu_platform::systemd::binary_path(&jiyu_platform::paths::data_dir()?);
