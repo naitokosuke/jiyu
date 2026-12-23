@@ -30,6 +30,15 @@ URL が複数ある場合は、作業ディレクトリに対応する URL を�
 各行には、URL、リポジトリ名とブランチ名、ポート、PID が並びます。
 同一ネットワークへ公開している間は、公開先の URL も並びます。
 
+各列は縦に揃えて表示し、`(now on main)` のような行末の補足は、揃えた列のあとに添えます。
+`--all` で表示する停止中の URL と割り当てなかったプロセスも、それぞれの見出しの下で列を揃えます。
+
+```text
+https://main.shop.localhost       shop  main       port 5173  pid 8519
+https://api.main.shop.localhost   shop  main       port 4000  pid 8520  (+1 more process)
+https://fix-login.shop.localhost  shop  fix-login  port 5174  pid 9031  (now on main)
+```
+
 稼働中に Worktree のブランチを切り替えても、URL は変わりません。
 URL のブランチ名と、Worktree が現在チェックアウトしているブランチ名が食い違っている間は、行末に `(now on main)` のように現在のブランチを添えます。
 チェックアウトしているのがブランチでなければ、`(now detached)` と表示します。
@@ -73,6 +82,7 @@ URL のブランチ名と、Worktree が現在チェックアウトしている�
 URL の割り当てと撤去、縮退の発生と解消を、発生した順に表示します。
 稼働中の URL の一覧から 1 つを選び、クリップボードへコピーするか、ブラウザで開くことができます。
 コピーしたときは、何をコピーしたかを表示します。
+表示が追いつかずにイベントを取りこぼしたときは、取りこぼした数を表示したうえで、その時点の稼働中の URL の一覧を表示し直します。
 
 ### jiyu url [--all]
 
