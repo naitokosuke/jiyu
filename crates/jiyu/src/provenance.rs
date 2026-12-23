@@ -2,7 +2,7 @@ use anyhow::{Context, bail};
 use sigstore_verify::crypto::FulcioCiClaims;
 use sigstore_verify::trust_root::{SIGSTORE_PRODUCTION_TRUSTED_ROOT, TrustedRoot};
 use sigstore_verify::types::intoto::Statement;
-use sigstore_verify::types::{Bundle, SignatureContent};
+use sigstore_verify::types::{Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{Error, IdentityMatcher, SubjectAltName, VerificationPolicy};
 
 pub const ARCHIVE: &str = "jiyu-aarch64-apple-darwin.tar.gz";
@@ -18,6 +18,11 @@ pub fn signer(tag: &str) -> String {
 }
 
 pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
+    verify_digest(tag, &crate::approval::digest(archive), bundle)
+}
+
+fn verify_digest(tag: &str, digest: &str, bundle: &[u8]) -> anyhow::Result<()> {
+    let hash = Sha256Hash::from_hex(digest).context("the archive digest is not SHA-256 hex")?;
     let bundle = std::str::from_utf8(bundle)
         .ok()
         .and_then(|json| Bundle::from_json(json).ok())
@@ -25,8 +30,7 @@ pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
     let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
         .context("the Sigstore trusted root built into this jiyu does not parse")?;
     let policy = VerificationPolicy::new(IdentityMatcher::Uri(signer(tag)), ISSUER);
-    let result =
-        sigstore_verify::verify(archive, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
+    let result = sigstore_verify::verify(hash, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
     if !(result.certificate_verified()
         && result.sct_verified()
         && result.tlog_verified()
@@ -47,7 +51,7 @@ pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
         certificate.issuer.as_deref(),
         &certificate.ci_claims,
     )?;
-    check_statement(tag, &statement(tag, &bundle)?, &crate::approval::digest(archive))
+    check_statement(tag, &statement(tag, &bundle)?, digest)
 }
 
 fn refusal(tag: &str, err: &Error) -> anyhow::Error {
@@ -167,14 +171,7 @@ pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow
             subject.name
         );
     }
-    if subject
-        .digest
-        .sha256
-        .as_ref()
-        .map(sigstore_verify::types::Sha256Hash::to_hex)
-        .as_deref()
-        != Some(digest)
-    {
+    if subject.digest.sha256.as_ref().map(Sha256Hash::to_hex).as_deref() != Some(digest) {
         bail!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed");
     }
     Ok(())
@@ -341,6 +338,67 @@ mod tests {
     fn something_that_is_not_a_bundle_is_refused_before_anything_else() {
         refused(verify(TAG, b"jiyu", b"{}"), "not a Sigstore bundle");
         refused(verify(TAG, b"jiyu", &[0xff, 0xfe]), "not a Sigstore bundle");
+    }
+
+    const V020_BUNDLE: &str = include_str!("../tests/fixtures/v0.2.0.sigstore.json");
+    const V020_DIGEST: &str = "beafaea3c646a698a0083ce51c318f02c918ac4d34f688c19ad2f7323652c5c2";
+
+    fn v020_without(pointer: &str, key: &str) -> Vec<u8> {
+        let mut bundle: serde_json::Value = serde_json::from_str(V020_BUNDLE).unwrap();
+        bundle
+            .pointer_mut(pointer)
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap()
+            .remove(key)
+            .unwrap();
+        serde_json::to_vec(&bundle).unwrap()
+    }
+
+    #[test]
+    fn the_real_v020_bundle_verifies_for_its_archive_and_tag() {
+        verify_digest("v0.2.0", V020_DIGEST, V020_BUNDLE.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn the_real_v020_bundle_is_refused_for_another_tag() {
+        refused(
+            verify_digest("v0.3.0", V020_DIGEST, V020_BUNDLE.as_bytes()),
+            "refs/tags/v0.2.0",
+        );
+    }
+
+    #[test]
+    fn the_real_v020_bundle_is_refused_for_another_archive() {
+        let mut flipped = V020_DIGEST.to_owned();
+        flipped.replace_range(0..1, "c");
+        refused(
+            verify_digest("v0.2.0", &flipped, V020_BUNDLE.as_bytes()),
+            "not the file the release workflow attested",
+        );
+    }
+
+    #[test]
+    fn the_real_v020_bundle_without_its_log_entry_is_refused() {
+        assert!(
+            verify_digest(
+                "v0.2.0",
+                V020_DIGEST,
+                &v020_without("/verificationMaterial", "tlogEntries")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_real_v020_bundle_without_its_certificate_is_refused() {
+        assert!(
+            verify_digest(
+                "v0.2.0",
+                V020_DIGEST,
+                &v020_without("/verificationMaterial", "certificate")
+            )
+            .is_err()
+        );
     }
 }
 
