@@ -1,0 +1,300 @@
+use anyhow::{Context, bail};
+use sigstore_verify::crypto::FulcioCiClaims;
+use sigstore_verify::trust_root::{SIGSTORE_PRODUCTION_TRUSTED_ROOT, TrustedRoot};
+use sigstore_verify::types::intoto::Statement;
+use sigstore_verify::types::{Bundle, SignatureContent};
+use sigstore_verify::{Error, VerificationPolicy};
+
+pub const ARCHIVE: &str = "jiyu-aarch64-apple-darwin.tar.gz";
+pub const BUNDLE: &str = "jiyu-aarch64-apple-darwin.tar.gz.sigstore.json";
+pub const ISSUER: &str = "https://token.actions.githubusercontent.com";
+pub const REPOSITORY_ID: &str = "1340210621";
+pub const OWNER_ID: &str = "102337893";
+pub const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
+const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
+pub fn signer(tag: &str) -> String {
+    format!("https://github.com/naitokosuke/jiyu/.github/workflows/release.yml@refs/tags/{tag}")
+}
+
+pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
+    let bundle = std::str::from_utf8(bundle)
+        .ok()
+        .and_then(|json| Bundle::from_json(json).ok())
+        .with_context(|| format!("{BUNDLE} of {tag} is not a Sigstore bundle; nothing was changed"))?;
+    let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
+        .context("the Sigstore trusted root built into this jiyu does not parse")?;
+    let policy = VerificationPolicy::new(signer(tag), ISSUER);
+    let result = sigstore_verify::verify(archive, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
+    if !(result.certificate_verified() && result.tlog_verified() && result.identity_policy_checked()) {
+        bail!("{tag} was not fully verified against its signature bundle; nothing was changed");
+    }
+    let certificate = result
+        .certificate()
+        .with_context(|| format!("{BUNDLE} of {tag} carries no signing certificate; nothing was changed"))?;
+    check_claims(tag, result.identity().map(|san| san.as_str()), &certificate.ci_claims)?;
+    check_statement(tag, &statement(tag, &bundle)?, &crate::approval::digest(archive))
+}
+
+fn refusal(tag: &str, err: &Error) -> anyhow::Error {
+    match err {
+        Error::ArtifactMismatch { .. } => {
+            anyhow::anyhow!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed")
+        }
+        Error::IdentityMismatch { actual, .. } => anyhow::anyhow!(
+            "{tag} was signed by {}, not by naitokosuke/jiyu's release.yml at refs/tags/{tag}; nothing was changed",
+            actual.as_ref().map_or("an unknown identity", |san| san.as_str())
+        ),
+        Error::IssuerMismatch { actual, .. } => anyhow::anyhow!(
+            "{tag} was signed through {}, not {ISSUER}; nothing was changed",
+            actual.as_deref().unwrap_or("an unknown issuer")
+        ),
+        Error::Certificate(_) | Error::TransparencyLog(_) | Error::Timestamp(_) => anyhow::anyhow!(
+            "{tag} is signed with Sigstore keys this jiyu does not know yet ({err}); rerun install.sh to update, then self-update works again"
+        ),
+        _ => anyhow::anyhow!("{BUNDLE} of {tag} does not verify ({err}); nothing was changed"),
+    }
+}
+
+fn statement(tag: &str, bundle: &Bundle) -> anyhow::Result<Statement> {
+    let SignatureContent::DsseEnvelope(envelope) = &bundle.content else {
+        bail!("{BUNDLE} of {tag} holds no attestation; nothing was changed");
+    };
+    if envelope.payload_type != PAYLOAD_TYPE {
+        bail!(
+            "{BUNDLE} of {tag} holds {}, not an in-toto statement; nothing was changed",
+            envelope.payload_type
+        );
+    }
+    serde_json::from_slice(envelope.payload.as_bytes())
+        .with_context(|| format!("the attestation in {BUNDLE} of {tag} does not parse; nothing was changed"))
+}
+
+pub fn check_claims(tag: &str, identity: Option<&str>, claims: &FulcioCiClaims) -> anyhow::Result<()> {
+    let signer = signer(tag);
+    let source_ref = format!("refs/tags/{tag}");
+    let expected = [
+        ("the identity", identity, signer.as_str()),
+        ("the OIDC issuer", claims.issuer.as_deref(), ISSUER),
+        ("the build signer", claims.build_signer_uri.as_deref(), signer.as_str()),
+        ("the build config", claims.build_config_uri.as_deref(), signer.as_str()),
+        ("the source ref", claims.source_repository_ref.as_deref(), source_ref.as_str()),
+        (
+            "the repository ID",
+            claims.source_repository_identifier.as_deref(),
+            REPOSITORY_ID,
+        ),
+        (
+            "the owner ID",
+            claims.source_repository_owner_identifier.as_deref(),
+            OWNER_ID,
+        ),
+        ("the build trigger", claims.build_trigger.as_deref(), "push"),
+    ];
+    if claims.runner_environment.as_deref() != Some("github-hosted") {
+        bail!(
+            "{tag} was built on a {} runner, not a GitHub-hosted one; nothing was changed",
+            claims.runner_environment.as_deref().unwrap_or("unnamed")
+        );
+    }
+    for (what, actual, wanted) in expected {
+        if actual != Some(wanted) {
+            bail!(
+                "{tag} was signed with {what} {}, not {wanted} as naitokosuke/jiyu's release.yml at refs/tags/{tag} signs; nothing was changed",
+                actual.unwrap_or("missing")
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow::Result<()> {
+    if statement.predicate_type != PREDICATE_TYPE {
+        bail!(
+            "the attestation of {tag} is {}, not {PREDICATE_TYPE}; nothing was changed",
+            statement.predicate_type
+        );
+    }
+    let [subject] = statement.subject.as_slice() else {
+        bail!(
+            "the attestation of {tag} names {} files, not only {ARCHIVE}; nothing was changed",
+            statement.subject.len()
+        );
+    };
+    if subject.name != ARCHIVE {
+        bail!(
+            "the attestation of {tag} names {}, not {ARCHIVE}; nothing was changed",
+            subject.name
+        );
+    }
+    if subject.digest.sha256.as_ref().map(|hash| hash.to_hex()).as_deref() != Some(digest) {
+        bail!("{ARCHIVE} of {tag} is not the file the release workflow attested; nothing was changed");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TAG: &str = "v0.3.0";
+
+    fn claims() -> FulcioCiClaims {
+        let mut claims = FulcioCiClaims::default();
+        claims.issuer = Some(ISSUER.to_owned());
+        claims.build_signer_uri = Some(signer(TAG));
+        claims.build_config_uri = Some(signer(TAG));
+        claims.source_repository_ref = Some(format!("refs/tags/{TAG}"));
+        claims.source_repository_identifier = Some(REPOSITORY_ID.to_owned());
+        claims.source_repository_owner_identifier = Some(OWNER_ID.to_owned());
+        claims.runner_environment = Some("github-hosted".to_owned());
+        claims.build_trigger = Some("push".to_owned());
+        claims
+    }
+
+    fn statement(predicate_type: &str, subjects: &[(&str, &str)]) -> Statement {
+        let subject: Vec<_> = subjects
+            .iter()
+            .map(|(name, sha256)| serde_json::json!({ "name": name, "digest": { "sha256": sha256 } }))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": subject,
+            "predicateType": predicate_type,
+            "predicate": {},
+        }))
+        .unwrap()
+    }
+
+    fn refused(result: anyhow::Result<()>, needle: &str) {
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(needle), "{message}");
+        assert!(message.contains("nothing was changed"), "{message}");
+    }
+
+    #[test]
+    fn the_signer_is_the_release_workflow_at_the_exact_tag() {
+        assert_eq!(
+            signer("v0.2.0"),
+            "https://github.com/naitokosuke/jiyu/.github/workflows/release.yml@refs/tags/v0.2.0"
+        );
+    }
+
+    #[test]
+    fn the_release_workflows_claims_pass() {
+        check_claims(TAG, Some(&signer(TAG)), &claims()).unwrap();
+    }
+
+    #[test]
+    fn each_claim_that_differs_is_refused() {
+        let other = signer("v0.2.0");
+        let cases: Vec<(&str, fn(&mut FulcioCiClaims))> = vec![
+            ("1340210622", |c| c.source_repository_identifier = Some("1340210622".to_owned())),
+            ("102337894", |c| c.source_repository_owner_identifier = Some("102337894".to_owned())),
+            ("refs/heads/main", |c| c.source_repository_ref = Some("refs/heads/main".to_owned())),
+            ("self-hosted", |c| c.runner_environment = Some("self-hosted".to_owned())),
+            ("unnamed", |c| c.runner_environment = None),
+            ("workflow_dispatch", |c| c.build_trigger = Some("workflow_dispatch".to_owned())),
+            ("missing", |c| c.issuer = None),
+            ("other.yml", |c| {
+                c.build_config_uri =
+                    Some("https://github.com/naitokosuke/jiyu/.github/workflows/other.yml@refs/tags/v0.3.0".to_owned());
+            }),
+        ];
+        for (needle, change) in cases {
+            let mut claims = claims();
+            change(&mut claims);
+            refused(check_claims(TAG, Some(&signer(TAG)), &claims), needle);
+        }
+        refused(check_claims(TAG, Some(&other), &claims()), &other);
+        refused(check_claims(TAG, None, &claims()), "missing");
+    }
+
+    #[test]
+    fn a_renamed_repository_with_the_right_ids_is_still_refused_by_name() {
+        let renamed = "https://github.com/naitokosuke/jiyu2/.github/workflows/release.yml@refs/tags/v0.3.0";
+        let mut claims = claims();
+        claims.build_signer_uri = Some(renamed.to_owned());
+        claims.build_config_uri = Some(renamed.to_owned());
+        refused(check_claims(TAG, Some(renamed), &claims), renamed);
+    }
+
+    #[test]
+    fn another_tags_claims_are_refused() {
+        refused(check_claims("v0.4.0", Some(&signer(TAG)), &claims()), "v0.4.0");
+    }
+
+    #[test]
+    fn the_statement_must_name_only_the_archive_with_its_digest() {
+        let digest = crate::approval::digest(b"jiyu");
+        check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest)]), &digest).unwrap();
+        let zeros = "0".repeat(64);
+        refused(
+            check_statement(TAG, &statement("https://spdx.dev/Document/v2.3", &[(ARCHIVE, &digest)]), &digest),
+            "spdx",
+        );
+        refused(
+            check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest), ("jiyu.cdx.json", &zeros)]), &digest),
+            "2 files",
+        );
+        refused(check_statement(TAG, &statement(PREDICATE_TYPE, &[]), &digest), "0 files");
+        refused(
+            check_statement(TAG, &statement(PREDICATE_TYPE, &[("jiyu.tar.gz", &digest)]), &digest),
+            "jiyu.tar.gz",
+        );
+        refused(
+            check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &zeros)]), &digest),
+            "not the file the release workflow attested",
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_a_bundle_is_refused_before_anything_else() {
+        refused(verify(TAG, b"jiyu", b"{}"), "not a Sigstore bundle");
+        refused(verify(TAG, b"jiyu", &[0xff, 0xfe]), "not a Sigstore bundle");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn claims_pass_only_for_the_tag_they_were_issued_for(
+            issued in "v[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}",
+            asked in "v[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}",
+        ) {
+            let mut claims = FulcioCiClaims::default();
+            claims.issuer = Some(ISSUER.to_owned());
+            claims.build_signer_uri = Some(signer(&issued));
+            claims.build_config_uri = Some(signer(&issued));
+            claims.source_repository_ref = Some(format!("refs/tags/{issued}"));
+            claims.source_repository_identifier = Some(REPOSITORY_ID.to_owned());
+            claims.source_repository_owner_identifier = Some(OWNER_ID.to_owned());
+            claims.runner_environment = Some("github-hosted".to_owned());
+            claims.build_trigger = Some("push".to_owned());
+            prop_assert_eq!(check_claims(&asked, Some(&signer(&issued)), &claims).is_ok(), issued == asked);
+        }
+
+        #[test]
+        fn a_statement_passes_only_for_the_digest_it_names(
+            named in prop::collection::vec(any::<u8>(), 0..32),
+            downloaded in prop::collection::vec(any::<u8>(), 0..32),
+        ) {
+            let named = crate::approval::digest(&named);
+            let downloaded = crate::approval::digest(&downloaded);
+            let statement: Statement = serde_json::from_value(serde_json::json!({
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [{ "name": ARCHIVE, "digest": { "sha256": named } }],
+                "predicateType": PREDICATE_TYPE,
+            }))
+            .unwrap();
+            prop_assert_eq!(check_statement("v1.0.0", &statement, &downloaded).is_ok(), named == downloaded);
+        }
+    }
+}

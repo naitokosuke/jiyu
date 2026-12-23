@@ -58,3 +58,4 @@
 * [TLS の鍵交換に X25519MLKEM768 を最初に選び、暗号の実装を aws-lc-rs に揃える](0045-post-quantum-key-exchange.md)
 * [`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)
 * [待ち受けごとに同時に受け持つ接続の数を限り、超えた接続は空きが出るまで待たせる](0047-bounding-what-clients-hold.md)
+* [`jiyu self-update` は、リリースの Sigstore bundle を手元で検証し、リリース用のワークフローがそのタグからビルドしたアーカイブだけを入れる](0050-self-update-keyless-signing.md)
