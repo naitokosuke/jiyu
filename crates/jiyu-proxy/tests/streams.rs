@@ -27,7 +27,7 @@ const CHILD: &str = "JIYU_STREAMS_CHILD";
 const CHILD_CA: &str = "JIYU_STREAMS_CA";
 const CHILD_DEV: &str = "JIYU_STREAMS_DEV";
 const CHILD_TEST: &str =
-    "a_flood_of_streams_waits_for_the_dev_connections_it_shares_and_other_listeners_still_answer";
+    "a_flood_of_streams_opens_no_more_than_the_dev_connections_it_shares_and_other_listeners_still_answer";
 const CHILD_DEV_CONNECTIONS: usize = 4;
 const SPARE_DESCRIPTORS: u64 = 16;
 
@@ -48,7 +48,7 @@ async fn one_http2_connection_opens_no_more_dev_server_connections_than_its_stre
 }
 
 #[test]
-fn a_flood_of_streams_waits_for_the_dev_connections_it_shares_and_other_listeners_still_answer() {
+fn a_flood_of_streams_opens_no_more_than_the_dev_connections_it_shares_and_other_listeners_still_answer() {
     if std::env::var_os(CHILD).is_some() {
         return child();
     }

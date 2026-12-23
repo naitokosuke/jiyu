@@ -362,7 +362,7 @@ fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
             tracing::warn!(
                 %err,
                 open_files = UNRAISED_OPEN_FILES,
-                "the limit on open files could not be raised, so the daemon counts on launchd's \
+                "the limit on open files could not be raised, so the daemon counts on only \
                  {UNRAISED_OPEN_FILES}"
             );
             UNRAISED_OPEN_FILES
