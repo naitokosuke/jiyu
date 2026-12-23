@@ -418,7 +418,7 @@ pub async fn takes_up_the_new_ca(socket: &std::path::Path) -> String {
         }
         Ok(status) => format!(
             "The running daemon is jiyu {}, not this one, so it may keep serving the old CA; \
-             restart it with `jiyu daemon stop && jiyu daemon start` if URLs stay untrusted.",
+             run `jiyu doctor --fix` to restart it if URLs stay untrusted.",
             status.daemon_version
         ),
         Err(_) => "No daemon is running; the next one to start uses it.".to_owned(),
