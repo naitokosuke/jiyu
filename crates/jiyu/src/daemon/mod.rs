@@ -101,6 +101,7 @@ pub async fn run() -> anyhow::Result<u8> {
         events,
         announcements,
         notices,
+        actor,
     } = state::spawn_with(
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
@@ -113,6 +114,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("keeping the state", tasks::joined(actor));
     tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
@@ -241,7 +243,7 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let dns_error = dns::start(tld.as_str()).await;
+    let dns_error = dns::start(tld.as_str(), &mut tasks).await;
     tasks.spawn(
         "checking name resolution",
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),

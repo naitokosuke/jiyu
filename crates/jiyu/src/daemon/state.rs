@@ -67,6 +67,7 @@ pub struct Handles {
     pub events: broadcast::Sender<Event>,
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
     pub notices: mpsc::UnboundedReceiver<Notice>,
+    pub actor: tokio::task::JoinHandle<()>,
 }
 
 pub fn spawn(registry: Registry, health: Health) -> Handles {
@@ -110,7 +111,7 @@ pub fn spawn_with(
         announcements: announce_tx,
         notices: notice_tx,
     };
-    tokio::spawn(run(state, rx, publish));
+    let actor = tokio::spawn(run(state, rx, publish));
     Handles {
         tx,
         routes,
@@ -123,6 +124,7 @@ pub fn spawn_with(
         events,
         announcements,
         notices,
+        actor,
     }
 }
 

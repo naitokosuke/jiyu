@@ -38,7 +38,7 @@ pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
 
-pub async fn start(tld: &'static str) -> Option<String> {
+pub async fn start(tld: &'static str, tasks: &mut super::tasks::Tasks) -> Option<String> {
     if !jiyu_platform::resolver::points_at(tld, PORT) {
         tracing::debug!(
             tld,
@@ -50,7 +50,7 @@ pub async fn start(tld: &'static str) -> Option<String> {
     match UdpSocket::bind(addr()).await {
         Ok(socket) => {
             tracing::info!(addr = %addr(), tld, "jiyu's DNS listening");
-            tokio::spawn(serve(socket, tld));
+            tasks.spawn("answering DNS", serve(socket, tld));
             None
         }
         // The names keep resolving in Chrome, Firefox, and Edge, which do
