@@ -216,6 +216,9 @@ fn open_copy(copy: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
+#[cfg(test)]
+mod still;
+
 fn still_at(file: &fs::File, path: &Path) -> io::Result<bool> {
     let opened = file.metadata()?;
     match fs::symlink_metadata(path) {
