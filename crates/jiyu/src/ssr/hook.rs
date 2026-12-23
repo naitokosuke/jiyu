@@ -48,7 +48,8 @@ _jiyu_ca_env() {{
   for v in {adding}; do
     [[ -z ${{(P)v-}} && -r $root ]] && export $v=$root
   done
-  np=${{NO_PROXY:-${{no_proxy-}}}}
+  np=${{NO_PROXY-}}
+  if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
   case ",$np," in
     *",{bypass},"*) ;;
     *) np=${{np:+$np,}}{bypass} ;;
@@ -95,7 +96,8 @@ _jiyu_ca_env() {{
   for v in {adding}; do
     if [[ -z ${{!v-}} && -r $root ]]; then export "$v=$root"; fi
   done
-  np=${{NO_PROXY:-${{no_proxy-}}}}
+  np=${{NO_PROXY-}}
+  if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
   case ",$np," in
     *",{bypass},"*) ;;
     *) np=${{np:+$np,}}{bypass} ;;
@@ -150,8 +152,12 @@ function _jiyu_ca_env --on-variable PWD
         end
     end
     set -l np $NO_PROXY
-    if test -z "$np"
-        set np $no_proxy
+    if test -n "$no_proxy"; and test "$no_proxy" != "$np"
+        if test -z "$np"
+            set np $no_proxy
+        else
+            set np "$np,$no_proxy"
+        end
     end
     if not string match -q -- '*,{bypass},*' ",$np,"
         if test -z "$np"
