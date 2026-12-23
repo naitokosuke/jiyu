@@ -380,29 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rejection_page_names_the_entry_its_diff_adds() {
-        for rejection in jiyu_core::compat::KNOWN {
-            for host in ["main.shop.localhost", "main.shop.test"] {
-                let html = rejected_html(host, rejection);
-                let entry = escape(&rejection.entry_for(host));
-                assert!(
-                    html.contains(&format!("Add <code>{entry}</code> to it")),
-                    "{} for {host}: {html}",
-                    rejection.framework
-                );
-                assert!(
-                    escape(&rejection.diff_for(host)).contains(&entry),
-                    "{} for {host}",
-                    rejection.framework
-                );
-            }
-        }
-        let rails = jiyu_core::compat::by_framework("Rails").unwrap();
-        let html = rejected_html("main.shop.localhost", rails);
-        assert!(!html.contains("Add <code>.localhost</code>"), "{html}");
-    }
-
-    #[test]
     fn only_page_navigations_get_the_page() {
         assert!(is_navigation(&headers(&[("sec-fetch-mode", "navigate")])));
         assert!(!is_navigation(&headers(&[("sec-fetch-mode", "cors")])));
@@ -428,5 +405,28 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+    }
+
+    #[test]
+    fn the_rejection_page_names_the_entry_its_diff_adds() {
+        for rejection in jiyu_core::compat::KNOWN {
+            for host in ["main.shop.localhost", "main.shop.test"] {
+                let html = rejected_html(host, rejection);
+                let entry = escape(&rejection.entry_for(host));
+                assert!(
+                    html.contains(&format!("Add <code>{entry}</code> to it")),
+                    "{} for {host}: {html}",
+                    rejection.framework
+                );
+                assert!(
+                    escape(&rejection.diff_for(host)).contains(&entry),
+                    "{} for {host}",
+                    rejection.framework
+                );
+            }
+        }
+        let rails = jiyu_core::compat::by_framework("Rails").unwrap();
+        let html = rejected_html("main.shop.localhost", rails);
+        assert!(!html.contains("Add <code>.localhost</code>"), "{html}");
     }
 }
