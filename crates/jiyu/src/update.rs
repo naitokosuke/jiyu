@@ -1,21 +1,33 @@
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use http_body_util::{BodyExt, Empty};
-use hyper::body::Bytes;
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::body::{Body, Bytes};
+use hyper::http::uri::Scheme;
 use hyper::{StatusCode, Uri, header};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
+use crate::provenance::{ARCHIVE, BUNDLE};
+
 const RELEASES: &str = "https://github.com/naitokosuke/jiyu/releases";
-const ARCHIVE: &str = "jiyu-aarch64-apple-darwin.tar.gz";
 const REDIRECT_LIMIT: usize = 8;
+const RELEASE_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+const ARCHIVE_LIMIT: usize = 64 * 1024 * 1024;
+const BUNDLE_LIMIT: usize = 1024 * 1024;
+const CHECKSUM_LIMIT: usize = 4 * 1024;
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
@@ -46,13 +58,21 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     }
 
     println!("Downloading jiyu {latest}");
-    let archive = fetch(&client, &format!("{RELEASES}/download/{latest}/{ARCHIVE}")).await?;
-    let checksum = fetch(&client, &format!("{RELEASES}/download/{latest}/{ARCHIVE}.sha256")).await?;
+    let download = |name: &str| format!("{RELEASES}/download/{latest}/{name}");
+    let archive = fetch(&client, &download(ARCHIVE), ARCHIVE_LIMIT).await?;
+    let checksum = fetch(&client, &download(&format!("{ARCHIVE}.sha256")), CHECKSUM_LIMIT).await?;
     let checksum = String::from_utf8_lossy(&checksum);
     if !checksum_matches(&checksum, &archive) {
         bail!("{ARCHIVE} of {latest} does not match its checksum; nothing was changed");
     }
-    replace(&binary, &archive).with_context(|| {
+    let bundle = fetch(&client, &download(BUNDLE), BUNDLE_LIMIT).await.with_context(|| {
+        format!(
+            "{latest} has no signature bundle ({BUNDLE}); nothing was changed. Install it by hand from {RELEASES} after checking it with gh attestation verify"
+        )
+    })?;
+    crate::provenance::verify(&latest, &archive, &bundle)
+        .map_err(|err| anyhow::anyhow!("{err}. {RELEASES} has the release to install by hand"))?;
+    replace(&binary, &archive, latest_version).with_context(|| {
         format!(
             "could not replace {}; the jiyu there is unchanged, and {RELEASES} has the release to install by hand",
             binary.display()
@@ -72,11 +92,18 @@ fn is_homebrew(binary: &Path) -> bool {
 fn version_of(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
     let version = (
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
+        number(parts.next()?)?,
+        number(parts.next()?)?,
+        number(parts.next()?)?,
     );
     parts.next().is_none().then_some(version)
+}
+
+fn number(part: &str) -> Option<u64> {
+    let canonical = !part.is_empty()
+        && part.bytes().all(|byte| byte.is_ascii_digit())
+        && (part == "0" || !part.starts_with('0'));
+    canonical.then(|| part.parse().ok()).flatten()
 }
 
 fn is_newer(latest: (u64, u64, u64), current: (u64, u64, u64)) -> bool {
@@ -125,11 +152,33 @@ async fn latest_tag(client: &HttpsClient) -> anyhow::Result<String> {
     }
 }
 
-async fn fetch(client: &HttpsClient, url: &str) -> anyhow::Result<Bytes> {
+fn is_release_host(uri: &Uri) -> bool {
+    uri.scheme() == Some(&Scheme::HTTPS)
+        && uri.port_u16().is_none_or(|port| port == 443)
+        && uri.host().is_some_and(|host| RELEASE_HOSTS.contains(&host))
+}
+
+fn shown(uri: &Uri) -> String {
+    match (uri.scheme_str(), uri.authority()) {
+        (Some(scheme), Some(authority)) => format!("{scheme}://{authority}{}", uri.path()),
+        _ => uri.path().to_owned(),
+    }
+}
+
+async fn fetch(client: &HttpsClient, url: &str, limit: usize) -> anyhow::Result<Bytes> {
     let mut uri: Uri = url.parse()?;
     for _ in 0..REDIRECT_LIMIT {
+        if !is_release_host(&uri) {
+            bail!(
+                "{url} led to {}, which is not one of GitHub's release hosts",
+                shown(&uri)
+            );
+        }
         let response = client.get(uri.clone()).await.with_context(|| {
-            format!("could not reach {uri}; check the network connection and run `jiyu self-update` again")
+            format!(
+                "could not reach {}; check the network connection and run `jiyu self-update` again",
+                shown(&uri)
+            )
         })?;
         let status = response.status();
         if status.is_redirection() {
@@ -137,22 +186,45 @@ async fn fetch(client: &HttpsClient, url: &str) -> anyhow::Result<Bytes> {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok())
-                .with_context(|| format!("{uri} redirected without a location"))?;
+                .with_context(|| format!("{} redirected without a location", shown(&uri)))?;
             uri = location.parse()?;
             continue;
         }
         if status != StatusCode::OK {
             bail!("{url} answered {status}");
         }
-        return Ok(response.into_body().collect().await?.to_bytes());
+        return read_capped(response.into_body(), limit)
+            .await
+            .with_context(|| format!("reading {url}"));
     }
     bail!("{url} redirected more than {REDIRECT_LIMIT} times")
 }
 
-fn replace(binary: &Path, archive: &[u8]) -> anyhow::Result<()> {
+async fn read_capped<B>(body: B, limit: usize) -> anyhow::Result<Bytes>
+where
+    B: Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(err) if err.is::<http_body_util::LengthLimitError>() => {
+            bail!("it is larger than {limit} bytes, more than any jiyu release needs")
+        }
+        Err(err) => Err(anyhow::anyhow!(err)),
+    }
+}
+
+fn reports_version(output: &[u8], version: (u64, u64, u64)) -> bool {
+    let (major, minor, patch) = version;
+    output == format!("jiyu {major}.{minor}.{patch}\n").as_bytes()
+}
+
+fn replace(binary: &Path, archive: &[u8], version: (u64, u64, u64)) -> anyhow::Result<()> {
     let dir = binary.parent().context("the binary has no directory")?;
     let work = Work(dir.join(format!(".jiyu-update-{}", std::process::id())));
-    std::fs::create_dir(&work.0).with_context(|| format!("creating {}", work.0.display()))?;
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&work.0)
+        .with_context(|| format!("creating {}", work.0.display()))?;
     let archive_path = work.0.join(ARCHIVE);
     std::fs::write(&archive_path, archive).with_context(|| format!("writing {}", archive_path.display()))?;
     let status = std::process::Command::new("tar")
@@ -167,11 +239,50 @@ fn replace(binary: &Path, archive: &[u8]) -> anyhow::Result<()> {
         bail!("tar could not unpack {ARCHIVE} ({status})");
     }
     let unpacked = work.0.join("jiyu");
+    let metadata =
+        std::fs::symlink_metadata(&unpacked).with_context(|| format!("{ARCHIVE} holds no jiyu"))?;
+    if !metadata.file_type().is_file() {
+        bail!("jiyu in {ARCHIVE} is not a regular file");
+    }
     std::fs::set_permissions(&unpacked, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("making {} executable", unpacked.display()))?;
+    let reported = run_version(&unpacked, VERSION_TIMEOUT)?;
+    if !reported.status.success() || !reports_version(&reported.stdout, version) {
+        bail!(
+            "the archive contains {}, not jiyu {}.{}.{}; nothing was changed",
+            String::from_utf8_lossy(&reported.stdout).trim(),
+            version.0,
+            version.1,
+            version.2
+        );
+    }
     std::fs::rename(&unpacked, binary)
         .with_context(|| format!("moving the new jiyu to {}", binary.display()))?;
     Ok(())
+}
+
+fn run_version(binary: &Path, timeout: Duration) -> anyhow::Result<Output> {
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not run {} --version", binary.display()))?;
+    let deadline = Instant::now() + timeout;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{} --version did not finish within {} ms; nothing was changed",
+                binary.display(),
+                timeout.as_millis()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 struct Work(PathBuf);
@@ -237,13 +348,9 @@ mod tests {
         assert!(!checksum_matches("", archive));
     }
 
-    #[test]
-    fn replacing_swaps_the_binary_and_leaves_no_work_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("jiyu");
-        std::fs::write(&binary, b"old").unwrap();
+    fn archive_of(script: &str) -> (tempfile::TempDir, Vec<u8>) {
         let source = tempfile::tempdir().unwrap();
-        std::fs::write(source.path().join("jiyu"), b"new").unwrap();
+        std::fs::write(source.path().join("jiyu"), script).unwrap();
         let archive = source.path().join(ARCHIVE);
         let status = std::process::Command::new("tar")
             .arg("-czf")
@@ -254,12 +361,119 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        let bytes = std::fs::read(&archive).unwrap();
+        (source, bytes)
+    }
 
-        replace(&binary, &std::fs::read(&archive).unwrap()).unwrap();
+    fn installed() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("jiyu");
+        std::fs::write(&binary, b"old").unwrap();
+        (dir, binary)
+    }
 
-        assert_eq!(std::fs::read(&binary).unwrap(), b"new");
-        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    fn only_the_binary_is_left(dir: &Path) {
+        let left: Vec<_> = std::fs::read_dir(dir).unwrap().collect();
         assert_eq!(left.len(), 1);
+    }
+
+    #[test]
+    fn replacing_swaps_the_binary_and_leaves_no_work_directory() {
+        let (dir, binary) = installed();
+        let script = "#!/bin/sh\necho jiyu 0.3.0\n";
+        let (_source, archive) = archive_of(script);
+
+        replace(&binary, &archive, (0, 3, 0)).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&binary).unwrap(), script);
+        only_the_binary_is_left(dir.path());
+    }
+
+    #[test]
+    fn a_binary_that_reports_another_version_is_not_installed() {
+        let (dir, binary) = installed();
+        let (_source, archive) = archive_of("#!/bin/sh\necho jiyu 0.2.0\n");
+
+        let err = replace(&binary, &archive, (0, 3, 0)).unwrap_err();
+
+        assert!(err.to_string().contains("jiyu 0.2.0, not jiyu 0.3.0"), "{err}");
+        assert_eq!(std::fs::read(&binary).unwrap(), b"old");
+        only_the_binary_is_left(dir.path());
+    }
+
+    #[test]
+    fn the_version_must_be_exactly_what_clap_prints() {
+        assert!(reports_version(b"jiyu 0.3.0\n", (0, 3, 0)));
+        assert!(!reports_version(b"jiyu 0.3.0", (0, 3, 0)));
+        assert!(!reports_version(b"jiyu 0.3.01\n", (0, 3, 0)));
+        assert!(!reports_version(b"jiyu 0.3.0\njiyu 0.4.0\n", (0, 3, 0)));
+        assert!(!reports_version(b"", (0, 3, 0)));
+    }
+
+    #[test]
+    fn a_binary_that_hangs_on_version_is_killed_and_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("jiyu");
+        std::fs::write(&binary, b"#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+
+        let err = run_version(&binary, Duration::from_millis(200)).unwrap_err();
+
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(err.to_string().contains("did not finish within 200 ms"), "{err}");
+    }
+
+    #[test]
+    fn a_version_part_must_be_plain_digits_without_leading_zeros() {
+        assert_eq!(version_of("v0.10.0"), Some((0, 10, 0)));
+        assert_eq!(version_of("v01.0.0"), None);
+        assert_eq!(version_of("v0.+1.0"), None);
+        assert_eq!(version_of("v0..0"), None);
+        assert_eq!(version_of("v0.1. 0"), None);
+    }
+
+    #[test]
+    fn only_github_release_hosts_over_https_are_followed() {
+        let uri = |text: &str| text.parse::<Uri>().unwrap();
+        assert!(is_release_host(&uri(&format!(
+            "{RELEASES}/download/v0.2.0/{ARCHIVE}"
+        ))));
+        assert!(is_release_host(&uri(
+            "https://release-assets.githubusercontent.com/x?y=z"
+        )));
+        assert!(is_release_host(&uri(
+            "https://objects.githubusercontent.com:443/x"
+        )));
+        assert!(!is_release_host(&uri("http://github.com/x")));
+        assert!(!is_release_host(&uri("https://github.com:8443/x")));
+        assert!(!is_release_host(&uri("https://github.com.example.com/x")));
+        assert!(!is_release_host(&uri("https://example.com/x")));
+        assert!(!is_release_host(&uri("/relative")));
+    }
+
+    #[test]
+    fn a_signed_download_url_is_shown_without_its_query() {
+        let uri: Uri = "https://release-assets.githubusercontent.com/a/b?sig=secret&se=1"
+            .parse()
+            .unwrap();
+        assert_eq!(shown(&uri), "https://release-assets.githubusercontent.com/a/b");
+    }
+
+    #[tokio::test]
+    async fn a_body_up_to_the_limit_is_read() {
+        let body = http_body_util::Full::new(Bytes::from_static(b"12345678"));
+        assert_eq!(
+            read_capped(body, 8).await.unwrap(),
+            Bytes::from_static(b"12345678")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_refused() {
+        let body = http_body_util::Full::new(Bytes::from_static(b"123456789"));
+        let err = read_capped(body, 8).await.unwrap_err();
+        assert!(err.to_string().contains("larger than 8 bytes"), "{err}");
     }
 }
 

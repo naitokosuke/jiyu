@@ -3,6 +3,7 @@
 ## 状態
 
 採用。
+取得したものの確かめ方は、[ADR 0050](0050-self-update-keyless-signing.md) が置き換えます。
 
 ## 文脈
 
