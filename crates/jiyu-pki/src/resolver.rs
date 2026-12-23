@@ -164,7 +164,9 @@ impl Resolver {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.authority.intermediate() == authority.intermediate() {
+        if state.authority.intermediate() == authority.intermediate()
+            && state.authority.root() == authority.root()
+        {
             return false;
         }
         state.authority = authority;
@@ -274,7 +276,7 @@ mod tests {
         let before = r.leaf_for("main.shop.localhost").unwrap();
         assert_eq!(r.cached(), 1);
 
-        ca::generate(dir.path(), &["localhost"]).unwrap();
+        ca::renew(dir.path(), &["localhost"]).unwrap();
         let renewed = Authority::load(dir.path()).unwrap();
         let intermediate = renewed.intermediate().clone();
         assert!(r.adopt(renewed));

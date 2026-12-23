@@ -28,7 +28,7 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
 
 pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
-        return Ok(list_registered(&ties().await));
+        return Ok(list_registered(&ties().await?));
     };
     let dir = here()?;
     change_ties(jiyu_api::PortChange::Tie {
@@ -63,7 +63,7 @@ fn waited_said(port: u16, waited: &Waited) -> String {
 }
 
 pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
-    let before = ties().await;
+    let before = ties().await?;
     let dir = here()?;
     let here_now: Vec<u16> = before
         .ports
@@ -114,30 +114,28 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-async fn ties() -> crate::registered::Ports {
-    let ports = match jiyu_platform::paths::control_socket() {
-        Ok(socket) => client::ports(&socket).await.ok(),
-        Err(_) => None,
-    };
-    match ports {
-        Some(ports) => crate::registered::Ports {
+async fn ties() -> anyhow::Result<crate::registered::Ports> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    let asked = async {
+        let ports = client::ports(&socket).await?;
+        Ok(crate::registered::Ports {
             ports: ports.into_iter().map(Into::into).collect(),
-        },
-        None => crate::registered::load(),
-    }
+        })
+    };
+    client::or_offline(asked, || Ok(crate::registered::load())).await
 }
 
 /// With no daemon to ask, the file is written here: a tie made before
 /// `jiyu daemon start` still counts.
 async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
     let socket = jiyu_platform::paths::control_socket()?;
-    if let Ok(ports) = client::tie_ports(&socket, &change).await {
-        return Ok(ports);
-    }
-    let mut ports = crate::registered::load();
-    ports.apply(change);
-    crate::registered::save(&ports)?;
-    Ok(jiyu_core::state::tied(&ports))
+    client::or_offline(client::tie_ports(&socket, &change), || {
+        let mut ports = crate::registered::load();
+        ports.apply(change.clone());
+        crate::registered::save(&ports)?;
+        Ok(jiyu_core::state::tied(&ports))
+    })
+    .await
 }
 
 fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
