@@ -115,6 +115,7 @@ pub struct Proxy {
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
+    local_addresses: arc_swap::ArcSwapOption<Vec<std::net::IpAddr>>,
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
@@ -162,6 +163,7 @@ impl Proxy {
             announced: Mutex::new(HashSet::new()),
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            local_addresses: arc_swap::ArcSwapOption::empty(),
             outside: outside::Outside::default(),
             tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
@@ -177,6 +179,17 @@ impl Proxy {
 
     fn answers_for(&self, host: &str) -> bool {
         self.tld.covers(host) || is_loopback(host)
+    }
+
+    pub fn answer_only_on(&self, addresses: Vec<std::net::IpAddr>) {
+        self.local_addresses.store(Some(Arc::new(addresses)));
+    }
+
+    fn answers_on(&self, local: std::io::Result<SocketAddr>) -> bool {
+        match &*self.local_addresses.load() {
+            None => true,
+            Some(addresses) => local.is_ok_and(|local| addresses.contains(&local.ip())),
+        }
     }
 
     pub fn close_connections(&self) {
@@ -533,13 +546,23 @@ pub async fn serve_redirect(listener: TcpListener) {
         listener,
         Limits::default(),
         watch::channel(false).1,
+        |_| true,
         redirect_to_https,
     )
     .await;
 }
 
 pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
-    answer_each(listener, proxy.limits, proxy.closed(), redirect_to_https).await;
+    let limits = proxy.limits;
+    let closed = proxy.closed();
+    answer_each(
+        listener,
+        limits,
+        closed,
+        move |local| proxy.answers_on(local),
+        redirect_to_https,
+    )
+    .await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -550,32 +573,47 @@ pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
     let closed = proxy.closed();
-    answer_each(listener, limits, closed, move |req| {
-        if !request_host(req).is_some_and(|host| is_loopback(&host)) {
-            return text(
-                StatusCode::MISDIRECTED_REQUEST,
-                "This port answers only localhost.\n",
-            );
-        }
-        match proxy.deliver(port, path_and_query(req.uri())) {
-            jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
-            jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
-            jiyu_core::login::Delivery::Guide => {
-                guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
+    answer_each(
+        listener,
+        limits,
+        closed,
+        |_| true,
+        move |req| {
+            if !request_host(req).is_some_and(|host| is_loopback(&host)) {
+                return text(
+                    StatusCode::MISDIRECTED_REQUEST,
+                    "This port answers only localhost.\n",
+                );
             }
-        }
-    })
+            match proxy.deliver(port, path_and_query(req.uri())) {
+                jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
+                jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
+                jiyu_core::login::Delivery::Guide => {
+                    guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
+                }
+            }
+        },
+    )
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, limits: Limits, closed: watch::Receiver<bool>, answer: F)
-where
+async fn answer_each<F>(
+    listener: TcpListener,
+    limits: Limits,
+    closed: watch::Receiver<bool>,
+    admits: impl Fn(std::io::Result<SocketAddr>) -> bool,
+    answer: F,
+) where
     F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
 {
     let slots = Slots::new(&limits);
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !admits(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let answer = answer.clone();
         let closed = closed.clone();
         tokio::spawn(until_closed(
@@ -638,6 +676,10 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !proxy.answers_on(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         let closed = proxy.closed();
