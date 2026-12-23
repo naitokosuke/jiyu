@@ -110,6 +110,8 @@ mod verification {
         let path = any_text(PATH);
 
         let chosen = longest(forwards, path);
+        kani::cover!(chosen.is_some());
+        kani::cover!(chosen.is_none());
 
         let Some(length) = longest_candidate(&forwards, path.as_bytes()) else {
             assert!(chosen.is_none());
@@ -145,6 +147,8 @@ mod verification {
             }
             None => assert!(end.is_empty()),
         }
+        kani::cover!(rest.is_empty());
+        kani::cover!(query.is_some());
     }
 
     #[kani::proof]
