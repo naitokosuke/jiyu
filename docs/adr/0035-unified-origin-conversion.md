@@ -94,7 +94,8 @@ pull による書き換えは開発サーバーの増減を伴わないため、
 API の応答の `Location` は書き換えません。
 統一 Origin へ戻る転送は、予約ポートが受け取ります ([ADR 0020](0020-auth-redirect-routing.md))。
 
-ブラウザが API のドメインを直接使う経路は、`jiyu browser` のインターセプトができるまで働きません。
+ブラウザが API のドメインを直接使う経路は、統一 Origin の変換では扱いません。
+その経路は、プロジェクト設定の `intercept` による外部 API のインターセプトが受け持ちます ([ADR 0013](0013-browser-scoped-proxy-intercept.md)、[ADR 0039](0039-chromium-profile-for-interception.md))。
 
 ## 参照
 
