@@ -421,6 +421,7 @@ impl Template {
                 .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
         });
         strip_hop_by_hop(&mut parts.headers, upgrade);
+        append_forwarded_for(&mut parts.headers, conn.peer);
         if let Some(authority) = authority {
             // The dev server sees the name the browser used (ADR 0014).
             parts.headers.insert(header::HOST, authority.clone());
@@ -429,7 +430,6 @@ impl Template {
         parts
             .headers
             .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
-        append_forwarded_for(&mut parts.headers, conn.peer);
         parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
         let path = path_and_query(&parts.uri).to_owned();
         Self {
@@ -1279,6 +1279,8 @@ const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-server",
     "x-forwarded-scheme",
     "x-forwarded-ssl",
+    "x-forwarded-host",
+    "x-forwarded-proto",
 ];
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
@@ -1292,7 +1294,7 @@ fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect();
-    let ip = peer.ip().to_string();
+    let ip = peer.ip().to_canonical().to_string();
     chain.push(&ip);
     let value = chain.join(", ");
     if let Ok(value) = HeaderValue::try_from(value) {
@@ -1519,6 +1521,8 @@ mod tests {
         headers.insert("x-forwarded-server", HeaderValue::from_static("evil.example"));
         headers.insert("x-forwarded-scheme", HeaderValue::from_static("https"));
         headers.insert("x-forwarded-ssl", HeaderValue::from_static("on"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         headers
     }
 
@@ -1537,10 +1541,7 @@ mod tests {
         let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
         append_forwarded_for(&mut headers, peer);
         assert_eq!(headers.len(), 1);
-        assert_eq!(
-            header_text(&headers, "x-forwarded-for"),
-            Some("::ffff:192.168.1.23")
-        );
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
     }
 
     #[test]
@@ -1549,7 +1550,7 @@ mod tests {
             let mut headers = sent_by_client();
             let peer: SocketAddr = peer.parse().unwrap();
             append_forwarded_for(&mut headers, peer);
-            let chain = format!("127.0.0.1, 10.0.0.9, {}", peer.ip());
+            let chain = format!("127.0.0.1, 10.0.0.9, {}", peer.ip().to_canonical());
             assert_eq!(header_text(&headers, "x-forwarded-for"), Some(chain.as_str()));
             assert_eq!(header_text(&headers, "x-real-ip"), Some("127.0.0.1"));
             assert_eq!(
