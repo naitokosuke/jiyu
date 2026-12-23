@@ -23,12 +23,15 @@
 ### ブラウザ
 
 専用のブラウザは Chromium 系に限ります。
-Google Chrome、Chromium、Microsoft Edge、Brave の順に、`/Applications` と `~/Applications` から探します。
+Google Chrome、Chromium、Microsoft Edge、Brave の順に、macOS では `/Applications` と `~/Applications` から探します。
+Linux では、同じ順に、それぞれが導入する実行ファイル (`google-chrome-stable` と `google-chrome`、`chromium` と `chromium-browser`、`microsoft-edge-stable` と `microsoft-edge`、`brave-browser` と `brave`) を `PATH` から探します。
 どれも無ければ、何も作らず何も起動せずに、起動できるブラウザの名前を示して失敗を返します。
 ブラウザを導入することはしません。
 
 起動は `open -n -a <アプリ> --args <引数>` で行います。
 `-n` により、ふだんのプロファイルで同じブラウザが動いていても、別のプロセスとして起動します。
+Linux では、見つけた実行ファイルを同じ引数で直接起動します。
+標準入出力を閉じ、プロセスグループを分けるため、端末を閉じても Ctrl-C を押しても、ブラウザは終わりません。
 専用のプロファイルがすでに開いていれば、Chromium は URL をそのプロセスに渡して終わります。
 
 ### 引数
