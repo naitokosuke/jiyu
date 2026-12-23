@@ -77,6 +77,23 @@ pub fn refresh_bundle() -> anyhow::Result<bool> {
 /// started from it is this jiyu. `None` when there is no bundle to compare
 /// with, which `jiyu doctor` reports on its own line.
 pub fn bundle_is_current() -> anyhow::Result<Option<bool>> {
+    #[cfg(target_os = "linux")]
+    {
+        let copy = jiyu_platform::systemd::binary_path(&jiyu_platform::paths::data_dir()?);
+        if !copy.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(jiyu_platform::systemd::is_copy_of(
+            &copy,
+            &source_binary()?,
+        )?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    bundle_in_jiyu_app_is_current()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bundle_in_jiyu_app_is_current() -> anyhow::Result<Option<bool>> {
     let path = bundle_path()?;
     if !bundle::executable(&path).is_file() {
         return Ok(None);
