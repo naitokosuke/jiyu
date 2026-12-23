@@ -7,6 +7,9 @@ pub struct Runtime {
     pub name: &'static str,
     pub version: String,
     pub problem: Option<String>,
+    /// Whether it trusts jiyu's CA through the OS trust store rather than
+    /// through the variables.
+    pub trust_store: bool,
 }
 
 /// The runtimes on `PATH` whose support depends on the version or that the
@@ -19,6 +22,7 @@ pub fn runtimes(trusted: bool) -> Vec<Runtime> {
             name: "Bun",
             version,
             problem,
+            trust_store: false,
         });
     }
     if let Some(output) = version_of("go", &["version"]) {
@@ -28,10 +32,12 @@ pub fn runtimes(trusted: bool) -> Vec<Runtime> {
             .unwrap_or(&output)
             .to_owned();
         let problem = go_problem(&version, cfg!(target_os = "macos"), trusted);
+        let trust_store = go_reads_only_the_trust_store(&version, cfg!(target_os = "macos"));
         found.push(Runtime {
             name: "Go",
             version,
             problem,
+            trust_store,
         });
     }
     if let Some(output) = version_of("java", &["-version"]) {
@@ -43,6 +49,7 @@ pub fn runtimes(trusted: bool) -> Vec<Runtime> {
                  where Java reads the OS trust store"
                     .to_owned()
             }),
+            trust_store: true,
         });
     }
     found
@@ -90,10 +97,13 @@ pub fn bun_problem(version: &str) -> Option<String> {
 /// Go on macOS ignores `SSL_CERT_FILE` before 1.27 and reads only the OS
 /// trust store, so it trusts jiyu's CA only after `jiyu trust`.
 fn go_problem(version: &str, macos: bool, trusted: bool) -> Option<String> {
-    let old = parse_version(version) < (1, 27, 0);
-    (macos && old && !trusted).then(|| {
+    (go_reads_only_the_trust_store(version, macos) && !trusted).then(|| {
         format!("Go {version} on macOS ignores SSL_CERT_FILE; run `jiyu trust` or use Go 1.27 or later")
     })
+}
+
+fn go_reads_only_the_trust_store(version: &str, macos: bool) -> bool {
+    macos && parse_version(version) < (1, 27, 0)
 }
 
 #[cfg(test)]
@@ -115,6 +125,9 @@ mod tests {
         assert!(go_problem("1.26.7", true, true).is_none());
         assert!(go_problem("1.27rc1", true, false).is_none());
         assert!(go_problem("1.26.7", false, false).is_none());
+        assert!(go_reads_only_the_trust_store("1.26.7", true));
+        assert!(!go_reads_only_the_trust_store("1.27rc1", true));
+        assert!(!go_reads_only_the_trust_store("1.26.7", false));
     }
 }
 
