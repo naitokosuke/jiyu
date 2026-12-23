@@ -107,7 +107,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
             println!("Dev servers already running got these URLs:");
-            print!("{}", cli::urls(&servers));
+            print!("{}", urls(&servers));
         }
         _ => {}
     }
@@ -786,10 +786,30 @@ impl Asker {
         })
     }
 }
+/// The running servers' URLs alone, for the end of `jiyu init`: it has
+/// already said how each of its steps went, and the daemon's table can still
+/// hold what it saw before them (#330).
+pub fn urls(servers: &jiyu_api::Servers) -> String {
+    let rows: Vec<cli::Row> = servers
+        .running
+        .iter()
+        .map(|server| {
+            cli::Row::new(
+                [server.url.clone()]
+                    .into_iter()
+                    .chain(cli::place_cells(&server.place)),
+            )
+        })
+        .collect();
+    cli::table(&rows)
+}
 
 #[cfg(test)]
 mod tests {
+    use jiyu_api::Servers;
+
     use super::*;
+    use crate::cli::fixtures::{broken, monorepo};
 
     const ROOT: &str = "/data/ca/root.pem";
     const SCOPE: &str = "names under .localhost and for the loopback addresses";
@@ -997,5 +1017,20 @@ mod tests {
                 "the prompt offers {name}, which the CA cannot vouch for:\n{permitted}"
             );
         }
+    }
+
+    #[test]
+    fn urls_leaves_the_problems_to_ls() {
+        let servers = Servers {
+            health: vec![broken(Item::Notifications, false)],
+            ..monorepo()
+        };
+        let out = urls(&servers);
+        assert_eq!(
+            out,
+            "https://main.shop.localhost      shop  main\n\
+             https://api.main.shop.localhost  shop  main\n"
+        );
+        assert!(!out.contains('!'));
     }
 }
