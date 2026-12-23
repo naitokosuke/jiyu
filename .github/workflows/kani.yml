@@ -20,8 +20,7 @@ on:
     - cron: "17 3 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -30,6 +29,8 @@ concurrency:
 jobs:
   prove:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # The slowest harness, stop_all, took 27 minutes on the runner. The cap
     # is for a proof that hangs, not for one that is merely slow.
     timeout-minutes: 45
