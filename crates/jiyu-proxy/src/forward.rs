@@ -29,7 +29,7 @@ use tokio_stream::StreamExt as _;
 use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
-use crate::limits::{Limits, Slots, accept, auto_builder};
+use crate::limits::{Limits, Preface, Slots, accept, http1_builder, http2_builder};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -499,6 +499,7 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
                 sni: None,
             },
             proxy,
+            false,
         ));
     }
 }
@@ -542,7 +543,7 @@ where
                 let res = answer(&req);
                 async move { Ok::<_, Infallible>(res) }
             });
-            if let Err(err) = auto_builder(&limits)
+            if let Err(err) = http1_builder(&limits)
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
@@ -607,6 +608,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
                 .1
                 .server_name()
                 .map(|name| Arc::from(name.to_ascii_lowercase()));
+            let h2 = tls.get_ref().1.alpn_protocol() == Some(&b"h2"[..]);
             serve_connection(
                 tls,
                 Conn {
@@ -615,6 +617,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
                     sni,
                 },
                 proxy,
+                h2,
             )
             .await;
         });
@@ -625,14 +628,22 @@ async fn serve_connection(
     io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     conn: Conn,
     proxy: Arc<Proxy>,
+    h2: bool,
 ) {
     let peer = conn.peer;
-    let builder = auto_builder(&proxy.limits);
+    let limits = proxy.limits;
     let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
-    if let Err(err) = builder
-        .serve_connection_with_upgrades(TokioIo::new(io), service)
-        .await
-    {
+    let served = if h2 {
+        http2_builder()
+            .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
+            .await
+    } else {
+        http1_builder(&limits)
+            .serve_connection(TokioIo::new(io), service)
+            .with_upgrades()
+            .await
+    };
+    if let Err(err) = served {
         tracing::debug!(%err, %peer, "connection ended with an error");
     }
 }
