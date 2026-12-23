@@ -594,6 +594,27 @@ async fn a_dev_server_dying_mid_answer_is_an_error_for_the_browser_not_a_short_b
 }
 
 #[tokio::test]
+async fn a_request_the_dev_server_read_and_dropped_is_not_sent_to_it_again() {
+    let (dev, mut accepted) = accepting().await;
+    let proxy = proxy_to(dev).await;
+    let asking = tokio::spawn(ask(proxy, get("/").body(empty()).unwrap()));
+    let mut server = within("the proxy connecting", accepted.recv()).await.unwrap();
+    read_head(&mut server).await;
+    drop(server);
+    let res = within("the answer", async {
+        tokio::select! {
+            res = asking => res.unwrap(),
+            again = accepted.recv() => panic!(
+                "the dev server read the request and hung up, and it was sent again ({})",
+                again.is_some()
+            ),
+        }
+    })
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn a_dev_server_that_hangs_up_or_answers_nonsense_is_a_bad_gateway() {
     let (dev, mut accepted) = accepting().await;
     let proxy = proxy_to(dev).await;
