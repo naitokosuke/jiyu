@@ -60,7 +60,7 @@ impl Default for Timeouts {
 /// It has no `Host` header. HTTP/1.1 requires one, so HTTP servers reject the
 /// request with 400 before it reaches the application. Node.js does this in
 /// its parser, which keeps the probe from triggering work such as Next.js
-/// compiling its first page. Any status line is enough to tell HTTP.
+/// compiling its first page.
 const PROBE_REQUEST: &[u8] = b"HEAD / HTTP/1.1\r\nConnection: close\r\nUser-Agent: jiyu-probe\r\n\r\n";
 
 pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
@@ -84,7 +84,8 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
 
     let tls = https(addr, timeouts).await;
     match (plain, tls) {
-        (_, Answer::Http) => Classification::Web(Scheme::Https),
+        (_, Answer::Http | Answer::BadRequest) => Classification::Web(Scheme::Https),
+        (Answer::BadRequest, _) => Classification::Web(Scheme::Http),
         // One of the two exchanges got a real answer that is not an HTTP
         // status line. Only a protocol can produce that, and the process
         // will not start speaking HTTP on a port it already answers on.
@@ -101,6 +102,7 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Http,
+    BadRequest,
     Other,
     Closed,
     Silent,
@@ -117,35 +119,30 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: 
     if stream.write_all(PROBE_REQUEST).await.is_err() {
         return Answer::Closed;
     }
-    let mut head = [0u8; 5];
+    let mut head = [0u8; STATUS_LINE_START];
     let mut filled = 0;
     while filled < head.len() {
         match timeout(timeouts.answer, stream.read(&mut head[filled..])).await {
-            Err(_) => {
-                return if filled == 0 {
-                    Answer::Silent
-                } else {
-                    Answer::Other
-                };
-            }
-            // Bytes that arrived before the close are an answer; none at
-            // all is only a connection that did not survive.
-            Ok(Ok(0) | Err(_)) => {
-                return if filled == 0 {
-                    Answer::Closed
-                } else {
-                    Answer::Other
-                };
-            }
+            Err(_) if filled == 0 => return Answer::Silent,
+            Ok(Ok(0) | Err(_)) if filled == 0 => return Answer::Closed,
+            Err(_) | Ok(Ok(0) | Err(_)) => break,
             Ok(Ok(n)) => filled += n,
         }
     }
-    if &head == b"HTTP/" {
-        Answer::Http
+    let head = &head[..filled];
+    if !head.starts_with(b"HTTP/") {
+        return Answer::Other;
+    }
+    if head.len() == STATUS_LINE_START && head[VERSION..].starts_with(b" 400") {
+        Answer::BadRequest
     } else {
-        Answer::Other
+        Answer::Http
     }
 }
+
+const VERSION: usize = "HTTP/1.1".len();
+
+const STATUS_LINE_START: usize = "HTTP/1.1 400".len();
 
 async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     let Ok(stream) = connect(addr, timeouts).await else {
@@ -227,8 +224,7 @@ mod tests {
         assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Http));
     }
 
-    #[tokio::test]
-    async fn https() {
+    fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -239,13 +235,71 @@ mod tests {
         .with_no_client_auth()
         .with_single_cert(vec![cert.cert.der().clone()], key)
         .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    #[tokio::test]
+    async fn https() {
+        let acceptor = tls_acceptor();
 
         let addr = serve(move |s| {
             let acceptor = acceptor.clone();
             async move {
                 if let Ok(tls) = acceptor.accept(s).await {
                     answer_http(tls).await;
+                }
+            }
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Https));
+    }
+
+    #[tokio::test]
+    async fn plain_http_that_does_not_refuse_the_probe_is_not_asked_for_tls() {
+        let tls_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = tls_attempts.clone();
+        let addr = serve(move |mut stream| {
+            let seen = seen.clone();
+            async move {
+                let mut buf = [0u8; 1024];
+                if let Ok(n) = stream.read(&mut buf).await
+                    && buf[..n].first() == Some(&0x16)
+                {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Http));
+        assert_eq!(tls_attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn https_that_answers_plain_http_with_a_400_is_https() {
+        let acceptor = tls_acceptor();
+        let addr = serve(move |stream| {
+            let acceptor = acceptor.clone();
+            async move {
+                let mut first = [0u8; 1];
+                if stream.peek(&mut first).await.is_err() {
+                    return;
+                }
+                if first[0] == 0x16 {
+                    if let Ok(tls) = acceptor.accept(stream).await {
+                        answer_http(tls).await;
+                    }
+                } else {
+                    let mut stream = stream;
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n",
+                        )
+                        .await;
                 }
             }
         })
