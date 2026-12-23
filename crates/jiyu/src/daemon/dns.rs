@@ -20,6 +20,8 @@ const HEADER: usize = 12;
 
 const MAX_QUERY: usize = 1232;
 
+const MAX_NAME: usize = 255;
+
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
 const TYPE_ANY: u16 = 255;
@@ -179,6 +181,9 @@ fn parse_question(query: &[u8]) -> Option<Question<'_>> {
         labels.push(query.get(at..at + len)?);
         at += len;
     }
+    if at - HEADER > MAX_NAME {
+        return None;
+    }
     let fixed = query.get(at..at + 4)?;
     Some(Question {
         labels,
@@ -214,7 +219,7 @@ fn reply(
     // An answer, to the question that was asked, authoritative because
     // jiyu is the only authority this zone has — and with recursion
     // available off, which is jiyu saying it will not go and ask anyone.
-    let authoritative = 0x0400;
+    let authoritative = if rcode == NOERROR { 0x0400 } else { 0 };
     let flags = 0x8000 | (opcode << 11) | authoritative | recursion_desired | rcode;
     out.extend_from_slice(&flags.to_be_bytes());
     out.extend_from_slice(&count(usize::from(!question.is_empty())));
@@ -289,6 +294,39 @@ mod tests {
             at += 12 + length;
         }
         found
+    }
+
+    fn flags(reply: &[u8]) -> u16 {
+        u16::from_be_bytes([reply[2], reply[3]])
+    }
+
+    #[test]
+    fn a_name_longer_than_255_octets_is_malformed_and_one_of_255_is_answered() {
+        let long = format!("{0}.{0}.{0}.{0}.localhost", "a".repeat(63));
+        let reply = answer(&query(&long, TYPE_A), "localhost").expect("a reply");
+        assert_eq!(rcode(&reply), FORMERR);
+        assert_eq!(answers(&reply), 0);
+
+        let longest = format!("{0}.{0}.{0}.{1}.localhost", "a".repeat(63), "a".repeat(51));
+        let asked = query(&longest, TYPE_A);
+        assert_eq!(asked.len() - HEADER - 4, MAX_NAME);
+        let reply = answer(&asked, "localhost").expect("a reply");
+        assert_eq!(rcode(&reply), NOERROR);
+        assert_eq!(addresses(&reply), [IpAddr::from(Ipv4Addr::LOCALHOST)]);
+    }
+
+    #[test]
+    fn only_an_answer_for_the_zone_claims_authority() {
+        let inside = answer(&query("shop.localhost", TYPE_A), "localhost").expect("a reply");
+        assert_eq!(flags(&inside) & 0x0400, 0x0400);
+
+        let outside = answer(&query("example.com", TYPE_A), "localhost").expect("a reply");
+        assert_eq!(rcode(&outside), REFUSED);
+        assert_eq!(
+            flags(&outside) & 0x0400,
+            0,
+            "jiyu is no authority for example.com"
+        );
     }
 
     #[test]
