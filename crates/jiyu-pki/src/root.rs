@@ -332,6 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_that_says_outright_it_is_not_a_ca_is_refused() {
+        let mut params = CertificateParams::default();
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, ROOT_NAME);
+        name.push(DnType::OrganizationName, ORGANIZATION);
+        params.distinguished_name = name;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: dns(&["localhost"]),
+            excluded_subtrees: Vec::new(),
+        });
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let dir = in_dir(params.self_signed(&key).unwrap().der());
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("not a CA"), "{err}");
+    }
+
+    #[test]
     fn a_root_by_another_name_is_refused() {
         for name in [
             "Someone Else's Root",
