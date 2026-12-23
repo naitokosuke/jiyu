@@ -128,12 +128,16 @@ pub(crate) fn feed(command: &mut Command, input: &[u8]) -> io::Result<ExitStatus
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     // The pipe closes at the end of this statement, before the wait, or a
     // child that reads to the end of its input would never get there.
-    child
+    let written = child
         .stdin
         .take()
         .expect("the child was given a pipe for its standard input")
-        .write_all(input)?;
-    child.wait()
+        .write_all(input);
+    let status = child.wait()?;
+    match written {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(err),
+        _ => Ok(status),
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +150,17 @@ pub(crate) fn args(command: &Command) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_that_stops_reading_early_is_answered_by_its_exit_status() {
+        let input = vec![b'x'; 1 << 20];
+        let status = super::feed(std::process::Command::new("sh").args(["-c", "exit 3"]), &input)
+            .expect("the exit status, not the write that could not finish");
+        assert_eq!(status.code(), Some(3));
+
+        let status = super::feed(&mut std::process::Command::new("cat"), &input).unwrap();
+        assert!(status.success(), "a child that reads it all is fed it all");
+    }
+
     #[test]
     fn escaping_a_path_for_a_plist_round_trips() {
         for path in ["/opt/homebrew/bin/jiyu", "/Users/a/R&D/<x>/jiyu", "/a/&amp;/jiyu"] {
