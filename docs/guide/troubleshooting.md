@@ -346,8 +346,8 @@ Root CA を System キーチェーンから取り除けなかった場合は、`
 ```
 
 `jiyu trust --renew` では、`removing the old CA from the trust store failed` で始まるエラーを示し、CA を作り直さずに終わります。
-もう一度実行してパスワードを入力するか、キーチェーンアクセスで System キーチェーンから `jiyu Local Root CA` を手で削除してください。
-`jiyu Local Root CA` という名前の証明書の SHA-1 フィンガープリントを読めなかった場合も、sudo を求める前に同じように失敗します。
+もう一度実行してパスワードを入力するか、キーチェーンアクセスで System キーチェーンから "jiyu Local Root CA" を手で削除してください。
+"jiyu Local Root CA" という名前の証明書の SHA-1 フィンガープリントを読めなかった場合も、sudo を求める前に同じように失敗します。
 
 ## jiyu run がコマンドを起動できない
 
