@@ -263,4 +263,13 @@ mod tests {
         assert_eq!(unreachable(&servers), None);
         assert!(ls(&servers, false).contains("https://"));
     }
+
+    #[test]
+    fn sharing_on_no_network_says_so() {
+        let line = shared_line(&jiyu_api::Network::default(), 0);
+        assert_eq!(
+            line,
+            "Shared on the local network, but this machine is on none right now"
+        );
+    }
 }

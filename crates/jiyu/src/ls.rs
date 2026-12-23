@@ -264,6 +264,18 @@ mod tests {
         assert!(!out.contains("shared as"), "{out}");
     }
 
+    #[test]
+    fn sharing_stops_only_while_its_row_fails_and_was_not_declined() {
+        let mut servers = shared_monorepo(jiyu_api::Network::default());
+        servers.health = vec![broken(Item::Network, true)];
+        assert!(sharing(&servers).is_some(), "a declined row is not a failure");
+        servers.health[0].declined = false;
+        servers.health[0].ok = true;
+        assert!(sharing(&servers).is_some(), "a working row is not a failure");
+        servers.health[0].ok = false;
+        assert!(sharing(&servers).is_none());
+    }
+
     fn reserved(port: u16, project: &str, standing: jiyu_api::Standing) -> jiyu_api::ReservedPort {
         jiyu_api::ReservedPort {
             port,
@@ -306,6 +318,32 @@ mod tests {
         assert!(out.contains("jiyu port --take 4000"), "{out}");
         assert!(out.contains("`admin` and by `shop`, and `shop` has it"), "{out}");
         assert!(out.contains("projects.admin.rewrite"), "{out}");
+    }
+
+    #[test]
+    fn a_project_to_approve_alone_still_sets_the_list_apart() {
+        let project = || jiyu_api::Reapprove {
+            root: "/src/shop".into(),
+            file: "/src/shop/jiyu.toml".into(),
+        };
+        let reapprove = Servers {
+            reapprove: vec![project()],
+            ..Servers::default()
+        };
+        assert_eq!(
+            ls(&reapprove, false),
+            "! /src/shop/jiyu.toml changed since it was approved, so what it sets that needs \
+             approval is off  → run `jiyu setup` in /src/shop\n\nNo dev servers are running.\n"
+        );
+        let unapproved = Servers {
+            unapproved: vec![project()],
+            ..Servers::default()
+        };
+        assert_eq!(
+            ls(&unapproved, false),
+            "! /src/shop/jiyu.toml sets what needs approval, so it is off until you approve it  \
+             → run `jiyu setup` in /src/shop\n\nNo dev servers are running.\n"
+        );
     }
 
     #[test]
@@ -518,5 +556,19 @@ mod tests {
         let all = ls(&servers, true);
         assert!(all.contains("Stopped:"), "{all}");
         assert!(all.contains("https://old.shop.localhost"), "{all}");
+    }
+
+    #[test]
+    fn a_port_another_user_holds_points_at_doctor() {
+        let servers = Servers {
+            reserved: vec![reserved(4000, "docs", jiyu_api::Standing::Taken { by: None })],
+            ..Servers::default()
+        };
+        let out = ls(&servers, false);
+        assert!(
+            out.contains("port 4000 for `docs` belongs to another user on this machine"),
+            "{out}"
+        );
+        assert!(out.contains("run `jiyu doctor`"), "{out}");
     }
 }

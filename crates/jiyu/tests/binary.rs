@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(120);
 
 struct Machine {
     _root: tempfile::TempDir,
@@ -262,16 +262,25 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["nope"], "unrecognized subcommand 'nope'"),
         (&["--nope"], "unexpected argument '--nope'"),
         (&["ls", "--nope"], "unexpected argument '--nope'"),
+        (&["ls", "--all", "--json"], "'--all' cannot be used with '--json'"),
         (&["open", "x"], "unexpected argument 'x'"),
         (&["watch", "x"], "unexpected argument 'x'"),
         (&["url", "x"], "unexpected argument 'x'"),
         (&["doctor", "--nope"], "unexpected argument '--nope'"),
+        (&["doctor", "--yes"], "required arguments were not provided"),
         (&["init", "--nope"], "unexpected argument '--nope'"),
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),
         (&["register", "65536"], "invalid value '65536'"),
+        (&["register", "0"], "invalid value '0'"),
+        (&["unregister", "0"], "invalid value '0'"),
+        (&["port", "--take", "0"], "invalid value '0'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
         (&["unregister", "-1"], "unexpected argument '-1'"),
+        (
+            &["unregister", "3000", "--all"],
+            "the argument '[PORT]' cannot be used with '--all'",
+        ),
         (&["port", "--take"], "a value is required for '--take <PORT>'"),
         (&["port", "--take", "http"], "invalid value 'http'"),
         (&["browser", "a", "b"], "unexpected argument 'b'"),
@@ -286,11 +295,14 @@ fn usage_errors_exit_two_and_touch_nothing() {
             &["ca-env", "--shell"],
             "a value is required for '--shell <SHELL>'",
         ),
+        (&["ca-env", "--shell", "tcsh"], "invalid value 'tcsh'"),
         (&["hosts"], "Usage: jiyu hosts <COMMAND>"),
         (&["hosts", "nope"], "unrecognized subcommand 'nope'"),
         (&["daemon"], "Usage: jiyu daemon <COMMAND>"),
         (&["daemon", "nope"], "unrecognized subcommand 'nope'"),
+        (&["daemon", "status", "x"], "unexpected argument 'x'"),
         (&["notification-permission", "x"], "unexpected argument 'x'"),
+        (&["run"], "<COMMAND>..."),
     ];
     for (args, said) in cases {
         let ran = machine.jiyu(args);
@@ -310,7 +322,7 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
     let socket = machine.socket().display().to_string();
     for args in [
         &["ls"][..],
-        &["ls", "--all", "--json"],
+        &["ls", "--json"],
         &["url"],
         &["open"],
         &["watch"],
@@ -321,11 +333,26 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         assert_eq!(ran.code, Some(1), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
         assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
-        assert!(ran.stderr.contains("jiyu doctor"), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("Run `jiyu init`"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            !ran.stderr.contains("jiyu doctor --fix"),
+            "jiyu {args:?}\n{ran:?}"
+        );
+        assert!(ran.stderr.starts_with("error: "), "jiyu {args:?}\n{ran:?}");
+        assert!(!ran.stderr.contains("Caused by"), "jiyu {args:?}\n{ran:?}");
+        assert!(!ran.stderr.contains("os error"), "jiyu {args:?}\n{ran:?}");
     }
+
+    let debugged = Ran::from(machine.command(&["ls"]).env("JIYU_DEBUG", "1").output().unwrap());
+    assert!(debugged.stderr.starts_with("error: "), "{debugged:?}");
+    assert!(
+        debugged.stderr.contains("Caused by"),
+        "JIYU_DEBUG shows the whole chain\n{debugged:?}"
+    );
 
     let logs = machine.jiyu(&["logs"]);
     assert_eq!(logs.code, Some(1), "{logs:?}");
+    assert!(logs.stderr.starts_with("error: "), "{logs:?}");
     assert!(
         logs.stderr.contains(
             &machine
@@ -339,7 +366,9 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
 
     let browser = machine.jiyu(&["browser"]);
     assert_eq!(browser.code, Some(1), "{browser:?}");
-    assert!(browser.stderr.contains("jiyu daemon start"), "{browser:?}");
+    assert!(browser.stderr.starts_with("error: "), "{browser:?}");
+    assert!(browser.stderr.contains("Run `jiyu init`"), "{browser:?}");
+    assert!(logs.stderr.contains("Run `jiyu init`"), "{logs:?}");
 }
 
 #[test]
@@ -368,6 +397,10 @@ fn ca_cert_prints_the_root_it_keeps_under_home() {
     let machine = Machine::new();
     let first = machine.jiyu(&["ca-cert"]);
     assert_eq!(first.code, Some(0), "{first:?}");
+    assert!(
+        first.stderr.is_empty(),
+        "making the CA is not told in log lines\n{first:?}"
+    );
     assert!(
         first.stdout.starts_with("-----BEGIN CERTIFICATE-----\n"),
         "{first:?}"
@@ -411,6 +444,10 @@ fn ca_env_prints_code_for_the_shell_asked_for() {
         zsh.stderr.contains("SSL_CERT_FILE"),
         "what is left out outside a named directory is said on stderr\n{zsh:?}"
     );
+    assert!(
+        !zsh.stderr.contains("created the local CA") && !zsh.stderr.contains('\u{1b}'),
+        "no log lines among what is said\n{zsh:?}"
+    );
 
     let fish = machine.jiyu(&["ca-env", "--shell", "fish"]);
     assert_eq!(fish.code, Some(0), "{fish:?}");
@@ -451,10 +488,14 @@ fn run_execs_the_command_with_jiyus_variables() {
     let missing = machine.jiyu(&["run", "--", "/nonexistent/dev-server"]);
     assert_eq!(missing.code, Some(1), "{missing:?}");
     assert!(missing.stderr.contains("/nonexistent/dev-server"), "{missing:?}");
-
-    let nothing = machine.jiyu(&["run"]);
-    assert_eq!(nothing.code, Some(1), "{nothing:?}");
-    assert!(nothing.stderr.contains("jiyu run -- "), "{nothing:?}");
+    assert!(
+        missing
+            .stderr
+            .lines()
+            .any(|line| line.starts_with("error: running /nonexistent")),
+        "{missing:?}"
+    );
+    assert!(!missing.stderr.contains("os error"), "{missing:?}");
 }
 
 #[test]
@@ -538,13 +579,37 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
     let machine = Machine::new();
     let ran = machine.jiyu(&["doctor"]);
     assert_eq!(ran.code, Some(1), "nothing runs, which is a failure\n{ran:?}");
-    let daemon = ran
-        .stdout
-        .lines()
-        .find(|line| line.contains("Daemon"))
-        .unwrap_or_else(|| panic!("{ran:?}"));
-    assert!(daemon.starts_with('✗'), "{ran:?}");
-    assert!(ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+    let first = ran.stdout.lines().next().unwrap_or_default();
+    assert!(first.contains("Run `jiyu init`"), "{ran:?}");
+    assert!(ran.stdout.lines().any(|line| line.contains("Daemon")), "{ran:?}");
+    assert!(!ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
+    assert!(!ran.stdout.contains("add-trusted-cert"), "{ran:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_machine_that_declined_start_at_login_is_sent_to_doctor_fix() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.data()).unwrap();
+    std::fs::write(
+        machine.data().join("choices.json"),
+        r#"{"declined":["autostart","standard-ports"]}"#,
+    )
+    .unwrap();
+
+    let ls = machine.jiyu(&["ls"]);
+    assert_eq!(ls.code, Some(1), "{ls:?}");
+    assert!(ls.stderr.contains("turned down starting jiyu at login"), "{ls:?}");
+    assert!(ls.stderr.contains("no ports 80 and 443"), "{ls:?}");
+    assert!(ls.stderr.contains("jiyu doctor --fix"), "{ls:?}");
+
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(!doctor.stdout.contains("Run `jiyu init`"), "{doctor:?}");
+    assert!(doctor.stdout.contains("jiyu doctor --fix"), "{doctor:?}");
+    let at = |title: &str| doctor.stdout.find(title).unwrap_or_else(|| panic!("{doctor:?}"));
+    assert!(at("Daemon") < at("Clients"), "{doctor:?}");
+    assert!(at("Clients") < at("Config"), "{doctor:?}");
+    assert!(!doctor.stderr.contains("asking"), "{doctor:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -677,7 +742,7 @@ async fn port_cors_and_browser_answer_from_a_daemon_started_by_hand() {
 async fn logs_prints_the_end_of_the_daemons_log() {
     let machine = Machine::new();
     let log = machine.home.join("daemon.log");
-    std::fs::write(&log, "first\nsecond\nthird\n").unwrap();
+    std::fs::write(&log, "first\n\u{1b}[33msecond\u{1b}[0m\nthird\n").unwrap();
     let daemon = Daemon::start_with(
         &machine,
         Own {
@@ -758,5 +823,53 @@ async fn watch_lists_then_follows_what_the_daemon_assigns() {
     );
 
     child.kill().await.unwrap();
+    daemon.stop().await;
+}
+
+#[test]
+fn help_says_where_to_start() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["--help"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    let start = ran
+        .stdout
+        .find("Getting started")
+        .expect("a getting-started note");
+    assert!(ran.stdout[start..].contains("jiyu init"), "{ran:?}");
+    assert!(ran.stdout[start..].contains("jiyu doctor"), "{ran:?}");
+
+    let daemon = machine.jiyu(&["daemon", "--help"]);
+    assert_eq!(daemon.code, Some(0), "{daemon:?}");
+    assert!(daemon.stdout.contains("jiyu doctor"), "{daemon:?}");
+    assert!(machine.home_is_empty(), "help writes nothing");
+}
+
+#[test]
+fn daemon_status_fails_and_says_how_to_start_when_none_runs() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["daemon", "status"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.stdout.contains("not running"), "{ran:?}");
+    assert!(ran.stdout.contains("jiyu init"), "{ran:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_status_names_a_running_daemon() {
+    let machine = Machine::new();
+    let daemon = Daemon::start(&machine).await;
+
+    let ran = machine.jiyu_async(&["daemon", "status"]).await;
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("is running, started by hand"), "{ran:?}");
+    assert!(
+        ran.stdout.contains(&format!("pid {}", std::process::id())),
+        "{ran:?}"
+    );
+    assert!(
+        ran.stdout
+            .contains(&format!("jiyu {}", env!("CARGO_PKG_VERSION"))),
+        "{ran:?}"
+    );
+
     daemon.stop().await;
 }

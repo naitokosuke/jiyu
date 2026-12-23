@@ -302,3 +302,61 @@ mod tests {
         assert_eq!(ago(60 * 60 * 3), "3 hours ago");
     }
 }
+
+#[cfg(test)]
+mod file_contract {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_record_of_starts_is_pinned() {
+        let record = Record {
+            starts: vec![
+                Start {
+                    at: 1_000,
+                    planned: false,
+                },
+                Start {
+                    at: 1_010,
+                    planned: true,
+                },
+            ],
+            handover: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            json!({
+                "starts": [{"at": 1_000, "planned": false}, {"at": 1_010, "planned": true}],
+                "handover": true
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(Record::default()).unwrap(),
+            json!({"starts": [], "handover": false})
+        );
+    }
+
+    #[test]
+    fn the_record_written_by_the_daemon_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starts.json");
+        mark_handover_at(&path).unwrap();
+        record_at(&path);
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let at = written["starts"][0]["at"].as_u64().expect("a start has a time");
+        assert_eq!(
+            written,
+            json!({"starts": [{"at": at, "planned": true}], "handover": false})
+        );
+    }
+
+    #[test]
+    fn a_record_without_the_optional_fields_still_reads() {
+        let record: Record = serde_json::from_value(json!({"starts": [{"at": 5}]})).unwrap();
+        assert_eq!(record.starts.len(), 1);
+        assert_eq!(record.starts[0].at, 5);
+        assert!(!record.starts[0].planned);
+        assert!(!record.handover);
+    }
+}

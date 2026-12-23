@@ -269,10 +269,10 @@ pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>>
 const WEB_SERVICE: &str = "web";
 
 pub fn project_config(root: &Path) -> ProjectConfig {
-    let Located { path: Some(path), .. } = project_file(root) else {
+    let Some((path, bytes)) = crate::projectfile::load(root) else {
         return ProjectConfig::default();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = String::from_utf8(bytes) else {
         return ProjectConfig::default();
     };
     project_settings(&path, &text)
@@ -280,17 +280,24 @@ pub fn project_config(root: &Path) -> ProjectConfig {
 
 /// The defaults when the text does not read as a project config.
 pub fn project_settings(path: &Path, text: &str) -> ProjectConfig {
-    match parse::<ProjectConfig>(path, text) {
-        Ok(project) => project,
-        Err(err) => {
-            tracing::warn!(file = %path.display(), err = format!("{err:#}"), "the project config could not be read");
-            ProjectConfig::default()
-        }
-    }
+    let parsed = if is_json(path) {
+        serde_json::from_str(text).map_err(|err| (err.line(), err.column()))
+    } else {
+        toml::from_str(text).map_err(|err| line_and_column(text, err.span().map_or(0, |span| span.start)))
+    };
+    parsed.unwrap_or_else(|(line, column)| {
+        tracing::warn!(file = %path.display(), line, column, "the project config could not be read");
+        ProjectConfig::default()
+    })
 }
 
-pub(crate) fn project_file(root: &Path) -> Located {
-    located(root.join("jiyu.toml"), root.join("jiyu.json"))
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = text.get(..offset).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (
+        before.matches('\n').count() + 1,
+        before.get(line_start..).map_or(0, |l| l.chars().count()) + 1,
+    )
 }
 
 impl Default for Config {
@@ -491,11 +498,15 @@ pub fn registers_trust() -> bool {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
-    if path.extension().is_some_and(|e| e == "json") {
+    if is_json(path) {
         Ok(serde_json::from_str(text)?)
     } else {
         Ok(toml::from_str(text)?)
     }
+}
+
+fn is_json(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
 }
 
 /// The config as the daemon sees it, read again when the file changes.
@@ -558,14 +569,18 @@ impl Live {
                     // setting doing nothing" without waiting for a
                     // `jiyu doctor` the user has no reason to run.
                     for key in config.unknown_keys() {
-                        tracing::warn!(key = key.path, "a key in the config file is not read: {key}");
+                        tracing::warn!(
+                            key = key.path,
+                            file = %path.as_deref().unwrap_or(&self.dir).display(),
+                            "a key in the config file is not read: {key}"
+                        );
                     }
                 }
                 state.config = config;
             }
             Err(err) => tracing::error!(
                 err = format!("{err:#}"),
-                "the config file has an error; keeping the last good config"
+                "the config file has an error; keeping the last good config until the file is fixed"
             ),
         }
     }
@@ -675,6 +690,24 @@ mod tests {
             )
         );
         assert_eq!(
+            with_origin(toml, "", "fix-cart_api", origin).as_deref(),
+            Some("[rewrite.fix-cart_api]\norigin = \"http://localhost:3000\"\n"),
+            "a name TOML takes bare is written bare"
+        );
+        assert_eq!(
+            with_origin(
+                toml,
+                "[services]\nweb = 5173\n[rewrite.api]\nreferer = \"x\"\n",
+                "api",
+                origin
+            )
+            .as_deref(),
+            Some(
+                "[services]\nweb = 5173\n[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n"
+            ),
+            "a table without an origin gets one under its header"
+        );
+        assert_eq!(
             with_origin(toml, "rewrite = { api = { origin = \"x\" } }\n", "api", origin),
             None,
             "written in a way a line cannot be added to"
@@ -685,6 +718,51 @@ mod tests {
         let read = project_settings(json, &written);
         assert_eq!(read.rewrite["api"].origin.as_deref(), Some(origin));
         assert_eq!(read.services["web"], 5173);
+    }
+
+    #[test]
+    fn an_origin_goes_under_a_rewrite_table_that_has_none_yet() {
+        assert_eq!(
+            with_origin(
+                Path::new("jiyu.toml"),
+                "[rewrite.api]\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n",
+                "api",
+                "http://localhost:3000"
+            )
+            .as_deref(),
+            Some(
+                "[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_json_config_that_is_empty_gets_the_origin_and_one_of_another_shape_is_left_alone() {
+        let json = Path::new("jiyu.json");
+        let origin = "http://localhost:3000";
+        let written = with_origin(json, "  \n", "api", origin).unwrap();
+        assert_eq!(
+            project_settings(json, &written).rewrite["api"].origin.as_deref(),
+            Some(origin)
+        );
+
+        for theirs in [
+            "[]",
+            "{\"rewrite\": []}",
+            "{\"rewrite\": {\"api\": 1}}",
+            "{\"services\": ",
+        ] {
+            assert_eq!(with_origin(json, theirs, "api", origin), None, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn a_project_config_that_does_not_parse_declares_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jiyu.toml"), "[services]\nweb = \"five\"\n").unwrap();
+        let config = project_config(dir.path());
+        assert!(config.services.is_empty());
+        assert!(config.dev_commands.is_empty());
     }
 
     #[test]
@@ -945,5 +1023,234 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(10);
         N.fetch_add(10, Ordering::Relaxed)
+    }
+
+    #[test]
+    fn the_detector_reads_no_project_config_through_a_symlink_a_fifo_or_above_the_limit() {
+        use crate::projectfile::tests::{fifo, link_to, oversized};
+        let elsewhere = tempfile::tempdir().unwrap();
+        let theirs = elsewhere.path().join("jiyu.toml");
+        std::fs::write(&theirs, "dev_commands = [\"make serve\"]\n").unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        link_to(linked.path(), "jiyu.toml", &theirs);
+        assert!(project_config(linked.path()).dev_commands.is_empty());
+        let piped = tempfile::tempdir().unwrap();
+        fifo(&piped.path().join("jiyu.toml"));
+        assert!(project_config(piped.path()).dev_commands.is_empty());
+        let large = tempfile::tempdir().unwrap();
+        oversized(&large.path().join("jiyu.toml"));
+        assert!(project_config(large.path()).dev_commands.is_empty());
+    }
+
+    #[test]
+    fn a_parse_error_is_placed_by_line_and_column() {
+        assert_eq!(line_and_column("a = 1\nsecret here\n", 6), (2, 1));
+        assert_eq!(line_and_column("a = 1\nb = é x\n", 13), (2, 7));
+        assert_eq!(line_and_column("x", 0), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const UNIT_NAMES: [&str; 4] = ["B", "KB", "MB", "GB"];
+
+    fn quoted(text: &str) -> String {
+        serde_json::to_string(text).unwrap()
+    }
+
+    fn toml_value() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<bool>().prop_map(|b| b.to_string()),
+            any::<i64>().prop_map(|n| n.to_string()),
+            "\\PC{0,12}".prop_map(|s| quoted(&s)),
+            prop::collection::vec("\\PC{0,8}", 0..3).prop_map(|items| format!(
+                "[{}]",
+                items.iter().map(|s| quoted(s)).collect::<Vec<_>>().join(", ")
+            )),
+            ("[a-z_]{1,8}", "\\PC{0,8}").prop_map(|(key, value)| format!("{{ {key} = {} }}", quoted(&value))),
+        ]
+    }
+
+    fn toml_file(
+        tables: &'static [&'static str],
+        keys: &'static [&'static str],
+    ) -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            (
+                prop::sample::select(tables),
+                prop::sample::select(keys),
+                toml_value(),
+            ),
+            0..6,
+        )
+        .prop_map(|lines| {
+            lines
+                .iter()
+                .flat_map(|(table, key, value)| [*table, "\n", *key, " = ", value.as_str(), "\n"])
+                .collect()
+        })
+    }
+
+    fn config_file() -> impl Strategy<Value = String> {
+        toml_file(
+            &[
+                "",
+                "[logs]",
+                "[ports]",
+                "[ignore]",
+                "[projects.shop]",
+                "[projects.shop.rewrite]",
+            ],
+            &[
+                "tld",
+                "open_in_browser",
+                "trust",
+                "lan",
+                "dev_commands",
+                "disabled_presets",
+                "max_size",
+                "requests",
+                "ports",
+                "processes",
+                "origin",
+                "rewrite",
+                "unheard_of",
+            ],
+        )
+    }
+
+    fn project_file() -> impl Strategy<Value = String> {
+        toml_file(
+            &[
+                "",
+                "[services]",
+                "[rewrite.api]",
+                "[cors]",
+                "[forward]",
+                "[unified_origin]",
+            ],
+            &[
+                "dev_commands",
+                "web",
+                "origin",
+                "referer",
+                "allow",
+                "intercept",
+                "\"/api\"",
+                "paths",
+                "unheard_of",
+            ],
+        )
+    }
+
+    fn same_rest(before: &ProjectConfig, after: &ProjectConfig, api: &str) -> bool {
+        let others = |config: &ProjectConfig| {
+            config
+                .rewrite
+                .iter()
+                .filter(|(name, _)| *name != api)
+                .map(|(name, rewrite)| (name.clone(), rewrite.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mine = |config: &ProjectConfig| {
+            config
+                .rewrite
+                .get(api)
+                .map_or_default(|rewrite| (rewrite.referer.clone(), rewrite.unknown.clone()))
+        };
+        before.dev_commands == after.dev_commands
+            && before.services == after.services
+            && before.ignore == after.ignore
+            && before.unified_origin == after.unified_origin
+            && before.cors.allow == after.cors.allow
+            && before.intercept == after.intercept
+            && before.forward == after.forward
+            && others(before) == others(after)
+            && mine(before) == mine(after)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_size_is_read_as_its_count_of_its_unit_whatever_the_spacing_and_case(
+            count in any::<u64>(),
+            unit in 0..UNIT_NAMES.len(),
+            lower in any::<bool>(),
+            space in " {0,2}",
+            pad in " {0,2}",
+        ) {
+            let (_, bytes) = UNITS[UNITS.len() - 1 - unit];
+            let name = if lower { UNIT_NAMES[unit].to_ascii_lowercase() } else { UNIT_NAMES[unit].to_owned() };
+            let read = format!("{pad}{count}{space}{name}{pad}").parse::<Size>();
+            match count.checked_mul(bytes).filter(|bytes| *bytes != 0) {
+                Some(bytes) => prop_assert_eq!(read.map(Size::bytes), Ok(bytes)),
+                None => prop_assert!(read.is_err()),
+            }
+        }
+
+        #[test]
+        fn any_written_size_is_read_as_more_than_nothing_or_refused(text in "\\PC{0,16}") {
+            if let Ok(size) = text.parse::<Size>() {
+                prop_assert!(size.bytes() > 0);
+            }
+        }
+
+        #[test]
+        fn a_size_is_written_as_a_size_that_reads_back_the_same(bytes in 1u64..) {
+            let written = serde_json::to_value(Size(bytes)).unwrap();
+            prop_assert_eq!(written.as_str().unwrap().parse::<Size>(), Ok(Size(bytes)));
+        }
+
+        #[test]
+        fn any_global_config_is_read_or_refused_without_panicking(text in config_file()) {
+            if let Ok(config) = parse::<Config>(Path::new("config.toml"), &text) {
+                let _ = config.unknown_keys();
+                let _ = config.commands();
+                let _ = config.rewrites();
+            }
+            let _ = parse::<Config>(Path::new("config.json"), &text);
+        }
+
+        #[test]
+        fn any_project_config_is_read_or_defaulted_without_panicking(text in project_file()) {
+            let project = project_settings(Path::new("jiyu.toml"), &text);
+            let _ = project.needs_approval();
+            let _ = project_settings(Path::new("jiyu.json"), &text);
+        }
+
+        #[test]
+        fn an_origin_written_into_a_project_config_keeps_the_rest_of_it(
+            text in project_file(),
+            api in prop_oneof![Just("api".to_owned()), "(\\PC|\\n|\\\\){0,10}"],
+            origin in "(\\PC|\\n|\\\\){0,24}",
+        ) {
+            let toml = Path::new("jiyu.toml");
+            let Ok(before) = parse::<ProjectConfig>(toml, &text) else {
+                return Ok(());
+            };
+            if let Some(written) = with_origin(toml, &text, &api, &origin) {
+                let after: ProjectConfig = parse(toml, &written).unwrap();
+                prop_assert!(same_rest(&before, &after, &api), "{text:?} became {written:?}");
+            }
+        }
+
+        #[test]
+        fn an_origin_is_always_written_into_a_project_config_that_has_no_rewrite(
+            api in "\\PC{0,10}",
+            origin in "\\PC{0,24}",
+            json in any::<bool>(),
+        ) {
+            let path = Path::new(if json { "jiyu.json" } else { "jiyu.toml" });
+            let text = if json { "{\"services\": {\"web\": 5173}}" } else { "[services]\nweb = 5173\n" };
+            let written = with_origin(path, text, &api, &origin);
+            prop_assert!(written.is_some(), "{api:?} {origin:?}");
+            let read = project_settings(path, &written.unwrap());
+            prop_assert_eq!(read.services.get("web"), Some(&5173));
+        }
     }
 }

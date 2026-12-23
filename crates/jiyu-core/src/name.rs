@@ -15,10 +15,22 @@ impl Name {
     }
 
     pub fn host(&self, tld: &str) -> String {
-        let mut host = self.0.join(".");
-        host.push('.');
-        host.push_str(tld);
+        let mut host = String::new();
+        self.push_host(&mut host, tld);
         host
+    }
+
+    pub fn push_host(&self, into: &mut String, tld: &str) {
+        let labels: usize = self.0.iter().map(|label| label.len() + 1).sum();
+        into.reserve(labels.max(1) + tld.len());
+        if self.0.is_empty() {
+            into.push('.');
+        }
+        for label in &self.0 {
+            into.push_str(label);
+            into.push('.');
+        }
+        into.push_str(tld);
     }
 
     #[must_use]
@@ -131,6 +143,20 @@ mod tests {
     fn suffix_goes_on_the_first_label() {
         let name = git(Some("main"), Some("api")).base_name().with_suffix(2);
         assert_eq!(name.host("localhost"), "api-2.main.shop.localhost");
+    }
+
+    #[test]
+    fn a_host_is_the_labels_joined_and_the_tld_after_them() {
+        for labels in [vec![], vec!["shop"], vec!["api", "fix-cart", "shop"]] {
+            let name = Name(labels.iter().map(|label| (*label).to_owned()).collect());
+            let joined = format!("{}.localhost", labels.join("."));
+            let host = name.host("localhost");
+            assert_eq!(host, joined);
+            assert_eq!(host.capacity(), host.len(), "{joined}");
+            let mut after = "https://".to_owned();
+            name.push_host(&mut after, "localhost");
+            assert_eq!(after, format!("https://{joined}"));
+        }
     }
 
     #[test]

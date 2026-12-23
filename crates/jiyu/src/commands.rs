@@ -29,7 +29,7 @@ pub async fn ls(all: bool, json: bool) -> anyhow::Result<ExitCode> {
 
 pub async fn register(port: Option<u16>) -> anyhow::Result<ExitCode> {
     let Some(port) = port else {
-        return Ok(list_registered(&ties().await));
+        return Ok(list_registered(&ties().await?));
     };
     let dir = here()?;
     change_ties(jiyu_api::PortChange::Tie {
@@ -64,7 +64,7 @@ fn waited_said(port: u16, waited: &Waited) -> String {
 }
 
 pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode> {
-    let before = ties().await;
+    let before = ties().await?;
     let dir = here()?;
     let here_now: Vec<u16> = before
         .ports
@@ -75,9 +75,9 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     let change = match (port, all) {
         (Some(port), _) => {
             if before.get(port).is_none() {
-                eprintln!(
+                crate::report::error(format!(
                     "Port {port} is not tied to any directory; `jiyu register` lists the ports that are."
-                );
+                ));
                 return Ok(ExitCode::FAILURE);
             }
             jiyu_api::PortChange::Untie { port }
@@ -85,19 +85,19 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
         (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
         (None, false) => match here_now.as_slice() {
             [] => {
-                eprintln!(
+                crate::report::error(format!(
                     "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
                     dir.display()
-                );
+                ));
                 return Ok(ExitCode::FAILURE);
             }
             [only] => jiyu_api::PortChange::Untie { port: *only },
             several => {
-                eprintln!(
+                crate::report::error(format!(
                     "Ports {} are tied to {}; name one, or pass --all.",
                     several.iter().map(u16::to_string).collect::<Vec<_>>().join(", "),
                     dir.display()
-                );
+                ));
                 return Ok(ExitCode::FAILURE);
             }
         },
@@ -115,30 +115,28 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-async fn ties() -> crate::registered::Ports {
-    let ports = match jiyu_platform::paths::control_socket() {
-        Ok(socket) => client::ports(&socket).await.ok(),
-        Err(_) => None,
-    };
-    match ports {
-        Some(ports) => crate::registered::Ports {
+async fn ties() -> anyhow::Result<crate::registered::Ports> {
+    let socket = jiyu_platform::paths::control_socket()?;
+    let asked = async {
+        let ports = client::ports(&socket).await?;
+        Ok(crate::registered::Ports {
             ports: ports.into_iter().map(Into::into).collect(),
-        },
-        None => crate::registered::load(),
-    }
+        })
+    };
+    client::or_offline(asked, || Ok(crate::registered::load())).await
 }
 
 /// With no daemon to ask, the file is written here: a tie made before
 /// `jiyu daemon start` still counts.
 async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
     let socket = jiyu_platform::paths::control_socket()?;
-    if let Ok(ports) = client::tie_ports(&socket, &change).await {
-        return Ok(ports);
-    }
-    let mut ports = crate::registered::load();
-    ports.apply(change);
-    crate::registered::save(&ports)?;
-    Ok(jiyu_core::state::tied(&ports))
+    client::or_offline(client::tie_ports(&socket, &change), || {
+        let mut ports = crate::registered::load();
+        ports.apply(change.clone());
+        crate::registered::save(&ports)?;
+        Ok(jiyu_core::state::tied(&ports))
+    })
+    .await
 }
 
 fn list_registered(ports: &crate::registered::Ports) -> ExitCode {
@@ -204,7 +202,7 @@ pub async fn url(all: bool) -> anyhow::Result<ExitCode> {
         }
         UrlChoice::StoppedOnly(urls) => {
             // One of them is this directory's own whenever anything is
-            // (`cli::url`), and then it is the only one printed, so the line
+            // (`url::url`), and then it is the only one printed, so the line
             // above it says one URL rather than a list (#192).
             let kept = if urls.len() == 1 {
                 "Its URL is kept while it is stopped:"
@@ -259,9 +257,10 @@ pub fn ca_cert(lan: bool) -> anyhow::Result<ExitCode> {
 /// output: the output is `eval`ed, and a user who ran the command
 /// deliberately in a repository jiyu has not named yet would otherwise be
 /// left to work out why Python still refuses the certificate (#187).
-pub fn ca_env(shell: Option<String>) -> anyhow::Result<ExitCode> {
-    let name = shell.or_else(|| std::env::var("SHELL").ok()).unwrap_or_default();
-    let shell = Shell::from_name(&name).unwrap_or(Shell::Bash);
+pub fn ca_env(shell: Option<Shell>) -> anyhow::Result<ExitCode> {
+    let shell = shell
+        .or_else(|| Shell::from_name(&std::env::var("SHELL").unwrap_or_default()))
+        .unwrap_or(Shell::Bash);
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
     let here = std::env::current_dir().unwrap_or_default();
@@ -287,11 +286,11 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
     if !crate::config::registers_trust() {
         let dir = crate::config::dir()?;
         let file = crate::config::locate(&dir).path.unwrap_or(dir);
-        eprintln!(
-            "jiyu: `trust = false` in {} keeps jiyu's root CA out of the trust store; \
+        crate::report::error(format!(
+            "`trust = false` in {} keeps jiyu's root CA out of the trust store; \
              take the line out to let `jiyu trust` register it.",
             file.display()
-        );
+        ));
         return Ok(ExitCode::FAILURE);
     }
     let code = register_root(renew).await?;
@@ -321,16 +320,21 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
 
+    let checked = match crate::ca::checked(&dir, crate::tld::current()) {
+        Ok(checked) => checked,
+        Err(rejected) => {
+            print!("{}", crate::ca::report(&rejected, &root));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
-    println!(
-        "It can only vouch for {}.",
-        jiyu_pki::ca::permitted_scope(&[crate::tld::current().as_str()])
-    );
+    println!("It can only vouch for {}.", checked.scope().said());
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
     // This command is the user asking for the trust directly, so a refusal
     // is its own failure and says so in the exit code — while still handing
     // over what to do by hand, which is what a `?` here never did (#186).
-    let outcome = crate::ca::register(&root);
+    let outcome = crate::ca::register(&checked, &root);
     print!("{}", crate::ca::report(&outcome, &root));
     if outcome.is_trusted() {
         println!("Browsers now accept jiyu's HTTPS URLs without a warning.");
@@ -377,10 +381,16 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     println!("The old one is taken out of the System keychain first; sudo will ask for your password.");
     let tld = crate::tld::in_effect(crate::tld::configured(), dir);
     if let Err(err) = crate::ca::replace(dir, tld, true) {
-        eprintln!("{err:#}");
+        crate::report::error(crate::report::said(&err));
         return Ok(ExitCode::FAILURE);
     }
-    let outcome = crate::ca::register(&root);
+    let outcome = match crate::ca::checked(dir, tld) {
+        Ok(checked) => {
+            println!("The new CA can only vouch for {}.", checked.scope().said());
+            crate::ca::register(&checked, &root)
+        }
+        Err(rejected) => rejected,
+    };
     print!("{}", crate::ca::report(&outcome, &root));
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
@@ -467,7 +477,7 @@ fn opening(choice: UrlChoice) -> Opening {
     match choice {
         UrlChoice::Urls(urls) => Opening {
             said: None,
-            // `cli::url` answers `Urls` with at least one URL; an empty one
+            // `url::url` answers `Urls` with at least one URL; an empty one
             // is nothing to open and nothing to say about it either.
             what: urls.into_iter().next().map_or(Open::Nothing, Open::Url),
         },
@@ -562,7 +572,7 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     loop {
         tokio::select! {
             event = events.recv() => match event {
-                Some(event) => println!("{}", watch::watch_event_line(&event, &mut picks)),
+                Some(streamed) => print!("{}", watch_output(&streamed, &socket, &mut picks).await?),
                 None => break,
             },
             line = lines.recv(), if reading => match line {
@@ -576,8 +586,28 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
         }
     }
     stream.await??;
-    eprintln!("The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.");
+    crate::report::error(
+        "The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.",
+    );
     Ok(ExitCode::FAILURE)
+}
+
+pub async fn watch_output(
+    streamed: &jiyu_api::Streamed,
+    socket: &std::path::Path,
+    picks: &mut watch::Picks,
+) -> anyhow::Result<String> {
+    match streamed {
+        jiyu_api::Streamed::Event(event) => Ok(format!("{}\n", watch::watch_event_line(event, picks))),
+        jiyu_api::Streamed::Lagged(lagged) => {
+            let servers = servers_of(socket).await?;
+            Ok(format!(
+                "{}\n{}",
+                watch::lagged_line(*lagged),
+                watch::watch_list(&servers, picks)
+            ))
+        }
+    }
 }
 
 async fn pick(

@@ -66,6 +66,12 @@ pub fn watch_event_line(event: &jiyu_api::Event, picks: &mut Picks) -> String {
     }
 }
 
+pub fn lagged_line(lagged: jiyu_api::Lagged) -> String {
+    let missed = lagged.missed;
+    let events = if missed == 1 { "event" } else { "events" };
+    format!("Fell behind and missed {missed} {events}; the list as it is now:")
+}
+
 pub fn event_line(event: &jiyu_api::Event) -> String {
     use jiyu_api::Event;
     match event {
@@ -105,6 +111,21 @@ mod tests {
             }),
             "! trust: untrusted"
         );
+        assert_eq!(
+            event_line(&Event::Reclaimed { url: url() }),
+            "x https://main.shop.localhost  (removed: its worktree, branch, or directory is gone)"
+        );
+        assert_eq!(
+            event_line(&Event::Recovered { item: "trust".into() }),
+            "✓ trust works again"
+        );
+    }
+
+    #[test]
+    fn an_open_command_without_a_number_asks_for_help() {
+        assert_eq!(watch_command("o"), Some(WatchCommand::Help));
+        assert_eq!(watch_command("ofirst"), Some(WatchCommand::Help));
+        assert_eq!(watch_command("-1"), Some(WatchCommand::Help));
     }
 
     #[test]

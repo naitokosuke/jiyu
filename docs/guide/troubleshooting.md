@@ -206,23 +206,26 @@ OS 自身のプロキシ設定 (システム設定のプロキシ) は、jiyu �
 ## デーモンにつながらない
 
 デーモンにつながらないことには、`jiyu doctor` ではなく、`jiyu ls`、`jiyu url`、`jiyu watch` などを実行したときに気付くことになります。
-そのため、デーモンに尋ねるコマンドは、デーモンにつながらなかったときに、つながらない理由と `jiyu doctor --fix` をその場で示します。
+そのため、デーモンに尋ねるコマンドは、デーモンにつながらなかったときに、つながらない理由と次にする操作をその場で示します。
 `jiyu ls`、`jiyu url`、`jiyu open`、`jiyu watch`、`jiyu port`、`jiyu cors`、`jiyu logs`、`jiyu hosts add`、`jiyu register <port>` が、そのコマンドです。
 
 ```
 $ jiyu url
-Error: The daemon started 3 times in 20 seconds and launchd has stopped restarting it; `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.
-
-Caused by:
-    0: connecting to the jiyu daemon at /Users/you/.local/state/jiyu/run/jiyu.sock
-    1: No such file or directory (os error 2)
+error: No jiyu daemon answers at /Users/you/.local/state/jiyu/run/jiyu.sock. The daemon started 3 times in 20 seconds and launchd has stopped restarting it; `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.
 ```
 
-示す状態は次の三つで、それぞれ直し方が異なります。
+jiyu のエラーは、どのコマンドでも `error:` で始まり、何が起きたかと次に何をすればよいかを示します。
+原因をさらにたどるときは、`JIYU_DEBUG=1 jiyu url` のように実行すると、エラーの連鎖をすべて表示します。
+
+示す状態は次の四つで、それぞれ直し方が異なります。
 
 * 繰り返し落ちて、launchd が起動をやめた状態
 * `jiyu init` をまだ済ませておらず、自動起動を登録していない状態
+* `jiyu init` で自動起動を断ったため、デーモンを起動するものが無い状態
 * 登録はあるのに、launchd がその job を持っていない状態
+
+`jiyu init` をまだ済ませていない状態では `jiyu init` を、ほかの状態では `jiyu doctor --fix` を案内します。
+`jiyu browser` と `jiyu doctor` も、`jiyu init` をまだ済ませていないマシンでは `jiyu init` を案内します。
 
 どれでもない場合 (job はあるのにソケットが答えないなど) は、そのことを示したうえで `jiyu doctor --fix` に案内します。
 
@@ -269,7 +272,7 @@ jiyu logs
 答えなければ、次のように示して失敗します。
 
 ```
-Error: the jiyu daemon did not answer within 10 seconds of starting; `jiyu logs` shows what it wrote (/Users/you/.local/state/jiyu/daemon.log), and `jiyu doctor` checks the rest
+error: the jiyu daemon did not answer within 10 seconds of starting; `jiyu logs` shows what it wrote (/Users/you/.local/state/jiyu/daemon.log), and `jiyu doctor` checks the rest
 ```
 
 起動できなかった理由は、デーモンがログに書いています。
@@ -283,7 +286,7 @@ launchd が job の読み込みや起動を拒んだ場合は、launchd が返�
 `jiyu daemon run` が次のように示して失敗した場合は、別のデーモンがすでに動いています。
 
 ```
-Error: another jiyu daemon is already running on /Users/you/.local/state/jiyu/run/jiyu.sock; stop it with `jiyu daemon stop`, or with Ctrl-C where `jiyu daemon run` is running, before starting another
+error: another jiyu daemon is already running on /Users/you/.local/state/jiyu/run/jiyu.sock; stop it with `jiyu daemon stop`, or with Ctrl-C where `jiyu daemon run` is running, before starting another
 ```
 
 デーモンは一つのマシンに一つだけ動きます。
@@ -295,7 +298,7 @@ launchd が起動したものは `jiyu daemon stop` で、`jiyu daemon run` で�
 そのときは、次のように、要求したパスとデーモンの答えを示します。
 
 ```
-Error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be another version of jiyu than this one: `jiyu doctor` compares the two, and `jiyu doctor --fix` restarts it
+error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be another version of jiyu than this one: `jiyu doctor` compares the two, and `jiyu doctor --fix` restarts it
 ```
 
 よくある原因は、動いているデーモンが手元の jiyu と別の版であることです。
@@ -310,7 +313,7 @@ Error: the jiyu daemon answered 404 Not Found to /v1/servers; the daemon may be 
 パスワードを入力しなかったり、間違えたりすると、次のように示して失敗します。
 
 ```
-Error: `sudo /usr/bin/tee` did not succeed (exit status: 1); sudo needs your password here, so run the command again to retry
+error: `sudo /usr/bin/tee` did not succeed (exit status: 1); sudo needs your password here, so run the command again to retry
 ```
 
 同じコマンドをもう一度実行して、パスワードを入力してください。
@@ -321,12 +324,106 @@ Root CA の登録が失敗した場合は、jiyu は手で登録する手順を�
 `jiyu run -- <command>` に渡したコマンドが見つからなければ、次のように示して失敗します。
 
 ```
-Error: running pnpx: there is no such command; check its spelling, and that it is installed and on PATH
+error: running pnpx: there is no such command; check its spelling, and that it is installed and on PATH
 ```
 
 コマンド名の綴りと、そのコマンドを導入してあるか、`PATH` の通った場所にあるかを確認してください。
 `jiyu run` は、`--` のあとの最初の語をコマンドとして、シェルを介さずに起動します。
 そのため、シェルのエイリアスや関数は使えません。
+
+## ログの警告とエラーを読む
+
+デーモンがログに書く `WARN` と `ERROR` の行は、何についての失敗かを、ファイル、アドレス、ポート、PID のいずれかで示します。
+直し方がある場合は、行の中に続けて示します。
+よく目にする行と、その直し方は次のとおりです。
+
+### 待ち受けられなかった
+
+```
+ERROR jiyu::daemon::listeners: the proxy could not listen on 127.0.0.1:8443, because another program listens there; `lsof -nP -iTCP:8443 -sTCP:LISTEN` names it; stop it, then start jiyu again with `jiyu daemon stop` and `jiyu daemon start` addr=127.0.0.1:8443 err=Address already in use (os error 48)
+```
+
+launchd から標準ポートを受け取れなかったデーモンは、8480 番と 8443 番で待ち受けます ([標準ポートを使えない](#標準ポートを使えない))。
+そのポートもほかのプログラムが使っていると、この行が出ます。
+示された `lsof` のコマンドで使っているプログラムを確かめ、止めてから、デーモンを起動し直してください。
+
+jiyu の DNS が 8453 番で待ち受けられなかった場合は、`jiyu's DNS could not listen` で始まる行が出ます。
+このとき名前を解決できるのは、自分で解決するブラウザだけです ([名前が解決できない](#名前が解決できない))。
+
+### HTTPS が使えない
+
+```
+ERROR jiyu::daemon: HTTPS is unavailable, because jiyu could not load its CA; `jiyu trust --renew` makes a new one, which the next daemon that starts uses dir=/Users/you/.local/share/jiyu/ca err=...
+```
+
+`dir` の Root CA を読み込めなかったため、デーモンは HTTPS で待ち受けていません。
+`err` が、読めなかったファイルと理由を示します。
+`jiyu trust --renew` で Root CA を作り直し、デーモンを起動し直してください。
+
+### 保存できなかった
+
+```
+ERROR jiyu::daemon::records: saving the assignments failed; it is written again at the next change, once what the error names is fixed err=writing /Users/you/.local/share/jiyu/assignments.json: No space left on device (os error 28)
+```
+
+割り当てた名前や承認などを保存できませんでした。
+`err` の `writing` に続くのが、書けなかったファイルです。
+ディスクの空きと、ファイルとそのディレクトリの持ち主を確かめてください。
+デーモンは、次に内容が変わったときに書き直します。
+
+### 名前の記録を読めなかった
+
+```
+WARN jiyu::store: could not read the assignments, so every dev server is named again; the old file is kept beside it file=/Users/you/.local/share/jiyu/assignments.json moved_to=/Users/you/.local/share/jiyu/assignments.json.unreadable reason=...
+```
+
+起動時に、割り当てた名前の記録を読めませんでした。
+デーモンは、読めなかったファイルを `moved_to` へ移し、空の記録から始めます。
+そのため、開発サーバーには名前が付け直されます。
+移したファイルは消さずに残しています。
+
+### 設定を読めなかった
+
+```
+ERROR jiyu::config: the config file has an error; keeping the last good config until the file is fixed err=reading /Users/you/.config/jiyu/config.toml: ...
+```
+
+設定ファイルを読めなかったため、最後に読めた設定のまま動いています。
+`err` が、ファイルと誤りの箇所を示します。
+ファイルを直せば、デーモンは起動し直さずに読み直します。
+
+`a key in the config file is not read` の行は、読まない項目を `file` のファイルに書いていることを示します。
+`config.toml is beside it` の行は、`config.toml` と `config.json` の両方があり、`file` のほうを読んでいないことを示します。
+
+### 統一 Origin のポートを確保できない
+
+```
+WARN jiyu::daemon::reserve: the port of this project's unified origin is taken; jiyu is not taking it until `jiyu port --take 3000` says to port=3000 project=shop pid=4121
+```
+
+統一 Origin のポートを、`pid` のプロセスが使っています ([CORS と認証](cors-and-auth.md))。
+`jiyu port --take` を実行すると、そのプロセスを止めてよいかを尋ねてから確保します。
+
+`two projects declare this unified origin` の行は、二つのプロジェクトが同じポートを統一 Origin にしていることを示します。
+先に記述したほうが確保するため、もう一方の `[unified_origin]` の `origin` を別のポートに変えてください。
+
+### URL を割り当てられない
+
+```
+WARN jiyu_core::state: not assigning a URL pid=4121 port=5173 full=every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row
+```
+
+名前の記録の上限まで、開発サーバーが動いています。
+使っていない開発サーバーを止めると、その行を次に起動したサーバーに割り当てます。
+
+### ログを切り詰められない
+
+```
+WARN jiyu::daemon::rotate: rotating the daemon's log failed, so it keeps growing; check that the disk has room and that both files are yours err=... file=/Users/you/.local/state/jiyu/daemon.log previous=/Users/you/.local/state/jiyu/daemon.log.1
+```
+
+ログを `previous` へ移せなかったため、`file` が上限を超えて大きくなり続けます。
+ディスクの空きと、二つのファイルの持ち主を確かめてください。
 
 ## 何が起きたかを追う
 
@@ -340,6 +437,7 @@ jiyu logs -f
 既定では末尾の 200 行を表示し、`-n` で行数を変え、`-f` で続きを追います。
 ログの実体は `~/.local/state/jiyu/daemon.log` です。
 デーモンは launchd の下で動くため、ログはここに溜まります。
+ログには色付けの制御文字を含めないため、`grep` での検索やファイルへの保存、不具合の報告にそのまま使えます。
 
 記録しているのは、検知のイベント (URL の割り当てと停止、回収)、待ち受けの取得、設定の読み取りの失敗、通知の結果です。
 プロキシが運べなかったリクエストと、開発サーバーがエラーで答えたリクエストも、そのつど一行ずつ出ます。
