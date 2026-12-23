@@ -434,7 +434,7 @@ impl Proxy {
 
 fn exhausted(err: &hyper_util::client::legacy::Error) -> bool {
     std::iter::successors(std::error::Error::source(err), |err| err.source())
-        .any(|err| err.is::<crate::owner::Busy>())
+        .any(<dyn std::error::Error>::is::<crate::owner::Busy>)
 }
 
 fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Body> {
