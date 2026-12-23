@@ -266,6 +266,10 @@ fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    if let Err(refused) = jiyu_platform::resolver::may_write(tld, port) {
+        println!("! *.{tld} does not resolve here: {refused}.");
+        return Ok(());
+    }
     if ask.yes(&format!(
         "*.{tld} does not resolve here. Write {} so those names go to jiyu's own DNS on \
          127.0.0.1 port {port}? It answers for .{tld} and nothing else, always with a loopback \
