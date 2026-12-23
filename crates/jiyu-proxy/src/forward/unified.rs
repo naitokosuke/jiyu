@@ -53,7 +53,7 @@ impl Proxy {
     }
 
     /// Where a request to the reserved `port` goes.
-    pub(super) fn deliver(&self, port: u16, path_and_query: &str) -> Delivery {
+    pub(super) fn deliver(&self, port: u16, path_and_query: &str, form: Option<&str>) -> Delivery {
         let by_host = self.unified.load();
         let routes = self.routes.load();
         let mut callbacks = Vec::new();
@@ -69,7 +69,7 @@ impl Proxy {
         }
         candidates.sort();
         self.logins()
-            .deliver(path_and_query, &callbacks, &candidates, Instant::now())
+            .deliver_posted(path_and_query, form, &callbacks, &candidates, Instant::now())
     }
 
     fn logins(&self) -> std::sync::MutexGuard<'_, Logins> {

@@ -36,7 +36,7 @@ struct Started {
 /// Where the reserved port sends a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// A `302` to this URL: the worktree's own, with the path and query
+    /// A redirect to this URL: the worktree's own, with the path and query
     /// the provider sent.
     To(String),
     /// A page listing these URLs to choose from.
@@ -81,11 +81,25 @@ impl Logins {
         candidates: &[String],
         now: Instant,
     ) -> Delivery {
+        self.deliver_posted(path_and_query, None, callbacks, candidates, now)
+    }
+
+    pub fn deliver_posted(
+        &mut self,
+        path_and_query: &str,
+        form: Option<&str>,
+        callbacks: &[String],
+        candidates: &[String],
+        now: Instant,
+    ) -> Delivery {
         self.forget_old(now);
         let (path, query) = path_and_query
             .split_once('?')
             .map_or((path_and_query, None), |(path, query)| (path, Some(query)));
-        if let Some(state) = query.and_then(|query| param(query, "state"))
+        let state = query
+            .and_then(|query| param(query, "state"))
+            .or_else(|| form.and_then(|form| param(form, "state")));
+        if let Some(state) = state
             && let Some(at) = self.started.iter().position(|s| s.state == state)
         {
             let started = self.started.remove(at);
@@ -138,6 +152,16 @@ pub fn login_started(location: &str, unified_origin: &str) -> Option<String> {
     let on_origin = rest.eq_ignore_ascii_case(origin)
         && (after.is_empty() || after.starts_with('/') || after.starts_with('?'));
     on_origin.then(|| param(query, "state")).flatten()
+}
+
+pub fn form_fields(form: &str) -> Vec<(String, String)> {
+    form.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect()
 }
 
 fn param(query: &str, name: &str) -> Option<String> {
@@ -253,6 +277,57 @@ mod tests {
             ]),
             "a state is used once, and two worktrees in use are not guessed between"
         );
+    }
+
+    #[test]
+    fn a_posted_answer_goes_to_the_worktree_its_state_names() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.navigated("main.shop.localhost", MAIN, now);
+        logins.navigated("fix.shop.localhost", FIX, now);
+        logins.started("a".into(), MAIN, now);
+        logins.started("b".into(), FIX, now);
+
+        assert_eq!(
+            logins.deliver_posted(
+                "/callback",
+                Some("code=2&state=b&id_token=x"),
+                &callbacks(),
+                &candidates(),
+                now
+            ),
+            Delivery::To(format!("{FIX}/callback"))
+        );
+        assert_eq!(
+            logins.deliver_posted("/callback", Some("state=b"), &callbacks(), &candidates(), now),
+            Delivery::Choose(vec![format!("{MAIN}/callback"), format!("{FIX}/callback")]),
+            "the posted state is used once"
+        );
+        assert_eq!(
+            logins.deliver_posted(
+                "/callback?state=a",
+                Some("state=b"),
+                &callbacks(),
+                &candidates(),
+                now
+            ),
+            Delivery::To(format!("{MAIN}/callback?state=a")),
+            "a state in the query comes first"
+        );
+    }
+
+    #[test]
+    fn a_form_body_is_read_as_its_decoded_fields_in_order() {
+        assert_eq!(
+            form_fields("code=a%2Fb&state=s+1&&flag&id_token="),
+            vec![
+                ("code".to_owned(), "a/b".to_owned()),
+                ("state".to_owned(), "s 1".to_owned()),
+                ("flag".to_owned(), String::new()),
+                ("id_token".to_owned(), String::new()),
+            ]
+        );
+        assert!(form_fields("").is_empty());
     }
 
     #[test]
