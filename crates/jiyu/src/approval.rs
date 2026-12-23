@@ -79,9 +79,13 @@ pub(crate) fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
 
 /// The project's config, when the user approved it as it reads now.
 pub fn approved(approvals: &Approvals, root: &Path) -> Option<ApprovedProjectFile> {
-    read(root)
-        .filter(|file| approvals.approves(&file.project))
-        .map(ApprovedProjectFile)
+    read(root).and_then(|file| if_approved(approvals, file))
+}
+
+pub fn if_approved(approvals: &Approvals, file: ProjectFile) -> Option<ApprovedProjectFile> {
+    approvals
+        .approves(&file.project)
+        .then_some(ApprovedProjectFile(file))
 }
 
 /// Records the change through the daemon, or in the file when no daemon

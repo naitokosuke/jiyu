@@ -5,26 +5,22 @@ use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use jiyu_api::Servers;
 use jiyu_core::health::{Check, Item};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{mpsc, watch};
 
+use super::projects::{Configs, Watched};
 use super::state;
 use crate::approval::Approvals;
-
-/// The domains are read again after this long, on the next `CONNECT`, so
-/// that an approval or an edit counts within seconds without anything
-/// being watched in the meantime (requirements: 常駐時の資源).
-const FRESH_FOR: Duration = Duration::from_secs(3);
 
 pub struct Parts {
     pub proxy: Arc<jiyu_proxy::Proxy>,
     pub servers: watch::Receiver<Arc<Servers>>,
     pub approvals: watch::Receiver<Arc<Approvals>>,
+    pub configs: Watched,
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
     /// [`bind`] in the daemon.
@@ -47,8 +43,9 @@ pub async fn run(mut parts: Parts) {
             Err(err) => err,
         };
         let servers = Arc::clone(&parts.servers.borrow());
+        let configs = Arc::clone(&parts.configs.borrow());
         let approvals = Arc::clone(&parts.approvals.borrow());
-        let declared = !targets(roots(&servers), &approvals).is_empty();
+        let declared = !targets(roots(&servers), &configs, &approvals).is_empty();
         let said = cause(&err);
         let check = jiyu_core::health::interception_held(said.clone(), declared);
         if reported.as_ref() != Some(&check) {
@@ -70,8 +67,8 @@ pub async fn run(mut parts: Parts) {
     tracing::info!(%addr, "listening for the browser `jiyu browser` starts");
     let targets = Targets {
         servers: parts.servers,
+        configs: parts.configs,
         approvals: parts.approvals,
-        held: Mutex::new(None),
     };
     parts.publish.send_replace(Some(addr));
     super::health::send(&parts.core, Item::Interception, Check::Ok).await;
@@ -113,23 +110,20 @@ fn cause(err: &io::Error) -> String {
 
 struct Targets {
     servers: watch::Receiver<Arc<Servers>>,
+    configs: Watched,
     approvals: watch::Receiver<Arc<Approvals>>,
-    held: Mutex<Option<(Instant, BTreeSet<String>)>>,
 }
 
 impl Targets {
     fn contains(&self, host: &str) -> bool {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stale = held.as_ref().is_none_or(|(at, _)| at.elapsed() >= FRESH_FOR);
-        if stale {
-            let servers = Arc::clone(&self.servers.borrow());
-            let approvals = Arc::clone(&self.approvals.borrow());
-            *held = Some((Instant::now(), targets(roots(&servers), &approvals)));
-        }
-        held.as_ref().is_some_and(|(_, targets)| targets.contains(host))
+        let servers = Arc::clone(&self.servers.borrow());
+        let configs = Arc::clone(&self.configs.borrow());
+        let approvals = Arc::clone(&self.approvals.borrow());
+        roots(&servers).into_iter().any(|root| {
+            configs
+                .approved(root, &approvals)
+                .is_some_and(|settings| settings.intercept.contains(host))
+        })
     }
 }
 
@@ -145,26 +139,37 @@ fn roots(servers: &Servers) -> BTreeSet<&Path> {
         .collect()
 }
 
-/// The domains the approved configs among `roots` declare, as they were
-/// approved: a config that is unapproved, or changed since, declares none.
-pub fn targets<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approvals) -> BTreeSet<String> {
+pub fn targets<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+    configs: &Configs,
+    approvals: &Approvals,
+) -> BTreeSet<String> {
     roots
         .into_iter()
-        .filter_map(|root| crate::approval::approved(approvals, root))
-        .flat_map(|file| file.settings().intercept().to_vec())
-        .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|domain| !domain.is_empty())
+        .filter_map(|root| configs.approved(root, approvals))
+        .flat_map(|settings| settings.intercept.iter().cloned())
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
     use super::*;
 
     fn project(text: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("jiyu.toml"), text).unwrap();
         dir
+    }
+
+    fn read<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approvals) -> Configs {
+        Configs::read(
+            roots.into_iter().map(Path::to_path_buf),
+            approvals,
+            crate::approval::read,
+        )
     }
 
     fn approve(approvals: &mut Approvals, root: &Path) {
@@ -186,6 +191,7 @@ mod tests {
         let mut approvals = Approvals::default();
         approve(&mut approvals, shop.path());
         let (approved, approvals) = watch::channel(Arc::new(approvals));
+        let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals.borrow())));
         let (_servers, servers) = watch::channel(Arc::new(Servers {
             stopped: vec![jiyu_api::StoppedName {
                 url: String::new(),
@@ -207,6 +213,7 @@ mod tests {
             proxy: super::super::reserve::no_proxy(),
             servers,
             approvals,
+            configs,
             core,
             ca_dir: ca.path().to_owned(),
             take: Box::new({
@@ -261,11 +268,14 @@ mod tests {
         let blog = project("intercept = [\"auth.example.org\"]\n");
         let mut approvals = Approvals::default();
         let roots = [shop.path(), blog.path()];
-        assert!(targets(roots, &approvals).is_empty(), "nothing is approved yet");
+        assert!(
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
+            "nothing is approved yet"
+        );
 
         approve(&mut approvals, shop.path());
         assert_eq!(
-            targets(roots, &approvals),
+            targets(roots, &read(roots, &approvals), &approvals),
             BTreeSet::from(["api.dev.example.com".to_owned()])
         );
 
@@ -275,7 +285,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            targets(roots, &approvals).is_empty(),
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
             "a config changed since it was approved declares nothing"
         );
     }
