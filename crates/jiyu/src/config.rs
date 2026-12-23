@@ -151,115 +151,7 @@ const NOT_BUILT: [(&str, &str); 0] = [];
 pub struct ProjectConfig {
     pub dev_commands: Vec<String>,
     pub services: std::collections::BTreeMap<String, u16>,
-    /// Needs no approval (ADR 0016): it can only take a URL away from the
-    /// project's own servers.
     pub ignore: Ignore,
-    /// Needs approval: it changes what the browser's requests show an API.
-    /// Read only from [`crate::approval::approved`].
-    pub unified_origin: jiyu_core::unified::UnifiedOrigin,
-    /// Needs approval (ADR 0038): the `Origin` and `Referer` an API is
-    /// shown, by the API as `jiyu cors` names it.
-    pub rewrite: std::collections::BTreeMap<String, jiyu_core::rewrite::Rewrite>,
-    /// Needs approval (ADR 0038).
-    pub cors: Cors,
-    /// Needs approval: the external API domains intercepted in the browser
-    /// `jiyu browser` starts (ADR 0013, ADR 0039).
-    pub intercept: Vec<String>,
-    /// Needs approval (ADR 0041): the upstream URL each path prefix of the
-    /// worktree's names goes to in place of the dev server.
-    pub forward: std::collections::BTreeMap<String, String>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Cors {
-    /// The APIs jiyu allows the pages it serves by CORS for.
-    pub allow: Vec<String>,
-}
-
-impl ProjectConfig {
-    /// The approved content of a project's config, as settings.
-    pub fn of(file: &crate::approval::ProjectFile) -> Self {
-        parse(&file.path, &file.text).unwrap_or_default()
-    }
-
-    /// What it sets for the rewrites, the CORS allowance and the forwards,
-    /// for the proxy to use once it is approved (ADR 0038, ADR 0041).
-    pub fn approved(&self) -> jiyu_core::rewrite::Approved {
-        jiyu_core::rewrite::Approved {
-            rewrites: self.rewrite.clone(),
-            allow_cors: self.cors.allow.clone(),
-            forwards: self.forward.clone(),
-        }
-    }
-
-    /// Whether approving the config would turn something on.
-    pub fn needs_approval(&self) -> bool {
-        self.unified_origin.origin.is_some() || !self.approved().is_empty() || !self.intercept.is_empty()
-    }
-}
-
-/// `text` with `origin` as the `origin` of `[rewrite.<api>]`, written so
-/// that the rest of the file stays as it is. `None` when the result would
-/// not read back so, for a file written in a way this does not follow.
-pub fn with_origin(path: &Path, text: &str, api: &str, origin: &str) -> Option<String> {
-    let written = if path.extension().is_some_and(|e| e == "json") {
-        let mut value: serde_json::Value = if text.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(text).ok()?
-        };
-        value
-            .as_object_mut()?
-            .entry("rewrite")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()?
-            .entry(api)
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()?
-            .insert("origin".to_owned(), origin.into());
-        serde_json::to_string_pretty(&value).ok()? + "\n"
-    } else {
-        toml_with_origin(text, api, origin)
-    };
-    let read: ProjectConfig = parse(path, &written).ok()?;
-    let saved = read.rewrite.get(api)?.origin.as_deref();
-    (saved == Some(origin)).then_some(written)
-}
-
-fn toml_with_origin(text: &str, api: &str, origin: &str) -> String {
-    let quoted = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    let bare = !api.is_empty()
-        && api
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    let header = format!("[rewrite.{}]", if bare { api.to_owned() } else { quoted(api) });
-    let line = format!("origin = {}", quoted(origin));
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let table = |line: &str| line.split('#').next().unwrap_or("").trim().to_owned();
-    if let Some(at) = lines.iter().position(|l| table(l) == header) {
-        let end = lines[at + 1..]
-            .iter()
-            .position(|l| l.trim_start().starts_with('['))
-            .map_or(lines.len(), |n| at + 1 + n);
-        let existing = (at + 1..end).find(|&i| {
-            lines[i]
-                .trim_start()
-                .strip_prefix("origin")
-                .is_some_and(|rest| rest.trim_start().starts_with('='))
-        });
-        match existing {
-            Some(i) => lines[i] = line,
-            None => lines.insert(at + 1, line),
-        }
-    } else {
-        if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-            lines.push(String::new());
-        }
-        lines.push(header);
-        lines.push(line);
-    }
-    lines.join("\n") + "\n"
 }
 
 pub fn service_label(project: &ProjectConfig, port: u16) -> Option<Option<&str>> {
@@ -498,7 +390,7 @@ pub fn registers_trust() -> bool {
         .is_none_or(|config| config.trust)
 }
 
-fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
     if is_json(path) {
         Ok(serde_json::from_str(text)?)
     } else {
@@ -506,7 +398,7 @@ fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Res
     }
 }
 
-fn is_json(path: &Path) -> bool {
+pub(crate) fn is_json(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "json")
 }
 
@@ -671,127 +563,6 @@ mod tests {
         assert_eq!(service_label(&project, 5173), Some(None));
         assert_eq!(service_label(&project, 3000), Some(Some("api")));
         assert_eq!(service_label(&project, 4000), None);
-    }
-
-    #[test]
-    fn what_needs_approval_is_read_by_the_api() {
-        let project = project_settings(
-            Path::new("jiyu.toml"),
-            "[rewrite.api]\norigin = \"http://localhost:3000\"\n[rewrite.\"/api\"]\nreferer = \"http://localhost:3000/\"\n\
-             [cors]\nallow = [\"api\"]\n",
-        );
-        assert!(project.needs_approval());
-        let approved = project.approved();
-        assert_eq!(
-            approved.rewrites["api"].origin.as_deref(),
-            Some("http://localhost:3000")
-        );
-        assert_eq!(
-            approved.rewrites["/api"].referer.as_deref(),
-            Some("http://localhost:3000/")
-        );
-        assert_eq!(approved.allow_cors, ["api"]);
-        assert!(!project_settings(Path::new("jiyu.toml"), "[services]\nweb = 5173\n").needs_approval());
-
-        let forward = project_settings(
-            Path::new("jiyu.toml"),
-            "[forward]\n\"/api\" = \"https://dev-api.example.com\"\n",
-        );
-        assert!(forward.needs_approval(), "a forward sends requests elsewhere");
-        assert_eq!(forward.approved().forwards["/api"], "https://dev-api.example.com");
-    }
-
-    #[test]
-    fn an_origin_is_written_in_and_the_rest_of_the_file_kept() {
-        let toml = Path::new("jiyu.toml");
-        let origin = "http://localhost:3000";
-        assert_eq!(
-            with_origin(toml, "", "api", origin).as_deref(),
-            Some("[rewrite.api]\norigin = \"http://localhost:3000\"\n")
-        );
-        assert_eq!(
-            with_origin(toml, "# the team's\n[services]\nweb = 5173\n", "/api", origin).as_deref(),
-            Some(
-                "# the team's\n[services]\nweb = 5173\n\n[rewrite.\"/api\"]\norigin = \"http://localhost:3000\"\n"
-            )
-        );
-        assert_eq!(
-            with_origin(
-                toml,
-                "[rewrite.api] # dev API\nreferer = \"x\"\norigin = \"http://localhost:5173\"\n[cors]\nallow = [\"api\"]\n",
-                "api",
-                origin
-            )
-            .as_deref(),
-            Some(
-                "[rewrite.api] # dev API\nreferer = \"x\"\norigin = \"http://localhost:3000\"\n[cors]\nallow = [\"api\"]\n"
-            )
-        );
-        assert_eq!(
-            with_origin(toml, "", "fix-cart_api", origin).as_deref(),
-            Some("[rewrite.fix-cart_api]\norigin = \"http://localhost:3000\"\n"),
-            "a name TOML takes bare is written bare"
-        );
-        assert_eq!(
-            with_origin(
-                toml,
-                "[services]\nweb = 5173\n[rewrite.api]\nreferer = \"x\"\n",
-                "api",
-                origin
-            )
-            .as_deref(),
-            Some(
-                "[services]\nweb = 5173\n[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n"
-            ),
-            "a table without an origin gets one under its header"
-        );
-        assert_eq!(
-            with_origin(toml, "rewrite = { api = { origin = \"x\" } }\n", "api", origin),
-            None,
-            "written in a way a line cannot be added to"
-        );
-
-        let json = Path::new("jiyu.json");
-        let written = with_origin(json, "{\"services\": {\"web\": 5173}}", "api", origin).unwrap();
-        let read = project_settings(json, &written);
-        assert_eq!(read.rewrite["api"].origin.as_deref(), Some(origin));
-        assert_eq!(read.services["web"], 5173);
-    }
-
-    #[test]
-    fn an_origin_goes_under_a_rewrite_table_that_has_none_yet() {
-        assert_eq!(
-            with_origin(
-                Path::new("jiyu.toml"),
-                "[rewrite.api]\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n",
-                "api",
-                "http://localhost:3000"
-            )
-            .as_deref(),
-            Some(
-                "[rewrite.api]\norigin = \"http://localhost:3000\"\nreferer = \"x\"\n\n[cors]\nallow = [\"api\"]\n"
-            )
-        );
-    }
-
-    #[test]
-    fn a_json_config_that_is_empty_gets_the_origin_and_one_of_another_shape_is_left_alone() {
-        let json = Path::new("jiyu.json");
-        let origin = "http://localhost:3000";
-        let written = with_origin(json, "  \n", "api", origin).unwrap();
-        assert_eq!(
-            project_settings(json, &written).rewrite["api"].origin.as_deref(),
-            Some(origin)
-        );
-
-        for theirs in [
-            "[]",
-            "{\"rewrite\": []}",
-            "{\"rewrite\": {\"api\": 1}}",
-            "{\"services\": ",
-        ] {
-            assert_eq!(with_origin(json, theirs, "api", origin), None, "{theirs}");
-        }
     }
 
     #[test]
@@ -1123,7 +894,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod properties {
+pub(crate) mod properties {
     use proptest::prelude::*;
 
     use super::*;
@@ -1195,7 +966,7 @@ mod properties {
         )
     }
 
-    fn project_file() -> impl Strategy<Value = String> {
+    pub(crate) fn project_file() -> impl Strategy<Value = String> {
         toml_file(
             &[
                 "",
@@ -1217,32 +988,6 @@ mod properties {
                 "unheard_of",
             ],
         )
-    }
-
-    fn same_rest(before: &ProjectConfig, after: &ProjectConfig, api: &str) -> bool {
-        let others = |config: &ProjectConfig| {
-            config
-                .rewrite
-                .iter()
-                .filter(|(name, _)| *name != api)
-                .map(|(name, rewrite)| (name.clone(), rewrite.clone()))
-                .collect::<Vec<_>>()
-        };
-        let mine = |config: &ProjectConfig| {
-            config
-                .rewrite
-                .get(api)
-                .map_or_default(|rewrite| (rewrite.referer.clone(), rewrite.unknown.clone()))
-        };
-        before.dev_commands == after.dev_commands
-            && before.services == after.services
-            && before.ignore == after.ignore
-            && before.unified_origin == after.unified_origin
-            && before.cors.allow == after.cors.allow
-            && before.intercept == after.intercept
-            && before.forward == after.forward
-            && others(before) == others(after)
-            && mine(before) == mine(after)
     }
 
     proptest! {
@@ -1290,39 +1035,8 @@ mod properties {
 
         #[test]
         fn any_project_config_is_read_or_defaulted_without_panicking(text in project_file()) {
-            let project = project_settings(Path::new("jiyu.toml"), &text);
-            let _ = project.needs_approval();
+            let _ = project_settings(Path::new("jiyu.toml"), &text);
             let _ = project_settings(Path::new("jiyu.json"), &text);
-        }
-
-        #[test]
-        fn an_origin_written_into_a_project_config_keeps_the_rest_of_it(
-            text in project_file(),
-            api in prop_oneof![Just("api".to_owned()), "(\\PC|\\n|\\\\){0,10}"],
-            origin in "(\\PC|\\n|\\\\){0,24}",
-        ) {
-            let toml = Path::new("jiyu.toml");
-            let Ok(before) = parse::<ProjectConfig>(toml, &text) else {
-                return Ok(());
-            };
-            if let Some(written) = with_origin(toml, &text, &api, &origin) {
-                let after: ProjectConfig = parse(toml, &written).unwrap();
-                prop_assert!(same_rest(&before, &after, &api), "{text:?} became {written:?}");
-            }
-        }
-
-        #[test]
-        fn an_origin_is_always_written_into_a_project_config_that_has_no_rewrite(
-            api in "\\PC{0,10}",
-            origin in "\\PC{0,24}",
-            json in any::<bool>(),
-        ) {
-            let path = Path::new(if json { "jiyu.json" } else { "jiyu.toml" });
-            let text = if json { "{\"services\": {\"web\": 5173}}" } else { "[services]\nweb = 5173\n" };
-            let written = with_origin(path, text, &api, &origin);
-            prop_assert!(written.is_some(), "{api:?} {origin:?}");
-            let read = project_settings(path, &written.unwrap());
-            prop_assert_eq!(read.services.get("web"), Some(&5173));
         }
     }
 }

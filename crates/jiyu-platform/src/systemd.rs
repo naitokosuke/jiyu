@@ -1,0 +1,425 @@
+use std::ffi::CString;
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const UNIT: &str = "jiyu.service";
+
+pub const MARK: &str = "JIYU_SERVICE";
+
+const CAPABILITY: &str = "cap_net_bind_service=+ep";
+
+const PRIVATE: u32 = 0o700;
+
+const SUDO: [&str; 2] = ["/usr/bin/sudo", "/run/wrappers/bin/sudo"];
+
+const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
+const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
+const CAP_NET_BIND_SERVICE: u32 = 10;
+
+pub fn unit_path(home: &Path) -> PathBuf {
+    home.join(".config/systemd/user").join(UNIT)
+}
+
+pub fn binary_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin").join("jiyu")
+}
+
+#[derive(Clone, Debug)]
+pub struct Unit {
+    pub program: PathBuf,
+    pub log: PathBuf,
+    pub environment: Vec<(String, String)>,
+}
+
+impl Unit {
+    pub fn text(&self) -> String {
+        let mut out =
+            String::from("[Unit]\nDescription=jiyu, stable HTTPS URLs for dev servers\n\n[Service]\n");
+        let _ = writeln!(
+            out,
+            "ExecStart={} daemon run",
+            quote(&self.program.to_string_lossy())
+        );
+        let mark = (MARK.to_owned(), crate::service::LABEL.to_owned());
+        for (key, value) in std::iter::once(&mark).chain(&self.environment) {
+            let _ = writeln!(out, "Environment={}", quote(&format!("{key}={value}")));
+        }
+        out.push_str("Restart=on-failure\nRestartSec=10\n");
+        let log = specifiers(&self.log.to_string_lossy());
+        let _ = writeln!(out, "StandardOutput=append:{log}\nStandardError=append:{log}");
+        out.push_str("\n[Install]\nWantedBy=default.target\n");
+        out
+    }
+}
+
+fn specifiers(text: &str) -> String {
+    text.replace('%', "%%")
+}
+
+fn quote(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        specifiers(&text.replace('\\', "\\\\").replace('"', "\\\""))
+    )
+}
+
+pub fn start() -> io::Result<Result<(), String>> {
+    if let Err(err) = systemctl(&["daemon-reload"])? {
+        return Ok(Err(err));
+    }
+    systemctl(&["enable", "--now", UNIT])
+}
+
+pub fn stop() -> io::Result<Result<(), String>> {
+    systemctl(&["stop", UNIT])
+}
+
+pub fn disable() -> io::Result<Result<(), String>> {
+    systemctl(&["disable", "--now", UNIT])
+}
+
+pub fn forget() -> io::Result<Result<(), String>> {
+    systemctl(&["daemon-reload"])
+}
+
+pub fn is_active() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", UNIT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn systemctl(args: &[&str]) -> io::Result<Result<(), String>> {
+    let output = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| io::Error::new(err.kind(), format!("running systemctl --user: {err}")))?;
+    Ok(if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    })
+}
+
+pub fn install_binary(source: &Path, copy: &Path) -> io::Result<bool> {
+    if same_contents(source, copy)? && is_private(copy)? {
+        return Ok(false);
+    }
+    let dir = copy
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the copy has no directory"))?;
+    crate::private::create_dir(dir)?;
+    let staging = copy.with_extension("new");
+    fs::copy(source, &staging)?;
+    fs::set_permissions(&staging, fs::Permissions::from_mode(PRIVATE))?;
+    fs::rename(&staging, copy)?;
+    Ok(true)
+}
+
+pub fn is_copy_of(copy: &Path, source: &Path) -> io::Result<bool> {
+    same_contents(source, copy)
+}
+
+fn same_contents(source: &Path, copy: &Path) -> io::Result<bool> {
+    let copy_len = match fs::metadata(copy) {
+        Ok(meta) => meta.len(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if fs::metadata(source)?.len() != copy_len {
+        return Ok(false);
+    }
+    Ok(fs::read(source)? == fs::read(copy)?)
+}
+
+fn is_private(copy: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(copy)?;
+    Ok(meta.file_type().is_file() && meta.mode() & 0o7777 == PRIVATE)
+}
+
+pub fn remove_binary(copy: &Path) -> io::Result<bool> {
+    match fs::remove_file(copy) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "getxattr writes at most the length of the buffer it is given, and both strings are NUL-terminated"
+)]
+pub fn binds_low_ports(path: &Path) -> io::Result<bool> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let name = c"security.capability";
+    let mut buf = [0u8; 64];
+    let read = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    let Ok(read) = usize::try_from(read) else {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENODATA | libc::ENOTSUP) => Ok(false),
+            _ => Err(err),
+        };
+    };
+    Ok(grants_low_ports(buf.get(..read).unwrap_or_default()))
+}
+
+fn grants_low_ports(xattr: &[u8]) -> bool {
+    let word = |at: usize| {
+        xattr
+            .get(at..at + 4)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let Some(magic) = word(0) else {
+        return false;
+    };
+    let needed = match magic & VFS_CAP_REVISION_MASK {
+        0x0100_0000 => 12,
+        0x0200_0000 => 20,
+        0x0300_0000 => 24,
+        _ => return false,
+    };
+    if xattr.len() < needed || magic & VFS_CAP_FLAGS_EFFECTIVE == 0 {
+        return false;
+    }
+    word(4).is_some_and(|permitted| permitted & (1 << CAP_NET_BIND_SERVICE) != 0)
+}
+
+fn open_copy(copy: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(copy)?;
+    let meta = file.metadata()?;
+    let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()));
+    if !meta.file_type().is_file() {
+        return refuse("it is not a regular file");
+    }
+    if meta.uid() != crate::current_uid() {
+        return refuse("it is not owned by you");
+    }
+    if meta.mode() & 0o7777 != PRIVATE {
+        return refuse("its mode is not 0700");
+    }
+    Ok(file)
+}
+
+fn still_at(file: &fs::File, path: &Path) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.dev() == opened.dev() && meta.ino() == opened.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn first_present<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|path| Path::new(path).is_file())
+}
+
+pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
+    let file = match open_copy(copy) {
+        Ok(file) => file,
+        Err(err) => return Ok(Err(format!("refusing to grant {}: {err}", copy.display()))),
+    };
+    let real = fs::canonicalize(copy)?;
+    if !still_at(&file, &real)? {
+        return Ok(Err(format!(
+            "refusing to grant {}: it was replaced while it was checked",
+            copy.display()
+        )));
+    }
+    let Some(sudo) = first_present(&SUDO) else {
+        return Ok(Err(format!(
+            "no sudo at {}; run `setcap {CAPABILITY} {}` as root, then `jiyu init` again",
+            SUDO.join(" or "),
+            real.display()
+        )));
+    };
+    let status = Command::new(sudo)
+        .arg("setcap")
+        .arg(CAPABILITY)
+        .arg(&real)
+        .stdin(Stdio::inherit())
+        .status()
+        .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))?;
+    if !still_at(&file, &real)? {
+        return Ok(Err(format!(
+            "{shown} was replaced while sudo ran, so the capability may be on another file; check it with `getcap {shown}`",
+            shown = real.display()
+        )));
+    }
+    Ok(if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "`sudo setcap {CAPABILITY} {}` did not succeed ({status})",
+            real.display()
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit() -> Unit {
+        Unit {
+            program: PathBuf::from("/home/a/.local/share/jiyu/bin/jiyu"),
+            log: PathBuf::from("/home/a/.local/state/jiyu/daemon.log"),
+            environment: vec![("XDG_DATA_HOME".into(), "/home/a/data".into())],
+        }
+    }
+
+    fn xattr(magic: u32, permitted: u32, len: usize) -> Vec<u8> {
+        let mut bytes = magic.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&permitted.to_le_bytes());
+        bytes.resize(len, 0);
+        bytes
+    }
+
+    #[test]
+    fn the_unit_runs_the_copy_at_login_and_after_a_crash() {
+        let text = unit().text();
+        assert!(text.contains("ExecStart=\"/home/a/.local/share/jiyu/bin/jiyu\" daemon run\n"));
+        assert!(text.contains("Restart=on-failure\n"));
+        assert!(text.contains("WantedBy=default.target\n"));
+        assert!(text.contains("StandardOutput=append:/home/a/.local/state/jiyu/daemon.log\n"));
+        assert!(text.contains("Environment=\"XDG_DATA_HOME=/home/a/data\"\n"));
+        assert!(text.contains(&format!("Environment=\"{MARK}={}\"\n", crate::service::LABEL)));
+    }
+
+    #[test]
+    fn a_path_with_quotes_and_percent_signs_stays_one_argument() {
+        let text = Unit {
+            program: PathBuf::from("/home/a b/100%/\"x\"/jiyu"),
+            ..unit()
+        }
+        .text();
+        assert!(
+            text.contains("ExecStart=\"/home/a b/100%%/\\\"x\\\"/jiyu\" daemon run\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_an_effective_bind_capability_counts() {
+        let bind = 1 << CAP_NET_BIND_SERVICE;
+        assert!(grants_low_ports(&xattr(0x0200_0001, bind, 20)));
+        assert!(grants_low_ports(&xattr(0x0300_0001, bind, 24)));
+        assert!(grants_low_ports(&xattr(0x0100_0001, bind, 12)));
+        assert!(!grants_low_ports(&xattr(0x0200_0000, bind, 20)), "not effective");
+        assert!(
+            !grants_low_ports(&xattr(0x0200_0001, 1 << 12, 20)),
+            "another capability"
+        );
+        assert!(!grants_low_ports(&xattr(0x0200_0001, bind, 12)), "cut short");
+        assert!(
+            !grants_low_ports(&xattr(0x0900_0001, bind, 24)),
+            "unknown revision"
+        );
+        assert!(!grants_low_ports(&[]));
+    }
+
+    #[test]
+    fn a_plain_file_has_no_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jiyu");
+        fs::write(&file, b"binary").unwrap();
+        assert!(!binds_low_ports(&file).unwrap());
+    }
+
+    #[test]
+    fn the_copy_is_written_once_and_left_alone_while_it_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        fs::write(&source, b"first").unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+
+        assert!(install_binary(&source, &copy).unwrap());
+        assert!(is_copy_of(&copy, &source).unwrap());
+        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(
+            !install_binary(&source, &copy).unwrap(),
+            "a matching copy keeps its capability"
+        );
+
+        fs::write(&source, b"second").unwrap();
+        assert!(!is_copy_of(&copy, &source).unwrap());
+        assert!(install_binary(&source, &copy).unwrap());
+        assert_eq!(fs::read(&copy).unwrap(), b"second");
+
+        assert!(remove_binary(&copy).unwrap());
+        assert!(!remove_binary(&copy).unwrap());
+    }
+
+    #[test]
+    fn a_matching_copy_that_others_can_run_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        fs::write(&source, b"binary").unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        install_binary(&source, &copy).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(install_binary(&source, &copy).unwrap());
+        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(open_copy(&copy).is_ok());
+        assert!(!install_binary(&source, &copy).unwrap());
+    }
+
+    #[test]
+    fn only_the_owners_private_copy_is_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        fs::write(&source, b"binary").unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        install_binary(&source, &copy).unwrap();
+        assert!(open_copy(&copy).is_ok());
+
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open_copy(&copy).is_err(), "others could run it");
+        assert!(grant_low_ports(&copy).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_symlink_in_place_of_the_copy_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("python3");
+        fs::write(&target, b"interpreter").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        let copy = binary_path(&dir.path().join("data"));
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &copy).unwrap();
+
+        assert!(open_copy(&copy).is_err());
+        let refused = grant_low_ports(&copy).unwrap().unwrap_err();
+        assert!(refused.contains("refusing"), "{refused}");
+    }
+
+    #[test]
+    fn sudo_is_the_first_fixed_path_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("wrappers-sudo");
+        fs::write(&wrapper, b"sudo").unwrap();
+        let missing = dir.path().join("usr-bin-sudo");
+        let (wrapper, missing) = (wrapper.to_str().unwrap(), missing.to_str().unwrap());
+
+        assert_eq!(first_present(&[missing, wrapper]), Some(wrapper));
+        assert_eq!(first_present(&[wrapper, missing]), Some(wrapper));
+        assert_eq!(first_present(&[missing]), None);
+        assert_eq!(first_present(&[dir.path().to_str().unwrap()]), None);
+        assert_eq!(first_present(&[]), None);
+    }
+}
