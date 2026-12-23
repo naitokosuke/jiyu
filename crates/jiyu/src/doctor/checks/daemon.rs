@@ -21,11 +21,13 @@ pub(super) fn daemon_finding(
             title: "Daemon",
             state: unset,
             detail: format!(
-                "running by hand (jiyu {}){}; it will not start at login",
+                "running by hand (jiyu {}){}; it will not start at login\n\
+                 stop it with Ctrl-C where `jiyu daemon run` is running, \
+                 then `jiyu doctor --fix` starts it at login",
                 status.daemon_version,
                 resources(status.usage)
             ),
-            fix: Some(Fix::Agent),
+            fix: None,
         },
         (None, _) => Finding {
             title: "Daemon",
@@ -219,7 +221,10 @@ mod tests {
         assert_eq!(restart.fix, Some(Fix::RestartDaemon));
 
         let by_hand = daemon_finding(Some(&mine), false, true, State::Failing);
-        assert_eq!((by_hand.state, by_hand.fix), (State::Failing, Some(Fix::Agent)));
+        assert_eq!((by_hand.state, by_hand.fix), (State::Failing, None));
+        assert!(by_hand.detail.contains("Ctrl-C"), "{}", by_hand.detail);
+        let json = serde_json::to_value(crate::doctor::report_json(std::slice::from_ref(&by_hand))).unwrap();
+        assert_eq!(json["findings"][0]["fix"], serde_json::Value::Null);
         assert!(
             by_hand.detail.starts_with("running by hand"),
             "{}",
