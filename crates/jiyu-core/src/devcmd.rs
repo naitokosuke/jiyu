@@ -191,12 +191,10 @@ fn is_runtime_option(word: &str) -> bool {
     word.starts_with('-') && !NOT_FOLLOWED_BY_A_SCRIPT.contains(&word)
 }
 
+const SCRIPT_EXTENSIONS: [&str; 4] = [".js", ".cjs", ".mjs", ".ts"];
+
 fn is_script(word: &str) -> bool {
-    word.contains('/')
-        || is_python_script(word)
-        || [".js", ".cjs", ".mjs", ".ts"]
-            .iter()
-            .any(|ext| word.ends_with(ext))
+    word.contains('/') || is_python_script(word) || SCRIPT_EXTENSIONS.iter().any(|ext| word.ends_with(ext))
 }
 
 fn is_python_script(file: &str) -> bool {
@@ -219,7 +217,10 @@ fn script_name(path: &str) -> String {
     if is_python_script(file) {
         return file.to_owned();
     }
-    let stem = file.split('.').next().unwrap_or(file);
+    let stem = SCRIPT_EXTENSIONS
+        .iter()
+        .find_map(|ext| file.strip_suffix(ext))
+        .unwrap_or(file);
     let stem = stem.strip_suffix("-cli").unwrap_or(stem);
     stem.strip_suffix("-wrapped").unwrap_or(stem).to_owned()
 }
@@ -320,6 +321,26 @@ mod tests {
             ["manage.py", "runserver"]
         );
         assert!(shown(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_scripts_own_extension_is_left_out_of_its_name() {
+        assert_eq!(shown(&argv("node api.server.js")), ["api.server"]);
+        assert_eq!(shown(&argv("node /src/api.worker.mjs")), ["api.worker"]);
+        assert_eq!(shown(&argv("node /opt/pnpm/bin/pnpm.cjs dev")), ["pnpm", "dev"]);
+        assert_eq!(shown(&argv("node server.ts")), ["server"]);
+        assert_eq!(
+            shown(&argv("python3 /nix/store/x/bin/.uvicorn-wrapped main:app")),
+            ["uvicorn", "main:app"]
+        );
+
+        let commands = DevCommands::new(&[], &["node server.dev.js".to_owned()]);
+        assert_eq!(
+            commands.find(&[argv("/usr/local/bin/node server.dev.js")]),
+            Some("node server.dev.js")
+        );
+        assert_eq!(commands.find(&[argv("node server.prod.js")]), None);
+        assert_eq!(commands.find(&[argv("node server.js")]), None);
     }
 
     #[test]
