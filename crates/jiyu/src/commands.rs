@@ -397,6 +397,12 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         Err(rejected) => rejected,
     };
     print!("{}", crate::ca::report(&outcome, &root));
+    if let Err(err) = ssr::Files::locate().and_then(|files| files.write_bundle()) {
+        crate::report::error(format!(
+            "{}; Python, Ruby and curl keep the old CA in repositories until the daemon restarts",
+            crate::report::said(&err)
+        ));
+    }
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
         Ok(ExitCode::SUCCESS)
