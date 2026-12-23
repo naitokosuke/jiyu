@@ -833,7 +833,7 @@ Rust は、`rust-toolchain.toml` で 1.100.1 に固定します。
 
 Intel の Mac では jiyu を自分でビルドする必要があります ([配布形式](#配布形式))。
 そのため、この版はそのまま、その利用者に必要な版です。
-`cargo xtask ci` が使う cargo-deny は、開発用のシェルがインストールします。
+`cargo xtask ci` が使う cargo-deny と、もう一方の OS の lint に使う cargo-zigbuild と zig は、開発用のシェルがインストールします。
 
 `playground` は、別の flake を持ちます。
 Vite+ は nix-vite-plus から、ほかのランタイム (Node.js、pnpm、Bun、Go、Ruby、PHP、Elixir、Python) は nixpkgs-unstable から取得します。

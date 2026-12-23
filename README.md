@@ -99,6 +99,7 @@ Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pu
 ## Development
 
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
+It also lints the other OS, `x86_64-unknown-linux-gnu` on a Mac and `aarch64-apple-darwin` on Linux, through `cargo-zigbuild clippy`, so code behind `#[cfg(target_os = ...)]` and its tests compile for both before a push; `nix develop` has cargo-zigbuild and zig, and GitHub Actions skips this one check because it runs `cargo xtask ci` on both OSes natively
 `cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the `mutants` job after the push
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
 `cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, squash merges included, with their branches; it leaves locked ones, ones with changes, and detached ones alone

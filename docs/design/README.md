@@ -943,6 +943,22 @@ Chromium が引数どおりにプロキシと鍵の指定を使い、ふだん�
 
 CI は、macOS と Linux で、フォーマット、lint、テストを回します。
 
+`cargo xtask ci` は、手元の OS に加えて、もう一方の OS を対象に clippy を回します (lint-other-os)。
+Mac では `x86_64-unknown-linux-gnu` (`check` のジョブのランナー) を、Linux では `aarch64-apple-darwin` (`check-macos` のジョブのランナー) を対象にします。
+`#[cfg(target_os = ...)]` で片方の OS に寄せたコードと、それを呼ぶテストの `cfg` が食い違うと、手元の OS では通り、もう一方の OS のジョブで初めて落ちるためです。
+#503 が `service()` を Linux 以外に限ったときに、そのテストが Linux のビルドを壊し、ブランチを取り込んでいた #595 と #499 も一緒に落ちました (#624)。
+push の前に両方の OS でコンパイルが通ることを確かめれば、CI の失敗と、その修正と再実行にかかる時間を省けます。
+
+素の `cargo clippy --target` は使えません。
+`aws-lc-sys` と `ring` がビルドスクリプトで C をコンパイルし、手元の C コンパイラはもう一方の OS を対象にできないためです。
+`cargo-zigbuild clippy` は、zig を C コンパイラに使います。
+zig は両方の OS のヘッダーを持ち、check はリンクしないため、macOS の SDK も要りません。
+cargo-zigbuild と zig は開発用のシェル (`flake.nix`) が入れ、両方の対象の std は `rust-toolchain.toml` の `targets` が入れます。
+
+GitHub Actions では lint-other-os を飛ばします。
+CI は `cargo xtask ci` を Linux と macOS の両方でそのまま回しており、それは cross の check より強い確認だからです。
+xtask のテストが、両方の OS のジョブがあることを確かめるため、この省略はジョブより長くは残りません。
+
 miri は nightly を要するため、`cargo xtask ci` に入れません。
 別のジョブで、OS を呼ばずに生ポインタを触る `unsafe` を通るテストだけを回します。
 外部関数の手前で止まる `unsafe` は、miri が届かないものとして [検証の道具の記録](../tech-notes/verification-tools-2026-09.md#miri) に挙げます。
