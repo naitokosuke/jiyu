@@ -195,8 +195,6 @@ fn open_shells_note() -> String {
 }
 
 fn ca_step(ask: &Asker) -> anyhow::Result<()> {
-    let dir = ca::dir()?;
-    let root = jiyu_pki::ca::root_path(&dir);
     // What the keychain holds decides, not what is left on disk: removing
     // jiyu's files first, or saying no to this step once, must not leave a
     // trusted certificate behind that nothing mentions again.
@@ -216,7 +214,7 @@ fn ca_step(ask: &Asker) -> anyhow::Result<()> {
         println!("- Kept. The System keychain still trusts jiyu's CA.");
         return Ok(());
     }
-    match trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME) {
+    match trust::unregister(jiyu_pki::ca::ROOT_NAME) {
         Ok(()) => println!("✓ jiyu's root CA is out of the System keychain."),
         Err(err) => println!("{}", ca::removal_failed(&err)),
     }

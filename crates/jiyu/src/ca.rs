@@ -38,9 +38,8 @@ pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
 /// A new CA for `tld` in place of the one in `dir`, with the old root taken
 /// out of the trust store first when `untrust_old`.
 pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
-    let root = jiyu_pki::ca::root_path(dir);
     if untrust_old && !trust::installed(jiyu_pki::ca::ROOT_NAME).is_empty() {
-        trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
+        trust::unregister(jiyu_pki::ca::ROOT_NAME)
             .map_err(|err| anyhow::anyhow!("removing the old CA from the trust store failed: {err}"))?;
     }
     jiyu_pki::ca::remove(dir)

@@ -92,14 +92,12 @@ fn quoted(word: &str) -> String {
 
 /// The trust setting is keyed on the certificate, so it is removed first;
 /// deleting the certificate alone would leave a setting pointing at nothing.
-pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustError> {
+pub fn unregister(common_name: &str) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
-    if let Some(root) = root.filter(|root| root.exists()) {
-        untrust_command(root).status()?;
-    }
-    for hash in installed(common_name) {
+    for (hash, certificate) in found(common_name) {
+        crate::feed(&mut untrust_command(), format!("{certificate}\n").as_bytes())?;
         let status = delete_command(&hash).status()?;
         if !status.success() {
             return Err(TrustError::Refused(status));
@@ -112,6 +110,10 @@ pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustErr
 /// Removing by fingerprint takes exactly the certificates that are there,
 /// rather than trusting a name to mean one thing.
 pub fn installed(common_name: &str) -> Vec<String> {
+    found(common_name).into_iter().map(|(hash, _)| hash).collect()
+}
+
+fn found(common_name: &str) -> Vec<(String, String)> {
     if !is_supported() {
         return Vec::new();
     }
@@ -121,7 +123,7 @@ pub fn installed(common_name: &str) -> Vec<String> {
     named_exactly(&String::from_utf8_lossy(&output.stdout), common_name)
 }
 
-fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
+fn named_exactly(printed: &str, common_name: &str) -> Vec<(String, String)> {
     fingerprinted(printed)
         .filter(|(_, block)| {
             x509_parser::pem::parse_x509_pem(block.as_bytes()).is_ok_and(|(_, pem)| {
@@ -135,7 +137,7 @@ fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
                 })
             })
         })
-        .map(|(hash, _)| hash.to_owned())
+        .map(|(hash, block)| (hash.to_owned(), block.to_owned()))
         .collect()
 }
 
@@ -307,13 +309,13 @@ fn register_command(root: &Path) -> Command {
     command
 }
 
-fn untrust_command(root: &Path) -> Command {
+fn untrust_command() -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("/usr/bin/security")
         .arg("remove-trusted-cert")
         .arg("-d")
-        .arg(root);
+        .arg(STDIN);
     command
 }
 
@@ -345,16 +347,11 @@ mod tests {
 
     #[test]
     fn takes_the_trust_setting_out_before_the_certificate() {
-        let untrust = untrust_command(Path::new("/data/ca/root.pem"));
+        let untrust = untrust_command();
         assert_eq!(untrust.get_program(), "/usr/bin/sudo");
         assert_eq!(
             args(&untrust),
-            [
-                "/usr/bin/security",
-                "remove-trusted-cert",
-                "-d",
-                "/data/ca/root.pem"
-            ]
+            ["/usr/bin/security", "remove-trusted-cert", "-d", "/dev/stdin"]
         );
 
         // By fingerprint, not by name: a name can stand for several
@@ -406,7 +403,10 @@ mod tests {
             "SHA-256 hash: 01\nSHA-1 hash: 0A\n{longer}SHA-256 hash: 02\nSHA-1 hash: 0B\n{ours}\
              SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{ours}SHA-1 hash: \n{ours}"
         );
-        assert_eq!(named_exactly(&printed, "jiyu Local Root CA"), ["0B", "0D"]);
+        let found = named_exactly(&printed, "jiyu Local Root CA");
+        let hashes: Vec<_> = found.iter().map(|(hash, _)| hash.as_str()).collect();
+        assert_eq!(hashes, ["0B", "0D"]);
+        assert!(found.iter().all(|(_, block)| block == ours.trim()));
         assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
         assert!(named_exactly(ours, "jiyu Local Root CA").is_empty());
     }
@@ -427,7 +427,11 @@ mod tests {
             .unwrap()
             .trim()
             .to_owned();
-        assert_eq!(named_exactly(&printed, "ISRG Root X1"), [hash]);
+        let found: Vec<_> = named_exactly(&printed, "ISRG Root X1")
+            .into_iter()
+            .map(|(hash, _)| hash)
+            .collect();
+        assert_eq!(found, [hash]);
     }
 
     #[test]
@@ -435,6 +439,19 @@ mod tests {
         let args = crate::args(&registration());
         assert!(args.contains(&"add-trusted-cert".to_owned()), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some(STDIN));
+    }
+
+    #[test]
+    fn the_untrusted_root_reaches_security_on_a_pipe_rather_than_in_a_file() {
+        let args = crate::args(&untrust_command());
+        assert!(args.contains(&"remove-trusted-cert".to_owned()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some(STDIN));
+        assert!(
+            !args.iter().any(|arg| Path::new(arg)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pem"))),
+            "{args:?}"
+        );
     }
 
     #[test]
