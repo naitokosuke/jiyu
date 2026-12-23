@@ -3,7 +3,7 @@ use sigstore_verify::crypto::FulcioCiClaims;
 use sigstore_verify::trust_root::{SIGSTORE_PRODUCTION_TRUSTED_ROOT, TrustedRoot};
 use sigstore_verify::types::intoto::Statement;
 use sigstore_verify::types::{Bundle, SignatureContent};
-use sigstore_verify::{Error, VerificationPolicy};
+use sigstore_verify::{Error, IdentityMatcher, SubjectAltName, VerificationPolicy};
 
 pub const ARCHIVE: &str = "jiyu-aarch64-apple-darwin.tar.gz";
 pub const BUNDLE: &str = "jiyu-aarch64-apple-darwin.tar.gz.sigstore.json";
@@ -24,15 +24,22 @@ pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
         .with_context(|| format!("{BUNDLE} of {tag} is not a Sigstore bundle; nothing was changed"))?;
     let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
         .context("the Sigstore trusted root built into this jiyu does not parse")?;
-    let policy = VerificationPolicy::new(signer(tag), ISSUER);
+    let policy = VerificationPolicy::new(IdentityMatcher::Uri(signer(tag)), ISSUER);
     let result = sigstore_verify::verify(archive, &bundle, &policy, &root).map_err(|err| refusal(tag, &err))?;
-    if !(result.certificate_verified() && result.tlog_verified() && result.identity_policy_checked()) {
+    if !(result.certificate_verified()
+        && result.sct_verified()
+        && result.tlog_verified()
+        && result.identity_policy_checked()) {
         bail!("{tag} was not fully verified against its signature bundle; nothing was changed");
     }
     let certificate = result
         .certificate()
         .with_context(|| format!("{BUNDLE} of {tag} carries no signing certificate; nothing was changed"))?;
-    check_claims(tag, result.identity().map(|san| san.as_str()), &certificate.ci_claims)?;
+    let identity = match result.identity() {
+        Some(SubjectAltName::Uri(uri)) => Some(uri.as_str()),
+        _ => None,
+    };
+    check_claims(tag, identity, &certificate.ci_claims)?;
     check_statement(tag, &statement(tag, &bundle)?, &crate::approval::digest(archive))
 }
 
