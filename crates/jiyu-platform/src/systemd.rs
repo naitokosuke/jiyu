@@ -116,7 +116,7 @@ pub fn install_binary(source: &Path, copy: &Path) -> io::Result<bool> {
     let dir = copy
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the copy has no directory"))?;
-    fs::create_dir_all(dir)?;
+    crate::private::create_dir(dir)?;
     let staging = copy.with_extension("new");
     fs::copy(source, &staging)?;
     fs::set_permissions(&staging, fs::Permissions::from_mode(PRIVATE))?;

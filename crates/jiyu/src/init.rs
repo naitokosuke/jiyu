@@ -467,6 +467,12 @@ fn daemon_binary(grant: bool) -> anyhow::Result<std::path::PathBuf> {
                 "! {err}.\n  jiyu serves on 8480 and 8443 until `jiyu doctor --fix` tries again; \
                  setcap comes with libcap (libcap2-bin on Debian and Ubuntu)."
             );
+        } else if !systemd::is_copy_of(&copy, &exe)? {
+            anyhow::bail!(
+                "{shown} changed while sudo ran, so the capability may be on another binary; \
+                 check it with `getcap {shown}` and run `jiyu init` again",
+                shown = copy.display()
+            );
         }
     }
     Ok(copy)
