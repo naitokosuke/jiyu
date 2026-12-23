@@ -128,17 +128,17 @@ fn worktree_root(dir: &Path) -> Option<PathBuf> {
 }
 
 fn worktree_root_for(dir: &Path, me: u32) -> Option<PathBuf> {
-    let mut at = Some(dir);
-    while let Some(dir) = at {
-        if let Ok(dot_git) = fs::symlink_metadata(dir.join(".git"))
-            && let Ok(holder) = fs::metadata(dir)
-            && trusted(&[dot_git.uid(), holder.uid()], me)
-        {
-            return Some(canonical(dir));
-        }
-        at = dir.parent();
-    }
-    None
+    first_dot_git(dir, |dir| {
+        let dot_git = fs::symlink_metadata(dir.join(".git")).ok()?;
+        Some(fs::metadata(dir).is_ok_and(|holder| trusted(&[dot_git.uid(), holder.uid()], me)))
+    })
+}
+
+fn first_dot_git(dir: &Path, trusted_here: impl Fn(&Path) -> Option<bool>) -> Option<PathBuf> {
+    let (found, trusted) = dir
+        .ancestors()
+        .find_map(|dir| trusted_here(dir).map(|trusted| (dir, trusted)))?;
+    trusted.then(|| canonical(found))
 }
 
 fn trusted(owners: &[u32], me: u32) -> bool {
@@ -259,7 +259,11 @@ fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) 
 
 fn git_dir(worktree: &Path) -> Option<PathBuf> {
     let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
+    let kind = fs::symlink_metadata(&dot_git).ok()?;
+    if kind.is_symlink() {
+        return None;
+    }
+    if kind.is_dir() {
         return owned(&dot_git).then_some(dot_git);
     }
     let pointer = read_bounded(&dot_git, POINTER_LIMIT).ok()?;
@@ -833,6 +837,43 @@ mod tests {
         let dir = root.join("apps/api");
         assert_eq!(worktree_root_for(&dir, me), Some(root));
         assert_eq!(worktree_root_for(&dir, me.wrapping_add(1)), None);
+    }
+
+    #[test]
+    fn the_nearest_git_decides_and_an_untrusted_one_hides_the_repositories_around_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = canonical(tmp.path());
+        let inner = outer.join("inner");
+        let dir = inner.join("src");
+        fs::create_dir_all(&dir).unwrap();
+        let inner_foreign = |at: &Path| {
+            if at == inner.as_path() {
+                Some(false)
+            } else {
+                (at == outer.as_path()).then_some(true)
+            }
+        };
+        assert_eq!(first_dot_git(&dir, inner_foreign), None);
+        let outer_only = |at: &Path| (at == outer.as_path()).then_some(true);
+        assert_eq!(first_dot_git(&dir, outer_only), Some(outer.clone()));
+    }
+
+    #[test]
+    fn a_symlinked_git_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(root.join(".git"), elsewhere.join(".git")).unwrap();
+        assert!(git_dir(&root).is_some());
+        assert_eq!(git_dir(&elsewhere), None);
+
+        let pointer = tmp.path().join("pointer");
+        fs::write(&pointer, format!("gitdir: {}\n", root.join(".git").display())).unwrap();
+        let linked = tmp.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&pointer, linked.join(".git")).unwrap();
+        assert_eq!(git_dir(&linked), None);
     }
 
     #[test]
