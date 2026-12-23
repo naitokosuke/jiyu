@@ -51,10 +51,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSDictionary", "NSError", "NSObject", "NSArray", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationTrigger"] }
 
-# Linux reads its listeners through the crate; macOS reads them itself
-# (see listen/macos.rs), and keeps the crate to check that reading against.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-listeners.workspace = true
+# Both OSes read their listeners themselves; macOS keeps the crate to
+# check its reading against.
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 listeners.workspace = true
