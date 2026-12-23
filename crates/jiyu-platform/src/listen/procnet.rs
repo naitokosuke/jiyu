@@ -10,14 +10,14 @@ struct Row {
     inode: u64,
 }
 
-pub(super) fn serving(local: SocketAddr, peer: SocketAddr) -> Vec<u32> {
+pub(super) fn serving(local: SocketAddr, peer: SocketAddr, side: super::Side) -> Vec<u32> {
     let inodes: HashSet<u64> = ["/proc/net/tcp", "/proc/net/tcp6"]
         .into_iter()
         .filter_map(|table| std::fs::read_to_string(table).ok())
         .flat_map(|text| text.lines().skip(1).filter_map(row).collect::<Vec<_>>())
         .filter(|row| {
             if row.state == LISTEN {
-                super::covers(row.here, peer)
+                side == super::Side::Server && super::covers(row.here, peer)
             } else {
                 row.here == peer && row.there == local
             }

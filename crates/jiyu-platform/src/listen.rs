@@ -78,7 +78,7 @@ impl PeerOwners {
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let found = owner_of_peer(local, peer, last.get(&peer).copied());
+        let found = owner_of_peer(local, peer, last.get(&peer).copied(), Side::Server);
         match found {
             Some(pid) => last.insert(peer, pid),
             None => last.remove(&peer),
@@ -98,7 +98,7 @@ impl ClientOwners {
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let found = owner_of_peer(local, peer, *last);
+        let found = owner_of_peer(local, peer, *last, Side::Client);
         if found.is_some() {
             *last = found;
         }
@@ -106,10 +106,16 @@ impl ClientOwners {
     }
 }
 
-pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> Option<u32> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Server,
+    Client,
+}
+
+pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>, side: Side) -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
-        let serves = |pid: i32| macos::serves_peer(pid, local, peer);
+        let serves = |pid: i32| macos::serves_peer(pid, local, peer, side);
         if let Some(hinted) = hint.and_then(|pid| i32::try_from(pid).ok())
             && macos::owned_by_this_user(hinted)
             && serves(hinted)
@@ -124,7 +130,7 @@ pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = hint;
-        let pids = procnet::serving(local, peer);
+        let pids = procnet::serving(local, peer, side);
         let uid = crate::current_uid();
         let owners = Processes::new().inspect(&pids);
         pids.into_iter()
@@ -207,7 +213,7 @@ mod macos {
         end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr)
     }
 
-    pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr) -> bool {
+    pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr, side: super::Side) -> bool {
         socket_fds(pid)
             .iter()
             .filter_map(|fd| tcp_socket(pid, *fd))
@@ -217,7 +223,7 @@ mod macos {
                     return false;
                 };
                 if tcp.tcpsi_state == LISTEN {
-                    return super::covers(here, peer);
+                    return side == super::Side::Server && super::covers(here, peer);
                 }
                 here == peer && end(inet.insi_vflag, inet.insi_fport, &inet.insi_faddr) == Some(local)
             })
@@ -1145,10 +1151,22 @@ mod tests {
         let local = stream.local_addr().unwrap();
         let own = Some(std::process::id());
 
-        assert_eq!(owner_of_peer(local, peer, None), own, "before accept");
+        assert_eq!(
+            owner_of_peer(local, peer, None, Side::Server),
+            own,
+            "before accept"
+        );
         let (_accepted, _) = listener.accept().unwrap();
-        assert_eq!(owner_of_peer(local, peer, None), own, "after accept");
-        assert_eq!(owner_of_peer(local, peer, Some(1)), own, "a wrong hint");
+        assert_eq!(
+            owner_of_peer(local, peer, None, Side::Server),
+            own,
+            "after accept"
+        );
+        assert_eq!(
+            owner_of_peer(local, peer, Some(1), Side::Server),
+            own,
+            "a wrong hint"
+        );
 
         let owners = PeerOwners::default();
         assert_eq!(owners.owner(local, peer), own);
@@ -1158,7 +1176,7 @@ mod tests {
         let free = SocketAddr::from(([127, 0, 0, 1], peer.port()));
         let elsewhere = SocketAddr::from(([127, 0, 0, 1], local.port().wrapping_add(1)));
         assert_eq!(
-            owner_of_peer(elsewhere, free, own),
+            owner_of_peer(elsewhere, free, own, Side::Server),
             None,
             "nobody listens there now"
         );
@@ -1172,8 +1190,12 @@ mod tests {
         let local = accepted.local_addr().unwrap();
         let own = Some(std::process::id());
 
-        assert_eq!(owner_of_peer(local, client, None), own);
-        assert_eq!(owner_of_peer(local, client, Some(1)), own, "a wrong hint");
+        assert_eq!(owner_of_peer(local, client, None, Side::Client), own);
+        assert_eq!(
+            owner_of_peer(local, client, Some(1), Side::Client),
+            own,
+            "a wrong hint"
+        );
 
         let owners = ClientOwners::default();
         assert_eq!(owners.owner(local, client), own);
@@ -1186,6 +1208,23 @@ mod tests {
             own,
             "a stranger changes nothing for the next client"
         );
+    }
+
+    #[test]
+    fn a_listener_of_this_process_does_not_vouch_for_a_client_on_its_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap();
+        let local = SocketAddr::from(([127, 0, 0, 1], 8481));
+        let own = Some(std::process::id());
+
+        assert_eq!(owner_of_peer(local, port, None, Side::Server), own);
+        assert_eq!(owner_of_peer(local, port, None, Side::Client), None);
+        assert_eq!(
+            owner_of_peer(local, port, own, Side::Client),
+            None,
+            "with this process as the hint"
+        );
+        assert_eq!(ClientOwners::default().owner(local, port), None);
     }
 
     #[test]
