@@ -198,7 +198,7 @@ pub async fn url(all: bool, wait: Option<u64>) -> anyhow::Result<ExitCode> {
                 crate::report::failure(&crate::silence::explained(err));
                 return Ok(ExitCode::from(URL_UNAVAILABLE));
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(crate::silence::explained(err)),
         };
         // An agent that reads this URL would hold one that reaches nothing, so
         // it gets the reason and a failure instead (#106).
