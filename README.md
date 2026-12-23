@@ -31,7 +31,8 @@ jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Si
 Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
 
 It ships as a single binary for Apple Silicon, from a GitHub release
-The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:
+The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later
+From v0.2.0 on, it also checks the release's build attestation with `gh attestation verify` when `gh` is installed, and otherwise prints the command to check it by hand:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
