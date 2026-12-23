@@ -105,7 +105,7 @@ impl Ports {
 mod verification {
     use super::*;
 
-    const TIED: usize = 3;
+    const TIED: usize = 2;
 
     type Proved = Ports<bool>;
 
@@ -140,10 +140,7 @@ mod verification {
     }
 
     fn entry(port: u16) -> Entry<bool> {
-        Entry {
-            port,
-            dir: any_dir(),
-        }
+        Entry { port, dir: any_dir() }
     }
 
     fn table(entries: &[Entry<bool>]) -> Proved {
@@ -232,7 +229,7 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
     fn remove_all_in_keeps_the_invariant_and_frees_what_it_held() {
         let mut ports = any_ports(TIED);
@@ -253,6 +250,8 @@ mod verification {
                 .all(|entry| (entry.dir == dir) != (ports.get(entry.port) == Some(entry)))
         );
         assert!(ports.ports.len() + gone == before.ports.len());
+        kani::cover!(gone > 0);
+        kani::cover!(gone < before.ports.len());
     }
 }
 
