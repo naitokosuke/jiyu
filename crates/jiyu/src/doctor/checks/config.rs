@@ -8,6 +8,10 @@ use crate::doctor::{Finding, State};
 /// here whole — the rest of the file is in effect (#169).
 pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
     let located = crate::config::locate(dir);
+    let mut ignored = located
+        .ignored
+        .as_ref()
+        .map(|ignored| format!("{} is ignored because config.toml is used", ignored.display()));
     let (state, mut detail) = match (&located.path, crate::config::load(dir)) {
         (None, _) => (
             State::Ok,
@@ -18,7 +22,10 @@ pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
             if unknown.is_empty() {
                 (State::Ok, format!("{} is in effect", path.display()))
             } else {
-                let mut detail = format!("{} is in effect, except:", path.display());
+                let mut detail = match ignored.take() {
+                    Some(ignored) => format!("{ignored}; {} is in effect, except:", path.display()),
+                    None => format!("{} is in effect, except:", path.display()),
+                };
                 for key in unknown {
                     let _ = write!(detail, "\n{key}");
                 }
@@ -33,12 +40,8 @@ pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
             ),
         ),
     };
-    if let Some(ignored) = located.ignored {
-        let _ = write!(
-            detail,
-            "; {} is ignored because config.toml is used",
-            ignored.display()
-        );
+    if let Some(ignored) = ignored {
+        let _ = write!(detail, "; {ignored}");
     }
     Finding {
         title: "Config",
@@ -156,6 +159,29 @@ mod tests {
             broken.detail.ends_with("; the daemon keeps the last good config"),
             "{}",
             broken.detail
+        );
+    }
+
+    #[test]
+    fn the_ignored_json_config_is_not_read_as_part_of_the_last_unknown_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "open_in_brwser = false\n").unwrap();
+        std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+        let finding = config_finding(dir.path());
+        assert_eq!(finding.state, State::Failing);
+        let lines: Vec<&str> = finding.detail.lines().collect();
+        assert!(
+            lines[0].contains("config.json is ignored because config.toml is used"),
+            "{}",
+            finding.detail
+        );
+        assert!(lines[0].ends_with("is in effect, except:"), "{}", finding.detail);
+        assert_eq!(lines.len(), 2, "{}", finding.detail);
+        assert!(
+            lines[1].starts_with("`open_in_brwser` is not a setting jiyu has")
+                && !lines[1].contains("config.json"),
+            "{}",
+            finding.detail
         );
     }
 
