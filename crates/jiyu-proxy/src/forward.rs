@@ -135,7 +135,7 @@ fn dev_clients(connect: Duration, owners: &crate::owner::Slot, connections: DevC
     connector.set_nodelay(true);
     connector.set_connect_timeout(Some(connect));
     connector.enforce_http(false);
-    let connector = crate::owner::Checked::new(connector, Arc::clone(owners), connections);
+    let connector = crate::owner::Checked::new(connector, Arc::clone(owners), connections, connect);
     let tls = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
         .https_only()
@@ -391,6 +391,26 @@ impl Proxy {
         }
     }
 
+    fn not_reached(
+        &self,
+        host: &str,
+        addr: SocketAddr,
+        err: &hyper_util::client::legacy::Error,
+        navigation: bool,
+    ) -> Response<Body> {
+        tracing::debug!(%host, %err, "forwarding failed");
+        if exhausted(err) {
+            return text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Every dev server connection jiyu may open is in use, so this request was not sent.\n",
+            );
+        }
+        if err.is_connect() {
+            self.mark_suspect(host, addr);
+        }
+        self.unavailable(host, Situation::NotAnswering, navigation)
+    }
+
     fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
             return guide::page(host, situation, self.routes.load().running_hosts());
@@ -410,6 +430,11 @@ impl Proxy {
             ),
         }
     }
+}
+
+fn exhausted(err: &hyper_util::client::legacy::Error) -> bool {
+    std::iter::successors(std::error::Error::source(err), |err| err.source())
+        .any(|err| err.is::<crate::owner::Busy>())
 }
 
 fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Body> {
@@ -854,7 +879,7 @@ async fn forward(
     let mut result = proxy.send(&target, template.request(&target, body.boxed())).await;
     if retryable
         && let Target::Dev { upstream, pid } = &mut target
-        && matches!(&result, Err(err) if err.is_connect())
+        && matches!(&result, Err(err) if err.is_connect() && !exhausted(err))
     {
         proxy.mark_suspect(host, upstream.addr);
         if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
@@ -868,11 +893,7 @@ async fn forward(
         (Ok(res), _) => res,
         (Err(err), Target::Outside { uri, .. }) => return outside::not_reached(host, uri, &err),
         (Err(err), Target::Dev { upstream, .. }) => {
-            tracing::debug!(%host, %err, "forwarding failed");
-            if err.is_connect() {
-                proxy.mark_suspect(host, upstream.addr);
-            }
-            return proxy.unavailable(host, Situation::NotAnswering, navigation);
+            return proxy.not_reached(host, upstream.addr, &err, navigation);
         }
     };
     // What the dev server itself answered, which is what the request log
@@ -1625,5 +1646,52 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_pool_of_dev_server_connections_answers_503_and_holds_nothing_against_the_server() {
+        let host = "main.shop.localhost";
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let (routes, addr) = hub(host, free.port());
+        let connections = DevConnections::new(1);
+        let held = connections.take().await;
+        let proxy = Proxy::with_timeouts(
+            routes,
+            Timeouts {
+                connect: Duration::from_millis(200),
+                restart_grace: Duration::from_secs(5),
+            },
+        )
+        .sharing(connections);
+        let target = Target::Dev {
+            upstream: Upstream {
+                addr,
+                scheme: Scheme::Http,
+            },
+            pid: 1,
+        };
+        let request = || Request::get(format!("http://{addr}/")).body(empty()).unwrap();
+
+        let Err(err) = proxy.send(&target, request()).await else {
+            panic!("a connection was opened past the limit");
+        };
+        assert!(exhausted(&err));
+        let answer = proxy.not_reached(host, addr, &err, true);
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!proxy.is_suspect(host, addr));
+
+        drop(held);
+        let Err(err) = proxy.send(&target, request()).await else {
+            panic!("nothing listens at {addr}");
+        };
+        assert!(
+            err.is_connect() && !exhausted(&err),
+            "a refusal is not a full pool"
+        );
+        proxy.not_reached(host, addr, &err, true);
+        assert!(proxy.is_suspect(host, addr));
     }
 }
