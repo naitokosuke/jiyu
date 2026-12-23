@@ -11,6 +11,7 @@ workspace = true
 jiyu-core.workspace = true
 jiyu-pki.workspace = true
 jiyu-platform.workspace = true
+libc.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["io-util", "time"] }
 tokio-rustls.workspace = true

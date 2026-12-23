@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(any(not(target_os = "linux"), test))]
 use std::process::Command;
 
 use crate::escape_xml as escape;
@@ -73,6 +74,48 @@ pub struct Reload {
 
 pub fn plist_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+pub fn definition_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::unit_path(home)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        plist_path(home)
+    }
+}
+
+pub fn started_by_service() -> bool {
+    #[cfg(target_os = "linux")]
+    let variable = crate::systemd::MARK;
+    #[cfg(not(target_os = "linux"))]
+    let variable = "XPC_SERVICE_NAME";
+    std::env::var(variable).as_deref() == Ok(LABEL)
+}
+
+pub fn binary_binds_low_ports(program: &Path) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::binds_low_ports(program).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = program;
+        None
+    }
+}
+
+pub fn unregister() -> io::Result<Result<(), String>> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::disable()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Ok(()))
+    }
 }
 
 impl Agent {
@@ -177,10 +220,12 @@ fn socket(node: &str, port: &str, family: &str) -> String {
     )
 }
 
+#[cfg(not(target_os = "linux"))]
 fn domain() -> String {
     format!("gui/{}", crate::current_uid())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn service(label: &str) -> String {
     format!("{}/{label}", domain())
 }
@@ -192,35 +237,72 @@ fn service(label: &str) -> String {
 /// out of that directory for that reason — it is to run when jiyu asks and
 /// at no other time.
 pub fn bootstrap(plist: &Path) -> io::Result<Result<(), String>> {
-    run(Command::new("/bin/launchctl")
-        .arg("bootstrap")
-        .arg(domain())
-        .arg(plist))
+    #[cfg(target_os = "linux")]
+    {
+        let _ = plist;
+        crate::systemd::start()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        run(Command::new("/bin/launchctl")
+            .arg("bootstrap")
+            .arg(domain())
+            .arg(plist))
+    }
 }
 
 /// Unloads the agent, which stops the daemon. The plist stays, so it loads
 /// again at the next login.
 pub fn bootout() -> io::Result<Result<(), String>> {
-    bootout_label(LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::stop()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bootout_label(LABEL)
+    }
 }
 
 /// Unloads the one-shot reloader, so that the next one can be loaded: a
 /// job that has run and exited is still a job launchd holds, and it would
 /// refuse to bootstrap a second one under the same label.
 pub fn bootout_reload() -> io::Result<Result<(), String>> {
-    bootout_label(RELOAD_LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Ok(()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bootout_label(RELOAD_LABEL)
+    }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn bootout_label(label: &str) -> io::Result<Result<(), String>> {
     run(Command::new("/bin/launchctl").arg("bootout").arg(service(label)))
 }
 
 pub fn is_loaded() -> bool {
-    loaded(LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::is_active()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        loaded(LABEL)
+    }
 }
 
 pub fn reload_is_loaded() -> bool {
-    loaded(RELOAD_LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        loaded(RELOAD_LABEL)
+    }
 }
 
 /// Asks the daemon at `pid` to stop, for a daemon launchd does not hold:
@@ -242,6 +324,7 @@ pub fn terminate(pid: u32) -> io::Result<()> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn loaded(label: &str) -> bool {
     Command::new("/bin/launchctl")
         .arg("print")
@@ -250,6 +333,7 @@ fn loaded(label: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn run(command: &mut Command) -> io::Result<Result<(), String>> {
     let output = command.output().map_err(|err| {
         io::Error::new(
@@ -400,6 +484,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_service_is_its_label_in_this_users_gui_domain() {
         assert_eq!(
