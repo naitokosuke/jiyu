@@ -84,9 +84,10 @@ pub async fn run() -> anyhow::Result<u8> {
     // was watching are nothing to this one, so they go.
     table.forget_ended(state::alive);
     let choices = crate::choices::Choices::load()?;
+    let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
     // Read once: every name, certificate and DNS answer of this daemon
     // ends in it, and another one comes with a restart (ADR 0032).
-    let tld = crate::tld::current();
+    let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
     let state::Handles {
         tx,
@@ -108,11 +109,11 @@ pub async fn run() -> anyhow::Result<u8> {
         tld,
     );
 
-    let config = load_config()?;
-    let ports = config.get().ports;
+    let ports = config.borrow().ports.clone();
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
     tasks.spawn_saver("saving the tied ports", |stop| {
@@ -197,7 +198,7 @@ pub async fn run() -> anyhow::Result<u8> {
         );
     }
 
-    apply_settings(&proxy, &proxy_settings(&config.get()));
+    apply_settings(&proxy, &proxy_settings(&config.borrow()));
     tasks.spawn(
         "following the settings",
         follow_settings(proxy.clone(), config.clone()),
@@ -246,7 +247,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let dns_error = dns::start(tld.as_str()).await;
     tasks.spawn(
         "checking name resolution",
-        health::watch_name_resolution(dns_error, routes.clone(), tx.clone()),
+        health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
     );
 
     if retake::wanted(started_at_login, standard, others_hold_the_ports) {
@@ -274,7 +275,8 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
+    let settings = Arc::clone(&config.borrow());
+    let reserved = reserve::take(&settings, &approvals.borrow().clone(), &proxy).await;
     tasks.spawn(
         "following reserved ports",
         reserve::follow(reserved.clone(), config.clone(), approvals.clone()),
@@ -298,9 +300,9 @@ pub async fn run() -> anyhow::Result<u8> {
             events,
             ports: ties,
             approvals,
-            core: Some(tx),
-            rejections: Some(proxy.rejections()),
-            refusals: Some(proxy.refusals()),
+            core: tx,
+            rejections: proxy.rejections(),
+            refusals: proxy.refusals(),
             own: Own {
                 log: started_at_login.then(crate::logs::path).transpose()?,
                 ports_explanation: (started_at_login && cfg!(target_os = "macos"))
@@ -346,17 +348,6 @@ async fn stop(handover: upgrade::Handover) {
         () = api::shutdown_signal() => {}
         () = handover.asked() => {}
     }
-}
-
-fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
-    let dir = crate::config::dir()?;
-    if let Some(ignored) = crate::config::locate(&dir).ignored {
-        tracing::warn!(
-            file = %ignored.display(),
-            "this file is ignored because config.toml is beside it; move its settings into config.toml and remove it"
-        );
-    }
-    Ok(Arc::new(crate::config::Live::new(dir)))
 }
 
 /// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
@@ -523,18 +514,10 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
 
 /// Keeps the proxy's rewrites, and what it writes about the requests it
 /// carries, in step with the settings file.
-///
-/// The settings are read from disk, so the change is noticed by looking
-/// rather than by being told. Looking every few seconds costs one `stat`
-/// and keeps the daemon from having to be restarted after an edit — which
-/// matters most for the logs: a user turns one on because something is
-/// wrong now, and the next request has to be in the log.
-async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, config: Arc<crate::config::Live>) {
-    const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
-    let mut current = proxy_settings(&config.get());
-    loop {
-        tokio::time::sleep(EVERY).await;
-        let settings = proxy_settings(&config.get());
+async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, mut config: crate::config::Watched) {
+    let mut current = proxy_settings(&config.borrow_and_update());
+    while config.changed().await.is_ok() {
+        let settings = proxy_settings(&config.borrow_and_update());
         if settings != current {
             tracing::debug!("the origins presented to upstreams, or what is logged of them, changed");
             apply_settings(&proxy, &settings);
