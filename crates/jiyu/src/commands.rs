@@ -355,14 +355,11 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
     // Recorded before the root goes, so that the daemon's next check finds
     // the user's choice rather than a lost trust to announce.
     crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
-    let root = jiyu_pki::ca::root_path(&crate::ca::dir()?);
     let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
     if !installed.is_empty() {
         println!("Taking jiyu's root CA out of the System keychain; sudo will ask for your password.");
     }
-    let (said, done) = crate::ca::untrust(installed.len(), || {
-        trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME)
-    });
+    let (said, done) = crate::ca::untrust(installed.len(), || trust::unregister(jiyu_pki::ca::ROOT_NAME));
     println!("{said}");
     // Again, now that the root is gone, so that the daemon checks the trust
     // at once and `jiyu ls` does not wait for the hourly check.
