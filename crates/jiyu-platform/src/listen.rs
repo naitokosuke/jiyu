@@ -87,6 +87,25 @@ impl PeerOwners {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct ClientOwners {
+    last: std::sync::Mutex<Option<u32>>,
+}
+
+impl ClientOwners {
+    pub fn owner(&self, local: SocketAddr, peer: SocketAddr) -> Option<u32> {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = owner_of_peer(local, peer, *last);
+        if found.is_some() {
+            *last = found;
+        }
+        found
+    }
+}
+
 pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
@@ -104,13 +123,8 @@ pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> 
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (local, hint);
-        let pids: Vec<u32> = listening_tcp()
-            .ok()?
-            .into_iter()
-            .filter(|socket| covers(socket.addr, peer))
-            .map(|socket| socket.pid)
-            .collect();
+        let _ = hint;
+        let pids = procnet::serving(local, peer);
         let uid = crate::current_uid();
         let owners = Processes::new().inspect(&pids);
         pids.into_iter()
@@ -121,6 +135,9 @@ pub fn owner_of_peer(local: SocketAddr, peer: SocketAddr, hint: Option<u32>) -> 
 fn covers(listening: SocketAddr, peer: SocketAddr) -> bool {
     listening.port() == peer.port() && (listening.ip() == peer.ip() || listening.ip().is_unspecified())
 }
+
+#[cfg(not(target_os = "macos"))]
+mod procnet;
 
 #[cfg(target_os = "macos")]
 #[allow(
@@ -1144,6 +1161,30 @@ mod tests {
             owner_of_peer(elsewhere, free, own),
             None,
             "nobody listens there now"
+        );
+    }
+
+    #[test]
+    fn the_near_end_of_a_connection_from_this_process_is_this_process() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, client) = listener.accept().unwrap();
+        let local = accepted.local_addr().unwrap();
+        let own = Some(std::process::id());
+
+        assert_eq!(owner_of_peer(local, client, None), own);
+        assert_eq!(owner_of_peer(local, client, Some(1)), own, "a wrong hint");
+
+        let owners = ClientOwners::default();
+        assert_eq!(owners.owner(local, client), own);
+        assert_eq!(owners.owner(local, client), own, "from the hint");
+
+        let gone = SocketAddr::from(([127, 0, 0, 1], client.port().wrapping_add(1)));
+        assert_eq!(owners.owner(local, gone), None, "nobody connects from there");
+        assert_eq!(
+            owners.owner(local, client),
+            own,
+            "a stranger changes nothing for the next client"
         );
     }
 

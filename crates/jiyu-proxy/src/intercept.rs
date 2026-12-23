@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,7 @@ use crate::forward::{
     strip_hop_by_hop, text, wants_upgrade,
 };
 use crate::limits::{Slots, accept, http1_builder};
+use crate::owner::OwnerCheck;
 
 /// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,6 +60,7 @@ pub struct Intercept {
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
     pub upstream_roots: Roots,
+    pub is_own_client: OwnerCheck,
 }
 
 struct State {
@@ -92,6 +95,9 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
+            if !state.comes_from_this_user(stream.local_addr(), peer).await {
+                return;
+            }
             let service = service_fn(move |req| {
                 let state = state.clone();
                 async move { Ok::<_, Infallible>(state.connect(req).await) }
@@ -108,6 +114,23 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
 }
 
 impl State {
+    async fn comes_from_this_user(&self, local: io::Result<SocketAddr>, peer: SocketAddr) -> bool {
+        let check = self.parts.is_own_client.clone();
+        let own = match local {
+            Ok(local) => tokio::task::spawn_blocking(move || check(local, peer))
+                .await
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        if !own {
+            tracing::warn!(
+                %peer,
+                "a process of another user, or one whose owner cannot be read, connected to the port the browser `jiyu browser` starts sends its HTTPS to, so the connection is closed unread"
+            );
+        }
+        own
+    }
+
     async fn connect(self: Arc<Self>, mut req: Request<Incoming>) -> Response<Body> {
         if req.method() != Method::CONNECT {
             return text(
@@ -453,6 +476,7 @@ mod tests {
                 is_target: Box::new(|_| true),
                 ca_dir: ca_dir.to_owned(),
                 upstream_roots: Arc::new(|| Ok(String::new())),
+                is_own_client: Arc::new(|_, _| true),
             },
             leaves: Mutex::new(None),
             unreadable_ca_said: AtomicBool::new(false),

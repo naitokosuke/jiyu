@@ -80,10 +80,16 @@ pub async fn run(mut parts: Parts) {
             is_target: Box::new(move |host| targets.contains(host)),
             ca_dir: parts.ca_dir,
             upstream_roots: Arc::new(jiyu_platform::trust::system_certificates),
+            is_own_client: client_check(),
         },
     ));
     parts.publish.send_replace(Some(addr));
     super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+}
+
+fn client_check() -> jiyu_proxy::owner::OwnerCheck {
+    let owners = jiyu_platform::listen::ClientOwners::default();
+    Arc::new(move |local, peer| owners.owner(local, peer).is_some())
 }
 
 /// The port the browser is pointed at, bound as `TcpListener::bind` would.
