@@ -10,7 +10,6 @@
     reason = "the CLI talks to the user on the terminal"
 )]
 
-use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
