@@ -69,10 +69,7 @@ fn refusal(tag: &str, err: &Error) -> anyhow::Error {
             "{tag} was signed through {}, not {ISSUER}; nothing was changed",
             actual.as_deref().unwrap_or("an unknown issuer")
         ),
-        Error::Certificate(_) | Error::TransparencyLog(_) | Error::Timestamp(_) => anyhow::anyhow!(
-            "{tag} is signed with Sigstore keys this jiyu does not know yet ({err}); rerun install.sh to update, then self-update works again"
-        ),
-        _ => anyhow::anyhow!("{BUNDLE} of {tag} does not verify ({err}); nothing was changed"),
+        _ => anyhow::anyhow!("the signature of {tag} did not verify ({err}); nothing was changed"),
     }
 }
 
@@ -375,6 +372,33 @@ mod tests {
             verify_digest("v0.2.0", &flipped, V020_BUNDLE.as_bytes()),
             "not the file the release workflow attested",
         );
+    }
+
+    fn v020_flipped(pointer: &str, at: usize) -> Vec<u8> {
+        let mut bundle: serde_json::Value = serde_json::from_str(V020_BUNDLE).unwrap();
+        let field = bundle.pointer_mut(pointer).unwrap();
+        let mut text = field.as_str().unwrap().to_owned();
+        let flipped = if &text[at..=at] == "A" { "B" } else { "A" };
+        text.replace_range(at..=at, flipped);
+        *field = serde_json::Value::String(text);
+        serde_json::to_vec(&bundle).unwrap()
+    }
+
+    #[test]
+    fn the_real_v020_bundle_with_one_signature_byte_changed_is_refused() {
+        refused(
+            verify_digest(
+                "v0.2.0",
+                V020_DIGEST,
+                &v020_flipped("/dsseEnvelope/signatures/0/sig", 20),
+            ),
+            "did not verify",
+        );
+    }
+
+    #[test]
+    fn the_real_v020_bundle_with_one_payload_byte_changed_is_refused() {
+        assert!(verify_digest("v0.2.0", V020_DIGEST, &v020_flipped("/dsseEnvelope/payload", 40)).is_err());
     }
 
     #[test]

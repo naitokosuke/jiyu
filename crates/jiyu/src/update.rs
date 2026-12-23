@@ -158,14 +158,27 @@ fn is_release_host(uri: &Uri) -> bool {
         && uri.host().is_some_and(|host| RELEASE_HOSTS.contains(&host))
 }
 
+fn shown(uri: &Uri) -> String {
+    match (uri.scheme_str(), uri.authority()) {
+        (Some(scheme), Some(authority)) => format!("{scheme}://{authority}{}", uri.path()),
+        _ => uri.path().to_owned(),
+    }
+}
+
 async fn fetch(client: &HttpsClient, url: &str, limit: usize) -> anyhow::Result<Bytes> {
     let mut uri: Uri = url.parse()?;
     for _ in 0..REDIRECT_LIMIT {
         if !is_release_host(&uri) {
-            bail!("{url} led to {uri}, which is not one of GitHub's release hosts");
+            bail!(
+                "{url} led to {}, which is not one of GitHub's release hosts",
+                shown(&uri)
+            );
         }
         let response = client.get(uri.clone()).await.with_context(|| {
-            format!("could not reach {uri}; check the network connection and run `jiyu self-update` again")
+            format!(
+                "could not reach {}; check the network connection and run `jiyu self-update` again",
+                shown(&uri)
+            )
         })?;
         let status = response.status();
         if status.is_redirection() {
@@ -173,7 +186,7 @@ async fn fetch(client: &HttpsClient, url: &str, limit: usize) -> anyhow::Result<
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok())
-                .with_context(|| format!("{uri} redirected without a location"))?;
+                .with_context(|| format!("{} redirected without a location", shown(&uri)))?;
             uri = location.parse()?;
             continue;
         }
@@ -209,7 +222,9 @@ fn reports_version(output: &[u8], version: (u64, u64, u64)) -> bool {
 fn replace(binary: &Path, archive: &[u8], version: (u64, u64, u64)) -> anyhow::Result<()> {
     let dir = binary.parent().context("the binary has no directory")?;
     let work = Work(dir.join(format!(".jiyu-update-{}", std::process::id())));
-    std::fs::create_dir(&work.0).with_context(|| format!("creating {}", work.0.display()))?;
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&work.0)
+        .with_context(|| format!("creating {}", work.0.display()))?;
     let archive_path = work.0.join(ARCHIVE);
     std::fs::write(&archive_path, archive).with_context(|| format!("writing {}", archive_path.display()))?;
     let status = std::process::Command::new("tar")
@@ -435,6 +450,14 @@ mod tests {
         assert!(!is_release_host(&uri("https://github.com.example.com/x")));
         assert!(!is_release_host(&uri("https://example.com/x")));
         assert!(!is_release_host(&uri("/relative")));
+    }
+
+    #[test]
+    fn a_signed_download_url_is_shown_without_its_query() {
+        let uri: Uri = "https://release-assets.githubusercontent.com/a/b?sig=secret&se=1"
+            .parse()
+            .unwrap();
+        assert_eq!(shown(&uri), "https://release-assets.githubusercontent.com/a/b");
     }
 
     #[tokio::test]
