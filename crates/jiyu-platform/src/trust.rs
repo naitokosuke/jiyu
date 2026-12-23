@@ -284,21 +284,19 @@ impl Anchors {
     }
 }
 
-/// Whether the OS will vouch for `certificate` as a TLS root.
-///
-/// `security verify-cert` reads a file rather than standard input, so the
-/// candidate is written to one. It goes in this user's own temporary
-/// directory, which on macOS is private to them, and the same path is
-/// reused for every candidate: it holds a public certificate for the length
-/// of one `security` call.
 fn trusted_as_tls_root(certificate: &str) -> bool {
-    let path = std::env::temp_dir().join(format!("jiyu-candidate-{}.pem", std::process::id()));
-    if std::fs::write(&path, certificate).is_err() {
-        return false;
-    }
-    let trusted = is_trusted(&path).unwrap_or(false);
-    let _ = std::fs::remove_file(&path);
-    trusted
+    candidate_file(certificate).is_ok_and(|file| is_trusted(file.path()).unwrap_or(false))
+}
+
+fn candidate_file(certificate: &str) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let mut file = tempfile::Builder::new()
+        .prefix("jiyu-candidate-")
+        .suffix(".pem")
+        .tempfile()?;
+    file.write_all(certificate.as_bytes())?;
+    file.flush()?;
+    Ok(file)
 }
 
 fn verify_command(root: &Path) -> Command {
@@ -611,6 +609,58 @@ mod tests {
         assert_eq!(bundle(TWO, ONE), format!("{TWO}\n{ONE}\n"));
         assert_eq!(bundle(&format!("{TWO}\n{ONE}\n"), ONE), format!("{TWO}\n{ONE}\n"));
         assert_eq!(bundle("", ONE), format!("{ONE}\n"));
+    }
+
+    #[test]
+    fn each_candidate_gets_its_own_file_which_is_gone_after_the_check() {
+        let one = candidate_file(ONE).unwrap();
+        let two = candidate_file(TWO).unwrap();
+        assert_ne!(one.path(), two.path());
+        assert_eq!(std::fs::read_to_string(one.path()).unwrap(), ONE);
+        assert_eq!(std::fs::read_to_string(two.path()).unwrap(), TWO);
+        let (first, second) = (one.path().to_owned(), two.path().to_owned());
+        drop(one);
+        assert!(!first.exists());
+        assert!(second.exists());
+        drop(two);
+        assert!(!second.exists());
+    }
+
+    #[test]
+    fn concurrent_candidates_do_not_see_each_other() {
+        let handles: Vec<_> = (0..16)
+            .map(|n| {
+                std::thread::spawn(move || {
+                    let certificate =
+                        format!("-----BEGIN CERTIFICATE-----\n{n:04}\n-----END CERTIFICATE-----");
+                    let mut paths = Vec::new();
+                    for _ in 0..50 {
+                        let file = candidate_file(&certificate).unwrap();
+                        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), certificate);
+                        paths.push(file.path().to_owned());
+                    }
+                    paths
+                })
+            })
+            .collect();
+        let paths: Vec<_> = handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect();
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "reads this machine's keychains"]
+    fn concurrent_checks_agree_on_the_bundle() {
+        let alone = system_certificates().unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| system_certificates().unwrap()))
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), alone);
+        }
     }
 
     #[cfg(target_os = "macos")]
