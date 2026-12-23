@@ -88,6 +88,8 @@ const MEASURE: Check = Check {
         "--skip",
         "the_fingerprint_is_the_one_security_deletes_by",
         "--skip",
+        "concurrent_checks_agree_on_the_bundle",
+        "--skip",
         "nothing_the_os_refuses_as_a_tls_root_reaches_the_bundle",
     ],
     needs: None,
@@ -299,7 +301,7 @@ mod tests {
             .filter(|pair| pair[0] == "--skip")
             .map(|pair| pair[1])
             .collect();
-        assert_eq!(keychain_tests.len(), 2, "{keychain_tests:?}");
+        assert_eq!(keychain_tests.len(), 3, "{keychain_tests:?}");
         assert_eq!(skipped, keychain_tests);
     }
 
