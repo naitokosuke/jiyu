@@ -101,7 +101,7 @@ Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pu
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
 `cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the `mutants` job after the push
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
-`cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, squash merges included, with their branches; it leaves locked ones, ones with changes, and detached ones alone
+`cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, with their branches, since an agent's worktree outlives its pull request and keeps a `target/` of gigabytes; a branch counts as merged when it is an ancestor of `origin/main` or GitHub has a merged pull request from it, which covers squash merges; it leaves locked ones, ones with changes, detached ones, ones whose merge cannot be told, the main checkout, and the checkout it runs from alone
 The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
 GitHub Actions runs `cargo xtask ci` on both Linux and macOS (Apple Silicon)
 
