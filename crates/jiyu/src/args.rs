@@ -41,6 +41,14 @@ pub enum Command {
         /// Print every running URL in the current worktree
         #[arg(long)]
         all: bool,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            num_args = 0..=1,
+            default_missing_value = "10",
+            help = "Wait for a running URL here, 10 seconds unless given"
+        )]
+        wait: Option<u64>,
     },
     /// Check what works and what does not, and how to fix it
     Doctor {
@@ -50,6 +58,9 @@ pub enum Command {
         /// With --fix, accept every recommended fix without asking
         #[arg(long, requires = "fix")]
         yes: bool,
+        /// Print JSON
+        #[arg(long, conflicts_with = "fix")]
+        json: bool,
     },
     /// Set up this machine once: trust the CA and start jiyu at login
     Init {
@@ -64,6 +75,9 @@ pub enum Command {
         /// The port; without it, the ties made so far are listed
         #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
+        /// Print the list as JSON
+        #[arg(long, conflicts_with = "port")]
+        json: bool,
     },
     /// Untie a port from this directory
     Unregister {
