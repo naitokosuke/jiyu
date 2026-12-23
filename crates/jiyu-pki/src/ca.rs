@@ -177,7 +177,8 @@ fn make(
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
     let root = root_params.self_signed(&root_key)?;
 
-    let intermediate_params = ca_params(INTERMEDIATE_NAME, 0, constraints, now);
+    let mut intermediate_params = ca_params(INTERMEDIATE_NAME, 0, constraints, now);
+    intermediate_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let intermediate =
         intermediate_params.signed_by(intermediate_key, &Issuer::from_params(&root_params, &root_key))?;
     drop(root_key);
@@ -743,6 +744,127 @@ mod tests {
                 verify(&ca, &leaf, name).is_err(),
                 "a leaf for {name} must not verify"
             );
+        }
+    }
+
+    #[test]
+    fn names_and_addresses_outside_the_tld_and_loopback_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = authority(&dir);
+        for name in [
+            "localhost.example.com",
+            "notlocalhost",
+            "192.168.1.10",
+            "10.0.0.1",
+            "127.0.0.2",
+            "fe80::1",
+        ] {
+            let leaf = ca.issue(name).unwrap().key;
+            assert!(
+                verify(&ca, &leaf, name).is_err(),
+                "a leaf for {name} must not verify"
+            );
+        }
+        for name in ["127.0.0.1", "::1", "main.shop.localhost"] {
+            let leaf = ca.issue(name).unwrap().key;
+            verify(&ca, &leaf, name).unwrap();
+        }
+    }
+
+    fn parsed(der: &[u8]) -> x509_parser::certificate::X509Certificate<'_> {
+        x509_parser::parse_x509_certificate(der).unwrap().1
+    }
+
+    fn lifetime(cert: &x509_parser::certificate::X509Certificate<'_>) -> Duration {
+        let validity = cert.validity();
+        Duration::seconds(validity.not_after.timestamp() - validity.not_before.timestamp())
+    }
+
+    fn eku(cert: &x509_parser::certificate::X509Certificate<'_>) -> Option<Vec<&'static str>> {
+        let eku = cert.extended_key_usage().unwrap()?.value;
+        let named = [
+            (eku.any, "any"),
+            (eku.server_auth, "serverAuth"),
+            (eku.client_auth, "clientAuth"),
+            (eku.code_signing, "codeSigning"),
+            (eku.email_protection, "emailProtection"),
+            (eku.time_stamping, "timeStamping"),
+            (eku.ocsp_signing, "ocspSigning"),
+        ];
+        assert!(eku.other.is_empty(), "{:?}", eku.other);
+        Some(
+            named
+                .into_iter()
+                .filter(|(set, _)| *set)
+                .map(|(_, name)| name)
+                .collect(),
+        )
+    }
+
+    fn constraints(cert: &x509_parser::certificate::X509Certificate<'_>) -> Vec<String> {
+        let constraints = cert.name_constraints().unwrap().unwrap();
+        assert!(constraints.critical);
+        assert!(constraints.value.excluded_subtrees.is_none());
+        constraints
+            .value
+            .permitted_subtrees
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|subtree| match subtree.base {
+                x509_parser::extensions::GeneralName::DNSName(name) => format!("dns:{name}"),
+                x509_parser::extensions::GeneralName::IPAddress(bytes) => format!("ip:{bytes:02x?}"),
+                ref other => panic!("an unexpected constraint: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_leaf_lives_seven_days_and_serves_tls_servers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = authority(&dir);
+        let leaf = ca.issue("main.shop.localhost").unwrap().key;
+        let cert = parsed(&leaf.cert[0]);
+
+        assert_eq!(LEAF_LIFETIME, Duration::days(7));
+        assert_eq!(lifetime(&cert), LEAF_LIFETIME + Duration::hours(1));
+        assert_eq!(eku(&cert), Some(vec!["serverAuth"]));
+        let usage = cert.key_usage().unwrap().unwrap();
+        assert!(usage.critical);
+        assert!(usage.value.digital_signature());
+        assert_eq!(usage.value.flags.count_ones(), 1);
+        assert!(!cert.is_ca());
+        assert_eq!(leaf.cert.len(), 2, "the leaf travels with the intermediate");
+    }
+
+    #[test]
+    fn the_intermediate_signs_tls_server_leaves_under_the_tld_only() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(dir.path(), &["localhost"]).unwrap();
+        let intermediate = CertificateDer::from_pem_file(dir.path().join(INTERMEDIATE_FILE)).unwrap();
+        let root = CertificateDer::from_pem_file(dir.path().join(ROOT_FILE)).unwrap();
+        let expected = [
+            "dns:localhost".to_owned(),
+            "ip:[7f, 00, 00, 01, ff, ff, ff, ff]".to_owned(),
+            format!(
+                "ip:{:02x?}",
+                [&Ipv6Addr::LOCALHOST.octets()[..], &[0xff; 16]].concat()
+            ),
+        ];
+
+        for (der, path_len, extended) in [(&intermediate, 0, Some(vec!["serverAuth"])), (&root, 1, None)] {
+            let cert = parsed(der);
+            assert_eq!(CA_LIFETIME, Duration::days(3650));
+            assert_eq!(lifetime(&cert), CA_LIFETIME + Duration::hours(1));
+            assert_eq!(eku(&cert), extended);
+            let basic = cert.basic_constraints().unwrap().unwrap();
+            assert!(basic.critical);
+            assert!(basic.value.ca);
+            assert_eq!(basic.value.path_len_constraint, Some(path_len));
+            let usage = cert.key_usage().unwrap().unwrap().value;
+            assert!(usage.key_cert_sign() && usage.crl_sign());
+            assert_eq!(usage.flags.count_ones(), 2);
+            assert_eq!(constraints(&cert), expected);
         }
     }
 

@@ -151,6 +151,7 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let proxy = Arc::new(
         jiyu_proxy::Proxy::new(routes.clone())
+            .under(tld)
             .trusting(Arc::new(jiyu_platform::trust::system_certificates))
             .checking_owners(owner_check()),
     );
@@ -173,7 +174,7 @@ pub async fn run() -> anyhow::Result<u8> {
     );
     start_notifications(&tx, &mut tasks).await?;
 
-    let started_at_login = std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(jiyu_platform::service::LABEL);
+    let started_at_login = jiyu_platform::service::started_by_service();
     health::report(
         &tx,
         Item::Autostart,
@@ -211,8 +212,12 @@ pub async fn run() -> anyhow::Result<u8> {
         "following unified origins",
         unified::follow(proxy.clone(), view.clone(), approvals.clone()),
     );
-    let standard = serve_http(&tx, &proxy, &ports, started_at_login, &mut tasks).await;
-    if serve_https(&routes, &proxy, &ports, &data_dir, ssr, tld, &mut tasks).await {
+    let taken = listeners::take(ports.http, ports.https).await;
+    let standard = taken.standard;
+    let others_hold_the_ports = taken.others_hold_the_ports();
+    let cause = (!standard).then(|| ports_cause(&taken, &ports, started_at_login));
+    serve_http(&tx, &proxy, taken.http, cause, &mut tasks).await;
+    if serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld, &mut tasks) {
         tasks.spawn(
             "checking trust",
             health::check_trust(
@@ -246,12 +251,13 @@ pub async fn run() -> anyhow::Result<u8> {
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
     );
 
-    if retake::wanted(started_at_login, standard) {
+    if retake::wanted(started_at_login, standard, others_hold_the_ports) {
         tasks.spawn_may_finish(
             "retaking the standard ports",
             retake::watch(
                 jiyu_platform::paths::state_dir()?.join("reload.plist"),
                 crate::logs::path()?,
+                handover.clone(),
             ),
         );
     }
@@ -300,7 +306,8 @@ pub async fn run() -> anyhow::Result<u8> {
             refusals: proxy.refusals(),
             own: Own {
                 log: started_at_login.then(crate::logs::path).transpose()?,
-                ports_explanation: started_at_login.then_some(crate::doctor::ports::explanation),
+                ports_explanation: (started_at_login && cfg!(target_os = "macos"))
+                    .then_some(crate::doctor::ports::explanation),
                 reserved,
                 network: Some(network),
                 browser_proxy: Some(browser_proxy),
@@ -372,34 +379,44 @@ async fn start_notifications(
     Ok(())
 }
 
-/// Answers whether the ports it took are the standard ones, which is what
-/// decides whether jiyu hands out URLs at all and whether it spends
-/// anything looking for the ports it is missing ([`retake`]).
+fn ports_cause(taken: &listeners::Taken, ports: &crate::config::Ports, by_service: bool) -> String {
+    let refused = taken.refused.as_ref();
+    let kind = refused.map(std::io::Error::kind);
+    let capable = if kind == Some(std::io::ErrorKind::PermissionDenied) {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| jiyu_platform::service::binary_binds_low_ports(&exe))
+    } else {
+        None
+    };
+    let holders = if kind == Some(std::io::ErrorKind::AddrInUse) {
+        crate::doctor::ports::held_by_this_user()
+    } else {
+        None
+    };
+    listeners::missing_cause(&listeners::Missing {
+        refused,
+        fallback: &format!("{} and {}", ports.http, ports.https),
+        by_service,
+        capable,
+        holders,
+    })
+}
+
 async fn serve_http(
     core: &mpsc::Sender<state::Incoming>,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: &crate::config::Ports,
-    started_at_login: bool,
+    http: Vec<tokio::net::TcpListener>,
+    missing: Option<String>,
     tasks: &mut tasks::Tasks,
-) -> bool {
-    let (http, standard) = listeners::take("http", &listeners::fallback_addrs(ports.http)).await;
-    let fallback = format!("{} and {}", ports.http, ports.https);
+) {
+    let standard = missing.is_none();
     health::report(
         core,
         Item::StandardPorts,
-        if standard {
-            Check::Ok
-        } else if started_at_login {
-            health::failing(&format!(
-                "launchd did not hand over ports 80 and 443, so jiyu can give out no URLs; \
-                 it serves on {fallback} meanwhile, and takes the standard ports by itself \
-                 once they are free"
-            ))
-        } else {
-            health::failing(&format!(
-                "jiyu was not started by launchd, so it has no ports 80 and 443 and can give out \
-                 no URLs; it serves on {fallback} meanwhile"
-            ))
+        match &missing {
+            None => Check::Ok,
+            Some(cause) => health::failing(cause),
         },
     )
     .await;
@@ -410,16 +427,15 @@ async fn serve_http(
             tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
         }
     }
-    standard
 }
 
 /// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
 /// the control API keep running. False then, and there is no CA to check
 /// the trust of.
-async fn serve_https(
+fn serve_https(
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
-    ports: &crate::config::Ports,
+    https: Vec<tokio::net::TcpListener>,
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
     tld: crate::tld::Tld,
@@ -447,10 +463,7 @@ async fn serve_https(
             tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
         }
     });
-    for listener in listeners::take("https", &listeners::fallback_addrs(ports.https))
-        .await
-        .0
-    {
+    for listener in https {
         tasks.spawn(
             "serving HTTPS",
             jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
