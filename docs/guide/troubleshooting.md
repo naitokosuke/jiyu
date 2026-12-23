@@ -338,6 +338,17 @@ error: `sudo /usr/bin/tee` did not succeed (exit status: 1); sudo needs your pas
 同じコマンドをもう一度実行して、パスワードを入力してください。
 Root CA の登録が失敗した場合は、jiyu は手で登録する手順を示し、そのほかの設定を続けます ([導入と撤去](getting-started.md#jiyu-init-を実行する))。
 
+Root CA を System キーチェーンから取り除けなかった場合は、`jiyu untrust` が次のように示して失敗を返します。
+
+```
+! Removing it failed: `sudo security remove-trusted-cert` did not succeed (exit status: 1)
+  Keychain Access can remove "jiyu Local Root CA" from the System keychain by hand.
+```
+
+`jiyu trust --renew` では、`removing the old CA from the trust store failed` で始まるエラーを示し、CA を作り直さずに終わります。
+もう一度実行してパスワードを入力するか、キーチェーンアクセスで System キーチェーンから `jiyu Local Root CA` を手で削除してください。
+`jiyu Local Root CA` という名前の証明書の SHA-1 フィンガープリントを読めなかった場合も、sudo を求める前に同じように失敗します。
+
 ## jiyu run がコマンドを起動できない
 
 `jiyu run -- <command>` に渡したコマンドが見つからなければ、次のように示して失敗します。
