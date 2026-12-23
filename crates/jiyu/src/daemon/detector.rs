@@ -143,7 +143,7 @@ struct ProbeResult {
 
 pub async fn run(
     core: mpsc::Sender<Incoming>,
-    config: std::sync::Arc<crate::config::Live>,
+    config: crate::config::Watched,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
     marks: crate::runmark::Marks,
     reserved: Reserved,
@@ -200,7 +200,7 @@ pub async fn run(
             let mut seen = listing
                 .take()
                 .expect("the listeners are returned after each scan");
-            let settings = config.get();
+            let settings = config.borrow().clone();
             let started = Instant::now();
             let (mut seen, scanned) = tokio::task::spawn_blocking(move || {
                 let result = scan(own_pid, own_uid, &settings, &mut seen);

@@ -387,6 +387,136 @@ fn a_heading_is_read_as_its_commands() {
     assert!(commands[0].flags.is_empty());
 }
 
+fn command_lines(text: &str) -> Vec<String> {
+    let mut in_fence = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        for span in line.split('`').skip(1).step_by(2) {
+            for part in span.split("&&") {
+                let part = part.trim().trim_end_matches('\\');
+                if part == "jiyu" || part.starts_with("jiyu ") {
+                    out.push(part.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn command_line_mismatch(line: &str, cli: &clap::Command) -> Option<String> {
+    let mut tokens = line.split_whitespace().skip(1).peekable();
+    let mut command = cli;
+    while let Some(sub) = tokens.peek().and_then(|word| command.find_subcommand(word)) {
+        command = sub;
+        tokens.next();
+    }
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        let arg = if let Some(long) = token.strip_prefix("--") {
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, false), |(name, _)| (name, true));
+            let arg = command.get_arguments().find(|a| a.get_long() == Some(name));
+            if let Some(arg) = arg
+                && !inline
+                && arg.get_action().takes_values()
+            {
+                tokens.next();
+            }
+            arg
+        } else if let Some(shorts) = token.strip_prefix('-').filter(|s| !s.is_empty()) {
+            let mut found = None;
+            for short in shorts.chars() {
+                found = command.get_arguments().find(|a| a.get_short() == Some(short));
+                if found.is_none() {
+                    break;
+                }
+            }
+            if found.is_some_and(|a| a.get_action().takes_values()) {
+                tokens.next();
+            }
+            found
+        } else if command.has_subcommands() {
+            return Some(format!(
+                "`{line}`: `{token}` is no subcommand of `{}`",
+                command.get_name()
+            ));
+        } else {
+            continue;
+        };
+        if arg.is_none() {
+            return Some(format!("`{line}`: `{}` has no `{token}`", command.get_name()));
+        }
+    }
+    None
+}
+
+#[test]
+fn every_command_line_the_documents_write_is_one_clap_takes() {
+    let mut cli = Cli::command();
+    cli.build();
+    let mut pages = vec![REQUIREMENTS.to_owned()];
+    let guide = root().join("docs/guide");
+    let mut guides: Vec<String> = std::fs::read_dir(&guide)
+        .unwrap_or_else(|err| panic!("listing {}: {err}", guide.display()))
+        .map(|entry| PathBuf::from(entry.expect("an entry").file_name()))
+        .filter(|name| name.extension().is_some_and(|ext| ext == "md"))
+        .map(|name| format!("docs/guide/{}", name.display()))
+        .collect();
+    guides.sort();
+    pages.extend(guides);
+    let mut seen = 0;
+    let mut mismatches = Vec::new();
+    for page in &pages {
+        for line in command_lines(&read(page)) {
+            seen += 1;
+            if let Some(mismatch) = command_line_mismatch(&line, &cli) {
+                mismatches.push(format!("{page}: {mismatch}"));
+            }
+        }
+    }
+    assert!(seen > 0, "no command line was found; the reading is wrong");
+    assert_none("the command lines in the documents and clap", &mismatches);
+}
+
+#[test]
+fn a_command_line_is_held_to_its_command() {
+    let mut cli = Cli::command();
+    cli.build();
+    assert_eq!(
+        command_lines("run `jiyu daemon stop && jiyu daemon start`, not `jiyu-doctor.<tld>`"),
+        ["jiyu daemon stop", "jiyu daemon start"]
+    );
+    for good in [
+        "jiyu",
+        "jiyu --help",
+        "jiyu port --take 4000",
+        "jiyu logs -f -n 50",
+        "jiyu register <port>",
+        "jiyu run -- vite --port 3000",
+        "jiyu daemon reload",
+    ] {
+        assert_eq!(command_line_mismatch(good, &cli), None, "{good}");
+    }
+    for bad in [
+        "jiyu list",
+        "jiyu ls --everything",
+        "jiyu daemon restart",
+        "jiyu logs -x",
+    ] {
+        assert!(command_line_mismatch(bad, &cli).is_some(), "{bad}");
+    }
+}
+
 const README: &str = "README.md";
 
 fn readme_commands(text: &str) -> Vec<String> {

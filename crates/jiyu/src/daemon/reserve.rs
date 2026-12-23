@@ -189,14 +189,21 @@ pub async fn take(
 /// it takes nothing from anyone.
 pub async fn follow(
     reservations: Reservations,
-    config: Arc<crate::config::Live>,
+    mut config: crate::config::Watched,
     mut approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
 ) {
-    while approvals.changed().await.is_ok() {
+    loop {
+        tokio::select! {
+            changed = approvals.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            Ok(()) = config.changed() => {}
+        }
         let approved = Arc::clone(&approvals.borrow_and_update());
-        reservations
-            .add(declarations(&config.get(), &approved).await)
-            .await;
+        let settings = Arc::clone(&config.borrow_and_update());
+        reservations.add(declarations(&settings, &approved).await).await;
     }
 }
 
