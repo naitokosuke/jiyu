@@ -53,8 +53,6 @@ pub async fn approve(
     post_json(socket, jiyu_api::APPROVALS_PATH, change).await
 }
 
-/// Asks the daemon to hold the name of the dev server this run is about to
-/// start, against the mark it is about to leave (#148).
 pub async fn reserve(socket: &Path, asked: &jiyu_api::Reserve) -> anyhow::Result<jiyu_api::Reserved> {
     post_json(socket, jiyu_api::RESERVE_PATH, asked).await
 }
@@ -63,8 +61,6 @@ pub async fn take(socket: &Path, take: &jiyu_api::Take) -> anyhow::Result<jiyu_a
     post_json(socket, jiyu_api::TAKE_PATH, take).await
 }
 
-/// Tells the daemon what the user accepted or turned down, so that it stops
-/// announcing a part they turned down without waiting for a restart.
 pub async fn set_choices(socket: &Path, change: &jiyu_api::ChoiceChange) -> anyhow::Result<()> {
     let answer = send(socket, post(jiyu_api::CHOICES_PATH, change)?).await?;
     if !answer.status().is_success() {
@@ -128,15 +124,6 @@ fn parse_sse_block<T: DeserializeOwned>(block: &str) -> Vec<T> {
         .collect()
 }
 
-/// The control socket did not answer.
-///
-/// Its own type, so that a caller can tell it from a daemon that answered
-/// something unwelcome, and say why there is no daemon
-/// ([`crate::silence::explained`]). Working that out here would put launchd
-/// in the crate's plumbing, and would spend a `launchctl print` on every
-/// refusal — including the ones `jiyu daemon start` and `jiyu uninstall`
-/// collect while they poll this socket every 200 milliseconds waiting for a
-/// daemon to come up or go down.
 #[derive(Debug)]
 pub struct NoAnswer {
     socket: PathBuf,
