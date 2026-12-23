@@ -634,7 +634,7 @@ async fn serve_connection(
     let limits = proxy.limits;
     let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
     let served = if h2 {
-        http2_builder()
+        http2_builder(&limits)
             .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
             .await
     } else {

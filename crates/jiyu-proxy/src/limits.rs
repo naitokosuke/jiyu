@@ -65,9 +65,13 @@ pub(crate) async fn accept(
     (Held { stream, _slot: slot }, peer)
 }
 
-pub(crate) fn http2_builder() -> http2::Builder<TokioExecutor> {
+pub(crate) fn http2_builder(limits: &Limits) -> http2::Builder<TokioExecutor> {
     let mut builder = http2::Builder::new(TokioExecutor::new());
-    builder.max_header_list_size(HTTP2_HEAD_LIMIT);
+    builder
+        .timer(TokioTimer::new())
+        .keep_alive_interval(limits.header_read)
+        .keep_alive_timeout(limits.header_read)
+        .max_header_list_size(HTTP2_HEAD_LIMIT);
     builder
 }
 
