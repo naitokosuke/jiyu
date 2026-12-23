@@ -131,7 +131,7 @@ impl Drop for Helper {
     }
 }
 
-fn registering_the_helper(tmp: &Path) -> Arc<jiyu::config::Live> {
+fn registering_the_helper(tmp: &Path) -> jiyu::config::Watched {
     let dir = tmp.join("config");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -142,7 +142,7 @@ fn registering_the_helper(tmp: &Path) -> Arc<jiyu::config::Live> {
         ),
     )
     .unwrap();
-    Arc::new(jiyu::config::Live::new(dir))
+    jiyu::config::read_once(&dir)
 }
 
 fn no_ties() -> watch::Receiver<Arc<jiyu::registered::Ports>> {
@@ -225,9 +225,9 @@ async fn start_daemon(tmp: &Path) -> Daemon {
         events: daemon.handles.events.clone(),
         ports: daemon.handles.tied_ports.clone(),
         approvals: daemon.handles.approvals.clone(),
-        core: Some(daemon.handles.tx.clone()),
-        rejections: Some(proxy.rejections()),
-        refusals: Some(proxy.refusals()),
+        core: daemon.handles.tx.clone(),
+        rejections: proxy.rejections(),
+        refusals: proxy.refusals(),
         own: Own::default(),
     };
     tokio::spawn(server.serve(api, std::future::pending()));
