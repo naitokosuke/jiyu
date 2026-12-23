@@ -97,7 +97,7 @@ async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, host: &str) -> Ans
         }
     }
     match head {
-        Some((body, text, status)) => verdict(status, &text, &read[body..]),
+        Some((body, text, status)) => verdict(status, &text, &read[body..read.len().min(limit)]),
         None => Answer::Silent,
     }
 }
@@ -340,6 +340,29 @@ mod tests {
         let turned = server_in_parts(vec![
             [turned_away_head(), vec![b'x'; compat::MAX_BODY]].concat(),
             b"server.allowedHosts".to_vec(),
+        ])
+        .await;
+        assert_eq!(
+            shows_a_page(
+                turned,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(5)
+            )
+            .await,
+            Answer::NoPage { status: 403 }
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_past_the_cap_is_judged_even_when_it_arrives_in_the_same_read() {
+        let turned = server_in_parts(vec![
+            [
+                turned_away_head(),
+                vec![b'x'; compat::MAX_BODY],
+                b"server.allowedHosts".to_vec(),
+            ]
+            .concat(),
         ])
         .await;
         assert_eq!(
