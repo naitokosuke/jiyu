@@ -15,6 +15,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::accept::Patience;
 
 const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
+const HTTP2_STREAMS: u32 = 32;
+pub(crate) const IDLE_DEV_CONNECTIONS_PER_HOST: usize = 16;
+pub const OPEN_FILES: u64 = 10_240;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -36,6 +39,35 @@ pub(crate) struct Slots(Arc<Semaphore>);
 impl Slots {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self(Arc::new(Semaphore::new(limits.connections)))
+    }
+}
+
+#[derive(Clone)]
+pub struct DevConnections(Arc<Semaphore>);
+
+impl DevConnections {
+    #[must_use]
+    pub fn new(count: usize) -> Self {
+        Self(Arc::new(Semaphore::new(count.clamp(1, Semaphore::MAX_PERMITS))))
+    }
+
+    #[must_use]
+    pub fn within(open_files: u64) -> Self {
+        Self::new(usize::try_from(open_files / 4).unwrap_or(usize::MAX))
+    }
+
+    pub(crate) async fn take(&self) -> OwnedSemaphorePermit {
+        self.0
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the dev server connections are never closed")
+    }
+}
+
+impl Default for DevConnections {
+    fn default() -> Self {
+        Self::within(OPEN_FILES)
     }
 }
 
@@ -69,7 +101,10 @@ pub(crate) fn auto_builder(limits: &Limits) -> auto::Builder<TokioExecutor> {
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read);
-    builder.http2().max_header_list_size(HTTP2_HEAD_LIMIT);
+    builder
+        .http2()
+        .max_header_list_size(HTTP2_HEAD_LIMIT)
+        .max_concurrent_streams(HTTP2_STREAMS);
     builder
 }
 
@@ -125,5 +160,26 @@ impl AsyncWrite for Held {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_connections_take_a_quarter_of_the_open_files() {
+        assert_eq!(DevConnections::within(10_240).0.available_permits(), 2_560);
+        assert_eq!(DevConnections::within(256).0.available_permits(), 64);
+        assert_eq!(DevConnections::default().0.available_permits(), 2_560);
+    }
+
+    #[test]
+    fn dev_connections_are_never_none_and_never_past_what_a_semaphore_holds() {
+        assert_eq!(DevConnections::within(0).0.available_permits(), 1);
+        assert_eq!(
+            DevConnections::within(u64::MAX).0.available_permits(),
+            Semaphore::MAX_PERMITS
+        );
     }
 }

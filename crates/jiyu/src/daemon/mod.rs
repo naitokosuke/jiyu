@@ -67,6 +67,7 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
+    let dev_connections = dev_connections(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
     // Before any file is read. A CLI that finds no socket writes the file
     // itself, and a daemon that had already read it would write its own
     // copy over that at its next save. Bound here, the socket takes the
@@ -149,6 +150,7 @@ pub async fn run() -> anyhow::Result<u8> {
 
     let proxy = Arc::new(
         jiyu_proxy::Proxy::new(routes.clone())
+            .sharing(dev_connections.clone())
             .under(tld)
             .trusting(Arc::new(jiyu_platform::trust::system_certificates))
             .checking_owners(owner_check()),
@@ -238,6 +240,7 @@ pub async fn run() -> anyhow::Result<u8> {
             advertiser: jiyu_platform::mdns::advertiser(),
             interfaces: jiyu_platform::mdns::interfaces,
             publish: publish_network,
+            dev_connections,
         }),
     );
 
@@ -354,6 +357,30 @@ async fn stop(handover: upgrade::Handover) {
         () = api::shutdown_signal() => {}
         () = handover.asked() => {}
     }
+}
+
+const UNRAISED_OPEN_FILES: u64 = 256;
+
+fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
+    let open_files = match raised {
+        Ok(open_files) => {
+            tracing::info!(
+                open_files,
+                "the daemon may keep {open_files} files and connections open"
+            );
+            open_files
+        }
+        Err(err) => {
+            tracing::warn!(
+                %err,
+                open_files = UNRAISED_OPEN_FILES,
+                "the limit on open files could not be raised, so the daemon counts on only \
+                 {UNRAISED_OPEN_FILES}"
+            );
+            UNRAISED_OPEN_FILES
+        }
+    };
+    jiyu_proxy::DevConnections::within(open_files)
 }
 
 /// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
@@ -556,4 +583,23 @@ fn apply_settings(proxy: &jiyu_proxy::Proxy, settings: &ProxySettings) {
 pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
     let owners = jiyu_platform::listen::PeerOwners::default();
     Arc::new(move |local, peer| owners.owner(local, peer).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::logs::tests::written_while;
+
+    #[test]
+    fn the_start_log_names_the_open_files_the_daemon_runs_with() {
+        let written = written_while(|| {
+            let _ = super::dev_connections(Ok(10_240));
+        });
+        assert!(written.contains("open_files=10240"), "{written}");
+
+        let written = written_while(|| {
+            let _ = super::dev_connections(Err(std::io::Error::from_raw_os_error(libc::EINVAL)));
+        });
+        assert!(written.contains("WARN"), "{written}");
+        assert!(written.contains("open_files=256"), "{written}");
+    }
 }
