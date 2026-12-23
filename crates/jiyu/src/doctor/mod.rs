@@ -145,6 +145,13 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             );
         }
         Fix::Agent if !agent_done.get() => {
+            if running().await == Running::ByHand {
+                agent_done.set(true);
+                anyhow::bail!(
+                    "the daemon running now was started with `jiyu daemon run`, and launchd cannot \
+                     start one beside it; stop it with Ctrl-C where it runs, then run `jiyu doctor --fix` again"
+                );
+            }
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
             let home = crate::home()?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
@@ -226,13 +233,42 @@ fn checked_and_registered(
 }
 
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
-    if jiyu_platform::service::is_loaded() {
-        let _ = crate::init::stop()?;
-        let _ = crate::init::start().await?;
-    } else {
-        println!("  {otherwise}; `jiyu daemon start` starts it.");
+    match running().await {
+        Running::AtLogin => {
+            let _ = crate::init::stop()?;
+            let _ = crate::init::start().await?;
+        }
+        Running::ByHand => {
+            println!("  {otherwise}; stop the one `jiyu daemon run` started with Ctrl-C and start it again.");
+        }
+        Running::No => println!("  {otherwise}; `jiyu daemon start` starts it."),
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Running {
+    AtLogin,
+    ByHand,
+    No,
+}
+
+async fn running() -> Running {
+    let loaded = jiyu_platform::service::is_loaded();
+    let answering = !loaded
+        && match jiyu_platform::paths::control_socket() {
+            Ok(socket) => crate::client::status(&socket).await.is_ok(),
+            Err(_) => false,
+        };
+    running_from(loaded, answering)
+}
+
+fn running_from(loaded: bool, answering: bool) -> Running {
+    match (loaded, answering) {
+        (true, _) => Running::AtLogin,
+        (false, true) => Running::ByHand,
+        (false, false) => Running::No,
+    }
 }
 
 /// The new CA is trusted unless the user chose an untrusted one, and the
@@ -517,6 +553,32 @@ mod tests {
         let out = report(&findings);
         assert_eq!(out, "✓ Trust            detail\n? Trust            detail\n");
         assert_eq!(exit_code(&findings), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn only_a_daemon_launchd_holds_is_restarted() {
+        assert_eq!(running_from(true, false), Running::AtLogin);
+        assert_eq!(running_from(true, true), Running::AtLogin);
+        assert_eq!(running_from(false, true), Running::ByHand);
+        assert_eq!(running_from(false, false), Running::No);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_finding_is_never_offered_a_fix() {
+        let findings = [
+            finding(State::Unknown, Some(Fix::RestartDaemon)),
+            finding(State::Ok, Some(Fix::RestartDaemon)),
+            finding(State::Failing, Some(Fix::RestartDaemon)),
+        ];
+        let tried = std::cell::RefCell::new(Vec::new());
+        let ask = Asker { assume_yes: true };
+        apply_all(&findings, &ask, |what| {
+            tried.borrow_mut().push(what);
+            async { Ok(()) }
+        })
+        .await
+        .expect("the run itself does not fail");
+        assert_eq!(tried.into_inner(), [Fix::RestartDaemon]);
     }
 
     #[test]
