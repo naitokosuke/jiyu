@@ -838,7 +838,8 @@ mod tests {
         };
         let out = ls(&servers, false);
         assert!(out.starts_with("! Trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
-        assert!(!out.contains("start at login"));
+        assert!(!out.contains("! Daemon:"), "{out}");
+        assert!(!out.contains("start at login is broken"), "{out}");
     }
 
     #[test]
