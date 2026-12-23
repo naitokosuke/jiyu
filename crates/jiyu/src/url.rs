@@ -29,11 +29,22 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
         if stopped.is_empty() {
             return UrlChoice::Nothing;
         }
-        return UrlChoice::StoppedOnly(match nearest(&stopped, here, |n| &n.place) {
+        let on_branch: Vec<&jiyu_api::StoppedName> = stopped
+            .iter()
+            .copied()
+            .filter(|n| n.place.branch == here.branch)
+            .collect();
+        let mine = if on_branch.is_empty() {
+            &stopped
+        } else {
+            &on_branch
+        };
+        return UrlChoice::StoppedOnly(match nearest(mine, here, |n| &n.place) {
             Some(name) if !all => vec![name.url.clone()],
+            _ if all => stopped.iter().map(|n| n.url.clone()).collect(),
             // Nothing here is this directory's own, so all of them are said,
             // as the running branch says all of an ambiguous worktree's.
-            _ => stopped.iter().map(|n| n.url.clone()).collect(),
+            _ => mine.iter().map(|n| n.url.clone()).collect(),
         });
     }
     if all {
@@ -156,6 +167,30 @@ mod tests {
             panic!("the names of the worktree")
         };
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn url_prefers_the_stopped_name_of_the_branch_checked_out() {
+        let mut other = stopped("https://fix.shop.localhost", "/src/shop");
+        other.place.branch = Some("fix".into());
+        let servers = Servers {
+            stopped: vec![other, stopped("https://main.shop.localhost", "/src/shop")],
+            ..Servers::default()
+        };
+        assert_eq!(
+            url(&servers, &here("/src/shop"), false),
+            UrlChoice::StoppedOnly(vec!["https://main.shop.localhost".into()])
+        );
+        let UrlChoice::StoppedOnly(all) = url(&servers, &here("/src/shop"), true) else {
+            panic!("the names of the worktree")
+        };
+        assert_eq!(all.len(), 2);
+        let mut elsewhere = here("/src/shop");
+        elsewhere.branch = Some("other".into());
+        assert_eq!(
+            url(&servers, &elsewhere, false),
+            UrlChoice::StoppedOnly(vec!["https://fix.shop.localhost".into()])
+        );
     }
 
     #[test]
