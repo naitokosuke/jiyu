@@ -25,7 +25,7 @@ pub async fn setup() -> anyhow::Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    let standing = approval::current().await.standing(&file.project);
+    let standing = approval::current().await?.standing(&file.project);
     print!("{}", shown(&file, standing));
     if standing == Standing::Approved {
         return Ok(ExitCode::SUCCESS);
