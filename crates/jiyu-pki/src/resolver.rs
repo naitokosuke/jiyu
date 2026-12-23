@@ -56,6 +56,7 @@ struct Cached {
     /// the machine sleeps, so a laptop shut most of the day would hold a
     /// certificate that expired days ago and keep serving it.
     not_after: OffsetDateTime,
+    not_before: OffsetDateTime,
     last_used: Instant,
 }
 
@@ -97,7 +98,7 @@ impl Resolver {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(cached) = state.cache.get_mut(&host)
-            && still_good(cached.not_after, OffsetDateTime::now_utc())
+            && still_good(cached.not_before, cached.not_after, OffsetDateTime::now_utc())
         {
             cached.last_used = now;
             return Some(cached.key.clone());
@@ -133,6 +134,7 @@ impl Resolver {
             Cached {
                 key: leaf.key,
                 not_after: leaf.not_after,
+                not_before: leaf.not_before,
                 last_used: now,
             },
         );
@@ -207,8 +209,8 @@ const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
 /// held instead would be measuring the wrong thing: on macOS the monotonic
 /// clock stops while the machine sleeps, so a laptop that is shut most of
 /// the day would keep presenting a certificate that expired days ago.
-pub(crate) fn still_good(not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
-    now + RENEW_BEFORE < not_after
+pub(crate) fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+    not_before <= now && now + RENEW_BEFORE < not_after
 }
 
 fn is_dns_label(label: &str) -> bool {
@@ -243,20 +245,34 @@ mod tests {
     }
 
     #[test]
+    fn a_leaf_is_not_kept_once_the_clock_is_before_its_start() {
+        let now = OffsetDateTime::now_utc();
+        let expiry = now + time::Duration::days(7);
+        assert!(still_good(now, expiry, now));
+        assert!(!still_good(now + time::Duration::seconds(1), expiry, now));
+        assert!(!still_good(now + time::Duration::days(1), expiry, now));
+    }
+
+    #[test]
     fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
         let now = OffsetDateTime::now_utc();
-        assert!(still_good(now + time::Duration::days(7), now));
-        assert!(still_good(now + time::Duration::hours(2), now));
-        assert!(!still_good(now + time::Duration::minutes(30), now));
-        assert!(!still_good(now - time::Duration::days(1), now));
+        let issued = now - time::Duration::hours(1);
+        assert!(still_good(issued, now + time::Duration::days(7), now));
+        assert!(still_good(issued, now + time::Duration::hours(2), now));
+        assert!(!still_good(issued, now + time::Duration::minutes(30), now));
+        assert!(!still_good(issued, now - time::Duration::days(1), now));
 
         // Exactly `RENEW_BEFORE` left is not enough: that margin is what a
         // long-lived connection is given, so it has to be whole.
-        assert!(!still_good(now + RENEW_BEFORE, now));
-        assert!(still_good(now + RENEW_BEFORE + time::Duration::seconds(1), now));
+        assert!(!still_good(issued, now + RENEW_BEFORE, now));
+        assert!(still_good(
+            issued,
+            now + RENEW_BEFORE + time::Duration::seconds(1),
+            now
+        ));
 
         let issued_expiry = now + LEAF_LIFETIME;
-        assert!(!still_good(issued_expiry, now + time::Duration::days(8)));
+        assert!(!still_good(issued, issued_expiry, now + time::Duration::days(8)));
     }
 
     #[test]
