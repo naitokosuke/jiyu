@@ -972,7 +972,7 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     );
     assert!(client::servers(&path).await.unwrap().reapprove.is_empty());
     assert_eq!(
-        jiyu::approval::approved(&handles.approvals.borrow(), &root).map(|file| file.text),
+        jiyu::approval::approved(&handles.approvals.borrow(), &root).map(|file| file.file().text.clone()),
         Some("[services]\nweb = 3000\napi = 3001\n".to_owned())
     );
 

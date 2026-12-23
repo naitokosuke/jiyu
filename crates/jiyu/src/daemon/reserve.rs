@@ -216,7 +216,7 @@ async fn declarations(
             .filter_map(|approval| {
                 let root = &approval.project.root;
                 let file = crate::approval::approved(&approvals, root)?;
-                let origin = crate::config::ProjectConfig::of(&file).unified_origin.origin?;
+                let origin = file.settings().unified_origin().origin.clone()?;
                 Some((project_name(root), origin))
             })
             .collect::<Vec<_>>()

@@ -421,11 +421,7 @@ pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::
         };
         let listed = match approvals.standing(&file.project) {
             crate::approval::Standing::Changed => &mut servers.reapprove,
-            crate::approval::Standing::Unapproved
-                if crate::config::ProjectConfig::of(&file).needs_approval() =>
-            {
-                &mut servers.unapproved
-            }
+            crate::approval::Standing::Unapproved if file.needs_approval() => &mut servers.unapproved,
             _ => continue,
         };
         listed.push(jiyu_api::Reapprove {

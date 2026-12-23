@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clap::CommandFactory;
+use jiyu::approval::{self, Approvals};
 use jiyu::args::Cli;
-use jiyu::config::{Config, Project, ProjectConfig};
+use jiyu::config::{Config, Project};
 use jiyu_core::rewrite::Rewrite;
 use jiyu_core::unknown::Unknown;
 
@@ -595,6 +596,23 @@ fn the_global_settings_are_what_the_guide_writes() {
     assert_none("the global settings and the guide", &mismatches);
 }
 
+fn project_value(text: &str) -> toml::Value {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("jiyu.toml"), text).unwrap();
+    let mut approvals = Approvals::default();
+    approvals.approve(approval::read(dir.path()).expect("a project file").project, 1);
+    let approved = approval::approved(&approvals, dir.path()).expect("approved as it reads");
+    let mut value = toml::Value::try_from(jiyu::config::project_config(dir.path()))
+        .expect("the project settings serialize");
+    let toml::Value::Table(gated) =
+        toml::Value::try_from(approved.settings()).expect("the approved settings serialize")
+    else {
+        panic!("the approved settings are a table");
+    };
+    value.as_table_mut().expect("a table").extend(gated);
+    value
+}
+
 #[test]
 fn the_project_settings_are_what_the_guide_lists() {
     let guide = read(PROJECT_CONFIG_GUIDE);
@@ -604,7 +622,7 @@ fn the_project_settings_are_what_the_guide_lists() {
         .step_by(2)
         .map(|code| code.trim_matches(|c| c == '[' || c == ']').to_owned())
         .collect();
-    let value = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let value = project_value("");
     let read: BTreeSet<String> = value.as_table().expect("a table").keys().cloned().collect();
     let mut mismatches = Vec::new();
     for key in read.difference(&listed) {
@@ -760,7 +778,7 @@ fn project_sample(key: &str) -> Option<&'static str> {
 #[test]
 fn the_project_settings_that_need_approval_are_what_the_guide_says() {
     let guide = read(PROJECT_CONFIG_GUIDE);
-    let default = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let default = project_value("");
     let mut mismatches = Vec::new();
     for line in section(&guide, 2, "いま書ける項目")
         .lines()
@@ -778,15 +796,14 @@ fn the_project_settings_that_need_approval_are_what_the_guide_says() {
             ));
             continue;
         };
-        let project: ProjectConfig = toml::from_str(sample).expect("a sample reads as a project file");
-        let value = toml::Value::try_from(&project).expect("the project settings serialize");
+        let value = project_value(sample);
         assert_ne!(
             value.get(&key),
             default.get(&key),
             "the sample of `{key}` sets nothing"
         );
         let said = line.contains("承認が要る");
-        if project.needs_approval() != said {
+        if approval::needs_approval(Path::new("jiyu.toml"), sample) != said {
             mismatches.push(format!(
                 "{PROJECT_CONFIG_GUIDE} says `{key}` {} approval, and it {}",
                 if said { "needs" } else { "needs no" },
