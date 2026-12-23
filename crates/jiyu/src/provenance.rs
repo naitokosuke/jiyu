@@ -500,7 +500,7 @@ mod tests {
             expected: ISSUER.to_owned(),
             actual: Some("https://accounts.google.com".to_owned()),
         };
-        let message = refusal("v0.2.0", &err).to_string();
+        let message = refusal("v0.2.0", err).to_string();
         assert!(message.contains("https://accounts.google.com"), "{message}");
         assert!(message.contains("nothing was changed"), "{message}");
     }
