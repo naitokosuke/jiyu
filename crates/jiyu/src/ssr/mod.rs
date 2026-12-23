@@ -530,6 +530,13 @@ mod tests {
     }
 
     #[test]
+    fn every_variable_jiyu_adds_names_the_runtimes_it_feeds() {
+        for name in ADDING {
+            assert!(!runtimes_of(name).is_empty(), "{name} names no runtime");
+        }
+    }
+
+    #[test]
     fn outside_a_repo_only_the_runtimes_whose_variable_points_at_jiyu_are_said_to_trust_it() {
         let files = Files::new(Path::new("/d"));
         let root = files.root.to_string_lossy().into_owned();
