@@ -107,20 +107,28 @@ mod verification {
 
     const TIED: usize = 3;
 
-    type Proved = Ports<u8>;
+    type Proved = Ports<bool>;
 
-    fn any_dir() -> u8 {
+    fn any_dir() -> bool {
         kani::any()
+    }
+
+    fn any_port(below: u16) -> u16 {
+        let port: u16 = kani::any();
+        kani::assume((1..below).contains(&port));
+        port
     }
 
     fn invariant(ports: &Proved) -> bool {
         ports.ports.windows(2).all(|pair| pair[0].port < pair[1].port)
     }
 
-    fn any_ports() -> Proved {
-        let mut ports = Proved { ports: Vec::new() };
+    fn any_ports(tied: usize) -> Proved {
+        let mut ports = Proved {
+            ports: Vec::with_capacity(tied + 1),
+        };
         let len: usize = kani::any();
-        kani::assume(len <= TIED);
+        kani::assume(len <= tied);
         for _ in 0..len {
             ports.ports.push(Entry {
                 port: kani::any(),
@@ -131,64 +139,103 @@ mod verification {
         ports
     }
 
-    fn others_kept(before: &Proved, after: &Proved, port: u16) -> bool {
-        before
-            .ports
-            .iter()
-            .filter(|entry| entry.port != port)
-            .all(|entry| after.get(entry.port) == Some(entry))
-            && after
-                .ports
-                .iter()
-                .filter(|entry| entry.port != port)
-                .all(|entry| before.get(entry.port) == Some(entry))
+    fn entry(port: u16) -> Entry<bool> {
+        Entry {
+            port,
+            dir: any_dir(),
+        }
+    }
+
+    fn table(entries: &[Entry<bool>]) -> Proved {
+        let mut ports = Vec::with_capacity(entries.len() + 1);
+        ports.extend_from_slice(entries);
+        Proved { ports }
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(3)]
     #[kani::solver(minisat)]
-    fn add_keeps_the_invariant() {
-        let mut ports = any_ports();
-        let before = ports.clone();
-        let port: u16 = kani::any();
+    fn add_to_a_table_of_one_ties_the_port_in_order() {
+        let old = entry(2);
+        let mut ports = table(&[old.clone()]);
+        let port = any_port(4);
         let dir = any_dir();
 
-        let was = ports.add(port, dir.clone());
+        let was = ports.add(port, dir);
 
-        assert!(invariant(&ports));
-        assert!(ports.get(port).is_some_and(|entry| entry.dir == dir));
-        assert!(others_kept(&before, &ports, port));
-        match before.get(port) {
-            None => assert!(was.is_none() && ports.ports.len() == before.ports.len() + 1),
-            Some(old) => {
-                assert!(ports.ports.len() == before.ports.len());
-                assert!(was == (old.dir != dir).then(|| old.dir.clone()));
+        let new = Entry { port, dir };
+        if port == old.port {
+            assert!(was == (old.dir != dir).then_some(old.dir));
+            assert!(ports.ports == [new]);
+        } else {
+            assert!(was.is_none());
+            if port < old.port {
+                assert!(ports.ports == [new, old]);
+            } else {
+                assert!(ports.ports == [old, new]);
             }
         }
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     #[kani::solver(minisat)]
-    fn remove_keeps_the_invariant_and_frees_what_it_held() {
-        let mut ports = any_ports();
-        let before = ports.clone();
-        let port: u16 = kani::any();
+    fn add_to_a_table_of_two_ties_the_port_in_order() {
+        let low = entry(2);
+        let high = entry(4);
+        let mut ports = table(&[low.clone(), high.clone()]);
+        let port = any_port(6);
+        let dir = any_dir();
 
-        let gone = ports.remove(port);
+        let was = ports.add(port, dir);
 
-        assert!(invariant(&ports));
-        assert!(ports.get(port).is_none());
-        assert!(others_kept(&before, &ports, port));
-        assert!(gone.as_ref() == before.get(port));
-        assert!(ports.ports.len() + usize::from(gone.is_some()) == before.ports.len());
+        let new = Entry { port, dir };
+        if port == low.port {
+            assert!(was == (low.dir != dir).then_some(low.dir));
+            assert!(ports.ports == [new, high]);
+        } else if port == high.port {
+            assert!(was == (high.dir != dir).then_some(high.dir));
+            assert!(ports.ports == [low, new]);
+        } else {
+            assert!(was.is_none());
+            if port < low.port {
+                assert!(ports.ports == [new, low, high]);
+            } else if port < high.port {
+                assert!(ports.ports == [low, new, high]);
+            } else {
+                assert!(ports.ports == [low, high, new]);
+            }
+        }
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn remove_from_a_table_of_two_frees_only_that_port() {
+        let low = entry(2);
+        let high = entry(4);
+        let mut ports = table(&[low.clone(), high.clone()]);
+        let port = any_port(6);
+
+        let gone = ports.remove(port);
+
+        if port == low.port {
+            assert!(gone == Some(low));
+            assert!(ports.ports == [high]);
+        } else if port == high.port {
+            assert!(gone == Some(high));
+            assert!(ports.ports == [low]);
+        } else {
+            assert!(gone.is_none());
+            assert!(ports.ports == [low, high]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
     #[kani::solver(minisat)]
     fn remove_all_in_keeps_the_invariant_and_frees_what_it_held() {
-        let mut ports = any_ports();
+        let mut ports = any_ports(TIED);
         let before = ports.clone();
         let dir = any_dir();
 

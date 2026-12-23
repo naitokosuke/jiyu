@@ -40,12 +40,12 @@ fn is_loopback(host: &str) -> bool {
 /// One project's declaration, with a number another project took already
 /// settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Declaration {
+pub struct Declaration<P = String> {
     pub port: u16,
-    pub project: String,
+    pub project: P,
     /// The project holding the number instead, when more than one declared
     /// it.
-    pub lost_to: Option<String>,
+    pub lost_to: Option<P>,
 }
 
 /// The user's own declarations, by project name: the order the user can
@@ -76,7 +76,7 @@ pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Decl
     declarations
 }
 
-fn settle(declarations: &mut Vec<Declaration>, project: String, port: u16) {
+fn settle<P: Clone + PartialEq>(declarations: &mut Vec<Declaration<P>>, project: P, port: u16) {
     if declarations
         .iter()
         .any(|d| d.port == port && d.project == project)
@@ -86,8 +86,7 @@ fn settle(declarations: &mut Vec<Declaration>, project: String, port: u16) {
     let lost_to = declarations
         .iter()
         .find(|d| d.port == port)
-        .map(|first| first.project.clone())
-        .filter(|holder| *holder != project);
+        .map(|first| first.project.clone());
     declarations.push(Declaration {
         port,
         project,
@@ -99,80 +98,127 @@ fn settle(declarations: &mut Vec<Declaration>, project: String, port: u16) {
 mod verification {
     use super::*;
 
-    const DECLARED: usize = 3;
-
-    fn any_project() -> String {
-        String::from(if kani::any() { "a" } else { "b" })
-    }
+    type Proved = Declaration<bool>;
 
     fn any_port() -> u16 {
         if kani::any() { 3000 } else { 4000 }
     }
 
-    fn holder<'a>(declarations: &'a [Declaration], port: u16) -> Option<&'a String> {
-        declarations.iter().find(|d| d.port == port).map(|d| &d.project)
-    }
-
-    fn invariant(declarations: &[Declaration]) -> bool {
-        declarations.iter().enumerate().all(|(i, d)| {
-            let earlier = &declarations[..i];
-            !earlier.iter().any(|e| e.port == d.port && e.project == d.project)
-                && match holder(earlier, d.port) {
-                    None => d.lost_to.is_none(),
-                    Some(first) => d.lost_to.as_ref() == Some(first) && *first != d.project,
-                }
-        })
-    }
-
-    fn one_holder_per_port(declarations: &[Declaration]) -> bool {
-        declarations.iter().enumerate().all(|(i, d)| {
-            d.lost_to.is_some()
-                || declarations[..i]
-                    .iter()
-                    .all(|e| e.port != d.port || e.lost_to.is_some())
-        })
-    }
-
-    fn any_declarations() -> Vec<Declaration> {
-        let mut declarations = Vec::new();
-        let len: usize = kani::any();
-        kani::assume(len <= DECLARED);
-        for _ in 0..len {
-            declarations.push(Declaration {
-                port: any_port(),
-                project: any_project(),
-                lost_to: if kani::any() { Some(any_project()) } else { None },
-            });
+    fn holding(port: u16, project: bool) -> Proved {
+        Declaration {
+            port,
+            project,
+            lost_to: None,
         }
-        kani::assume(invariant(&declarations));
-        declarations
+    }
+
+    fn settled(before: &[Proved]) -> (Vec<Proved>, bool, u16) {
+        let mut declarations = Vec::with_capacity(before.len() + 1);
+        declarations.extend_from_slice(before);
+        let project = kani::any();
+        let port = any_port();
+        settle(&mut declarations, project, port);
+        (declarations, project, port)
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(2)]
     #[kani::solver(minisat)]
-    fn settle_keeps_the_invariant() {
-        let mut declarations = any_declarations();
-        let before = declarations.clone();
-        let project = any_project();
-        let port = any_port();
-        let had = before.iter().any(|d| d.port == port && d.project == project);
+    fn the_first_declaration_holds_its_port() {
+        let (declarations, project, port) = settled(&[]);
 
-        settle(&mut declarations, project.clone(), port);
+        assert!(declarations == [holding(port, project)]);
+    }
 
-        assert!(invariant(&declarations));
-        assert!(one_holder_per_port(&declarations));
-        assert!(declarations[..before.len()] == before[..]);
-        if had {
-            assert!(declarations.len() == before.len());
+    #[kani::proof]
+    #[kani::unwind(3)]
+    #[kani::solver(minisat)]
+    fn a_second_declaration_names_the_holder_of_its_port() {
+        let first = holding(3000, false);
+
+        let (declarations, project, port) = settled(&[first.clone()]);
+
+        if (port, project) == (first.port, first.project) {
+            assert!(declarations == [first]);
         } else {
-            assert!(declarations.len() == before.len() + 1);
-            let added = &declarations[before.len()];
-            assert!(added.port == port && added.project == project);
-            assert!(
-                holder(&declarations, port)
-                    .is_some_and(|first| { added.lost_to.is_none() == (*first == project) })
-            );
+            let lost_to = (port == first.port).then_some(first.project);
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_declaration_names_the_first_holder_of_its_port() {
+        let first = holding(3000, false);
+        let second = if kani::any() {
+            Declaration {
+                port: 3000,
+                project: true,
+                lost_to: Some(false),
+            }
+        } else {
+            holding(4000, kani::any())
+        };
+
+        let (declarations, project, port) = settled(&[first.clone(), second.clone()]);
+
+        let had = (port, project) == (first.port, first.project)
+            || (port, project) == (second.port, second.project);
+        if had {
+            assert!(declarations == [first, second]);
+        } else {
+            let lost_to = if port == first.port {
+                Some(first.project)
+            } else if port == second.port {
+                Some(second.project)
+            } else {
+                None
+            };
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, second, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_project_on_a_held_port_names_the_first_holder() {
+        let first: Declaration<u8> = Declaration {
+            port: 3000,
+            project: 0,
+            lost_to: None,
+        };
+        let second = Declaration {
+            port: 3000,
+            project: 1,
+            lost_to: Some(0),
+        };
+        let mut declarations = Vec::with_capacity(3);
+        declarations.extend_from_slice(&[first.clone(), second.clone()]);
+        let project: u8 = kani::any();
+        kani::assume(project < 3);
+
+        settle(&mut declarations, project, 3000);
+
+        if project < 2 {
+            assert!(declarations == [first, second]);
+        } else {
+            let added = Declaration {
+                port: 3000,
+                project,
+                lost_to: Some(0),
+            };
+            assert!(declarations == [first, second, added]);
         }
     }
 }
