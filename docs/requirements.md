@@ -381,6 +381,9 @@ SBOM は `Cargo.lock` から cargo-cyclonedx で生成し、ビルド時だけ�
 SHA-256 はアーカイブと同じ場所から取得するため、破損は検出できても、差し替えは検出できません。
 そこで、ワークフローはアーカイブのビルドの来歴 (build provenance) を GitHub の attestation として記録します。
 取得したアーカイブがこのリポジトリのワークフローでビルドされたことは、`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu` で確認できます。
+v0.2.0 からは、その attestation の Sigstore bundle も `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` として添付します ([#552](https://github.com/naitokosuke/jiyu/issues/552))。
+`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu --bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` は、GitHub の API に bundle を問い合わせずに確認します。
+リリースは immutable releases の設定の下で公開するため、`gh release create` は下書きにすべての添付物を載せてから公開します。
 
 最初のリリースは v0.1.0 です。
 
@@ -691,6 +694,7 @@ jiyu はこの構成を扱い、許可されているこの値を「統一 Origi
 * デーモンが異常終了した場合は自動で再起動し、割り当てた URL と承認の記録を失いません。
   異常終了が短時間に繰り返される場合は再起動を止め、その旨を `jiyu doctor` に示します。
 * CLI がデーモンに接続できない場合は、自動起動の故障を含めて原因を示し、`jiyu doctor --fix` へ誘導します。
+  `jiyu init` をまだ実行していないマシンでは、`jiyu doctor --fix` ではなく `jiyu init` へ誘導します。
 * バイナリが更新されたら、利用者の操作なしに、稼働中のデーモンを新しい版へ入れ替えます。
 
 ## 非機能要件
@@ -959,8 +963,8 @@ URL の割り当てと撤去、縮退の発生と解消を、起きた順に追�
 jiyu を入れ替えたあとは、`jiyu daemon stop && jiyu daemon start` を実行すると、稼働中のデーモンが新しいバイナリになります。
 
 `jiyu daemon run` は、自動起動を登録せずに、デーモンをその場で前面で動かします。
-これは、`jiyu init` で自動起動を断った利用者が jiyu を使うための経路です。
-`jiyu init` は、自動起動を断られたその場でこの経路を案内します。
+launchd から起動されないため標準ポートを持てず、URL は割り当てません。
+`jiyu init` は、自動起動を断られたその場で、URL が割り当てられないことと、`jiyu doctor --fix` か `jiyu init` の再実行で有効にできることを伝えます。
 
 `jiyu daemon status` は、デーモンが動いているかどうかを 1 行で示します。
 動いていれば、ログイン時の起動か手での起動か、pid、バージョン、ログの場所を示します。

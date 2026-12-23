@@ -84,15 +84,27 @@ fn peak_memory(max_rss: libc::c_long) -> u64 {
 /// one that reports its own usage.
 #[cfg(target_os = "macos")]
 fn resident_memory() -> u64 {
-    // SAFETY: proc_taskinfo is plain data, so zeroes are a valid value.
+    task_info().map_or(0, |info| info.pti_resident_size)
+}
+
+#[cfg(target_os = "macos")]
+pub fn threads() -> Option<usize> {
+    task_info().and_then(|info| usize::try_from(info.pti_threadnum).ok())
+}
+
+#[cfg(target_os = "macos")]
+fn task_info() -> Option<libc::proc_taskinfo> {
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "proc_taskinfo is plain data, so zeroes are a valid value"
+    )]
     let mut info = unsafe { std::mem::zeroed::<libc::proc_taskinfo>() };
-    let Ok(size) = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()) else {
-        return 0;
-    };
-    let Ok(pid) = libc::pid_t::try_from(std::process::id()) else {
-        return 0;
-    };
-    // SAFETY: the buffer is one whole `proc_taskinfo`, as the call is told.
+    let size = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
+    let pid = libc::pid_t::try_from(std::process::id()).ok()?;
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "the buffer is one whole proc_taskinfo, as the call is told"
+    )]
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
@@ -102,7 +114,23 @@ fn resident_memory() -> u64 {
             size,
         )
     };
-    if read < size { 0 } else { info.pti_resident_size }
+    (read >= size).then_some(info)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn threads() -> Option<usize> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+pub fn open_descriptors() -> Option<usize> {
+    let listed = std::fs::read_dir("/dev/fd").ok()?.count();
+    Some(listed.saturating_sub(1))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -137,6 +165,19 @@ mod tests {
         let after = of_this_process();
         assert!(after.cpu >= before.cpu);
         assert!(after.peak_memory > 0);
+    }
+
+    #[test]
+    fn the_threads_and_descriptors_held_are_counted() {
+        let held: Vec<std::fs::File> = (0..64)
+            .map(|_| std::fs::File::open("/dev/null").unwrap())
+            .collect();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let parked = std::thread::spawn(move || stopped.recv());
+        assert!(open_descriptors().unwrap() >= held.len());
+        assert!(threads().unwrap() >= 2);
+        drop(stop);
+        let _ = parked.join();
     }
 
     const GROWTH: u64 = 8 * 1024 * 1024;
