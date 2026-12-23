@@ -85,7 +85,7 @@ async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
     if !crate::config::ProjectConfig::of(&file).needs_approval()
-        || crate::approval::current().await.approves(&file.project)
+        || crate::approval::current().await.ok()?.approves(&file.project)
     {
         return None;
     }
