@@ -365,4 +365,27 @@ mod tests {
             assert!(r.leaf_for(host).is_none(), "{host}");
         }
     }
+
+    #[test]
+    fn names_at_the_limits_still_get_a_leaf_and_the_ones_past_them_get_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolver(&dir);
+        for host in [
+            "a.b.c.d.localhost",
+            &format!("{}.localhost", "a".repeat(63)),
+            "fix-cart.shop.localhost",
+            "2026.shop.localhost",
+        ] {
+            assert!(r.leaf_for(host).is_some(), "{host}");
+        }
+        for host in [
+            "main.shop.test",
+            ".localhost",
+            "a..localhost",
+            "trail-.localhost",
+            "日本.localhost",
+        ] {
+            assert!(r.leaf_for(host).is_none(), "{host}");
+        }
+    }
 }
