@@ -85,6 +85,12 @@ const MEASURE: Check = Check {
         "--",
         "--ignored",
         "--nocapture",
+        "--skip",
+        "the_fingerprint_is_the_one_security_deletes_by",
+        "--skip",
+        "concurrent_checks_agree_on_the_bundle",
+        "--skip",
+        "nothing_the_os_refuses_as_a_tls_root_reaches_the_bundle",
     ],
     needs: None,
 };
@@ -262,9 +268,11 @@ mod tests {
     #[test]
     fn measure_runs_the_ignored_measurements_in_a_release_build_in_a_job_of_its_own() {
         assert_eq!(MEASURE.name, "measurements");
-        assert_eq!(
-            MEASURE.args.join(" "),
-            "test --workspace --release -- --ignored --nocapture"
+        assert!(
+            MEASURE
+                .args
+                .join(" ")
+                .starts_with("test --workspace --release -- --ignored --nocapture --skip ")
         );
         assert!(MEASURE.needs.is_none());
 
@@ -276,6 +284,25 @@ mod tests {
                 .all(|job| job != "measure")
         );
         assert!(jobs["measure"].contains("rustflags: \"\"\n"));
+    }
+
+    #[test]
+    fn measure_skips_every_test_ignored_for_reading_the_keychains_and_nothing_else() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/jiyu-platform/src/trust.rs");
+        let trust = std::fs::read_to_string(path).unwrap();
+        let keychain_tests: Vec<&str> = trust
+            .split("#[ignore = \"reads this machine's keychains\"]")
+            .skip(1)
+            .filter_map(|after| after.split("fn ").nth(1)?.split('(').next())
+            .collect();
+        let skipped: Vec<&str> = MEASURE
+            .args
+            .windows(2)
+            .filter(|pair| pair[0] == "--skip")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(keychain_tests.len(), 3, "{keychain_tests:?}");
+        assert_eq!(skipped, keychain_tests);
     }
 
     fn fake(scratch: &Scratch, failing: &str) -> String {
@@ -347,7 +374,7 @@ mod tests {
         let out = scratch.path("measurements.tsv");
         assert_eq!(measure::run(&cargo, &MEASURE, &out), ExitCode::SUCCESS);
         assert!(out.exists());
-        let cargo = fake(&scratch, "test --workspace --release -- --ignored --nocapture");
+        let cargo = fake(&scratch, &MEASURE.args.join(" "));
         assert_eq!(measure::run(&cargo, &MEASURE, &out), ExitCode::FAILURE);
     }
 }
