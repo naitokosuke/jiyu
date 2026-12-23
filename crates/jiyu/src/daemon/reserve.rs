@@ -53,6 +53,8 @@ pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
     )))
 }
 
+const LOST_DECLARATION: &str = "two projects declare this unified origin and only the one declared first is given it; give the other another port, in the `origin` of `[unified_origin]` in its jiyu.toml or of `[projects.<name>.rewrite]` in the config, whichever declares it";
+
 impl Reservations {
     pub fn new(rows: Vec<ReservedPort>, proxy: Arc<jiyu_proxy::Proxy>) -> Self {
         Self {
@@ -267,7 +269,7 @@ impl Reservations {
                     port,
                     %project,
                     holder = %to,
-                    "two projects declare this unified origin; the one declared first holds it, so give the other another port in the `origin` of its `[unified_origin]`"
+                    "{LOST_DECLARATION}"
                 );
                 Standing::Lost { to }
             } else {
@@ -405,6 +407,13 @@ async fn listed(list: &List) -> Listed {
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[test]
+    fn a_lost_declaration_points_to_both_places_a_unified_origin_is_declared() {
+        assert!(LOST_DECLARATION.contains("`[unified_origin]` in its jiyu.toml"));
+        assert!(LOST_DECLARATION.contains("`[projects.<name>.rewrite]` in the config"));
+        assert!(!LOST_DECLARATION.contains("holds it"));
+    }
 
     #[tokio::test]
     async fn a_port_already_taken_is_left_where_it_is() {
