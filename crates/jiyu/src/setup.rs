@@ -7,9 +7,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use jiyu_core::unified::Route;
-
-use crate::approval::{self, ProjectFile, Standing};
+use crate::approval::{self, Kind, ProjectFile, Standing};
 use crate::config::{ProjectConfig, Unreadable};
 use crate::init::Asker;
 use crate::projectfile::Refused;
