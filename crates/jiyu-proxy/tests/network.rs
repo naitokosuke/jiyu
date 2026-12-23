@@ -8,11 +8,12 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{HOST_NAME, body_text, dev_server};
 use http_body_util::Empty;
 use hyper::body::Bytes;
-use hyper::header::HOST;
+use hyper::header::{CONNECTION, HOST, UPGRADE};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use jiyu_core::lan;
@@ -22,6 +23,7 @@ use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -30,6 +32,7 @@ const SHARED_NAME: &str = "main-shop.local";
 
 struct Shared {
     addr: SocketAddr,
+    proxy: Arc<Proxy>,
     network_root: CertificateDer<'static>,
     machine_root: CertificateDer<'static>,
     _dirs: [tempfile::TempDir; 2],
@@ -58,15 +61,16 @@ async fn shared_on_the_network(dev: SocketAddr) -> Shared {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let proxy = Proxy::new(shared_routes);
+    let proxy = Arc::new(Proxy::new(shared_routes));
     proxy.set_upstream_hosts(lan::upstream_hosts(&names));
     tokio::spawn(jiyu_proxy::serve_tls(
         listener,
-        Arc::new(proxy),
+        proxy.clone(),
         jiyu_proxy::tls_config(Arc::new(resolver)),
     ));
     Shared {
         addr,
+        proxy,
         network_root,
         machine_root: Authority::load(machine.path()).unwrap().root().clone(),
         _dirs: [machine, network],
@@ -144,4 +148,58 @@ async fn the_network_listener_answers_for_no_localhost_name() {
             .is_err(),
         "a device on the network gets only the shared names"
     );
+}
+
+#[tokio::test]
+async fn turning_sharing_off_closes_the_connections_already_open() {
+    let shared = shared_on_the_network(dev_server("127.0.0.1:0").await).await;
+
+    let tls = connect(shared.addr, &shared.network_root, SHARED_NAME)
+        .await
+        .unwrap();
+    let (mut kept, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    let kept_alive = tokio::spawn(conn);
+    let req = Request::get("/echo")
+        .header(HOST, SHARED_NAME)
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = kept.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    body_text(res).await;
+
+    let tls = connect(shared.addr, &shared.network_root, SHARED_NAME)
+        .await
+        .unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+    let req = Request::get("/upgrade")
+        .header(HOST, SHARED_NAME)
+        .header(CONNECTION, "upgrade")
+        .header(UPGRADE, "echo")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let mut socket = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    socket.write_all(b"hot update").await.unwrap();
+    let mut buf = [0u8; 10];
+    socket.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"hot update");
+
+    shared.proxy.close_connections();
+
+    let bound = Duration::from_secs(5);
+    tokio::time::timeout(bound, kept_alive)
+        .await
+        .expect("the keep-alive connection is closed")
+        .unwrap()
+        .ok();
+    let read = tokio::time::timeout(bound, socket.read(&mut buf))
+        .await
+        .expect("the upgraded connection is closed");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
 }
