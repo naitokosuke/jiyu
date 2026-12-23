@@ -89,19 +89,22 @@ pub async fn run() -> anyhow::Result<u8> {
     // ends in it, and another one comes with a restart (ADR 0032).
     let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
-    let state::Handles {
-        tx,
-        routes,
-        view,
-        records,
-        health_history,
-        tied_ports,
-        approvals,
-        choices: chosen,
-        events,
-        announcements,
-        notices,
-    } = state::spawn_with(
+    let (
+        state::Handles {
+            tx,
+            routes,
+            view,
+            records,
+            health_history,
+            tied_ports,
+            approvals,
+            choices: chosen,
+            events,
+            announcements,
+            notices,
+        },
+        keeping_the_state,
+    ) = state::actor(
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
@@ -113,6 +116,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("keeping the state", keeping_the_state);
     tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
@@ -241,7 +245,14 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let dns_error = dns::start(tld.as_str()).await;
+    let dns_error = match dns::start(tld.as_str()).await {
+        dns::Started::Serving(socket) => {
+            tasks.spawn("answering DNS", dns::serve(socket, tld.as_str()));
+            None
+        }
+        dns::Started::Off => None,
+        dns::Started::Failed(err) => Some(err),
+    };
     tasks.spawn(
         "checking name resolution",
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),

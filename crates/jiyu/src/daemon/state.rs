@@ -86,6 +86,18 @@ pub fn spawn_with(
     approvals: Approvals,
     tld: jiyu_core::tld::Tld,
 ) -> Handles {
+    let (handles, actor) = actor(registry, health, ports, approvals, tld);
+    tokio::spawn(actor);
+    handles
+}
+
+pub fn actor(
+    registry: Registry,
+    health: Health,
+    ports: Ports,
+    approvals: Approvals,
+    tld: jiyu_core::tld::Tld,
+) -> (Handles, impl Future<Output = ()> + Send + 'static) {
     let (tx, rx) = mpsc::channel(256);
     let state = State::new(registry, health, ports, approvals, alive).with_tld(tld);
     let routes = jiyu_proxy::routes::shared(state.routes());
@@ -110,8 +122,7 @@ pub fn spawn_with(
         announcements: announce_tx,
         notices: notice_tx,
     };
-    tokio::spawn(run(state, rx, publish));
-    Handles {
+    let handles = Handles {
         tx,
         routes,
         view,
@@ -123,7 +134,8 @@ pub fn spawn_with(
         events,
         announcements,
         notices,
-    }
+    };
+    (handles, run(state, rx, publish))
 }
 
 struct Publish {

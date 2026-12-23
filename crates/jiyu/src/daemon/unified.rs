@@ -31,11 +31,8 @@ pub async fn follow(
         let servers = Arc::clone(&view.borrow_and_update());
         let approved = Arc::clone(&approvals.borrow_and_update());
         let watched = roots(&servers);
-        let Ok((by_host, seen)) =
-            tokio::task::spawn_blocking(move || (by_host(&servers, &approved), stamp(&watched))).await
-        else {
-            return;
-        };
+        let (by_host, seen) =
+            super::tasks::off_the_runtime(move || (by_host(&servers, &approved), stamp(&watched))).await;
         proxy.set_unified(by_host);
         loop {
             tokio::select! {
@@ -43,9 +40,7 @@ pub async fn follow(
                 changed = approvals.changed() => if changed.is_err() { return } else { break },
                 () = tokio::time::sleep(EVERY) => {
                     let watched = roots(&view.borrow());
-                    let Ok(now) = tokio::task::spawn_blocking(move || stamp(&watched)).await else {
-                        return;
-                    };
+                    let now = super::tasks::off_the_runtime(move || stamp(&watched)).await;
                     if now != seen {
                         break;
                     }
