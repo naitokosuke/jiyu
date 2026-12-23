@@ -126,7 +126,7 @@ fn outcome(registered: Result<(), TrustError>, trusted: impl FnOnce() -> bool) -
         Ok(()) if trusted() => Trusted::Yes,
         Ok(()) => Trusted::NotYet,
         Err(TrustError::Unsupported(_)) => Trusted::Unsupported,
-        Err(err @ TrustError::Refused(_)) => Trusted::Refused(err.to_string()),
+        Err(err @ TrustError::Refused(..)) => Trusted::Refused(err.to_string()),
         Err(err @ (TrustError::Spawn(_) | TrustError::Unfingerprinted(_))) => {
             Trusted::Unavailable(err.to_string())
         }
@@ -243,7 +243,13 @@ mod tests {
     const ROOT: &str = "/data/ca/root.pem";
 
     fn refused() -> Trusted {
-        outcome(Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))), || false)
+        outcome(
+            Err(TrustError::Refused(
+                "add-trusted-cert",
+                ExitStatus::from_raw(1 << 8),
+            )),
+            || false,
+        )
     }
 
     #[test]
@@ -359,7 +365,12 @@ mod tests {
         assert!(done, "{said}");
         assert!(said.contains("nothing to untrust"), "{said}");
 
-        let (said, done) = untrust(Ok(1), || Err(TrustError::Refused(ExitStatus::from_raw(1 << 8))));
+        let (said, done) = untrust(Ok(1), || {
+            Err(TrustError::Refused(
+                "delete-certificate",
+                ExitStatus::from_raw(1 << 8),
+            ))
+        });
         assert!(!done, "{said}");
         assert!(said.contains("Keychain Access"), "{said}");
     }

@@ -16,8 +16,8 @@ pub enum TrustError {
     Unsupported(String),
     #[error("running `security` failed: {0}")]
     Spawn(#[from] std::io::Error),
-    #[error("`sudo security add-trusted-cert` did not succeed ({0})")]
-    Refused(std::process::ExitStatus),
+    #[error("`sudo security {0}` did not succeed ({1})")]
+    Refused(&'static str, std::process::ExitStatus),
     #[error("`security` printed a \"{0}\" certificate with no SHA-1 fingerprint to delete it by")]
     Unfingerprinted(String),
 }
@@ -62,13 +62,19 @@ pub fn register(certificate: &[u8]) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported("jiyu's root CA".to_owned()));
     }
-    let status = crate::feed(&mut registration(), certificate)?;
+    fed(&mut registration(), certificate, "add-trusted-cert")
+}
+
+fn fed(command: &mut Command, input: &[u8], action: &'static str) -> Result<(), TrustError> {
+    let status = crate::feed(command, input)?;
     if status.success() {
         Ok(())
     } else {
-        Err(TrustError::Refused(status))
+        Err(TrustError::Refused(action, status))
     }
 }
+
+const DELETE: &str = "delete-certificate";
 
 /// Built from the command jiyu runs rather than written out beside it: the
 /// two have to stay the same command, and the policy in it has already
@@ -99,10 +105,14 @@ pub fn unregister(common_name: &str) -> Result<(), TrustError> {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
     for (hash, certificate) in found(common_name)? {
-        crate::feed(&mut untrust_command(), format!("{certificate}\n").as_bytes())?;
+        fed(
+            &mut untrust_command(),
+            format!("{certificate}\n").as_bytes(),
+            "remove-trusted-cert",
+        )?;
         let status = delete_command(&hash).status()?;
         if !status.success() {
-            return Err(TrustError::Refused(status));
+            return Err(TrustError::Refused(DELETE, status));
         }
     }
     Ok(())
@@ -331,7 +341,7 @@ fn delete_command(hash: &str) -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("/usr/bin/security")
-        .arg("delete-certificate")
+        .arg(DELETE)
         .args(["-Z", hash, "-t"])
         .arg(SYSTEM_KEYCHAIN);
     command
@@ -481,6 +491,23 @@ mod tests {
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("pem"))),
             "{args:?}"
         );
+    }
+
+    #[test]
+    fn a_step_that_exits_non_zero_is_refused_and_named() {
+        let mut failing = Command::new("/bin/sh");
+        failing.args(["-c", "cat > /dev/null; exit 3"]);
+        let err = fed(&mut failing, b"certificate\n", "remove-trusted-cert").unwrap_err();
+        assert!(
+            matches!(err, TrustError::Refused("remove-trusted-cert", status) if status.code() == Some(3))
+        );
+        assert!(
+            err.to_string().contains("`sudo security remove-trusted-cert`"),
+            "{err}"
+        );
+        let mut passing = Command::new("/bin/sh");
+        passing.args(["-c", "cat > /dev/null"]);
+        assert!(fed(&mut passing, b"certificate\n", "remove-trusted-cert").is_ok());
     }
 
     #[test]
