@@ -14,6 +14,7 @@ pub mod listen;
 pub mod mdns;
 pub mod notify;
 pub mod paths;
+pub mod private;
 pub mod resolver;
 pub mod service;
 #[cfg(target_os = "linux")]
@@ -25,6 +26,25 @@ pub mod usage;
 pub fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
+}
+
+#[allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "getrlimit and setrlimit read and write only the rlimit they are given"
+)]
+pub fn limit_open_files(limit: u64) -> io::Result<()> {
+    let mut rlimit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlimit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    rlimit.rlim_cur = limit;
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const rlimit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -132,5 +152,25 @@ mod tests {
             assert_eq!(super::unescape_xml(&super::escape_xml(path)), path);
         }
         assert!(!super::escape_xml("/a/R&D/jiyu").contains("R&D"));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn escaped_text_holds_no_markup_and_reads_back_as_it_was(
+            text in "(\\PC|&lt;|&gt;|&amp;|[&<>]){0,30}",
+        ) {
+            let escaped = escape_xml(&text);
+            prop_assert!(!escaped.contains(['<', '>']));
+            prop_assert_eq!(unescape_xml(&escaped), text);
+        }
     }
 }

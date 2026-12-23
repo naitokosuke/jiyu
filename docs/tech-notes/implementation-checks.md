@@ -71,7 +71,7 @@ jiyu は単一ラベルの名前に限って広告するため、mDNS の標準�
 
 ## Linux で capability を付けた複製が標準ポートを取得できるか
 
-jiyu の複製に `cap_net_bind_service=+ep` を付け、systemd の利用者のサービスとして起動したときに、`127.0.0.1` と `::1` の 80 と 443 を bind できるかを確かめます ([ADR 0047](../adr/0047-linux-standard-ports.md))。
+jiyu の複製に `cap_net_bind_service=+ep` を付け、systemd の利用者のサービスとして起動したときに、`127.0.0.1` と `::1` の 80 と 443 を bind できるかを確かめます ([ADR 0049](../adr/0049-linux-standard-ports.md))。
 CI は root を持たないため、capability の付与と、付与したバイナリの起動は確かめていません。
 確かめるのは、Ubuntu と Fedora の実機で、`jiyu init`、`jiyu doctor`、`jiyu doctor --fix`、`jiyu uninstall` を順に打つことです。
 
@@ -109,7 +109,7 @@ bash の非対話シェルには確実な経路が無いため、`jiyu run` を�
 
 ## 拡張機能を本物のブラウザで
 
-この事項は、macOS 27.2 と Chrome 157 で確認済みです ([実機検証の記録](verification-2026-09.md#拡張機能を本物のブラウザで2026-11-10))。
+この事項は、macOS 27.2 と Chrome 157 で確認済みです ([実機検証の記録](verification-2026-09.md#拡張機能を本物のブラウザで-2026-11-10))。
 
 拡張機能のうち、結合テストが Rust の HTTP クライアントで確かめているのは、統一 Origin、パスごとの転送、クッキーの変換、認証のリダイレクトの転送、専用のブラウザでのインターセプトです。
 一方で、本物のブラウザでしか確かめられない事項もあります。

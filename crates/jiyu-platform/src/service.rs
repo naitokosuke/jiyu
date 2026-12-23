@@ -399,6 +399,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pid_past_what_the_os_numbers_is_refused_rather_than_signalling_every_process() {
+        let err = terminate(u32::MAX).expect_err("u32::MAX is -1 as a pid_t");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("is not a process id"), "{err}");
+    }
+
+    #[test]
+    fn the_agent_is_written_where_launchd_looks_for_a_users_agents() {
+        assert_eq!(
+            plist_path(Path::new("/Users/a")),
+            Path::new("/Users/a/Library/LaunchAgents/dev.jiyu.daemon.plist")
+        );
+    }
+
+    #[test]
     fn runs_the_daemon_at_login_and_after_a_crash() {
         let plist = agent(Ports::Loopback).plist();
         assert!(plist.contains(
@@ -467,5 +482,13 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_service_is_its_label_in_this_users_gui_domain() {
+        assert_eq!(
+            service(RELOAD_LABEL),
+            format!("gui/{}/dev.jiyu.reload", crate::current_uid())
+        );
     }
 }

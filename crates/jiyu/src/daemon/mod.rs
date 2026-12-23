@@ -45,6 +45,7 @@ pub mod retake;
 pub mod rotate;
 pub mod starts;
 pub mod state;
+pub mod tasks;
 pub mod unified;
 pub mod upgrade;
 
@@ -111,34 +112,65 @@ pub async fn run() -> anyhow::Result<u8> {
     let ports = config.get().ports;
     let ssr = crate::ssr::Files::new(&data_dir);
 
+    let mut tasks = tasks::Tasks::default();
     let ties = tied_ports.clone();
-    tokio::spawn(records::save_ports_on_change(tied_ports.clone()));
+    let saved_ports = tied_ports.clone();
+    tasks.spawn_saver("saving the tied ports", |stop| {
+        records::save_ports_on_change(saved_ports, stop)
+    });
     let trust_rechecks = chosen.clone();
-    tokio::spawn(records::save_choices_on_change(chosen));
-    tokio::spawn(records::save_approvals_on_change(approvals.clone()));
-    tokio::spawn(records::save_on_change(store, records.clone()));
-    tokio::spawn(records::write_repos_on_change(ssr.clone(), records.clone()));
-    tokio::spawn(records::save_history_on_change(health_history));
-    tokio::spawn(records::reclaim_deleted(tx.clone(), records));
+    tasks.spawn_saver("saving the choices", |stop| {
+        records::save_choices_on_change(chosen, stop)
+    });
+    let (approvals_path, saved_approvals) = (crate::approval::path()?, approvals.clone());
+    tasks.spawn_saver("saving the approvals", |stop| {
+        records::save_approvals_on_change(approvals_path, saved_approvals, stop)
+    });
+    let saved_records = records.clone();
+    tasks.spawn_saver("saving the assignments", |stop| {
+        records::save_on_change(store, saved_records, stop)
+    });
+    let (repos, listed) = (ssr.clone(), records.clone());
+    tasks.spawn_saver("writing the repository list", |stop| {
+        records::write_repos_on_change(repos, listed, stop)
+    });
+    tasks.spawn_saver("saving the health history", |stop| {
+        records::save_history_on_change(health_history, stop)
+    });
+    tasks.spawn(
+        "reclaiming deleted worktrees",
+        records::reclaim_deleted(tx.clone(), records),
+    );
     // launchd opens the log and appends to it, and nothing there ever
     // shortens it, so the daemon is the only part that can.
-    tokio::spawn(rotate::watch(crate::logs::path()?, config.clone()));
+    tasks.spawn(
+        "rotating the log",
+        rotate::watch(crate::logs::path()?, config.clone()),
+    );
 
     let proxy = Arc::new(
-        jiyu_proxy::Proxy::new(routes.clone()).trusting(Arc::new(jiyu_platform::trust::system_certificates)),
+        jiyu_proxy::Proxy::new(routes.clone())
+            .trusting(Arc::new(jiyu_platform::trust::system_certificates))
+            .checking_owners(owner_check()),
     );
     let (notify_urls, urls) = mpsc::unbounded_channel();
     let (tell_refusals, refusals) = mpsc::channel(16);
     proxy.cors().tell(tell_refusals);
-    tokio::spawn(announce::run(announcements, notify_urls, config.clone()));
-    tokio::spawn(notifier::run(
-        urls,
-        notices,
-        refusals,
-        notifier::Told::load(data_dir.join("cors-notified.json")),
-        config.clone(),
-    ));
-    start_notifications(&tx).await?;
+    tasks.spawn(
+        "announcing URLs",
+        announce::run(announcements, notify_urls, config.clone()),
+    );
+    tasks.spawn(
+        "notifying",
+        notifier::run(
+            urls,
+            notices,
+            refusals,
+            notifier::Told::load(data_dir.join("cors-notified.json")),
+            config.clone(),
+        ),
+    );
+    start_notifications(&tx, &mut tasks).await?;
 
     let started_at_login = jiyu_platform::service::started_by_service();
     health::report(
@@ -151,113 +183,154 @@ pub async fn run() -> anyhow::Result<u8> {
         },
     )
     .await;
-    tokio::spawn(health::watch_setup(tx.clone()));
+    tasks.spawn("checking the setup", health::watch_setup(tx.clone()));
 
     let handover = upgrade::Handover::default();
     if cfg!(target_os = "macos") && started_at_login {
-        tokio::spawn(upgrade::watch(
-            jiyu_platform::bundle::path(&data_dir),
-            env!("CARGO_PKG_VERSION").to_owned(),
-            handover.clone(),
-        ));
+        tasks.spawn_may_finish(
+            "watching the binary",
+            upgrade::watch(
+                jiyu_platform::bundle::path(&data_dir),
+                env!("CARGO_PKG_VERSION").to_owned(),
+                handover.clone(),
+            ),
+        );
     }
 
     apply_settings(&proxy, &proxy_settings(&config.get()));
-    tokio::spawn(follow_settings(proxy.clone(), config.clone()));
-    tokio::spawn(projects::follow(proxy.clone(), view.clone(), approvals.clone()));
-    tokio::spawn(unified::follow(proxy.clone(), view.clone(), approvals.clone()));
+    tasks.spawn(
+        "following the settings",
+        follow_settings(proxy.clone(), config.clone()),
+    );
+    tasks.spawn(
+        "following project configs",
+        projects::follow(proxy.clone(), view.clone(), approvals.clone()),
+    );
+    tasks.spawn(
+        "following unified origins",
+        unified::follow(proxy.clone(), view.clone(), approvals.clone()),
+    );
     let taken = listeners::take(ports.http, ports.https).await;
     let standard = taken.standard;
     let others_hold_the_ports = taken.others_hold_the_ports();
     let cause = (!standard).then(|| ports_cause(&taken, &ports, started_at_login));
-    serve_http(&tx, &proxy, taken.http, cause).await;
-    if serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld) {
-        tokio::spawn(health::check_trust(
-            jiyu_pki::ca::root_path(&data_dir.join("ca")),
-            config.clone(),
-            trust_rechecks,
-            tx.clone(),
-        ));
+    serve_http(&tx, &proxy, taken.http, cause, &mut tasks).await;
+    if serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld, &mut tasks) {
+        tasks.spawn(
+            "checking trust",
+            health::check_trust(
+                jiyu_pki::ca::root_path(&data_dir.join("ca")),
+                config.clone(),
+                trust_rechecks,
+                tx.clone(),
+            ),
+        );
     }
 
     let (publish_network, network) = tokio::sync::watch::channel(None);
-    tokio::spawn(network::run(network::Parts {
-        config: config.clone(),
-        routes: routes.clone(),
-        tld,
-        core: tx.clone(),
-        ca_dir: crate::ca::network_dir()?,
-        addrs: network::ADDRS.map(str::to_owned),
-        advertiser: jiyu_platform::mdns::advertiser(),
-        interfaces: jiyu_platform::mdns::interfaces,
-        publish: publish_network,
-    }));
+    tasks.spawn(
+        "sharing on the network",
+        network::run(network::Parts {
+            config: config.clone(),
+            routes: routes.clone(),
+            tld,
+            core: tx.clone(),
+            ca_dir: crate::ca::network_dir()?,
+            addrs: network::ADDRS.map(str::to_owned),
+            advertiser: jiyu_platform::mdns::advertiser(),
+            interfaces: jiyu_platform::mdns::interfaces,
+            publish: publish_network,
+        }),
+    );
 
     let dns_error = dns::start(tld.as_str()).await;
-    tokio::spawn(health::watch_name_resolution(
-        dns_error,
-        routes.clone(),
-        tx.clone(),
-    ));
+    tasks.spawn(
+        "checking name resolution",
+        health::watch_name_resolution(dns_error, routes.clone(), tx.clone()),
+    );
 
     if retake::wanted(started_at_login, standard, others_hold_the_ports) {
-        tokio::spawn(retake::watch(
-            jiyu_platform::paths::state_dir()?.join("reload.plist"),
-            crate::logs::path()?,
-            handover.clone(),
-        ));
+        tasks.spawn_may_finish(
+            "retaking the standard ports",
+            retake::watch(
+                jiyu_platform::paths::state_dir()?.join("reload.plist"),
+                crate::logs::path()?,
+                handover.clone(),
+            ),
+        );
     }
 
     let (publish_browser_proxy, browser_proxy) = tokio::sync::watch::channel(None);
-    tokio::spawn(intercept::run(intercept::Parts {
-        proxy: proxy.clone(),
-        servers: view.clone(),
-        approvals: approvals.clone(),
-        core: tx.clone(),
-        ca_dir: crate::browser::ca_dir()?,
-        take: Box::new(intercept::bind),
-        publish: publish_browser_proxy,
-    }));
+    tasks.spawn(
+        "intercepting",
+        intercept::run(intercept::Parts {
+            proxy: proxy.clone(),
+            servers: view.clone(),
+            approvals: approvals.clone(),
+            core: tx.clone(),
+            ca_dir: crate::browser::ca_dir()?,
+            take: Box::new(intercept::bind),
+            publish: publish_browser_proxy,
+        }),
+    );
 
     let reserved = reserve::take(&config.get(), &approvals.borrow().clone(), &proxy).await;
-    tokio::spawn(reserve::follow(
-        reserved.clone(),
-        config.clone(),
-        approvals.clone(),
-    ));
+    tasks.spawn(
+        "following reserved ports",
+        reserve::follow(reserved.clone(), config.clone(), approvals.clone()),
+    );
 
-    tokio::spawn(detector::run(
-        tx.clone(),
-        config.clone(),
-        tied_ports,
-        crate::runmark::Marks::located()?,
-        reserved.subscribe(),
-    ));
+    tasks.spawn(
+        "detecting dev servers",
+        detector::run(
+            tx.clone(),
+            config.clone(),
+            tied_ports,
+            crate::runmark::Marks::located()?,
+            reserved.subscribe(),
+        ),
+    );
 
     tracing::info!(socket = %path.display(), "control API listening");
-    server
-        .serve(
-            Api {
-                servers: view,
-                events,
-                ports: ties,
-                approvals,
-                core: Some(tx),
-                rejections: Some(proxy.rejections()),
-                refusals: Some(proxy.refusals()),
-                own: Own {
-                    log: started_at_login.then(crate::logs::path).transpose()?,
-                    ports_explanation: (started_at_login && cfg!(target_os = "macos"))
-                        .then_some(crate::doctor::ports::explanation),
-                    reserved,
-                    network: Some(network),
-                    browser_proxy: Some(browser_proxy),
-                    cors: Some(proxy.cors()),
-                },
+    let serving = server.serve(
+        Api {
+            servers: view,
+            events,
+            ports: ties,
+            approvals,
+            core: Some(tx),
+            rejections: Some(proxy.rejections()),
+            refusals: Some(proxy.refusals()),
+            own: Own {
+                log: started_at_login.then(crate::logs::path).transpose()?,
+                ports_explanation: (started_at_login && cfg!(target_os = "macos"))
+                    .then_some(crate::doctor::ports::explanation),
+                reserved,
+                network: Some(network),
+                browser_proxy: Some(browser_proxy),
+                cors: Some(proxy.cors()),
             },
-            stop(handover.clone()),
-        )
-        .await?;
+        },
+        stop(handover.clone()),
+    );
+    let (served, failed) = tokio::select! {
+        served = serving => (served, None),
+        ended = tasks.failed() => (Ok(()), Some(ended)),
+    };
+    tasks.stop(tasks::SAVE_WITHIN).await;
+    if let Some(ended) = failed {
+        let how = if ended.panicked { "panicked" } else { "stopped" };
+        tracing::error!(
+            task = ended.name,
+            panicked = ended.panicked,
+            "the daemon's task {:?} {how}, so jiyu exits and launchd starts it again; if this \
+             repeats, `jiyu doctor` shows it, and the lines above in this log say what went wrong \
+             and belong in a bug report at https://github.com/naitokosuke/jiyu/issues",
+            ended.name,
+        );
+        anyhow::bail!("the daemon's task {:?} {how}", ended.name);
+    }
+    served?;
     if !handover.wanted() {
         return Ok(0);
     }
@@ -278,14 +351,20 @@ async fn stop(handover: upgrade::Handover) {
 fn load_config() -> anyhow::Result<Arc<crate::config::Live>> {
     let dir = crate::config::dir()?;
     if let Some(ignored) = crate::config::locate(&dir).ignored {
-        tracing::warn!(file = %ignored.display(), "ignored: config.toml is used instead");
+        tracing::warn!(
+            file = %ignored.display(),
+            "this file is ignored because config.toml is beside it; move its settings into config.toml and remove it"
+        );
     }
     Ok(Arc::new(crate::config::Live::new(dir)))
 }
 
 /// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
 /// the degradation table says so.
-async fn start_notifications(core: &mpsc::Sender<state::Incoming>) -> anyhow::Result<()> {
+async fn start_notifications(
+    core: &mpsc::Sender<state::Incoming>,
+    tasks: &mut tasks::Tasks,
+) -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -293,7 +372,10 @@ async fn start_notifications(core: &mpsc::Sender<state::Incoming>) -> anyhow::Re
         jiyu_platform::notify::handle_clicks(
             |text| tracing::info!(%text, "copied to the clipboard from a notification"),
         )?;
-        tokio::spawn(health::check_notifications(core.clone()));
+        tasks.spawn(
+            "checking notifications",
+            health::check_notifications(core.clone()),
+        );
     } else {
         health::report(
             core,
@@ -334,6 +416,7 @@ async fn serve_http(
     proxy: &Arc<jiyu_proxy::Proxy>,
     http: Vec<tokio::net::TcpListener>,
     missing: Option<String>,
+    tasks: &mut tasks::Tasks,
 ) {
     let standard = missing.is_none();
     health::report(
@@ -347,9 +430,9 @@ async fn serve_http(
     .await;
     for listener in http {
         if standard {
-            tokio::spawn(jiyu_proxy::serve_redirect(listener));
+            tasks.spawn("redirecting HTTP", jiyu_proxy::serve_redirect(listener));
         } else {
-            tokio::spawn(jiyu_proxy::serve(listener, proxy.clone()));
+            tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
         }
     }
 }
@@ -364,12 +447,17 @@ fn serve_https(
     data_dir: &std::path::Path,
     ssr: crate::ssr::Files,
     tld: crate::tld::Tld,
+    tasks: &mut tasks::Tasks,
 ) -> bool {
     let ca_dir = data_dir.join("ca");
     let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone(), tld) {
         Ok(tls) => tls,
         Err(err) => {
-            tracing::error!(%err, "HTTPS is unavailable");
+            tracing::error!(
+                dir = %ca_dir.display(),
+                err = format!("{err:#}"),
+                "HTTPS is unavailable, because jiyu could not load its CA; `jiyu trust --renew` makes a new one, which the next daemon that starts uses"
+            );
             return false;
         }
     };
@@ -384,9 +472,12 @@ fn serve_https(
         }
     });
     for listener in https {
-        tokio::spawn(jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()));
+        tasks.spawn(
+            "serving HTTPS",
+            jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
+        );
     }
-    tokio::spawn(follow_ca(resolver, ca_dir));
+    tasks.spawn("following the CA", follow_ca(resolver, ca_dir));
     true
 }
 
@@ -471,4 +562,9 @@ fn apply_settings(proxy: &jiyu_proxy::Proxy, settings: &ProxySettings) {
     proxy.set_rewrites(settings.rewrites.clone());
     proxy.set_log_rewrites(settings.log_rewrites);
     proxy.set_log_requests(settings.log_requests);
+}
+
+pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
+    let owners = jiyu_platform::listen::PeerOwners::default();
+    Arc::new(move |local, peer| owners.owner(local, peer).is_some())
 }

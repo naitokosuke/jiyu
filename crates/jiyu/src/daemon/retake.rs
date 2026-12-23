@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use jiyu_platform::service;
 
 use super::starts;
@@ -73,7 +74,7 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
             Ok(Ok(())) => return,
             Ok(Err(err)) => tracing::error!(
                 err = format!("{err:#}"),
-                "asking launchd for ports 80 and 443 failed; jiyu keeps serving without them"
+                "asking launchd for ports 80 and 443 failed; jiyu keeps serving without them, and `jiyu doctor --fix` asks again"
             ),
             Err(err) => {
                 tracing::error!(%err, "asking launchd for ports 80 and 443 panicked");
@@ -90,20 +91,20 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
 fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     crate::doctor::ports::note_ask()?;
     let job = service::Reload {
-        program: std::env::current_exe()?,
+        program: std::env::current_exe().context("finding the binary this daemon runs from")?,
         log: log.to_path_buf(),
         environment: crate::init::environment(),
     };
     if let Some(dir) = plist.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(plist, job.plist())?;
+    std::fs::write(plist, job.plist()).with_context(|| format!("writing {}", plist.display()))?;
     // launchd still holds a reloader from an earlier attempt, and would
     // refuse a second job under the same label.
     if service::reload_is_loaded()
         && let Err(err) = service::bootout_reload()?
     {
-        tracing::warn!(%err, "launchd would not let go of the last reloader");
+        tracing::warn!(%err, label = service::RELOAD_LABEL, "launchd would not let go of the last reloader");
     }
     // This start is one jiyu asked for, so it is not held against the
     // daemon that takes over. Left to the last moment, because a note
