@@ -49,8 +49,9 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
 /// those are the worktrees the rewrite applies to.
 pub fn list(servers: &Servers) -> String {
     if servers.reserved.is_empty() {
-        return "No project's unified origin names a port. One is held once \
-                `[projects.<name>.rewrite] origin` names one, like \"http://localhost:3000\".\n"
+        return "No project's unified origin names a port. One is held once an approved \
+                project config's `[unified_origin] origin` or `[projects.<name>.rewrite] origin` \
+                in your own config names one, like \"http://localhost:3000\".\n"
             .to_owned();
     }
     let mut out = String::new();
@@ -272,6 +273,11 @@ mod tests {
     #[test]
     fn nothing_declared_says_how_to_declare_one() {
         assert!(list(&Servers::default()).contains("[projects.<name>.rewrite] origin"));
+    }
+
+    #[test]
+    fn nothing_declared_names_the_project_config_too() {
+        assert!(list(&Servers::default()).contains("[unified_origin] origin"));
     }
 
     #[test]
