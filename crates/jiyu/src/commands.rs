@@ -382,8 +382,7 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
 /// `jiyu doctor --fix`'s, which also restarts the daemon (ADR 0032).
 async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     let root = jiyu_pki::ca::root_path(dir);
-    println!("Making a new CA that vouches only for jiyu's own names, and trusting it.");
-    println!("The old one is taken out of the System keychain first; sudo will ask for your password.");
+    print!("{}", renewing_said(jiyu_platform::trust::is_supported()));
     let tld = crate::tld::in_effect(crate::tld::configured(), dir);
     if let Err(err) = crate::ca::replace(dir, tld, true) {
         crate::report::error(crate::report::said(&err));
@@ -402,6 +401,15 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         Ok(ExitCode::SUCCESS)
     } else {
         Ok(ExitCode::FAILURE)
+    }
+}
+
+fn renewing_said(trust_store: bool) -> &'static str {
+    if trust_store {
+        "Making a new CA that vouches only for jiyu's own names, and trusting it.\n\
+         The old one is taken out of the System keychain first; sudo will ask for your password.\n"
+    } else {
+        "Making a new CA that vouches only for jiyu's own names.\n"
     }
 }
 
@@ -663,6 +671,20 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn renewing_names_the_keychain_and_sudo_only_where_there_is_a_trust_store() {
+        let mac = renewing_said(true);
+        assert!(mac.contains("and trusting it"), "{mac}");
+        assert!(mac.contains("System keychain"), "{mac}");
+        assert!(mac.contains("sudo"), "{mac}");
+
+        let linux = renewing_said(false);
+        assert!(linux.starts_with("Making a new CA"), "{linux}");
+        assert!(!linux.contains("trusting"), "{linux}");
+        assert!(!linux.contains("keychain"), "{linux}");
+        assert!(!linux.contains("sudo"), "{linux}");
+    }
 
     #[test]
     fn the_json_list_of_ties_has_each_port_and_its_directory() {
