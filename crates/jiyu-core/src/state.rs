@@ -167,10 +167,7 @@ impl State {
     ) -> (Option<crate::view::Reserved>, Effects) {
         let tld = self.tld;
         let mut effects = Effects::default();
-        let dropped = self.registry.sweep_reserved(self.alive);
-        for record in &dropped {
-            tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
-        }
+        self.sweep_reserved(None);
         let reserved = match self.registry.reserve(mark, command, placement, now) {
             Ok(reserved) => reserved,
             Err(full) => {
@@ -237,6 +234,7 @@ impl State {
                     self.withheld.insert(id, *seen);
                     return effects;
                 }
+                self.sweep_reserved(seen.run);
                 effects.persist = self.assign(id, *seen, announce, now, &mut effects);
             }
             Msg::Down { id } => {
@@ -278,6 +276,18 @@ impl State {
             }
         }
         effects
+    }
+
+    fn sweep_reserved(&mut self, carried: Option<Process>) {
+        let tld = self.tld;
+        let alive = self.alive;
+        let withheld = &self.withheld;
+        let ended = self.registry.sweep_reserved(|mark| {
+            alive(mark) || carried == Some(mark) || withheld.values().any(|seen| seen.run == Some(mark))
+        });
+        for record in ended {
+            tracing::debug!(url = %url_of(tld, &record), "the run this URL was held for ended without listening");
+        }
     }
 
     fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64, effects: &mut Effects) -> bool {
@@ -341,6 +351,7 @@ impl State {
     /// name them, which is the case ADR 0018 lists rather than announces,
     /// and a browser tab for each at once is not what the user asked for.
     fn assign_withheld(&mut self, now: u64, effects: &mut Effects) -> bool {
+        self.sweep_reserved(None);
         let mut saved = false;
         for (id, server) in std::mem::take(&mut self.withheld) {
             saved |= self.assign(id, server, false, now, effects);
@@ -779,6 +790,32 @@ mod tests {
             panic!("the core answered with a name: {effects:?}");
         };
         (reserved, effects)
+    }
+
+    #[test]
+    fn a_run_that_ended_without_listening_leaves_its_name_to_the_next_server() {
+        let mut state = State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        );
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        assert_eq!(held.url, "https://main.shop.localhost");
+
+        state.step(up_on(9001, 5173, "main"), 9);
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(
+            view.running[0].url, held.url,
+            "the run is gone, so its name is free rather than taken by a row nothing will answer on"
+        );
+        assert!(view.stopped.is_empty(), "{:?}", view.stopped);
     }
 
     #[test]
