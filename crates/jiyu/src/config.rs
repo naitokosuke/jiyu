@@ -413,13 +413,27 @@ pub fn load(dir: &Path) -> anyhow::Result<Config> {
     parse(&path, &text).with_context(|| format!("reading {}", path.display()))
 }
 
-/// A file that cannot be read means the default; `jiyu doctor` names the
-/// error on its `Config` line.
+/// A file that cannot be read means the default, unless its `trust` key
+/// alone can be; `jiyu doctor` names the error on its `Config` line.
 pub fn registers_trust() -> bool {
-    dir()
-        .ok()
-        .and_then(|dir| load(&dir).ok())
-        .is_none_or(|config| config.trust)
+    dir().map_or(true, |dir| registers_trust_in(&dir))
+}
+
+fn registers_trust_in(dir: &Path) -> bool {
+    match load(dir) {
+        Ok(config) => config.trust,
+        Err(_) => trust_alone(dir).unwrap_or(true),
+    }
+}
+
+fn trust_alone(dir: &Path) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct TrustOnly {
+        trust: Option<bool>,
+    }
+    let path = locate(dir).path?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    parse::<TrustOnly>(&path, &text).ok()?.trust
 }
 
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> anyhow::Result<T> {
@@ -580,6 +594,23 @@ mod tests {
         assert!(project_config(dir.path()).dev_commands.is_empty());
         std::fs::write(dir.path().join("jiyu.toml"), "dev_commands = [\"make serve\"]\n").unwrap();
         assert_eq!(project_config(dir.path()).dev_commands, ["make serve"]);
+    }
+
+    #[test]
+    fn trust_false_holds_when_another_value_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(registers_trust_in(dir.path()));
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "trust = false\n[logs]\nmax_size = 1048576\n",
+        )
+        .unwrap();
+        assert!(load(dir.path()).is_err());
+        assert!(!registers_trust_in(dir.path()));
+        std::fs::write(dir.path().join("config.toml"), "[logs]\nmax_size = 1048576\n").unwrap();
+        assert!(registers_trust_in(dir.path()));
+        std::fs::write(dir.path().join("config.toml"), "trust = false\nbroken = [\n").unwrap();
+        assert!(registers_trust_in(dir.path()));
     }
 
     #[test]
