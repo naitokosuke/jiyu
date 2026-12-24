@@ -12,6 +12,13 @@ pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedSer
     servers.excluded.iter().find(|server| server.port == port)
 }
 
+pub fn held_for(servers: &Servers, port: u16, project: &str) -> bool {
+    servers
+        .reserved
+        .iter()
+        .any(|row| row.port == port && row.project == project && row.standing == jiyu_api::Standing::Held)
+}
+
 /// The URLs are shared only while the row for it is not failing; a failing
 /// one is at the head of the list with its cause instead.
 pub fn sharing(servers: &Servers) -> Option<&jiyu_api::Network> {
