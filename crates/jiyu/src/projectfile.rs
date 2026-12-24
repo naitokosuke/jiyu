@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const LIMIT: u64 = 64 * 1024;
@@ -97,15 +97,51 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Reason> {
 }
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
-    let written = open(path, OpenOptions::new().write(true).create(true)).and_then(|mut file| {
-        file.set_len(0)?;
-        file.write_all(bytes)?;
-        Ok(())
-    });
-    written.map_err(|reason| Refused {
+    replace(path, bytes).map_err(|reason| Refused {
         path: path.to_owned(),
         reason,
     })
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), Reason> {
+    let kept = match open(path, OpenOptions::new().read(true)) {
+        Ok(file) => Some(file.metadata()?.permissions().mode() & 0o7777),
+        Err(Reason::Io(err)) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(reason) => return Err(reason),
+    };
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = path.file_name().ok_or(Reason::NotRegular)?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".jiyu-{}", std::process::id()));
+    let temporary = dir.join(temporary_name);
+    match std::fs::remove_file(&temporary) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
+    let written = fill(&temporary, kept, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn fill(temporary: &Path, mode: Option<u32>, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(temporary)?;
+    if let Some(mode) = mode {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
@@ -231,5 +267,54 @@ pub(crate) mod tests {
         std::fs::write(&path, "a much longer old content\n").unwrap();
         write(&path, b"new\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn writing_replaces_the_file_rather_than_rewriting_it_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        let old = root.path().join("old");
+        std::fs::write(&path, "[services]\n").unwrap();
+        std::fs::hard_link(&path, &old).unwrap();
+        write(&path, b"[rewrite]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[rewrite]\n");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "[services]\n");
+        let mut left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["jiyu.toml", "old"]);
+    }
+
+    #[test]
+    fn writing_keeps_the_permissions_of_the_file_it_replaces() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "[services]\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write(&path, b"[rewrite]\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn writing_makes_a_file_where_there_was_none() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        write(&path, b"[rewrite]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[rewrite]\n");
+        assert!(std::fs::metadata(&path).unwrap().is_file());
+    }
+
+    #[test]
+    fn writing_over_something_that_is_not_a_file_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::create_dir(&path).unwrap();
+        let refused = write(&path, b"[rewrite]\n").unwrap_err();
+        assert!(matches!(refused.reason, Reason::NotRegular), "{refused}");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
