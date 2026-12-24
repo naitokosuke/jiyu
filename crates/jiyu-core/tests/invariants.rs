@@ -21,21 +21,6 @@ use jiyu_core::tld::Tld;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
-/// What a DNS label is (RFC 1035, as the hosts jiyu hands out need it):
-/// 1 to 63 bytes of lowercase letters, digits and hyphens, neither starting
-/// nor ending with a hyphen. jiyu's labels also never hold two hyphens in a
-/// row, which keeps them out of the `xn--` form IDNA reserves.
-fn is_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= MAX_LABEL_LEN
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && !label.contains("--")
-}
-
 /// Anything a branch, a repository or a directory may be called: any text,
 /// and long runs of the characters a label keeps, so that the 63-byte cut
 /// is reached.
@@ -57,7 +42,7 @@ proptest! {
     #[test]
     fn normalize_makes_a_label_and_leaves_a_label_as_it_is(raw in raw()) {
         let once = label::normalize(&raw);
-        prop_assert!(is_label(&once), "{:?} became {:?}", raw, once);
+        prop_assert!(label::is_label(&once), "{:?} became {:?}", raw, once);
         prop_assert_eq!(label::normalize(&once), once);
     }
 
@@ -72,7 +57,7 @@ proptest! {
     ) {
         let base = label::normalize(&raw);
         let suffixed = label::with_suffix(&base, n);
-        prop_assert!(is_label(&suffixed), "{:?}", suffixed);
+        prop_assert!(label::is_label(&suffixed), "{:?}", suffixed);
         let ending = format!("-{n}");
         prop_assert!(suffixed.ends_with(&ending), "{:?}", suffixed);
         if n != m {
@@ -93,7 +78,7 @@ proptest! {
     ) {
         let origin = Origin::Git { repo, branch, worktree_dir, subdir };
         let name = Base::host(&origin.base_name(), suffix);
-        prop_assert!(name.labels().iter().all(|l| is_label(l)), "{:?}", name);
+        prop_assert!(name.labels().iter().all(|l| label::is_label(l)), "{:?}", name);
         prop_assert!(name.host(Tld::LOCALHOST.as_str()).len() <= 253, "{:?}", name);
     }
 }
@@ -218,7 +203,7 @@ fn a_table_read_back_keeps_the_invariant() {
 }
 
 #[test]
-fn a_name_read_from_a_file_is_one_or_more_labels() {
+fn a_name_read_from_a_file_is_what_the_gates_let_through() {
     let read = |json: &str| serde_json::from_str::<Name>(json);
     assert!(read("[]").is_err());
     assert!(read(r#"[""]"#).is_err());
@@ -226,13 +211,21 @@ fn a_name_read_from_a_file_is_one_or_more_labels() {
     assert!(read(r#"["a.b"]"#).is_err());
     assert!(read(r#"["-a"]"#).is_err());
     assert!(read(r#"["a-"]"#).is_err());
+    assert!(read(r#"["fix--cart-2","shop"]"#).is_err());
+    assert!(read(r#"["a","b","c","d","e"]"#).is_err());
     assert!(read(&format!(r#"["{}"]"#, "a".repeat(MAX_LABEL_LEN + 1))).is_err());
     let name = read(&format!(
-        r#"["{}", "fix--cart-2", "shop"]"#,
+        r#"["{}", "fix-cart-2", "shop", "d"]"#,
         "a".repeat(MAX_LABEL_LEN)
     ))
     .unwrap();
-    assert_eq!(name.labels().len(), 3);
+    assert_eq!(name.labels().len(), 4);
+    assert!(jiyu_core::name::is_within(&name.host("localhost"), "localhost"));
+    for json in [r#"["fix--cart-2","shop"]"#, r#"["a","b","c","d","e"]"#] {
+        let labels: Vec<String> = serde_json::from_str(json).unwrap();
+        let host = format!("{}.localhost", labels.join("."));
+        assert!(!jiyu_core::name::is_within(&host, "localhost"), "{host}");
+    }
     assert_eq!(
         read(r#"["main","shop"]"#).unwrap(),
         Origin::Git {
