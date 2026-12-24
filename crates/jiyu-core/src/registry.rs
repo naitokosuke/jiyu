@@ -616,6 +616,117 @@ mod tests {
         name.host("localhost")
     }
 
+    fn full_of_stopped_rows_the_oldest_promised(registry: &mut Registry) -> (Process, Name) {
+        let first = process(1, 1);
+        reserve(registry, first, "pnpm dev", "/src/shop/r0", 0);
+        up_under(registry, id(1, 5000), first, "/src/shop/r0", 0);
+        registry.down(id(1, 5000), 0);
+        let capacity = registry.table().capacity();
+        for i in 1..capacity {
+            let n = u32::try_from(i).unwrap();
+            let port = u16::try_from(5000 + i).unwrap();
+            up(
+                registry,
+                id(100 + n, port),
+                &format!("/src/shop/r{i}"),
+                u64::from(n),
+            );
+            registry.down(id(100 + n, port), u64::from(n));
+        }
+        assert_eq!(registry.table().len(), capacity);
+        let mark = process(2, 2);
+        let promised = reserve(registry, mark, "pnpm dev", "/src/shop/r0", 10_000);
+        assert_eq!(host(&promised.name), "r0.main.shop.localhost");
+        assert!(promised.reclaimed.is_empty());
+        (mark, promised.name)
+    }
+
+    #[test]
+    fn a_full_table_makes_room_without_the_row_promised_to_a_run() {
+        let mut registry = Registry::new(Table::new());
+        let (mark, promised) = full_of_stopped_rows_the_oldest_promised(&mut registry);
+
+        let other = at(
+            &mut registry,
+            id(9, 7000),
+            on_branch("/src/shop/other", "main"),
+            10_001,
+        );
+        assert!(other.first);
+        let evicted: Vec<String> = other.reclaimed.iter().map(|r| host(&r.entry.name)).collect();
+        assert_eq!(
+            evicted,
+            ["r1.main.shop.localhost"],
+            "the oldest row nobody was promised"
+        );
+
+        let late = reserve(
+            &mut registry,
+            process(3, 3),
+            "vite",
+            "/src/shop/elsewhere",
+            10_002,
+        );
+        let evicted: Vec<String> = late.reclaimed.iter().map(|r| host(&r.entry.name)).collect();
+        assert_eq!(evicted, ["r2.main.shop.localhost"]);
+
+        let came = up_under(&mut registry, id(2, 5999), mark, "/src/shop/r0", 10_003);
+        assert_eq!(came.assigned.name, promised);
+        assert!(!came.assigned.first);
+        assert!(came.assigned.reclaimed.is_empty());
+    }
+
+    #[test]
+    fn a_full_table_of_running_and_promised_rows_has_no_room() {
+        let mut registry = Registry::new(Table::new());
+        let (mark, _) = full_of_stopped_rows_the_oldest_promised(&mut registry);
+        let capacity = registry.table().capacity();
+        for i in 1..capacity {
+            let n = u32::try_from(i).unwrap();
+            let port = u16::try_from(5000 + i).unwrap();
+            up(
+                &mut registry,
+                id(100 + n, port),
+                &format!("/src/shop/r{i}"),
+                20_000,
+            );
+        }
+
+        let refused = registry.up(
+            id(9, 7000),
+            alone(Some(process(9, 9))),
+            placement("/src/shop/other"),
+            upstream(7000),
+            "node".into(),
+            20_001,
+        );
+        assert!(matches!(refused, Err(Full)));
+        assert!(
+            registry
+                .reserve(
+                    process(3, 3),
+                    "vite".into(),
+                    placement("/src/shop/elsewhere"),
+                    20_002
+                )
+                .is_err()
+        );
+        assert!(registry.promised().any(|(held, _)| held == mark));
+        assert_eq!(registry.table().len(), capacity);
+    }
+
+    #[test]
+    fn a_table_with_room_evicts_nothing() {
+        let mut registry = Registry::new(Table::new());
+        up(&mut registry, id(1, 3000), "/src/shop/a", 1);
+        registry.down(id(1, 3000), 1);
+        let next = up(&mut registry, id(2, 3001), "/src/shop/b", 2);
+        assert!(next.reclaimed.is_empty());
+        let promised = reserve(&mut registry, process(3, 3), "vite", "/src/shop/c", 3);
+        assert!(promised.reclaimed.is_empty());
+        assert_eq!(registry.table().len(), 3);
+    }
+
     #[test]
     fn a_restarted_server_gets_its_name_back_quietly() {
         let mut registry = Registry::new(Table::new());
