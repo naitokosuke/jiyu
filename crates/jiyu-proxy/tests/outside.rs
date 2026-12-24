@@ -10,6 +10,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -125,6 +126,14 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
         return res;
     }
     let headers = res.headers_mut();
+    if req.uri().path().ends_with("/many") {
+        for i in 0..1500 {
+            headers.append(
+                "link",
+                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+            );
+        }
+    }
     headers.insert("access-control-allow-origin", UNIFIED.parse().unwrap());
     headers.insert("access-control-allow-credentials", "true".parse().unwrap());
     headers.append(
@@ -338,6 +347,67 @@ async fn a_forward_to_what_is_not_a_url_says_so() {
     let (status, _, body) = send(proxy, get).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("`dev-api.example.com`"), "{body}");
+}
+
+#[tokio::test]
+async fn a_forward_with_credentials_in_its_url_sends_nothing_and_names_no_secret() {
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://user:secret@127.0.0.1:{}", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    let get = to(PAGE, Method::GET, "/api/cart")
+        .header("cookie", "sid=1")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(
+        body.contains(&format!("https://127.0.0.1:{}", api.port())),
+        "the answer names the upstream: {body}"
+    );
+    assert!(body.contains("user name or password"), "and says why: {body}");
+    assert!(!body.contains("secret"), "{body}");
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the cookie never left");
+}
+
+#[tokio::test]
+async fn a_forward_to_what_is_not_a_url_names_no_secret() {
+    let (proxy, _) = proxy(
+        &[PAGE],
+        "user:secret@dev-api.example.com",
+        BTreeMap::new(),
+        &tls(),
+    )
+    .await;
+    let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("`dev-api.example.com`"), "{body}");
+}
+
+#[tokio::test]
+async fn an_upstream_answer_with_as_many_headers_as_node_sends_is_carried() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}/v1", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let get = to(PAGE, Method::GET, "/api/many")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), sender.send_request(get))
+        .await
+        .expect("the upstream answer was carried")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
 }
 
 #[tokio::test]

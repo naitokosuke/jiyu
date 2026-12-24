@@ -21,21 +21,6 @@ use jiyu_core::tld::Tld;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
-/// What a DNS label is (RFC 1035, as the hosts jiyu hands out need it):
-/// 1 to 63 bytes of lowercase letters, digits and hyphens, neither starting
-/// nor ending with a hyphen. jiyu's labels also never hold two hyphens in a
-/// row, which keeps them out of the `xn--` form IDNA reserves.
-fn is_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= MAX_LABEL_LEN
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && !label.contains("--")
-}
-
 /// Anything a branch, a repository or a directory may be called: any text,
 /// and long runs of the characters a label keeps, so that the 63-byte cut
 /// is reached.
@@ -57,7 +42,7 @@ proptest! {
     #[test]
     fn normalize_makes_a_label_and_leaves_a_label_as_it_is(raw in raw()) {
         let once = label::normalize(&raw);
-        prop_assert!(is_label(&once), "{:?} became {:?}", raw, once);
+        prop_assert!(label::is_label(&once), "{:?} became {:?}", raw, once);
         prop_assert_eq!(label::normalize(&once), once);
     }
 
@@ -72,7 +57,7 @@ proptest! {
     ) {
         let base = label::normalize(&raw);
         let suffixed = label::with_suffix(&base, n);
-        prop_assert!(is_label(&suffixed), "{:?}", suffixed);
+        prop_assert!(label::is_label(&suffixed), "{:?}", suffixed);
         let ending = format!("-{n}");
         prop_assert!(suffixed.ends_with(&ending), "{:?}", suffixed);
         if n != m {
@@ -93,7 +78,7 @@ proptest! {
     ) {
         let origin = Origin::Git { repo, branch, worktree_dir, subdir };
         let name = Base::host(&origin.base_name(), suffix);
-        prop_assert!(name.labels().iter().all(|l| is_label(l)), "{:?}", name);
+        prop_assert!(name.labels().iter().all(|l| label::is_label(l)), "{:?}", name);
         prop_assert!(name.host(Tld::LOCALHOST.as_str()).len() <= 253, "{:?}", name);
     }
 }
@@ -177,40 +162,79 @@ fn record(dir: &str, name: &Name) -> Record {
     }
 }
 
-/// Every operation keeps `Table::invariant` (the proofs in `table.rs`), and
-/// the table the daemon starts from is the one `from_records` builds from
-/// `assignments.json`. Nothing checks that what the file holds keeps the
-/// invariant, though the routes (one route per name) and `unique` rely on
-/// it, and the CLI writes that file as well as the daemon.
-///
-/// Counterexample: two records under one name, as a hand edit or a file
-/// merged by a dotfiles tool leaves them. Fixing it means `from_records`
-/// dropping (or renaming) a record that repeats a key or a name.
 #[test]
-fn counterexample_a_table_read_back_can_break_the_invariant() {
+fn a_table_read_back_keeps_the_invariant() {
     let name = Origin::Plain {
         dir: "shop".to_owned(),
     }
     .base_name();
-    let table: Table = Table::from_records([record("/src/shop", &name), record("/work/shop", &name)]);
-    assert!(
-        !table.invariant(),
-        "two rows under {name:?} were refused: fixed, so assert it is"
+    let mut older = record("/src/shop", &name);
+    older.entry.last_used = 1;
+    let mut newer = record("/work/shop", &name);
+    newer.entry.last_used = 2;
+    let mut repeated = record(
+        "/work/shop",
+        &Origin::Plain {
+            dir: "cart".to_owned(),
+        }
+        .base_name(),
     );
+    repeated.entry.last_used = 3;
+    let table: Table = Table::from_records([older, newer.clone(), repeated]);
+    assert!(table.invariant());
+    let kept: Vec<(String, u64)> = table
+        .records()
+        .into_iter()
+        .map(|r| (r.key.place.dir.display().to_string(), r.entry.last_used))
+        .collect();
+    assert_eq!(
+        kept,
+        [("/src/shop".to_owned(), 1), ("/work/shop".to_owned(), 3)],
+        "of the records repeating a key or a name, the one used last wins, and the rest keep their order"
+    );
+
+    let mut running = record("/src/shop", &name);
+    running.entry.running = true;
+    running.entry.last_used = 0;
+    let table: Table = Table::from_records([newer, running]);
+    assert!(table.invariant());
+    let kept: Vec<bool> = table.records().into_iter().map(|r| r.entry.running).collect();
+    assert_eq!(kept, [true], "a running record wins over a stopped one");
 }
 
-/// `Name::with_suffix` indexes the first label, so a name has one. Every
-/// name built by `Origin::base_name` does, but `Name` is also read from
-/// the file, where an empty list is accepted.
-///
-/// Counterexample: `"name": []` in a record. Fixing it means `Name`'s
-/// `Deserialize` refusing an empty list (and labels that are not labels).
 #[test]
-fn counterexample_a_name_read_from_a_file_can_have_no_label() {
-    let name: Name = serde_json::from_str("[]").expect("the file's form");
-    assert!(
-        name.labels().is_empty(),
-        "an empty name was refused: fixed, so assert it is"
+fn a_name_read_from_a_file_is_what_the_gates_let_through() {
+    let read = |json: &str| serde_json::from_str::<Name>(json);
+    assert!(read("[]").is_err());
+    assert!(read(r#"[""]"#).is_err());
+    assert!(read(r#"["Shop"]"#).is_err());
+    assert!(read(r#"["a.b"]"#).is_err());
+    assert!(read(r#"["-a"]"#).is_err());
+    assert!(read(r#"["a-"]"#).is_err());
+    assert!(read(r#"["fix--cart-2","shop"]"#).is_err());
+    assert!(read(r#"["a","b","c","d","e"]"#).is_err());
+    assert!(read(&format!(r#"["{}"]"#, "a".repeat(MAX_LABEL_LEN + 1))).is_err());
+    let name = read(&format!(
+        r#"["{}", "fix-cart-2", "shop", "d"]"#,
+        "a".repeat(MAX_LABEL_LEN)
+    ))
+    .unwrap();
+    assert_eq!(name.labels().len(), 4);
+    assert!(jiyu_core::name::is_within(&name.host("localhost"), "localhost"));
+    for json in [r#"["fix--cart-2","shop"]"#, r#"["a","b","c","d","e"]"#] {
+        let labels: Vec<String> = serde_json::from_str(json).unwrap();
+        let host = format!("{}.localhost", labels.join("."));
+        assert!(!jiyu_core::name::is_within(&host, "localhost"), "{host}");
+    }
+    assert_eq!(
+        read(r#"["main","shop"]"#).unwrap(),
+        Origin::Git {
+            repo: "shop".into(),
+            branch: Some("main".into()),
+            worktree_dir: "shop".into(),
+            subdir: None,
+        }
+        .base_name()
     );
 }
 
