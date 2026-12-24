@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -21,6 +22,7 @@ use hyper_util::rt::TokioIo;
 use jiyu_core::rewrite::{Approved, ApprovedByHost, Rewrite};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_core::unified::{Route as Way, UnifiedOrigin};
+use jiyu_proxy::intercept::Roots;
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Proxy, Route, Routes};
 use rcgen::{
@@ -124,6 +126,14 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
         return res;
     }
     let headers = res.headers_mut();
+    if req.uri().path().ends_with("/many") {
+        for i in 0..1500 {
+            headers.append(
+                "link",
+                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+            );
+        }
+    }
     headers.insert("access-control-allow-origin", UNIFIED.parse().unwrap());
     headers.insert("access-control-allow-credentials", "true".parse().unwrap());
     headers.append(
@@ -143,6 +153,16 @@ async fn proxy(
     rewrites: BTreeMap<String, Rewrite>,
     trusted: &Tls,
 ) -> (SocketAddr, Arc<Proxy>) {
+    let ca = trusted.ca.clone();
+    proxy_trusting(hosts, upstream, rewrites, Arc::new(move || Ok(ca.clone()))).await
+}
+
+async fn proxy_trusting(
+    hosts: &[&str],
+    upstream: &str,
+    rewrites: BTreeMap<String, Rewrite>,
+    roots: Roots,
+) -> (SocketAddr, Arc<Proxy>) {
     let dev = Upstream {
         addr: common::dev_server("127.0.0.1:0").await,
         scheme: Scheme::Http,
@@ -159,8 +179,7 @@ async fn proxy(
             )
         })
         .collect();
-    let ca = trusted.ca.clone();
-    let proxy = Proxy::new(shared(routes)).trusting(Arc::new(move || Ok(ca.clone())));
+    let proxy = Proxy::new(shared(routes)).trusting(roots);
     let approved = Approved {
         rewrites,
         forwards: BTreeMap::from([("/api".to_owned(), upstream.to_owned())]),
@@ -392,4 +411,88 @@ async fn a_forward_to_what_is_not_a_url_says_so() {
     let (status, _, body) = send(proxy, get).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("`dev-api.example.com`"), "{body}");
+}
+
+#[tokio::test]
+async fn an_upstream_answer_with_as_many_headers_as_node_sends_is_carried() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}/v1", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let get = to(PAGE, Method::GET, "/api/many")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), sender.send_request(get))
+        .await
+        .expect("the upstream answer was carried")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
+}
+
+#[tokio::test]
+async fn a_forward_sends_nothing_while_the_oss_cas_cannot_be_read_and_reaches_the_upstream_once_they_can() {
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let readable = Arc::new(AtomicBool::new(false));
+    let can_read = readable.clone();
+    let ca = tls.ca.clone();
+    let roots: Roots = Arc::new(move || {
+        if can_read.load(Ordering::Relaxed) {
+            Ok(ca.clone())
+        } else {
+            Err(std::io::Error::other("the keychain is locked"))
+        }
+    });
+    let (proxy, _) = proxy_trusting(&[PAGE], &upstream, BTreeMap::new(), roots).await;
+    let get = || {
+        to(PAGE, Method::GET, "/api/cart")
+            .header("cookie", "sid=1")
+            .body(Empty::new())
+            .unwrap()
+    };
+
+    let (status, _, body) = send(proxy, get()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(
+        body.contains(&format!("jiyu cannot check the certificate of {upstream}")),
+        "{body}"
+    );
+    assert!(body.contains("the keychain is locked"), "{body}");
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the cookie never left");
+
+    readable.store(true, Ordering::Relaxed);
+    let (status, _, body) = send(proxy, get()).await;
+    assert_eq!(status, StatusCode::OK, "a failed read is tried again: {body}");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn an_upstream_that_does_not_answer_is_named_without_the_path_or_the_query() {
+    let tls = tls();
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
+    let upstream = format!("https://127.0.0.1:{}", closed.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    let get = to(PAGE, Method::GET, "/api/orders/42?token=secret")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(
+        body.starts_with(&format!("jiyu could not reach {upstream}, ")),
+        "{body}"
+    );
+    assert!(!body.contains("orders"), "{body}");
+    assert!(!body.contains("secret"), "{body}");
 }
