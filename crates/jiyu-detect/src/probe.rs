@@ -1,9 +1,3 @@
-//! Deciding whether a listening socket speaks HTTP or HTTPS (ADR 0007).
-//!
-//! The checks go from passive to active: first wait to see whether the
-//! server speaks first (SSH, `MySQL`, SMTP do), then send an HTTP request, and
-//! only then try a TLS handshake.
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -22,9 +16,6 @@ pub enum Classification {
     SpeaksFirst,
     NotHttp,
     Unresponsive,
-    /// Nothing was learned about the protocol: a dev server that opened its
-    /// listener before its request handler was ready looks exactly like
-    /// this, so the caller should try again later (#144).
     Closed,
     Refused,
 }
@@ -57,10 +48,6 @@ impl Default for Timeouts {
     }
 }
 
-/// It has no `Host` header. HTTP/1.1 requires one, so HTTP servers reject the
-/// request with 400 before it reaches the application. Node.js does this in
-/// its parser, which keeps the probe from triggering work such as Next.js
-/// compiling its first page. Any status line is enough to tell HTTP.
 const PROBE_REQUEST: &[u8] = b"HEAD / HTTP/1.1\r\nConnection: close\r\nUser-Agent: jiyu-probe\r\n\r\n";
 
 pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
@@ -71,8 +58,6 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
     let mut first = [0u8; 1];
     match timeout(timeouts.greeting, stream.read(&mut first)).await {
         Ok(Ok(n)) if n > 0 => return Classification::SpeaksFirst,
-        // Gone before it was asked anything. This says nothing about what
-        // the port speaks, so it is not a verdict.
         Ok(_) => return Classification::Closed,
         Err(_) => {}
     }
@@ -85,15 +70,8 @@ pub async fn classify(addr: SocketAddr, timeouts: Timeouts) -> Classification {
     let tls = https(addr, timeouts).await;
     match (plain, tls) {
         (_, Answer::Http) => Classification::Web(Scheme::Https),
-        // One of the two exchanges got a real answer that is not an HTTP
-        // status line. Only a protocol can produce that, and the process
-        // will not start speaking HTTP on a port it already answers on.
         (Answer::Other, _) | (_, Answer::Other) => Classification::NotHttp,
-        // Neither got a byte out of it: it held both connections open
-        // without answering, which is a server still working on its first
-        // request as much as one that will never answer.
         (Answer::Silent, Answer::Silent) => Classification::Unresponsive,
-        // At least one connection was dropped and neither was answered.
         _ => Classification::Closed,
     }
 }
@@ -128,8 +106,6 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), timeouts: 
                     Answer::Other
                 };
             }
-            // Bytes that arrived before the close are an answer; none at
-            // all is only a connection that did not survive.
             Ok(Ok(0) | Err(_)) => {
                 return if filled == 0 {
                     Answer::Closed
@@ -151,15 +127,10 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     let Ok(stream) = connect(addr, timeouts).await else {
         return Answer::Closed;
     };
-    // Any certificate is accepted: the probe only asks whether the server
-    // speaks TLS, and sends no user data.
     let connector = TlsConnector::from(jiyu_pki::loopback::client_config());
     let name = ServerName::IpAddress(addr.ip().into());
     match timeout(timeouts.answer, connector.connect(name, stream)).await {
         Ok(Ok(mut tls)) => exchange(&mut tls, timeouts).await,
-        // A handshake fails either because the peer answered with something
-        // that is not TLS, or because it went away mid-handshake. Only the
-        // first is a protocol speaking.
         Ok(Err(err)) => {
             if went_away(&err) {
                 Answer::Closed
@@ -171,12 +142,6 @@ async fn https(addr: SocketAddr, timeouts: Timeouts) -> Answer {
     }
 }
 
-/// Whether an I/O error says the peer dropped the connection rather than
-/// refused what was on it.
-///
-/// Only the first leaves the verdict open: a server still starting closes
-/// the connection, while one that answered with something that is not TLS
-/// has spoken (`jiyu_core::probe::Answer`).
 fn went_away(err: &std::io::Error) -> bool {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     matches!(
@@ -303,9 +268,6 @@ mod tests {
 
     #[tokio::test]
     async fn closed_port() {
-        // Bound but not listening: connections fail (Linux refuses them; macOS
-        // lets them time out), and the port stays reserved so a test running
-        // in parallel cannot start listening on it.
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = socket.local_addr().unwrap();
