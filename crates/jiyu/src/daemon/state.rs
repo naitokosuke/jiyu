@@ -301,7 +301,7 @@ mod tests {
             Some("https://main.shop.localhost"),
             "the plain name is the other server's, and was before this row existed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(
             out.contains("https://main-2.shop.localhost  shop  main  port 5174  pid 2  (main is taken)\n"),
             "{out}"
@@ -333,7 +333,7 @@ mod tests {
             view.stopped[0].url, "https://main.shop.localhost",
             "the other row kept its name; nothing was renamed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(out.contains("port 5175  pid 3  (main is taken)\n"), "{out}");
         assert!(!out.contains("renamed"), "{out}");
     }
@@ -366,7 +366,7 @@ mod tests {
             "the URL keeps the suffix it was given"
         );
         assert_eq!(view.running[0].collides_with, None);
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(!out.contains("is taken"), "{out}");
     }
 }

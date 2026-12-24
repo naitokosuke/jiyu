@@ -20,6 +20,7 @@ macOS 15 以前では、`jiyu init` で `/etc/resolver/localhost` を設置し�
 ## launchd のソケット渡しで 127.0.0.1 の 80 / 443 を取得できるか
 
 この事項は、`tools/probes/launchd-socket.sh` で確かめます。
+スクリプトは sudo 無しで一時的な LaunchAgent を登録し、ソケットを受け取れるかを試し、終わると必ず登録を取り除きます。
 macOS 27.0 では、`127.0.0.1` と `::1` の 80 番と 443 番をいずれも取得できました ([実機検証の記録](verification-2026-09.md))。
 
 * 取得できる場合は、利用者の LaunchAgent だけで、sudo 無しにループバックの 80 と 443 を使用します。
@@ -68,6 +69,15 @@ jiyu は単一ラベルの名前に限って広告するため、mDNS の標準�
 
 * 登録できる場合は、そのまま使用します。
 * 登録できない環境 (Avahi が動いていないなど) では、同一ネットワークへの公開を使用できないことと、その原因を `jiyu doctor` に示します。
+
+## Linux で capability を付けた複製が標準ポートを取得できるか
+
+jiyu の複製に `cap_net_bind_service=+ep` を付け、systemd の利用者のサービスとして起動したときに、`127.0.0.1` と `::1` の 80 と 443 を bind できるかを確かめます ([ADR 0049](../adr/0049-linux-standard-ports.md))。
+CI は root を持たないため、capability の付与と、付与したバイナリの起動は確かめていません。
+確かめるのは、Ubuntu と Fedora の実機で、`jiyu init`、`jiyu doctor`、`jiyu doctor --fix`、`jiyu uninstall` を順に打つことです。
+
+* 取得できる場合は、そのまま使用します。
+* 取得できない環境 (systemd の利用者のマネージャーが `NoNewPrivileges` を課す、データディレクトリが nosuid でマウントされている、など) では、bind の失敗とその理由を `jiyu ls` と `jiyu doctor` に示して、非特権のポートで動き続けます。
 
 ## Linux での予約ポートの同居
 
@@ -123,6 +133,10 @@ probe は、次のものを一時ディレクトリに用意し、終わると�
 * `jiyu run` で起動する、Worktree ごとの開発サーバー
 
 利用者は、`jiyu setup` に `y` と答えるだけで済みます。
+一時ディレクトリの中の置き場所と、偽の API と認証サービスのポートは、実行のたびに同じものを使います。
+Worktree の URL と `jiyu.toml` が変わらず、一度した承認が次の実行にも効くためです。
+途中で止まった実行が残したものは、次の実行が始めに片付けます。
+jiyu は新しい URL をふだんのブラウザでも開くため、検査は probe が `jiyu browser` で開いたページでだけ動きます。
 二つのページは API を呼び出し、クッキーを読み返し、インターセプトした `https://httpbin.org/anything` を呼び出し、ログインして戻ります。
 probe は各側が受け取ったものを集め、要件ごとに一行で合否を示します。
 キーチェーンの証明書が増えていないことも確かめます。

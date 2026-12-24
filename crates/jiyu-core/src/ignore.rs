@@ -1,9 +1,3 @@
-//! The ignore list: the servers the user said should get no URL (ADR 0028).
-//!
-//! The same table is read from the global config and from a project's own
-//! file. Ports and process names are compared whole; a pattern is looked
-//! for in the command line, with `*` standing for anything.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -17,9 +11,6 @@ pub struct Ignore {
 }
 
 impl Ignore {
-    /// The entry that ignores this server, as `jiyu ls --all` names it.
-    /// `command` is the server's command line as [`crate::devcmd::shown`]
-    /// gives it, when it said one.
     pub fn rule_for(&self, port: u16, process_name: &str, command: Option<&str>) -> Option<String> {
         if self.ports.contains(&port) {
             return Some(format!("port {port}"));
@@ -35,9 +26,6 @@ impl Ignore {
     }
 }
 
-/// Whether `line` contains `pattern`, where each `*` in the pattern stands
-/// for any run of characters, none included. A blank pattern matches
-/// nothing: it is a slip, and taken literally it would ignore every server.
 pub fn matches(pattern: &str, line: &str) -> bool {
     if pattern.trim().is_empty() {
         return false;
