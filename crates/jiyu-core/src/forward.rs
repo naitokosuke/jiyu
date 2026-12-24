@@ -29,24 +29,38 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
         Some((path, query)) => (path, Some(query)),
         None => (path_and_query, None),
     };
-    let (prefix, upstream) = forwards
+    let pairs = forwards
         .iter()
-        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
-        .filter(|(prefix, _)| under(path, prefix))
-        .max_by_key(|(prefix, _)| prefix.len())?;
+        .map(|(prefix, upstream)| (prefix.as_str(), upstream.as_str()));
+    let (prefix, upstream) = longest(pairs, path)?;
     let Some(base) = base(upstream) else {
         return Some(Forward::NotAUrl(upstream));
     };
-    let rest = &path[prefix.len()..];
+    Some(Forward::To(sent(base, &path[prefix.len()..], query)))
+}
+
+fn sent(base: &str, rest: &str, query: Option<&str>) -> String {
     let has_path = base.split_once("://").is_some_and(|(_, rest)| rest.contains('/'));
     let rest = if rest.is_empty() && !has_path { "/" } else { rest };
-    let mut url = format!("{base}{rest}");
+    let mut url = base.to_owned();
+    url.push_str(rest);
     if let Some(query) = query {
         url.push('?');
         url.push_str(query);
     }
-    Some(Forward::To(url))
+    url
+}
+
+fn longest<'a>(
+    forwards: impl IntoIterator<Item = (&'a str, &'a str)>,
+    path: &str,
+) -> Option<(&'a str, &'a str)> {
+    forwards
+        .into_iter()
+        .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
+        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
+        .filter(|(prefix, _)| under(path, prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
 }
 
 /// The upstream without the slash at its end, when it is a URL a request
@@ -68,6 +82,88 @@ pub fn origin(url: &str) -> &str {
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     &url[..scheme.len() + 3 + authority.len()]
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+    use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
+
+    fn candidate(path: &[u8], prefix: &str) -> bool {
+        let prefix = trimmed(prefix.as_bytes());
+        (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
+    }
+
+    fn longest_candidate(forwards: &[(&str, &str)], path: &[u8]) -> Option<usize> {
+        forwards
+            .iter()
+            .filter(|(prefix, _)| candidate(path, prefix))
+            .map(|(prefix, _)| trimmed(prefix.as_bytes()).len())
+            .max()
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    #[kani::solver(minisat)]
+    fn the_longest_whole_segment_prefix_wins() {
+        let forwards = [(any_text(PREFIX), "0"), (any_text(1), "1")];
+        let path = any_text(PATH);
+
+        let chosen = longest(forwards, path);
+        kani::cover!(chosen.is_some());
+        kani::cover!(chosen.is_none());
+
+        let Some(length) = longest_candidate(&forwards, path.as_bytes()) else {
+            assert!(chosen.is_none());
+            return;
+        };
+        let (prefix, upstream) = chosen.unwrap();
+        let (written, _) = forwards.iter().find(|(_, to)| *to == upstream).unwrap();
+        assert!(candidate(path.as_bytes(), written));
+        assert!(prefix.as_bytes() == trimmed(written.as_bytes()));
+        assert!(prefix.len() == length);
+    }
+
+    fn follows(base: &str, with_path: bool) {
+        let path = any_text(PATH);
+        let cut: usize = kani::any();
+        kani::assume(cut <= path.len());
+        let rest = &path[cut..];
+        let query = if kani::any() { Some(any_text(PREFIX)) } else { None };
+
+        let url = sent(base, rest, query);
+
+        let shown = if rest.is_empty() && !with_path { "/" } else { rest };
+        let url = url.as_bytes();
+        let (head, after) = url.split_at(base.len());
+        assert!(head == base.as_bytes());
+        let (middle, end) = after.split_at(shown.len());
+        assert!(middle == shown.as_bytes());
+        match query {
+            Some(query) => {
+                assert!(end.len() == query.len() + 1);
+                assert!(end[0] == b'?');
+                assert!(&end[1..] == query.as_bytes());
+            }
+            None => assert!(end.is_empty()),
+        }
+        kani::cover!(rest.is_empty());
+        kani::cover!(query.is_some());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn the_rest_and_the_query_follow_a_base_with_a_path() {
+        follows("http://h/0", true);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    #[kani::solver(minisat)]
+    fn the_rest_and_the_query_follow_a_base_without_a_path() {
+        follows("http://h", false);
+    }
 }
 
 #[cfg(test)]
