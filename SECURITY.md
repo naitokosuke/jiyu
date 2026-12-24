@@ -15,3 +15,14 @@ Include what you can of the following:
 ## Supported versions
 
 Only the latest release receives security fixes.
+
+## Verifying a release
+
+Releases from v0.2.0 on are immutable, record the build provenance of `jiyu-aarch64-apple-darwin.tar.gz` as a GitHub attestation, and attach its Sigstore bundle as `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json`
+To check that an archive you downloaded was built by this repository's release workflow, run:
+
+```sh
+gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu
+```
+
+The install script and `jiyu self-update` check only the SHA-256 over TLS, not the attestation

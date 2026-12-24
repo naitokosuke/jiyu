@@ -46,6 +46,17 @@ brew install naitokosuke/jiyu/jiyu
 
 On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
 
+Releases from v0.2.0 on record the build provenance of `jiyu-aarch64-apple-darwin.tar.gz` as a GitHub attestation and attach a CycloneDX SBOM, `jiyu-aarch64-apple-darwin.cdx.json`
+The SHA-256 published next to the archive catches a broken download but not a replaced one; to check that an archive you downloaded was built by this repository's release workflow, run:
+
+```sh
+gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu
+```
+
+Adding `--bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json`, the Sigstore bundle attached to the release, checks it without asking the GitHub API for the attestation
+
+The install script and `jiyu self-update` check only the SHA-256 over TLS, so this check is optional and done by hand ([Requirements](docs/requirements.md#配布形式))
+
 ## Quickstart
 
 With jiyu installed, set up the machine once:

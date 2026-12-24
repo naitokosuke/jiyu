@@ -24,9 +24,23 @@ jiyu は単一のバイナリで、Homebrew かインストールスクリプト
 curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
 ```
 
-置く場所は `JIYU_INSTALL_DIR` で、版は `JIYU_VERSION` (`v0.1.0` など) で変更できます。
+置く場所は `JIYU_INSTALL_DIR` で、版は `JIYU_VERSION` (`v0.2.0` など) で変更できます。
 インストールスクリプトはシェルの設定ファイルを変更しません。
 置いた場所が `PATH` に無ければ、そのことを伝えます。
+
+v0.2.0 からのリリースでは、アーカイブのビルドの来歴を GitHub の attestation として記録し、SBOM (`jiyu-aarch64-apple-darwin.cdx.json`) を添付します。
+インストールスクリプトと `jiyu self-update` が照合するのは SHA-256 だけです。
+取得したアーカイブがこのリポジトリのワークフローでビルドされたことを確かめるには、次を実行します。
+
+```sh
+gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu
+```
+
+リリースに添付した `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` を `--bundle` で渡すと、GitHub の API に attestation を問い合わせずに確かめます。
+
+```sh
+gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu --bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json
+```
 
 Homebrew では、このリポジトリを tap として追加してから導入します。
 
