@@ -4,6 +4,7 @@
 mod reftable;
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use jiyu_core::name::{Origin, repo_name_from_remote};
@@ -123,14 +124,62 @@ fn worktree_of(dir: &Path) -> Option<Found> {
 /// A bare repository has no worktree, and the directories inside it hold no
 /// `.git` of their own, so a process running there gets a plain placement.
 fn worktree_root(dir: &Path) -> Option<PathBuf> {
-    let mut at = Some(dir);
-    while let Some(dir) = at {
-        if fs::symlink_metadata(dir.join(".git")).is_ok() {
-            return Some(canonical(dir));
-        }
-        at = dir.parent();
+    worktree_root_for(dir, jiyu_platform::current_uid())
+}
+
+fn worktree_root_for(dir: &Path, me: u32) -> Option<PathBuf> {
+    first_dot_git(dir, |dir| {
+        let dot_git = fs::symlink_metadata(dir.join(".git")).ok()?;
+        Some(fs::metadata(dir).is_ok_and(|holder| trusted(&[dot_git.uid(), holder.uid()], me)))
+    })
+}
+
+fn first_dot_git(dir: &Path, trusted_here: impl Fn(&Path) -> Option<bool>) -> Option<PathBuf> {
+    let (found, trusted) = dir
+        .ancestors()
+        .find_map(|dir| trusted_here(dir).map(|trusted| (dir, trusted)))?;
+    trusted.then(|| canonical(found))
+}
+
+fn trusted(owners: &[u32], me: u32) -> bool {
+    owners.iter().all(|&owner| owner == me)
+}
+
+fn owned(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| trusted(&[metadata.uid()], jiyu_platform::current_uid()))
+}
+
+const POINTER_LIMIT: u64 = 4 * 1024;
+const CONFIG_LIMIT: u64 = 1024 * 1024;
+const PACKED_REFS_LIMIT: u64 = 64 * 1024 * 1024;
+const REFTABLE_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn read_bounded(path: &Path, limit: u64) -> std::io::Result<String> {
+    String::from_utf8(read_bounded_bytes(path, limit)?)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+fn read_bounded_bytes(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
     }
-    None
+    if metadata.len() > limit {
+        return Err(Error::new(ErrorKind::FileTooLarge, "too large"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::new(ErrorKind::FileTooLarge, "too large"));
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +200,7 @@ pub fn checked_out(worktree: &Path) -> CheckedOut {
             None => return CheckedOut::Unknown,
         }
     } else {
-        let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) else {
+        let Ok(head) = read_bounded(&git_dir.join("HEAD"), POINTER_LIMIT) else {
             return CheckedOut::Unknown;
         };
         match head.trim().strip_prefix("ref:") {
@@ -187,7 +236,7 @@ fn origin_url(common: &Path) -> Option<String> {
 }
 
 fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) -> Option<String> {
-    let config = fs::read_to_string(common.join("config")).ok()?;
+    let config = read_bounded(&common.join("config"), CONFIG_LIMIT).ok()?;
     let mut in_section = false;
     for line in config.lines() {
         let line = line.trim();
@@ -210,16 +259,21 @@ fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) 
 
 fn git_dir(worktree: &Path) -> Option<PathBuf> {
     let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
-        return Some(dot_git);
+    let kind = fs::symlink_metadata(&dot_git).ok()?;
+    if kind.is_symlink() {
+        return None;
     }
-    let pointer = fs::read_to_string(&dot_git).ok()?;
+    if kind.is_dir() {
+        return owned(&dot_git).then_some(dot_git);
+    }
+    let pointer = read_bounded(&dot_git, POINTER_LIMIT).ok()?;
     let path = Path::new(pointer.trim().strip_prefix("gitdir:")?.trim()).to_owned();
-    Some(if path.is_absolute() {
+    let path = if path.is_absolute() {
         path
     } else {
         worktree.join(path)
-    })
+    };
+    owned(&path).then_some(path)
 }
 
 fn main_worktree_name(common_dir: &Path) -> String {
@@ -291,10 +345,11 @@ fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_dir(worktree)?;
     // A linked worktree's own directory holds a `commondir` file pointing
     // back at the shared one, which is where the refs live.
-    let Ok(common) = fs::read_to_string(git_dir.join("commondir")) else {
+    let Ok(common) = read_bounded(&git_dir.join("commondir"), POINTER_LIMIT) else {
         return Some(git_dir);
     };
-    Some(git_dir.join(common.trim()))
+    let common = git_dir.join(common.trim());
+    owned(&common).then_some(common)
 }
 
 fn branch_is_gone(common: &Path, branch: &str) -> bool {
@@ -307,7 +362,7 @@ fn branch_is_gone(common: &Path, branch: &str) -> bool {
     if common.join("reftable").exists() {
         return false;
     }
-    match fs::read_to_string(common.join("packed-refs")) {
+    match read_bounded(&common.join("packed-refs"), PACKED_REFS_LIMIT) {
         Ok(packed) => !packed
             .lines()
             .any(|line| line.split_once(' ').is_some_and(|(_, name)| name == reference)),
@@ -750,5 +805,117 @@ mod tests {
         .unwrap();
         assert!(!branch_is_gone(common, "release"), "packed");
         assert!(branch_is_gone(common, "fix/cart"), "in neither");
+    }
+
+    #[test]
+    fn a_fifo_named_git_in_an_ancestor_does_not_block_placement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+        let dir = root.join("app");
+        fs::create_dir_all(&dir).unwrap();
+        let status = Command::new("mkfifo").arg(root.join(".git")).status().unwrap();
+        assert!(status.success());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send((place(&dir), checked_out(&root), repository(&root)))
+                .unwrap();
+        });
+        let (placement, head, repository) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("placement returns");
+        assert_eq!(placement.branch, None);
+        assert_eq!(head, CheckedOut::Unknown);
+        assert_eq!(repository, None);
+    }
+
+    #[test]
+    fn a_git_directory_another_user_owns_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let me = jiyu_platform::current_uid();
+        let dir = root.join("apps/api");
+        assert_eq!(worktree_root_for(&dir, me), Some(root));
+        assert_eq!(worktree_root_for(&dir, me.wrapping_add(1)), None);
+    }
+
+    #[test]
+    fn the_nearest_git_decides_and_an_untrusted_one_hides_the_repositories_around_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = canonical(tmp.path());
+        let inner = outer.join("inner");
+        let dir = inner.join("src");
+        fs::create_dir_all(&dir).unwrap();
+        let inner_foreign = |at: &Path| {
+            if at == inner.as_path() {
+                Some(false)
+            } else {
+                (at == outer.as_path()).then_some(true)
+            }
+        };
+        assert_eq!(first_dot_git(&dir, inner_foreign), None);
+        let outer_only = |at: &Path| (at == outer.as_path()).then_some(true);
+        assert_eq!(first_dot_git(&dir, outer_only), Some(outer.clone()));
+    }
+
+    #[test]
+    fn a_symlinked_git_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(root.join(".git"), elsewhere.join(".git")).unwrap();
+        assert!(git_dir(&root).is_some());
+        assert_eq!(git_dir(&elsewhere), None);
+
+        let pointer = tmp.path().join("pointer");
+        fs::write(&pointer, format!("gitdir: {}\n", root.join(".git").display())).unwrap();
+        let linked = tmp.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&pointer, linked.join(".git")).unwrap();
+        assert_eq!(git_dir(&linked), None);
+    }
+
+    #[test]
+    fn only_what_the_current_user_owns_is_trusted() {
+        assert!(trusted(&[501, 501], 501));
+        assert!(!trusted(&[502, 501], 501));
+        assert!(!trusted(&[501, 0], 501));
+        assert!(!trusted(&[0, 0], 501));
+    }
+
+    #[test]
+    fn an_oversized_packed_refs_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        let packed = fs::File::create(common.join("packed-refs")).unwrap();
+        packed.set_len(PACKED_REFS_LIMIT + 1).unwrap();
+
+        assert!(!branch_is_gone(common, "fix/cart"), "unread counts as present");
+        let err = read_bounded(&common.join("packed-refs"), PACKED_REFS_LIMIT).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn only_regular_files_are_read_and_up_to_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("HEAD");
+        fs::write(&file, "ref: refs/heads/main\n").unwrap();
+        assert_eq!(read_bounded(&file, 21).unwrap(), "ref: refs/heads/main\n");
+        assert!(read_bounded(&file, 20).is_err());
+        assert!(read_bounded(tmp.path(), POINTER_LIMIT).is_err(), "a directory");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(read_bounded(&link, POINTER_LIMIT).is_err(), "a symlink");
+    }
+
+    #[test]
+    fn a_commondir_pointing_at_a_missing_directory_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worktree = tmp.path().join("wt");
+        fs::create_dir_all(worktree.join(".git")).unwrap();
+        fs::write(worktree.join(".git/commondir"), "/nonexistent-jiyu-510\n").unwrap();
+        assert_eq!(common_git_dir(&worktree), None);
     }
 }
