@@ -167,6 +167,69 @@ pub fn cookie(set_cookie: &str) -> Option<String> {
     changed.then(|| kept.join(";"))
 }
 
+#[cfg(kani)]
+pub(crate) mod verification {
+    use super::*;
+
+    const TEXTS: [&str; 31] = [
+        "", "/", "a", "//", "/a", "a/", "aa", "///", "//a", "/a/", "/aa", "a//", "a/a", "aa/", "aaa", "////",
+        "///a", "//a/", "//aa", "/a//", "/a/a", "/aa/", "/aaa", "a///", "a//a", "a/a/", "a/aa", "aa//",
+        "aa/a", "aaa/", "aaaa",
+    ];
+
+    pub(crate) const PATH: usize = 3;
+    pub(crate) const PREFIX: usize = 2;
+
+    pub(crate) fn any_text(longest: usize) -> &'static str {
+        let index: usize = kani::any();
+        kani::assume(index < (2 << longest) - 1);
+        TEXTS[index]
+    }
+
+    pub(crate) fn trimmed(prefix: &[u8]) -> &[u8] {
+        let mut end = prefix.len();
+        while end > 0 && prefix[end - 1] == b'/' {
+            end -= 1;
+        }
+        &prefix[..end]
+    }
+
+    pub(crate) fn covers(path: &[u8], prefix: &[u8]) -> bool {
+        path.len() >= prefix.len()
+            && &path[..prefix.len()] == prefix
+            && (path.len() == prefix.len() || path[prefix.len()] == b'/')
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn under_matches_whole_segments_only() {
+        let path = any_text(PATH);
+        let prefix = any_text(PREFIX);
+
+        assert!(under(path, prefix) == covers(path.as_bytes(), trimmed(prefix.as_bytes())));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn applies_is_any_prefix_covering_the_path() {
+        let path = any_text(PATH);
+        let first = any_text(PREFIX);
+        let second = any_text(PREFIX);
+        let by_path: bool = kani::any();
+        let unified = UnifiedOrigin {
+            origin: Some("http://o".to_owned()),
+            route: if by_path { Route::Path } else { Route::Domain },
+            paths: vec![first.to_owned(), second.to_owned()],
+            callbacks: Vec::new(),
+        };
+
+        let covered = [first, second]
+            .iter()
+            .any(|prefix| covers(path.as_bytes(), trimmed(prefix.as_bytes())));
+        assert!(unified.applies(path) == (by_path && covered));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
