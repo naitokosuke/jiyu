@@ -98,7 +98,7 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(plist, job.plist()).with_context(|| format!("writing {}", plist.display()))?;
+    service::write_plist(plist, &job.plist()).with_context(|| format!("writing {}", plist.display()))?;
     // launchd still holds a reloader from an earlier attempt, and would
     // refuse a second job under the same label.
     if service::reload_is_loaded()
@@ -110,10 +110,13 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     // daemon that takes over. Left to the last moment, because a note
     // nothing spends is one the next crash spends instead.
     starts::note_handover();
-    match service::bootstrap(plist)? {
-        Ok(()) => Ok(()),
-        Err(err) => anyhow::bail!("launchd refused {}: {err}", plist.display()),
-    }
+    let refused = match service::bootstrap(plist) {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(err)) => anyhow::anyhow!("launchd refused {}: {err}", plist.display()),
+        Err(err) => anyhow::Error::new(err),
+    };
+    starts::withdraw_handover();
+    Err(refused)
 }
 
 fn standard_addrs() -> [SocketAddr; 4] {
