@@ -1,12 +1,3 @@
-//! The keys of a settings table that this build does not read.
-//!
-//! A table that carries one of these as `#[serde(flatten)]` takes a key it
-//! does not know instead of refusing the file, and can still name the key
-//! afterwards. That pair is the point: `#[serde(deny_unknown_fields)]`
-//! names the key only by failing, which in the global config costs the user
-//! every other setting in the file, and plain `#[serde(default)]` keeps the
-//! file but says nothing at all.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -38,9 +29,6 @@ impl<'de> Deserialize<'de> for Unknown {
             fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Unknown, M::Error> {
                 let mut keys = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
-                    // The value is whatever the user wrote. Nothing reads
-                    // it, and a build that starts reading the key will take
-                    // it through a field of its own.
                     map.next_value::<serde::de::IgnoredAny>()?;
                     keys.insert(key);
                 }
@@ -53,9 +41,6 @@ impl<'de> Deserialize<'de> for Unknown {
 }
 
 impl Serialize for Unknown {
-    /// Nothing, so that a struct carrying this flattened serializes to the
-    /// keys it reads. What jiyu writes is what jiyu means, and a key it
-    /// could not read is not that.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(std::iter::empty::<((), ())>())
     }
