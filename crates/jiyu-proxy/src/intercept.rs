@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,10 +25,9 @@ use hyper_util::rt::TokioIo;
 use jiyu_core::proxy as decide;
 use jiyu_core::unified::{Route, UnifiedOrigin};
 use jiyu_pki::Authority;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
 use rustls::sign::CertifiedKey;
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{ClientConfig, ServerConfig};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::OnceCell;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -38,6 +38,7 @@ use crate::forward::{
     strip_hop_by_hop, text, wants_upgrade,
 };
 use crate::limits::{Slots, accept, http1_builder};
+use crate::owner::OwnerCheck;
 
 /// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,6 +61,7 @@ pub struct Intercept {
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
     pub upstream_roots: Roots,
+    pub is_own_client: OwnerCheck,
 }
 
 struct State {
@@ -95,6 +97,9 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let state = state.clone();
         tokio::spawn(async move {
+            if !state.comes_from_this_user(stream.local_addr(), peer).await {
+                return;
+            }
             let service = service_fn(move |req| {
                 let state = state.clone();
                 async move { Ok::<_, Infallible>(state.connect(req).await) }
@@ -111,6 +116,23 @@ pub async fn serve_intercept(listener: TcpListener, proxy: Arc<Proxy>, intercept
 }
 
 impl State {
+    async fn comes_from_this_user(&self, local: io::Result<SocketAddr>, peer: SocketAddr) -> bool {
+        let check = self.parts.is_own_client.clone();
+        let own = match local {
+            Ok(local) => tokio::task::spawn_blocking(move || check(local, peer))
+                .await
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        if !own {
+            tracing::warn!(
+                %peer,
+                "a process of another user, or one whose owner cannot be read, connected to the port the browser `jiyu browser` starts sends its HTTPS to, so the connection is closed unread"
+            );
+        }
+        own
+    }
+
     async fn connect(self: Arc<Self>, mut req: Request<Incoming>) -> Response<Body> {
         if req.method() != Method::CONNECT {
             return text(
@@ -401,7 +423,9 @@ impl State {
             .connect(name, tcp)
             .await
             .map_err(|err| err.to_string())?;
-        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        let (sender, conn) = hyper::client::conn::http1::Builder::new()
+            .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+            .handshake(TokioIo::new(tls))
             .await
             .map_err(|err| err.to_string())?;
         tokio::spawn(async move {
@@ -441,19 +465,7 @@ pub async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| format!("the OS's CAs could not be read: {err}"))?;
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()).flatten() {
-        let _ = roots.add(cert);
-    }
-    if roots.is_empty() {
-        return Err("there are no CAs to check it against".to_owned());
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = jiyu_pki::outbound::client_config(&pem)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -480,6 +492,7 @@ mod tests {
                 is_target: Box::new(|_| true),
                 ca_dir: ca_dir.to_owned(),
                 upstream_roots: Arc::new(|| Ok(String::new())),
+                is_own_client: Arc::new(|_, _| true),
             },
             leaves: Mutex::new(None),
             unreadable_ca_said: AtomicBool::new(false),
@@ -560,6 +573,48 @@ mod tests {
             .leaf_for_at("auth.example.com", start + CA_RECHECK * 2)
             .expect("the CA already loaded keeps being used");
         assert_eq!(issued_under(&kept), new);
+    }
+
+    #[test]
+    fn past_the_limit_the_kept_certificates_are_dropped_and_each_domain_still_gets_one() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+        let kept = |state: &State| {
+            state
+                .leaves
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or_default(|leaves| leaves.issued.len())
+        };
+
+        let first = state.leaf_for("d0.example.com").expect("a certificate");
+        {
+            let mut leaves = state.leaves.lock().unwrap();
+            let leaves = leaves.as_mut().unwrap();
+            let not_after = leaves.issued["d0.example.com"].not_after;
+            for n in 1..LEAF_LIMIT - 1 {
+                leaves.issued.insert(
+                    format!("d{n}.example.com"),
+                    jiyu_pki::ca::Leaf {
+                        key: first.clone(),
+                        not_after,
+                    },
+                );
+            }
+        }
+        let last = format!("d{}.example.com", LEAF_LIMIT - 1);
+        state.leaf_for(&last).expect("a certificate");
+        assert_eq!(kept(&state), LEAF_LIMIT);
+
+        state
+            .leaf_for("over.example.com")
+            .expect("a certificate past the limit");
+        assert_eq!(kept(&state), 1);
+        let again = state.leaf_for("d0.example.com").expect("a certificate");
+        assert!(!Arc::ptr_eq(&first, &again), "a dropped domain is issued afresh");
+        assert_eq!(kept(&state), 2);
     }
 
     #[test]

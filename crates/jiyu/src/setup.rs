@@ -350,7 +350,7 @@ mod tests {
         std::fs::write(dir.path().join("jiyu.toml"), bytes).unwrap();
         let (file, summary) = examined(dir.path()).ok().flatten().expect("a config");
         assert_eq!(file.text.as_bytes(), bytes);
-        assert_eq!(file.project.digest, approval::digest(bytes));
+        assert_eq!(file.project.digest, jiyu_pki::outbound::sha256_hex(bytes));
         assert_eq!(
             summary,
             [(Kind::Interception, vec!["accounts.google.com".to_owned()])]
