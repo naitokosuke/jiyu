@@ -40,20 +40,25 @@ pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
 
-pub async fn start(tld: &'static str) -> Option<String> {
+pub enum Started {
+    Off,
+    Serving(UdpSocket),
+    Failed(String),
+}
+
+pub async fn start(tld: &'static str) -> Started {
     if !jiyu_platform::resolver::points_at(tld, PORT) {
         tracing::debug!(
             tld,
             file = %jiyu_platform::resolver::path(tld).display(),
             "nothing points at jiyu's DNS, so it is not listening"
         );
-        return None;
+        return Started::Off;
     }
     match UdpSocket::bind(addr()).await {
         Ok(socket) => {
             tracing::info!(addr = %addr(), tld, "jiyu's DNS listening");
-            tokio::spawn(serve(socket, tld));
-            None
+            Started::Serving(socket)
         }
         // The names keep resolving in Chrome, Firefox, and Edge, which do
         // not ask any resolver, so this is not the end of the daemon.
@@ -63,7 +68,7 @@ pub async fn start(tld: &'static str) -> Option<String> {
                 "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves; \
                  `lsof -nP -iUDP:{PORT}` names a program that holds the port, and `jiyu doctor` checks name resolution"
             );
-            Some(err.to_string())
+            Started::Failed(err.to_string())
         }
     }
 }
@@ -77,7 +82,7 @@ pub async fn serve(socket: UdpSocket, tld: &str) {
                 tracing::error!(
                     addr = %addr(),
                     %err,
-                    "jiyu's DNS stopped reading, so *.{tld} resolves only in browsers that do it themselves until jiyu restarts; `jiyu daemon stop` and then `jiyu daemon start` restart it"
+                    "jiyu's DNS stopped reading, so the daemon stops; a daemon started at login starts again and answers for *.{tld}, and until then *.{tld} resolves only in browsers that do it themselves"
                 );
                 return;
             }
