@@ -267,7 +267,8 @@ mod tests {
         assert_eq!(
             read_events("data: {\"kind\":\"reclaimed\",\"url\":\"https://main.shop.localhost\"}\n\n"),
             [Streamed::Event(Event::Reclaimed {
-                url: "https://main.shop.localhost".into()
+                url: "https://main.shop.localhost".into(),
+                why: None
             })]
         );
     }
@@ -351,7 +352,7 @@ mod properties {
         prop_oneof![
             ("\\PC{0,20}", any::<bool>()).prop_map(|(url, first)| Event::Assigned { url, first }),
             "\\PC{0,20}".prop_map(|url| Event::Stopped { url }),
-            "\\PC{0,20}".prop_map(|url| Event::Reclaimed { url }),
+            "\\PC{0,20}".prop_map(|url| Event::Reclaimed { url, why: None }),
             ("\\PC{0,10}", "\\PC{0,20}").prop_map(|(item, cause)| Event::Problem { item, cause }),
             "\\PC{0,10}".prop_map(|item| Event::Recovered { item }),
         ]
