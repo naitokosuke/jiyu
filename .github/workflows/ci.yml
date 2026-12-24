@@ -21,7 +21,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
-      # Installs the Rust in rust-toolchain.toml, and caches the build.
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
@@ -29,15 +28,9 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo xtask ci
-      # The runner has shellcheck; on a Mac, `nix shell nixpkgs#shellcheck`.
       - run: shellcheck install.sh
 
   measure:
-    # The measurements behind the requirements' numbers (docs/design/
-    # README.md, 数値の要件の測定), on a runner of their own so that the
-    # checks above do not share the machine with them, and in a release
-    # build, because the numbers are the user's binary's. They take about
-    # a minute once built.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -97,11 +90,6 @@ jobs:
       - run: brew audit --formula naitokosuke/jiyu/jiyu
 
   miri:
-    # The `unsafe` that walks raw pointers without calling the OS, under
-    # Miri (docs/tech-notes/verification-tools-2026-09.md, miri). Every
-    # other `unsafe` sits behind a foreign call Miri cannot make, so only
-    # the tests that reach this kind are run. Interpreted for macOS, which
-    # needs no C toolchain, because the DNS-SD replies are macOS code.
     runs-on: ubuntu-latest
     permissions:
       contents: read
