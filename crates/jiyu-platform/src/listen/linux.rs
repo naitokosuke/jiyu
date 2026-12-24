@@ -89,7 +89,7 @@ fn listening_entry(line: &str, v6: bool) -> Option<(u64, SocketAddr)> {
         _ => return None,
     };
     let inode: u64 = fields.get(9)?.parse().ok()?;
-    (inode != 0).then_some((inode, SocketAddr::new(ip, port)))
+    (inode != 0).then_some((inode, SocketAddr::new(ip.to_canonical(), port)))
 }
 
 pub(super) fn owner_of_peer(local: SocketAddr, peer: SocketAddr, side: Side) -> Option<u32> {
@@ -172,6 +172,12 @@ mod tests {
         assert_eq!(
             listening_entry(v6, true),
             Some((4243, "[::1]:8080".parse().unwrap()))
+        );
+        let mapped = "   0: 0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4244 1 0 100 0 0 10 0";
+        assert_eq!(
+            listening_entry(mapped, true),
+            Some((4244, "127.0.0.1:8080".parse().unwrap())),
+            "a dual-stack socket bound to ::ffff:127.0.0.1 listens on 127.0.0.1"
         );
         let established = v4.replace(" 0A ", " 01 ");
         assert_eq!(listening_entry(&established, false), None);

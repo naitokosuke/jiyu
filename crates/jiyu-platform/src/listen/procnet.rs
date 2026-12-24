@@ -98,7 +98,7 @@ fn end(text: &str) -> Option<SocketAddr> {
         }
         _ => return None,
     };
-    Some(SocketAddr::new(ip, port))
+    Some(SocketAddr::new(ip.to_canonical(), port))
 }
 
 fn word(hex: &str) -> Option<[u8; 4]> {
@@ -122,6 +122,10 @@ mod tests {
         assert_eq!(v6.here, "[::1]:3000".parse().unwrap());
         assert_eq!(v6.state, LISTEN);
         assert_eq!(v6.inode, 77);
+
+        let mapped = row("   0: 0000000000000000FFFF00000100007F:2121 0000000000000000FFFF00000100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 78 1 0000000000000000 20 4 30 10 -1").unwrap();
+        assert_eq!(mapped.here, "127.0.0.1:8481".parse().unwrap());
+        assert_eq!(mapped.there, "127.0.0.1:50000".parse().unwrap());
 
         assert!(row("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode").is_none());
     }
