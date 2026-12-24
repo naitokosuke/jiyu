@@ -167,19 +167,14 @@ pub struct ProcessInfo {
 /// (ADR 0023).
 pub const RUN_MARKER: &str = "JIYU_RUN";
 
+fn is_the_run_marker(entry: &[u8]) -> bool {
+    entry.split(|byte| *byte == b'=').next() == Some(RUN_MARKER.as_bytes())
+}
+
 /// How far up the process tree to read. A dev server is a few levels below
 /// the shell that started it.
 const MAX_ANCESTORS: usize = 16;
 
-/// When a process started, in microseconds since the epoch, as the kernel
-/// took it down at fork.
-///
-/// It survives `exec`, so it still names the process after `jiyu run` has
-/// replaced itself with the command it was given, and it tells a process
-/// apart from a later one that happens to have the same pid (#127).
-///
-/// `None` where it is not implemented, which means a mark left by
-/// `jiyu run` cannot be checked and is not believed.
 pub fn started_at(pid: u32) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -187,8 +182,7 @@ pub fn started_at(pid: u32) -> Option<u64> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = pid;
-        None
+        linux::started_at(pid)
     }
 }
 
@@ -535,14 +529,37 @@ mod tests {
         }
     }
 
-    /// The process does not listen, so no daemon on this machine takes it
-    /// for a dev server (#233).
+    #[test]
+    fn only_a_variable_named_exactly_like_the_marker_is_the_marker() {
+        assert!(is_the_run_marker(b"JIYU_RUN=1"));
+        assert!(is_the_run_marker(b"JIYU_RUN="));
+        for entry in [
+            &b"JIYU_RUNNER=1"[..],
+            b"JIYU_RUN_ID=42",
+            b"XJIYU_RUN=1",
+            b"JIYU_RU=1",
+            b"",
+        ] {
+            assert!(!is_the_run_marker(entry), "{}", String::from_utf8_lossy(entry));
+        }
+    }
+
     #[test]
     fn reads_the_marker_a_process_was_started_with() {
+        assert!(lineage_started_with(RUN_MARKER).marked);
+    }
+
+    #[test]
+    fn a_variable_that_only_starts_like_the_marker_does_not_mark_a_process() {
+        assert!(!lineage_started_with("JIYU_RUNNER").marked);
+    }
+
+    fn lineage_started_with(variable: &str) -> Lineage {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "listen::tests::helper_idle"])
             .env(IDLE, "1")
-            .env(RUN_MARKER, "1")
+            .env_remove(RUN_MARKER)
+            .env(variable, "1")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -566,7 +583,51 @@ mod tests {
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(lineage.marked, "{:?}", lineage.commands.first());
+        assert!(
+            lineage
+                .commands
+                .first()
+                .is_some_and(|command| command.iter().any(|word| word == "--exact")),
+            "the child was read after its exec: {:?}",
+            lineage.commands.first()
+        );
+        lineage
+    }
+
+    #[test]
+    fn a_start_time_names_one_process_and_stays_the_same_across_exec() {
+        let own = started_at(std::process::id()).expect("this process has a start time");
+        assert_eq!(started_at(std::process::id()), Some(own), "read twice, the same");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        assert!(u128::from(own) <= now, "{own} is not in the future of {now}");
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read -r line; exec /bin/sleep 30"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let before = started_at(child.id()).expect("the child has a start time");
+        assert!(before > own, "a later process starts later: {before} after {own}");
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"go\n").unwrap();
+        let mut processes = Processes::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !processes
+            .lineage(child.id())
+            .commands
+            .first()
+            .is_some_and(|command| command.iter().any(|word| word.ends_with("sleep")))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(started_at(child.id()), Some(before), "exec keeps the start time");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(started_at(child.id()), None, "a process that is gone has none");
     }
 
     #[test]
