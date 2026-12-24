@@ -29,7 +29,7 @@ pub fn for_url(url: &str) -> Message {
 pub fn for_notice(notice: &Notice) -> Message {
     let fix = notice.item.fix();
     Message {
-        title: format!("jiyu: {} stopped working", notice.item.name()),
+        title: format!("jiyu: {} stopped working", notice.item.title()),
         body: format!("{}\nClick to copy `{fix}`, which fixes it.", notice.cause),
         copy: fix.to_owned(),
     }
@@ -165,7 +165,7 @@ mod tests {
             item: Item::Trust,
             cause: "browsers do not trust jiyu's root CA and will warn".into(),
         });
-        assert_eq!(message.title, "jiyu: trust stopped working");
+        assert_eq!(message.title, "jiyu: Trust stopped working");
         assert_eq!(message.copy, "jiyu trust");
     }
 
