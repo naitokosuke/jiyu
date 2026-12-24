@@ -54,9 +54,6 @@ pub struct Intercept {
     /// every `CONNECT` so that a config changed or approved since counts
     /// from the next connection on.
     pub is_target: Box<dyn Fn(&str) -> bool + Send + Sync>,
-    /// The browser's CA, which `jiyu browser` makes; read when a target
-    /// is asked for, at most every few seconds, so that a CA made again is
-    /// followed.
     pub ca_dir: PathBuf,
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
