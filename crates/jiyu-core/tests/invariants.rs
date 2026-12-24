@@ -374,19 +374,8 @@ proptest! {
     }
 }
 
-/// The property above, at the table's limit. Making room takes the stopped
-/// row used longest ago (`Table::make_room`), and a row held for a run that
-/// has not listened yet is stopped: it is taken like any other, though the
-/// run was told its URL. The next server under that name is then given the
-/// URL the run is carrying in its environment, and the run, when it
-/// listens, gets another.
-///
-/// Counterexample: 500 stopped rows, a run reserved, then 500 more servers
-/// started and stopped elsewhere before it listens. Fixing it means
-/// `make_room` passing over the rows the registry has promised, as
-/// `Registry::reclaim` already does.
 #[test]
-fn counterexample_a_full_table_takes_the_row_promised_to_a_run() {
+fn a_full_table_keeps_the_row_promised_to_a_run() {
     fn started(registry: &mut Registry, i: usize, now: &mut u64) {
         *now += 1;
         let pid = u32::try_from(i).expect("a pid") + 10_000;
@@ -416,8 +405,8 @@ fn counterexample_a_full_table_takes_the_row_promised_to_a_run() {
     now += 1;
     let run = up(&mut registry, 20_002, 5173, Some(mark(1)), "/src/shop", now);
     assert!(
-        !promised && other == told && run != told,
-        "fixed, so assert it is: the run was told {told:?}; another server got {other:?}, and the run got {run:?}"
+        promised && other != told && run == told,
+        "the run was told {told:?}; another server got {other:?}, and the run got {run:?}"
     );
 }
 

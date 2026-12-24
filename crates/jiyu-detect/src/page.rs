@@ -1,18 +1,3 @@
-//! Whether there is a page for a person behind a URL, as opposed to an API
-//! or another service with no screen. Only the ones with a page are opened
-//! in the browser (ADR 0018).
-//!
-//! The question is what a browser that opened the URL would find, which is
-//! not the same as what `GET /` returns. A root that redirects is the shape
-//! of every app with a login, and a host check that turns jiyu's name away
-//! is the shape jiyu answers with a page of its own; asking only for a
-//! `2xx` with HTML missed both, and the second one hid the very page that
-//! explains the refusal (#189).
-//!
-//! This runs after the URL is assigned, never before: a first `GET /` can
-//! make a dev server compile its page (Next.js does), which may take longer
-//! than the 3 seconds a URL has to arrive in (docs/design/README.md).
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -79,9 +64,6 @@ async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, host: &str) -> Ans
             let Some(status) = status_of(&text) else {
                 return Answer::Silent;
             };
-            // The body is read only for a status a host check answers with.
-            // Every other answer is decided by the head, so a page of any
-            // size costs one read of its first few kilobytes and no more.
             if !compat::could_be_a_rejection(status) {
                 return verdict(status, &text, &[]);
             }
@@ -110,30 +92,6 @@ fn verdict(status: u16, head: &str, body: &[u8]) -> Answer {
     }
 }
 
-/// A redirect counts, and is not followed. The `Location` already says the
-/// browser lands somewhere, which is the whole question; following it would
-/// cost a second request against a dev server that may still be compiling,
-/// and `/` → `/login` → `/` is a loop a dev server can answer forever. What
-/// it redirects to is the project's own choice — another path, or another
-/// host it wants the browser at — and neither is jiyu's to second-guess.
-///
-/// A host check rejection counts too, and for a different reason: jiyu does
-/// not pass it on. The proxy answers that name with the page naming the
-/// setting and the diff (`jiyu_proxy::guide::rejected`), so a page is there
-/// whatever the dev server thinks of jiyu's name — and it is the one moment
-/// the user is looking, because they just started the dev server (#189).
-///
-/// Otherwise HTML is a page whatever the status says. A `401` is a login
-/// asking, and a `500` is the framework's error page, which names the file
-/// and the line and is the screen most worth having open. A dev server
-/// mid-compile that answers one and recovers has its page at that URL by
-/// the time the tab is looked at.
-///
-/// The exceptions are `404` and a `403` that is not a recognized rejection:
-/// there the status says nothing is at `/`, which is what an API without a
-/// page answers — Express's default for a route it has not got is a
-/// `text/html` `Cannot GET /`, and that is the case ADR 0018 keeps tabs
-/// from opening for.
 fn is_a_page(status: u16, head: &str, body: &[u8]) -> bool {
     if (300..400).contains(&status) && header(head, "location").is_some_and(|to| !to.is_empty()) {
         return true;
