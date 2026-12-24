@@ -415,9 +415,9 @@ impl State {
             Err(_) => return Err("it did not answer".to_owned()),
         };
         let name = ServerName::try_from(host.to_owned()).map_err(|err| err.to_string())?;
-        let tls = TlsConnector::from(config)
-            .connect(name, tcp)
+        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, TlsConnector::from(config).connect(name, tcp))
             .await
+            .map_err(|_| "its TLS handshake did not finish".to_owned())?
             .map_err(|err| err.to_string())?;
         let (sender, conn) = hyper::client::conn::http1::Builder::new()
             .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
