@@ -29,6 +29,18 @@ const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno", "python"];
 
 const NOT_FOLLOWED_BY_A_SCRIPT: &[&str] = &["-m", "-c"];
 
+const NODE_OPTIONS_WITH_A_VALUE: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+];
+
+const PYTHON_OPTIONS_WITH_A_VALUE: &[&str] = &["-W", "-X"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Command {
     text: String,
@@ -127,23 +139,54 @@ fn normalize(argv: &[String]) -> Vec<String> {
     let Some((first, rest)) = argv.split_first() else {
         return Vec::new();
     };
-    std::iter::once(program_name(first))
-        .chain(rest.iter().cloned())
-        .collect()
+    let program = program_name(first);
+    let after = after_runtime_options(&program, rest);
+    let rest = if SCRIPT_RUNTIMES.contains(&program.as_str())
+        && after
+            .first()
+            .is_some_and(|word| NOT_FOLLOWED_BY_A_SCRIPT.contains(&word.as_str()))
+    {
+        after
+    } else {
+        rest
+    };
+    std::iter::once(program).chain(rest.iter().cloned()).collect()
 }
 
 pub fn folded_script(argv: &[String]) -> Option<Vec<String>> {
     let (first, rest) = argv.split_first()?;
-    if !SCRIPT_RUNTIMES.contains(&program_name(first).as_str()) {
+    let runtime = program_name(first);
+    if !SCRIPT_RUNTIMES.contains(&runtime.as_str()) {
         return None;
     }
-    let mut rest = rest.iter().skip_while(|word| is_runtime_option(word));
-    let script = rest.next().filter(|word| is_script(word))?;
+    let (script, rest) = after_runtime_options(&runtime, rest).split_first()?;
+    if !is_script(script) {
+        return None;
+    }
     Some(
         std::iter::once(script_name(script))
-            .chain(rest.cloned())
+            .chain(rest.iter().cloned())
             .collect(),
     )
+}
+
+fn after_runtime_options<'a>(runtime: &str, words: &'a [String]) -> &'a [String] {
+    let mut at = 0;
+    while let Some(word) = words.get(at)
+        && is_runtime_option(word)
+    {
+        at += if takes_a_value(runtime, word) { 2 } else { 1 };
+    }
+    words.get(at..).unwrap_or_default()
+}
+
+fn takes_a_value(runtime: &str, option: &str) -> bool {
+    let with_a_value = match runtime {
+        "node" => NODE_OPTIONS_WITH_A_VALUE,
+        "python" => PYTHON_OPTIONS_WITH_A_VALUE,
+        _ => &[],
+    };
+    with_a_value.contains(&option)
 }
 
 pub fn shown(argv: &[String]) -> Vec<String> {
@@ -269,6 +312,68 @@ mod tests {
         assert_eq!(commands.find(&npm), Some("npm run dev"));
         let bun = DevCommands::new(&[], &["bun run dev".to_owned()]);
         assert_eq!(bun.find(&[argv("/opt/bun run dev")]), Some("bun run dev"));
+    }
+
+    #[test]
+    fn an_option_that_takes_a_value_does_not_hide_the_script_after_it() {
+        assert_eq!(
+            presets().find(&[argv(
+                "/usr/bin/node -r dotenv/config /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv(
+                "node --import tsx -C development --require ./env.cjs /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -W ignore manage.py runserver")]),
+            Some("manage.py runserver")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -X dev -m uvicorn main:app")]),
+            Some("python -m uvicorn")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -X dev -W ignore -m http.server 8000")]),
+            Some("python -m http.server")
+        );
+    }
+
+    #[test]
+    fn an_option_without_a_value_leaves_the_next_word_to_be_the_script() {
+        assert_eq!(
+            presets().find(&[argv(
+                "node --inspect --import=tsx /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -u -B manage.py runserver")]),
+            Some("manage.py runserver")
+        );
+        assert_eq!(
+            presets().find(&[argv("bun -r /src/app/node_modules/.bin/next dev")]),
+            Some("next dev"),
+            "-r takes a value for node, not for bun"
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -r manage.py runserver")]),
+            Some("manage.py runserver"),
+            "-r takes a value for node, not for python"
+        );
+        assert_eq!(presets().find(&[argv("node -r")]), None);
+        let hot = DevCommands::new(&[], &["bun --hot".to_owned()]);
+        assert_eq!(hot.find(&[argv("/opt/bun --hot")]), Some("bun --hot"));
+        assert_eq!(hot.find(&[argv("/opt/bun run build")]), None);
+        assert_eq!(
+            presets().find(&[argv("deno -X dev -m uvicorn main:app")]),
+            None,
+            "-X takes a value for python only"
+        );
+        assert_eq!(presets().find(&[argv("python3 -X")]), None);
     }
 
     #[test]
