@@ -89,12 +89,12 @@ async fn feed(path: PathBuf, from: u64, tx: mpsc::Sender<String>) {
             return;
         };
         let Ok((lines, end)) = new_lines else {
-            continue; // Rotated away; it comes back.
+            continue;
         };
         at = end;
         for line in lines {
             if tx.send(line).await.is_err() {
-                return; // The reader went away.
+                return;
             }
         }
     }
