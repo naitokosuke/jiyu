@@ -12,6 +12,12 @@ use crate::escape_xml as escape;
 
 pub const LABEL: &str = "dev.jiyu.daemon";
 
+pub const MANAGER: &str = if cfg!(target_os = "linux") {
+    "systemd"
+} else {
+    "launchd"
+};
+
 /// launchd binds the sockets of the `Sockets` entry while it loads a job
 /// and never again, and it refuses to bootstrap a job it already holds, so
 /// the way back runs through `bootout` and `bootstrap`. Whoever runs those
