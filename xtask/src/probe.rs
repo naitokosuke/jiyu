@@ -1,23 +1,3 @@
-//! `cargo xtask probe`: the extension features through a real browser, an
-//! API and an auth provider jiyu does not control (#276).
-//!
-//! The integration tests drive jiyu with a Rust HTTP client. What they
-//! cannot show is that Chrome sends what the conversion expects, keeps the
-//! cookie jiyu rewrote, follows the provider back through the reserved
-//! port, and trusts the interception certificate it was handed. Two steps
-//! of that are a person's by design: only someone at a terminal approves a
-//! project config (`jiyu setup`), and the dedicated browser opens on their
-//! screen. So this is run by the user, once, in their own terminal.
-//!
-//! It builds a throwaway repository with two worktrees, serves a fake API
-//! (which takes only the unified origin and sets a cookie for `localhost`)
-//! and a fake auth provider from this process, starts a dev server per
-//! worktree under `jiyu run`, asks the user to approve, and opens both
-//! worktrees in `jiyu browser`. Each page calls the API, reads its cookie
-//! back, calls `https://httpbin.org/anything` through interception and logs
-//! in. What every side received is written to one file, and read back into
-//! a line per requirement.
-
 use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,12 +7,8 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The origin the fake API and the fake provider were registered with.
 const UNIFIED: &str = "http://localhost:3000";
-/// Its callback, as the dev server puts it in the login URL.
 const CALLBACK_ENCODED: &str = "http%3A%2F%2Flocalhost%3A3000%2Fcallback";
-/// A deployed API that echoes the headers it got, reached through
-/// interception in the dedicated browser.
 const DEPLOYED: &str = "httpbin.org";
 const WORKTREES: [&str; 2] = ["main", "fix"];
 
@@ -47,8 +23,6 @@ pub(crate) fn probe() -> ExitCode {
     }
 }
 
-/// `probe-dev <port> <worktree> <events> <auth port>`: the dev server one
-/// worktree runs under `jiyu run`.
 pub(crate) fn dev(args: &[String]) -> ExitCode {
     let [port, worktree, events, auth] = args else {
         eprintln!("usage: probe-dev <port> <worktree> <events> <auth port>");
@@ -77,8 +51,6 @@ fn run() -> Result<bool, String> {
     }
     let keychains = certificates();
 
-    // The same place every run, so the worktrees keep their URLs; a run cut
-    // short leaves it behind for the next to clear.
     let dir = std::env::temp_dir().join("jiyu-probe");
     let _ = std::fs::remove_dir_all(&dir);
     let main = dir.join("jiyu-probe");
@@ -86,8 +58,6 @@ fn run() -> Result<bool, String> {
     let events = dir.join("events.log");
     std::fs::create_dir_all(&main).map_err(|e| format!("cannot create {}: {e}", main.display()))?;
 
-    // Ports that stay the same from run to run keep the jiyu.toml the same,
-    // so an approval made once stands for the next run.
     let api = (8800..8900)
         .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
         .ok_or("no free port between 8800 and 8899")?;
@@ -110,8 +80,6 @@ fn run() -> Result<bool, String> {
     let mut urls = Vec::new();
     let mut opened = false;
     let outcome = (|| {
-        // Each starts looking past the port the one before took: that one
-        // may not have bound it yet, so it still looks free.
         let mut from = 8700;
         for (worktree, place) in WORKTREES.iter().zip([&main, &fix]) {
             let (server, port) = start_dev(place, worktree, &events, auth_port, from)?;
@@ -133,7 +101,6 @@ fn run() -> Result<bool, String> {
         if !approved.is_ok_and(|status| status.success()) {
             return Err("not approved, so there is nothing to check".to_owned());
         }
-        // The daemon reads approvals and configs again every few seconds.
         thread::sleep(Duration::from_secs(5));
 
         println!();
@@ -144,8 +111,6 @@ fn run() -> Result<bool, String> {
                 return Err(format!("`jiyu browser {url}` failed"));
             }
             opened = true;
-            // The second launch hands its URL to the first, which has to
-            // hold the profile by then.
             thread::sleep(Duration::from_secs(3));
         }
         wait_for_logins(&events);
@@ -179,8 +144,6 @@ fn run() -> Result<bool, String> {
     result
 }
 
-/// The jiyu that `JIYU` names, or the one on PATH. A binary built from a
-/// checkout is often on neither path a shell looks in.
 fn jiyu() -> Command {
     Command::new(std::env::var_os("JIYU").unwrap_or_else(|| "jiyu".into()))
 }
@@ -294,7 +257,6 @@ fn wait_for_logins(events: &Path) {
     println!("! Not every page came back from the login within two minutes.");
 }
 
-/// A line per requirement and worktree, and whether all of them held.
 fn report(seen: &[HashMap<String, String>]) -> bool {
     let mut passed = true;
     for worktree in WORKTREES {
@@ -366,9 +328,6 @@ fn of<'a>(
         .filter(move |e| e.get("event").is_some_and(|v| v == event))
 }
 
-/// The states of the logins the provider answered, and those of them that
-/// did not come back to the worktree that started them. A worktree's
-/// login carries its name before the `-`.
 fn logins(seen: &[HashMap<String, String>]) -> (Vec<&str>, Vec<&str>) {
     let logins: Vec<&str> = of(seen, "authorize")
         .filter_map(|e| e.get("state"))
@@ -397,7 +356,6 @@ fn line(ok: bool, pass: &str, fail: &str) -> bool {
     ok
 }
 
-/// What the default keychains hold, by fingerprint.
 fn certificates() -> BTreeSet<String> {
     let Ok(out) = Command::new("security")
         .args(["find-certificate", "-a", "-Z"])
@@ -454,8 +412,6 @@ fn page(worktree: &str) -> String {
 <p id=s>Calling the API…</p>
 <script>
 (async () => {{
-  // jiyu opens a new URL in the everyday browser too; only the page the
-  // probe opened in `jiyu browser` runs the checks.
   if (new URLSearchParams(location.search).get('run') === null) {{
     document.getElementById('s').textContent = 'cargo xtask probe runs this page in jiyu browser; nothing happens here.';
     return;
@@ -539,8 +495,6 @@ fn auth_answer(request: &Request, events: &Path) -> Response {
     Response::redirect(format!("{redirect}?code=probe&state={state}"))
 }
 
-/// Appends one event as tab-separated `key=value` fields. Every process
-/// appends to the same file, each event in one write.
 fn record(events: &Path, fields: &[(&str, &str)]) {
     let mut line = fields
         .iter()
@@ -566,7 +520,6 @@ fn read_events(events: &Path) -> Vec<HashMap<String, String>> {
         .collect()
 }
 
-/// The last event of a kind from a worktree.
 fn find<'a>(
     seen: &'a [HashMap<String, String>],
     event: &str,
