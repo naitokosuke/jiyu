@@ -1428,8 +1428,6 @@ impl std::fmt::Display for Shown<'_> {
     }
 }
 
-/// A `Referer` without its query, as the request log leaves it out
-/// ([`Asked`]): a login's `code` and API keys travel in it.
 struct Unqueried<'a>(&'a str);
 
 impl std::fmt::Display for Unqueried<'_> {
