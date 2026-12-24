@@ -59,7 +59,7 @@ fn listening_addr(pid: i32, fd: i32) -> Option<SocketAddr> {
     end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr)
 }
 
-pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr) -> bool {
+pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr, side: super::Side) -> bool {
     socket_fds(pid)
         .iter()
         .filter_map(|fd| tcp_socket(pid, *fd))
@@ -69,7 +69,7 @@ pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr) -> bool
                 return false;
             };
             if tcp.tcpsi_state == LISTEN {
-                return super::covers(here, peer);
+                return side == super::Side::Server && super::covers(here, peer);
             }
             here == peer && end(inet.insi_vflag, inet.insi_fport, &inet.insi_faddr) == Some(local)
         })

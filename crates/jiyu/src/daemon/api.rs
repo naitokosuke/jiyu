@@ -43,6 +43,7 @@ pub struct Api {
     pub events: broadcast::Sender<Event>,
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
     pub approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
+    pub configs: super::projects::Watched,
     pub core: mpsc::Sender<Asked>,
     pub rejections: Arc<jiyu_proxy::compat::Rejections>,
     pub refusals: Arc<jiyu_proxy::compat::Refusals>,
@@ -76,6 +77,7 @@ impl Api {
             jiyu_core::health::Health::default(),
         );
         Self {
+            configs: super::projects::unread(),
             servers: handles.view,
             events: handles.events,
             ports: handles.tied_ports,
@@ -224,7 +226,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
         SERVERS_PATH => match method {
             Method::GET => {
                 let why = ports_explanation(api).await;
-                let mut servers = servers(api, why.as_deref());
+                let mut servers = servers(api, why.as_deref()).await;
                 servers.reserved = api.own.reserved.now().await;
                 json(&servers)
             }
@@ -340,11 +342,24 @@ fn follow_log(api: &Api) -> Response<Body> {
     sse(lines)
 }
 
-fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
-    let mut servers = Servers::clone(&api.servers.borrow());
-    note_branch_switches(&mut servers);
+async fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
+    let listed = Arc::clone(&api.servers.borrow());
+    let mut servers = tokio::task::spawn_blocking({
+        let listed = Arc::clone(&listed);
+        move || {
+            let mut servers = Servers::clone(&listed);
+            note_branch_switches(&mut servers);
+            servers
+        }
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!(%err, "reading the branch of each worktree panicked");
+        Servers::clone(&listed)
+    });
+    let configs = Arc::clone(&api.configs.borrow());
     let approvals = Arc::clone(&api.approvals.borrow());
-    note_changed_configs(&mut servers, &approvals);
+    note_changed_configs(&mut servers, &configs, &approvals);
     if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
         && let Some(row) = servers
             .health
@@ -441,28 +456,29 @@ pub fn note_branch_switches(servers: &mut Servers) {
     }
 }
 
-/// Read on request for the reason [`note_branch_switches`] gives: an edit
-/// to a project's file is nothing the daemon sees happen, and a pull that
-/// changes it starts and stops nothing.
-pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::Approvals) {
+pub fn note_changed_configs(
+    servers: &mut Servers,
+    configs: &super::projects::Configs,
+    approvals: &crate::approval::Approvals,
+) {
     let mut roots: Vec<&str> = servers.running.iter().map(|server| server.place.root()).collect();
     roots.sort_unstable();
     roots.dedup();
     servers.reapprove.clear();
     servers.unapproved.clear();
     for root in roots {
-        let Some(file) = crate::approval::read(Path::new(root)) else {
+        let Some(config) = configs.get(Path::new(root)) else {
             continue;
         };
-        let listed = match approvals.standing(&file.project) {
-            _ if !file.needs_approval() => continue,
+        let listed = match config.standing(approvals) {
+            _ if !config.asks_approval => continue,
             crate::approval::Standing::Changed => &mut servers.reapprove,
             crate::approval::Standing::Unapproved => &mut servers.unapproved,
             crate::approval::Standing::Approved => continue,
         };
         listed.push(jiyu_api::Reapprove {
             root: root.to_owned(),
-            file: file.path.display().to_string(),
+            file: config.path.display().to_string(),
         });
     }
 }
@@ -785,7 +801,9 @@ mod tests {
         let config = root.join("jiyu.toml");
         let approvals = crate::approval::Approvals::default();
         let unapproved = |servers: &mut Servers| {
-            note_changed_configs(servers, &approvals);
+            let configs =
+                super::super::projects::Configs::read([root.clone()], &approvals, crate::approval::read);
+            note_changed_configs(servers, &configs, &approvals);
             servers.unapproved.clone()
         };
 
@@ -809,7 +827,9 @@ mod tests {
         let config = root.join("jiyu.toml");
         let mut approvals = crate::approval::Approvals::default();
         let reapprove = |servers: &mut Servers, approvals: &crate::approval::Approvals| {
-            note_changed_configs(servers, approvals);
+            let configs =
+                super::super::projects::Configs::read([root.clone()], approvals, crate::approval::read);
+            note_changed_configs(servers, &configs, approvals);
             servers.reapprove.clone()
         };
 
