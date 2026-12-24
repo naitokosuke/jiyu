@@ -139,12 +139,15 @@ fn mark_handover_at(path: &Path) -> std::io::Result<()> {
 }
 
 /// The last [`IN_A_ROW`] unplanned starts, if they all fall within
-/// [`WINDOW`].
+/// [`WINDOW`] and the newest start, the one being judged, is one of them.
 ///
 /// Planned starts are left out rather than breaking the run: a handover in
 /// the middle of a crash loop does not make the crashes on either side of
 /// it any less of a loop.
 fn crashing(starts: &[Start]) -> Option<Crashing> {
+    if starts.last()?.planned {
+        return None;
+    }
     let crashes: Vec<u64> = starts
         .iter()
         .filter(|start| !start.planned)
@@ -245,6 +248,29 @@ mod tests {
             crashing(&mixed).map(|found| found.starts),
             Some(3),
             "the three crashes are still three crashes"
+        );
+    }
+
+    #[test]
+    fn crashes_from_before_a_handover_do_not_stop_the_daemon_it_starts() {
+        let hours_ago = [
+            crash(0),
+            crash(80_000),
+            crash(80_005),
+            crash(80_010),
+            handover(86_400),
+        ];
+        assert_eq!(
+            crashing(&hours_ago),
+            None,
+            "the upgraded daemon is the start being judged, and it did not crash"
+        );
+
+        let just_now = [crash(1_000), crash(1_005), crash(1_010), handover(1_015)];
+        assert_eq!(
+            crashing(&just_now),
+            None,
+            "a handover is a start someone asked for, whatever came before it"
         );
     }
 
