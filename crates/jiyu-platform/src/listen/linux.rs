@@ -136,8 +136,7 @@ pub(super) fn lineage(system: &mut System, pid: u32) -> Lineage {
 
 pub(super) fn started_at(pid: u32) -> Option<u64> {
     let ticks = start_ticks(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
-    let boot = boot_seconds(&std::fs::read_to_string("/proc/stat").ok()?)?;
-    micros(boot, ticks, clock_ticks_per_second()?)
+    micros(ticks, clock_ticks_per_second()?)
 }
 
 fn start_ticks(stat: &str) -> Option<u64> {
@@ -145,17 +144,8 @@ fn start_ticks(stat: &str) -> Option<u64> {
     after_name.split_whitespace().nth(19)?.parse().ok()
 }
 
-fn boot_seconds(stat: &str) -> Option<u64> {
-    stat.lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()
-}
-
-fn micros(boot: u64, ticks: u64, per_second: u64) -> Option<u64> {
-    let after_boot = u64::try_from(u128::from(ticks) * 1_000_000 / u128::from(per_second)).ok()?;
-    boot.checked_mul(1_000_000)?.checked_add(after_boot)
+fn micros(ticks: u64, per_second: u64) -> Option<u64> {
+    u64::try_from(u128::from(ticks) * 1_000_000 / u128::from(per_second)).ok()
 }
 
 #[expect(
@@ -202,16 +192,9 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_time_is_the_btime_line() {
-        let stat = "cpu  1 2 3\nintr 9\nbtime 1798022362\nprocesses 3\n";
-        assert_eq!(boot_seconds(stat), Some(1_798_022_362));
-        assert_eq!(boot_seconds("cpu 1\n"), None);
-    }
-
-    #[test]
-    fn ticks_after_boot_become_microseconds_since_the_epoch() {
-        assert_eq!(micros(1_798_022_362, 210_681, 100), Some(1_798_024_468_810_000));
-        assert_eq!(micros(10, 3, 1000), Some(10_003_000));
-        assert_eq!(micros(u64::MAX, 0, 100), None);
+    fn ticks_after_boot_become_microseconds_after_boot() {
+        assert_eq!(micros(210_681, 100), Some(2_106_810_000));
+        assert_eq!(micros(3, 1000), Some(3_000));
+        assert_eq!(micros(u64::MAX, 1), None);
     }
 }
