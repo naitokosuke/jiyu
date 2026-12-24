@@ -588,6 +588,13 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
         here.stderr.contains(&machine.shop.display().to_string()),
         "{here:?}"
     );
+
+    let all = machine.jiyu(&["unregister", "--all"]);
+    assert_eq!(all.code, Some(1), "{all:?}");
+    assert!(
+        all.stderr.contains(&machine.shop.display().to_string()),
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -1117,4 +1124,21 @@ fn uninstall_without_systemctl_still_removes_the_unit_and_the_copy() {
         said.contains("systemctl"),
         "the step that could not run is said: {said}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
+    let machine = Machine::new();
+    let mut first = Spawned::start(&machine);
+    first.answering(&machine).await;
+    for _ in 0..3 {
+        let refused = machine.jiyu_async(&["daemon", "run"]).await;
+        assert_eq!(refused.code, Some(1), "{refused:?}");
+        assert!(refused.stderr.contains("already running"), "{refused:?}");
+    }
+    first.terminate().await;
+
+    let mut second = Spawned::start(&machine);
+    second.answering(&machine).await;
+    second.terminate().await;
 }
