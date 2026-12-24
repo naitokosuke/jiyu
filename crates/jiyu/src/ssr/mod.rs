@@ -190,6 +190,7 @@ impl Files {
         std::iter::once(follow).chain(kept).collect()
     }
 
+    /// It is not concatenated: after the registration the OS hands it back
     /// too, and it was in the bundle twice (#187).
     pub fn write_bundle(&self) -> anyhow::Result<()> {
         let anchors = jiyu_platform::trust::system_certificates().context("reading the system's CAs")?;
