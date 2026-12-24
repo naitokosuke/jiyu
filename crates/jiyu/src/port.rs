@@ -24,6 +24,11 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
     let mut asked = None;
     let mut taking = client::take(&socket, &Take { port, stop: None }).await?;
     if let Taking::InUse { by: Some(by) } = &taking {
+        let daemon = client::status(&socket).await.ok().and_then(|status| status.pid);
+        if daemon == Some(by.pid) {
+            println!("{}", the_daemons_own(port));
+            return Ok(ExitCode::FAILURE);
+        }
         println!("{}", before_asking(&servers, port, by));
         let question = format!("Stop {} (pid {}) and take port {port}?", by.process_name, by.pid);
         if !Asker::new(false).explicit_yes(&question)? {
@@ -92,6 +97,13 @@ fn standing(servers: &Servers, row: &ReservedPort) -> String {
         ),
         Standing::Lost { to } => format!("declared by `{to}` too, which holds it"),
     }
+}
+
+fn the_daemons_own(port: u16) -> String {
+    format!(
+        "Port {port} is one the jiyu daemon itself listens on, so it cannot also be held for a \
+         unified origin. Name another port in the project's `origin`."
+    )
 }
 
 /// What the user is about to cut off, said before they are asked.
@@ -268,6 +280,13 @@ mod tests {
             list(&servers),
             "port 4000  docs  used by a process of another user, not by jiyu\n"
         );
+    }
+
+    #[test]
+    fn a_port_the_daemon_listens_on_is_not_offered_to_be_taken() {
+        let said = the_daemons_own(8443);
+        assert!(said.contains("8443"), "{said}");
+        assert!(!said.contains("--take"), "{said}");
     }
 
     #[test]

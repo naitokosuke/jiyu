@@ -443,6 +443,7 @@ impl Authority {
         let chain = vec![leaf.der().clone(), self.intermediate.clone()];
         Ok(Leaf {
             key: Arc::new(CertifiedKey::new(chain, signing_key)),
+            not_before: params.not_before,
             not_after: params.not_after,
         })
     }
@@ -452,13 +453,14 @@ impl Authority {
 /// that decides whether a browser accepts it.
 pub struct Leaf {
     pub key: Arc<CertifiedKey>,
+    pub not_before: OffsetDateTime,
     pub not_after: OffsetDateTime,
 }
 
 impl Leaf {
     /// Whether it can still be handed out rather than issued again.
     pub fn still_good(&self) -> bool {
-        crate::resolver::still_good(self.not_after, OffsetDateTime::now_utc())
+        crate::resolver::still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
     }
 }
 
@@ -660,6 +662,9 @@ impl<'a> Der<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod der;
 
 fn at(path: &Path) -> impl FnOnce(io::Error) -> CaError {
     let path = path.to_owned();
@@ -1184,6 +1189,15 @@ mod tests {
         let mut leaf = authority(&dir).issue("main.shop.localhost").unwrap();
         assert!(leaf.still_good());
         leaf.not_after = OffsetDateTime::now_utc();
+        assert!(!leaf.still_good());
+    }
+
+    #[test]
+    fn a_leaf_from_a_clock_that_was_ahead_is_not_still_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut leaf = authority(&dir).issue("main.shop.localhost").unwrap();
+        assert!(leaf.not_before < OffsetDateTime::now_utc());
+        leaf.not_before = OffsetDateTime::now_utc() + Duration::hours(2);
         assert!(!leaf.still_good());
     }
 
