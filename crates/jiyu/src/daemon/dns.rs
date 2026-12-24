@@ -80,7 +80,7 @@ pub async fn serve(socket: UdpSocket, tld: &str) {
                 tracing::error!(
                     addr = %addr(),
                     %err,
-                    "jiyu's DNS stopped reading, so the daemon stops and launchd starts it again with a new socket; until then, *.{tld} resolves only in browsers that do it themselves"
+                    "jiyu's DNS stopped reading, so the daemon stops; a daemon started at login starts again and answers for *.{tld}, and until then *.{tld} resolves only in browsers that do it themselves"
                 );
                 return;
             }
