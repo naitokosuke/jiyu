@@ -664,8 +664,6 @@ fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Another daemon holds the control socket. Not a crash: `run` returns it
-/// before the start is counted ([`super::starts`]).
 #[derive(Debug)]
 pub struct AlreadyRunning(PathBuf);
 

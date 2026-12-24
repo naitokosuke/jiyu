@@ -73,12 +73,9 @@ fn path() -> Option<PathBuf> {
 /// Writes down that the daemon is starting now, and says whether it is
 /// starting for the third time in a minute.
 ///
-/// Called at the top of [`crate::daemon::run`], right after binding the
-/// control socket and before anything else that can fail, so that the
-/// record is the one thing a daemon which dies in its first second still
-/// leaves behind. A start refused because another daemon holds the socket
-/// is not recorded: it is no crash, and counting it would stop the next
-/// daemon over starts that never ran.
+/// Called at the top of [`crate::daemon::run`], before anything that can
+/// fail, so that the record is the one thing a daemon which dies in its
+/// first second still leaves behind.
 pub fn record() -> Option<Crashing> {
     record_at(&path()?)
 }
@@ -161,7 +158,7 @@ fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
 }
 
 /// The last [`IN_A_ROW`] unplanned starts, if they all fall within
-/// [`WINDOW`] and the newest start, the one being judged, is one of them.
+/// [`WINDOW`].
 ///
 /// Planned starts are left out rather than breaking the run: a handover in
 /// the middle of a crash loop does not make the crashes on either side of

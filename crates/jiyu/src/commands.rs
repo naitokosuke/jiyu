@@ -637,8 +637,6 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// The daemon never ends the event stream: one that stops or restarts cuts
-/// the chunked body off, which hyper reports as an error reading it.
 fn stream_ended(ended: anyhow::Result<()>) -> anyhow::Result<()> {
     match ended {
         Err(err) if err.is::<hyper::Error>() => Ok(()),
