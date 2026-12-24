@@ -28,8 +28,9 @@ TCP ポートで公開すると、同一マシンのほかのユーザーから�
 Unix ドメインソケットなら、ファイルシステムの権限と UID の検証で、送信元を絞ることができます。
 
 パス長の制限は macOS が 104 バイト、Linux が 108 バイトで、深いパスで超過する事故が知られています。
-置き場所は、Linux では `$XDG_RUNTIME_DIR` とします。
-macOS には確立した慣習が無いため、短いパスを選びます。
+置き場所は、OS によらず `~/.local/state/jiyu/run/` とし、`XDG_RUNTIME_DIR` などの環境変数からは決めません。
+ssh、cron、`sudo -u` のシェルには `XDG_RUNTIME_DIR` が無いことがあり、systemd のデーモンと CLI で場所がずれるためです。
+パスはホームディレクトリの深さに左右されるため、長すぎるときはそう示して止まります。
 
 SMAppService は app bundle を前提とするため、CLI からは使えません。
 Linux では、開発機の graphical login であれば linger の設定は必要ありません。
