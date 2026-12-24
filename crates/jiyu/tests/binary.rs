@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+static DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const DEADLINE: Duration = Duration::from_secs(120);
 
 struct Machine {
@@ -1030,6 +1032,7 @@ impl Drop for Spawned {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_binary_stays_up_answers_and_stops_on_sigterm() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
     let machine = Machine::new();
     let browser_port = jiyu::browser::PORT;
     let intercepting = std::net::TcpListener::bind(("127.0.0.1", browser_port)).is_ok();
@@ -1087,8 +1090,48 @@ async fn the_daemon_binary_stays_up_answers_and_stops_on_sigterm() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_without_systemctl_still_removes_the_unit_and_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(root.path()).unwrap();
+    let (home, nobin) = (base.join("h"), base.join("nobin"));
+    std::fs::create_dir_all(&nobin).unwrap();
+    let unit = home.join(".config/systemd/user/jiyu.service");
+    let copy = home.join(".local/share/jiyu/bin/jiyu");
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&unit, "[Service]\nExecStart=/x daemon run\n").unwrap();
+    std::fs::write(&copy, b"binary").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_jiyu"))
+        .args(["uninstall", "--yes"])
+        .current_dir(&base)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &nobin)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}{said}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!unit.exists(), "the unit is removed: {said}");
+    assert!(
+        !copy.exists(),
+        "the copy that may bind ports 80 and 443 is removed: {said}"
+    );
+    assert!(
+        said.contains("systemctl"),
+        "the step that could not run is said: {said}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
     let machine = Machine::new();
     let mut first = Spawned::start(&machine);
     first.answering(&machine).await;

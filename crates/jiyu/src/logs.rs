@@ -31,7 +31,11 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         Err(err) if err.is::<crate::client::NoAnswer>() => {
             crate::report::error("The daemon is not running, so its log cannot be asked for.");
             eprintln!("{}", crate::silence::Cause::read().say());
-            eprintln!("It writes to {} when launchd starts it.", path()?.display());
+            eprintln!(
+                "It writes to {} when {} starts it.",
+                path()?.display(),
+                jiyu_platform::service::MANAGER
+            );
             return Ok(ExitCode::FAILURE);
         }
         Err(err) => return Err(err),
@@ -137,10 +141,6 @@ fn plain(line: &str) -> std::borrow::Cow<'_, str> {
 /// previous log is a plain file anyone can open. So the honest answer is
 /// to show what the current file has and say where the older lines are,
 /// rather than to show fewer lines than asked without a word.
-fn says_nothing_yet(shown: usize, asked: usize, follow: bool) -> bool {
-    shown == 0 && asked > 0 && !follow
-}
-
 fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<String> {
     if shown >= asked {
         return None;
@@ -150,6 +150,10 @@ fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<Stri
         "That is the whole current log: {shown} lines, not the {asked} asked for.\n\
          Older lines are in {previous}, until the next rotation replaces it."
     ))
+}
+
+fn says_nothing_yet(shown: usize, asked: usize, follow: bool) -> bool {
+    shown == 0 && asked > 0 && !follow
 }
 
 #[cfg(test)]
