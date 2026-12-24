@@ -877,8 +877,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
 }
 
-/// `wrangler dev` listens on ports the OS picked in the processes it starts
-/// below itself, and prints none of them (#274).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let tmp = tempfile::tempdir().unwrap();
