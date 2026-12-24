@@ -120,6 +120,7 @@ impl Reservations {
             return Taking::Held;
         }
         if let Some(pid) = stop
+            && pid != std::process::id()
             && self.listens(port, pid).await
         {
             tracing::info!(port, pid, project = %row.project, "stopping the holder of a reserved port, as the user agreed");
@@ -717,6 +718,26 @@ mod tests {
         let reservations = declared(port).listing(failing());
         assert_eq!(reservations.take(port, None).await, Taking::InUse { by: None });
         assert_eq!(reservations.rows()[0].standing, Standing::Taken { by: None });
+    }
+
+    #[tokio::test]
+    async fn the_daemon_never_stops_itself_to_take_a_port() {
+        let port = 1;
+        let own = std::process::id();
+        let list: List = Arc::new(move || {
+            Ok(vec![ListeningSocket {
+                pid: own,
+                process_name: "jiyu".into(),
+                executable: "/usr/local/bin/jiyu".into(),
+                addr: (Ipv4Addr::LOCALHOST, port).into(),
+            }])
+        });
+        let reservations = declared(port).listing(list);
+        let taking = reservations.take(port, Some(own)).await;
+        assert!(
+            matches!(&taking, Taking::InUse { by: Some(by) } if by.pid == own),
+            "{taking:?}"
+        );
     }
 
     #[tokio::test]
