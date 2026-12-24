@@ -649,9 +649,7 @@ mod properties {
             fn content(line: &[u8]) -> &[u8] {
                 line.strip_suffix(b"\n").unwrap_or(line)
             }
-            fn is_newline(byte: &u8) -> bool {
-                *byte == b'\n'
-            }
+            let is_newline = |byte: &u8| *byte == b'\n';
             let text = text.as_bytes();
             let added = with_names(text, &names).unwrap_or_else(|| text.to_vec());
             prop_assert_eq!(registered(&added), registered(text).union(&names).cloned().collect());
