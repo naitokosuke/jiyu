@@ -168,7 +168,10 @@ mod tests {
         assert!(findings[2].detail.contains("another user"), "{findings:?}");
         assert!(findings[3].detail.contains("`shop` has it"), "{findings:?}");
         assert!(findings[3].detail.contains(".rewrite"), "{findings:?}");
-        assert!(findings[3].detail.contains("`[unified_origin] origin`"), "{findings:?}");
+        assert!(
+            findings[3].detail.contains("`[unified_origin] origin`"),
+            "{findings:?}"
+        );
         // None of the three is `--fix`'s: taking a port cuts off whatever
         // is talking to the process that has it.
         assert!(findings.iter().all(|f| f.fix.is_none()));

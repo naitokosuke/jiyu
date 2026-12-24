@@ -120,11 +120,15 @@ pub enum Standing {
     /// requirements leave to an explicit `jiyu port --take`. The holder is
     /// `None` where it belongs to another user, whose sockets macOS says
     /// nothing about without privilege.
-    Taken { by: Option<Holder> },
+    Taken {
+        by: Option<Holder>,
+    },
     /// Was taken, and nothing listens on it now. jiyu still does not hold
     /// it by itself: `jiyu port --take` does.
     Free,
-    Lost { to: String },
+    Lost {
+        to: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
