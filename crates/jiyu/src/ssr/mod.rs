@@ -165,6 +165,16 @@ impl Files {
         write_atomically(&self.bundle, &jiyu_platform::trust::bundle(&anchors, &root))
     }
 
+    pub fn bundle_holds_root(&self) -> bool {
+        let (Ok(bundle), Ok(root)) = (fs::read_to_string(&self.bundle), fs::read_to_string(&self.root))
+        else {
+            return false;
+        };
+        let packed = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let root = packed(&root);
+        !root.is_empty() && packed(&bundle).contains(&root)
+    }
+
     pub fn write_repos(&self, records: &[Record]) -> anyhow::Result<()> {
         let mut text = String::new();
         for root in repo_roots(records) {
@@ -233,7 +243,7 @@ pub fn ca_env(changes: &[Change], shell: Shell, bypass: Option<&str>) -> String 
 
 pub fn ensure(files: &Files) -> anyhow::Result<()> {
     crate::ca::ensure(&crate::ca::dir()?, crate::tld::current())?;
-    if !files.bundle.is_file() {
+    if !files.bundle_holds_root() {
         files.write_bundle()?;
     }
     Ok(())
@@ -638,6 +648,33 @@ mod tests {
         for shell in Shell::ALL {
             assert_eq!(mode(&files.hook(shell)), 0o600, "{}", shell.name());
         }
+    }
+
+    #[test]
+    fn a_bundle_counts_as_current_only_while_it_holds_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        fs::create_dir_all(files.root.parent().unwrap()).unwrap();
+        fs::create_dir_all(&files.dir).unwrap();
+        let root = "-----BEGIN CERTIFICATE-----\nAAAABBBB\nCCCC\n-----END CERTIFICATE-----\n";
+        let other = "-----BEGIN CERTIFICATE-----\nZZZZYYYY\n-----END CERTIFICATE-----\n";
+        fs::write(&files.root, root).unwrap();
+        assert!(!files.bundle_holds_root(), "no bundle yet");
+
+        fs::write(&files.bundle, format!("{other}{root}")).unwrap();
+        assert!(files.bundle_holds_root());
+        fs::write(
+            &files.bundle,
+            "-----BEGIN CERTIFICATE-----\nAAAABBBBCCCC\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(files.bundle_holds_root(), "the same root wrapped differently");
+
+        fs::write(&files.bundle, other).unwrap();
+        assert!(
+            !files.bundle_holds_root(),
+            "a bundle from before the CA was renewed"
+        );
     }
 
     #[test]
