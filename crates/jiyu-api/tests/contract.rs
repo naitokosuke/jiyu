@@ -5,7 +5,7 @@ use jiyu_api::{
     AddressChange, Approve, BranchNow, ChoiceChange, CorsReason, CorsRefusal, Event, ExcludedServer,
     HealthStatus, Holder, HostCheck, Log, Network, Place, PortChange, Reapprove, Reserve, Reserved,
     ReservedPort, RunningServer, Servers, Standing, Status, StoppedName, Take, Taking, TiedPort,
-    UpgradeRefused, Usage,
+    UpgradeRefused, Usage, Whose,
 };
 use jiyu_core::approval::{Approval, Approvals, Project, Standing as Approved};
 use jiyu_core::health::Item;
@@ -112,12 +112,29 @@ fn full_servers() -> Servers {
             },
             last_used: 1_700_000_000,
         }],
-        excluded: vec![ExcludedServer {
-            pid: 7,
-            port: 9229,
-            process_name: "node".to_owned(),
-            reason: "port 9229".to_owned(),
-        }],
+        excluded: vec![
+            ExcludedServer {
+                pid: 7,
+                port: 9229,
+                process_name: "node".to_owned(),
+                reason: "port 9229".to_owned(),
+                whose: Whose::User,
+            },
+            ExcludedServer {
+                pid: 8,
+                port: 8481,
+                process_name: "jiyu".to_owned(),
+                reason: "the jiyu daemon itself".to_owned(),
+                whose: Whose::Jiyu,
+            },
+            ExcludedServer {
+                pid: 9,
+                port: 5000,
+                process_name: "ControlCenter".to_owned(),
+                reason: "not started by a dev command".to_owned(),
+                whose: Whose::System,
+            },
+        ],
         health: vec![HealthStatus {
             item: "trust".to_owned(),
             ok: false,
@@ -181,7 +198,17 @@ fn full_servers_json() -> Value {
             "place": {"worktree": null, "repo": null, "branch": null, "dir": "/tmp/blog"},
             "last_used": 1_700_000_000
         }],
-        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229"}],
+        "excluded": [
+            {"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229", "whose": "user"},
+            {"pid": 8, "port": 8481, "process_name": "jiyu", "reason": "the jiyu daemon itself", "whose": "jiyu"},
+            {
+                "pid": 9,
+                "port": 5000,
+                "process_name": "ControlCenter",
+                "reason": "not started by a dev command",
+                "whose": "system"
+            }
+        ],
         "health": [{
             "item": "trust",
             "ok": false,
@@ -383,8 +410,9 @@ fn servers_from_an_older_daemon_still_read() {
             "process_name": "node"
         }],
         "stopped": [],
-        "excluded": []
+        "excluded": [{"pid": 7, "port": 9229, "process_name": "node", "reason": "port 9229"}]
     }));
+    assert_eq!(servers.excluded[0].whose, Whose::User);
     let server = &servers.running[0];
     assert_eq!(server.url, "https://main.shop.localhost");
     assert_eq!(server.collides_with, None);
