@@ -622,9 +622,14 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
+    );
+    assert_eq!(
+        excluded.whose,
+        jiyu_api::Whose::User,
+        "a server in a Git repository is the user's, wherever the repository is"
     );
     assert!(
         excluded.reason.contains("helper_http_server"),
@@ -674,7 +679,7 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
     let servers = wait_for(&mut users_view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
     );
