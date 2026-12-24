@@ -61,6 +61,12 @@ enum Unapprovable {
 impl std::fmt::Display for Unapprovable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Refused(refused) if matches!(refused.reason, crate::projectfile::Reason::Io(_)) => {
+                write!(
+                    f,
+                    "Not approved: {refused}. Fix that, then run `jiyu setup` again."
+                )
+            }
             Self::Refused(refused) => write!(
                 f,
                 "Not approved: {refused}. Make it a regular file of at most {} KiB in the worktree, then run `jiyu setup` again.",
@@ -376,6 +382,22 @@ mod tests {
             assert!(out.starts_with("Not approved: jiyu does not read "), "{out}");
             assert!(out.contains(why), "{out}");
             assert!(!out.contains("hunter2"), "{out}");
+            assert!(out.contains("regular file of at most"), "{out}");
         }
+    }
+
+    #[test]
+    fn a_file_that_fails_to_read_is_not_told_to_become_a_regular_file() {
+        let out = Unapprovable::Refused(Refused {
+            path: "/src/shop/jiyu.toml".into(),
+            reason: crate::projectfile::Reason::Io(std::io::ErrorKind::PermissionDenied.into()),
+        })
+        .to_string();
+        assert!(
+            out.starts_with("Not approved: jiyu does not read /src/shop/jiyu.toml: "),
+            "{out}"
+        );
+        assert!(out.ends_with("Fix that, then run `jiyu setup` again."), "{out}");
+        assert!(!out.contains("regular file"), "{out}");
     }
 }

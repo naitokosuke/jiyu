@@ -450,4 +450,56 @@ mod tests {
         assert!(trustable(dir.path(), &["localhost"]).is_err());
         assert_eq!(scope(dir.path()), None);
     }
+
+    #[test]
+    fn a_root_for_two_tlds_is_trusted_for_both_in_either_order_and_not_for_one() {
+        let dir = in_dir(&certificate(ROOT_NAME, true, dns(&["localhost", "test"])));
+        assert!(trustable(dir.path(), &["localhost", "test"]).is_ok());
+        assert!(trustable(dir.path(), &["test", "localhost"]).is_ok());
+        assert!(trustable(dir.path(), &["localhost"]).is_err());
+    }
+
+    #[test]
+    fn a_list_reads_as_a_sentence() {
+        let items = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(listed(&items(&[])), "");
+        assert_eq!(listed(&items(&["a"])), "a");
+        assert_eq!(listed(&items(&["a", "b"])), "a and b");
+        assert_eq!(listed(&items(&["a", "b", "c"])), "a, b and c");
+    }
+
+    #[test]
+    fn a_root_with_bytes_after_its_certificate_is_refused() {
+        let mut der = certificate(ROOT_NAME, true, dns(&["localhost"]));
+        der.push(0);
+        let err = check(&der, &["localhost"]).unwrap_err();
+        assert!(err.contains("bytes after its certificate"), "{err}");
+    }
+
+    #[test]
+    fn a_root_issued_by_another_name_is_refused() {
+        let other_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut other = CertificateParams::default();
+        let mut other_name = DistinguishedName::new();
+        other_name.push(DnType::CommonName, "Someone Else");
+        other.distinguished_name = other_name;
+        other.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let issuer = rcgen::Issuer::from_params(&other, &other_key);
+
+        let mut params = CertificateParams::default();
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, ROOT_NAME);
+        name.push(DnType::OrganizationName, ORGANIZATION);
+        params.distinguished_name = name;
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: dns(&["localhost"]),
+            excluded_subtrees: Vec::new(),
+        });
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let der = params.signed_by(&key, &issuer).unwrap().der().to_vec();
+
+        let err = check(&der, &["localhost"]).unwrap_err();
+        assert!(err.contains("not self-issued"), "{err}");
+    }
 }
