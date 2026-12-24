@@ -98,14 +98,14 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
         return Ok(());
     }
     if found.at_login {
-        if loaded && let Some(err) = failed(service::bootout(), service::is_loaded) {
+        if loaded && let Some(err) = self::failed(service::bootout(), service::is_loaded) {
             println!("! Stopping the launchd job failed: {err}");
         }
         // The one-shot job that loads the agent again for the daemon
         // (`crate::daemon::retake`) has run and exited, and launchd holds it
         // until the next login. Its plist goes with the rest of jiyu's files.
         if service::reload_is_loaded()
-            && let Some(err) = failed(service::bootout_reload(), service::reload_is_loaded)
+            && let Some(err) = self::failed(service::bootout_reload(), service::reload_is_loaded)
         {
             println!("! Removing jiyu's reload job from launchd failed: {err}");
         }
