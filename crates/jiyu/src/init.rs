@@ -563,7 +563,8 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
             log: log.clone(),
             environment: environment(),
         };
-        std::fs::write(&plist, agent.plist()).with_context(|| format!("writing {}", plist.display()))?;
+        service::write_plist(&plist, &agent.plist())
+            .with_context(|| format!("writing {}", plist.display()))?;
         match service::bootstrap(&plist)? {
             Ok(()) => {
                 wait_for_daemon(socket).await?;
