@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{HOST_NAME, body_text, dev_server};
-use http_body_util::{BodyExt, Empty};
+use common::{HOST_NAME, body_text, dev_server, dev_server_counting};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Request, Response, StatusCode};
@@ -133,6 +133,39 @@ async fn a_request_during_a_restart_waits_for_the_new_server() {
     let res = request.await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(body_text(res).await.starts_with(&format!("host={HOST_NAME} ")));
+}
+
+#[tokio::test]
+async fn a_request_with_a_body_is_not_sent_again_to_a_restarted_server() {
+    let (_held, dead) = dead_port();
+    let routes: Routes = [(HOST_NAME.to_owned(), running(dead, 1))].into_iter().collect();
+    let (proxy, hub) = proxy_with(routes, Duration::from_secs(3)).await;
+    let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
+
+    let request = tokio::spawn(async move {
+        let stream = TcpStream::connect(proxy).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::post("/echo")
+            .header(HOST, HOST_NAME)
+            .header("sec-fetch-mode", "cors")
+            .body(Full::new(Bytes::from_static(b"order=1")))
+            .unwrap();
+        sender.send_request(req).await.unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    hub.publish([(HOST_NAME.to_owned(), running(dev, 2))].into_iter().collect());
+
+    let res = request.await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the body was consumed by the first attempt, so nothing may reach the restarted server"
+    );
 }
 
 #[tokio::test]
