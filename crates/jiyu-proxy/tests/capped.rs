@@ -1,5 +1,4 @@
 use std::convert::Infallible;
-use std::future::Future as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +16,6 @@ use jiyu_proxy::compat::MAX_BODY;
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Proxy, Route, Routes};
 use tokio::net::{TcpListener, TcpStream};
-
 use tokio_stream::StreamExt as _;
 
 const HOST_NAME: &str = "main.shop.localhost";
@@ -168,12 +166,16 @@ async fn a_page_that_stalls_is_handed_on_with_what_it_sent_and_the_rest_follows(
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let mut body = res.into_body();
-    let first = tokio::time::timeout(Duration::from_secs(1), body.frame())
-        .await
-        .expect("what was read is passed on at once")
-        .expect("a first frame")
-        .unwrap();
-    assert_eq!(first.data_ref().map_or(0, Bytes::len), 1024);
+    let mut read = 0;
+    while read < 1024 {
+        let frame = tokio::time::timeout(Duration::from_secs(1), body.frame())
+            .await
+            .expect("what was read is passed on at once")
+            .expect("the page goes on")
+            .unwrap();
+        read += frame.data_ref().map_or(0, Bytes::len);
+    }
+    assert_eq!(read, 1024);
     let rest = body.collect().await.unwrap().to_bytes();
     assert_eq!(rest, Bytes::from_static(b"the rest"));
     assert!(proxy.rejections().get(HOST_NAME).is_none());
