@@ -155,7 +155,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             crate::choices::record(&[Item::Autostart, Item::StandardPorts], false).await?;
             let home = crate::home()?;
             let opened = install_agent(&home, &jiyu_platform::paths::control_socket()?).await?;
-            if opened == Ports::None {
+            if opened == Ports::None && cfg!(target_os = "macos") {
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
                     ports::explanation()
@@ -178,6 +178,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             // The configured one, which the check was made for.
             let tld = crate::tld::configured();
             let port = crate::daemon::dns::PORT;
+            jiyu_platform::resolver::may_write(tld.as_str(), port)?;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
                  sudo will ask for your password.",
@@ -362,7 +363,7 @@ pub fn report_json(findings: &[Finding]) -> JsonReport<'_> {
             },
             detail: &f.detail,
             fix: match (f.state, f.fix) {
-                (State::Failing | State::Declined, Some(_)) => Some(FIX_COMMAND),
+                (State::Failing, Some(_)) => Some(FIX_COMMAND),
                 _ => None,
             },
         })
@@ -467,7 +468,7 @@ mod tests {
                         "title": "Notifications",
                         "state": "declined",
                         "detail": "turned off in jiyu init",
-                        "fix": "jiyu doctor --fix",
+                        "fix": null,
                     },
                     {
                         "title": "Standard ports",
