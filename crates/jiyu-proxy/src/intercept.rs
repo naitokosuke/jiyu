@@ -396,7 +396,9 @@ impl State {
             .connect(name, tcp)
             .await
             .map_err(|err| err.to_string())?;
-        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        let (sender, conn) = hyper::client::conn::http1::Builder::new()
+            .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+            .handshake(TokioIo::new(tls))
             .await
             .map_err(|err| err.to_string())?;
         tokio::spawn(async move {
