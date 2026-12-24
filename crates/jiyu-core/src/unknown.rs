@@ -74,4 +74,10 @@ mod tests {
         let table: Table = serde_json::from_str(r#"{"port": 3000, "tld": "test"}"#).unwrap();
         assert_eq!(serde_json::to_string(&table).unwrap(), r#"{"port":3000}"#);
     }
+
+    #[test]
+    fn a_value_that_is_not_a_table_is_refused_by_saying_a_table_was_expected() {
+        let err = serde_json::from_str::<Unknown>("8443").unwrap_err();
+        assert!(err.to_string().contains("expected a table of settings"), "{err}");
+    }
 }
