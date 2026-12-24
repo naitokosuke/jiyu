@@ -365,6 +365,9 @@ fn branch_is_gone(common: &Path, branch: &str) -> bool {
     if uses_reftable(common) {
         return reftable::has_ref(&common.join("reftable"), &reference) == Some(false);
     }
+    if common.join("reftable").is_dir() {
+        return false;
+    }
     match read_bounded(&common.join("packed-refs"), PACKED_REFS_LIMIT) {
         Ok(packed) => !packed
             .lines()
@@ -832,6 +835,22 @@ mod tests {
         .unwrap();
         assert!(!branch_is_gone(common, "release"), "packed");
         assert!(branch_is_gone(common, "fix/cart"), "in neither");
+    }
+
+    #[test]
+    fn a_reftable_directory_without_ref_storage_in_config_keeps_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        fs::create_dir(common.join("reftable")).unwrap();
+        assert!(!branch_is_gone(common, "fix/cart"), "no config");
+
+        fs::write(
+            common.join("config"),
+            "[extensions]\n\trefStorage = \"reftable\"\n",
+        )
+        .unwrap();
+        assert!(!branch_is_gone(common, "fix/cart"), "quoted value");
     }
 
     #[test]
