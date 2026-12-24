@@ -6,12 +6,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, Side, procnet};
 
-/// `TCP_LISTEN` as the `st` column of `/proc/net/tcp` writes it.
 const LISTEN: &str = "0A";
 
-/// Every process that holds a listening socket, each with its own entry:
-/// a server that forks shares one socket with its workers, and the daemon
-/// tells the supervisor from them by which was there first (#130).
 pub(super) fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     let mut addrs: HashMap<u64, SocketAddr> = HashMap::new();
     for (table, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
@@ -71,9 +67,6 @@ fn held_addrs(dir: &Path, addrs: &HashMap<u64, SocketAddr>) -> Vec<SocketAddr> {
         .collect()
 }
 
-/// One row of `/proc/net/tcp` or `tcp6`, if it is a listener: its inode and
-/// address. The kernel writes each 32-bit word of the address as the hex of
-/// its value in host order, so the word's native bytes are the address's.
 fn listening_entry(line: &str, v6: bool) -> Option<(u64, SocketAddr)> {
     let fields: Vec<&str> = line.split_whitespace().collect();
     if fields.get(3) != Some(&LISTEN) {
