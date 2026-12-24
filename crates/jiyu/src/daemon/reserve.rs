@@ -340,11 +340,6 @@ async fn claim(list: &List, port: u16) -> Result<Vec<TcpListener>, Option<Holder
     }
 }
 
-/// Both loopbacks or neither: a reservation on one of them leaves the
-/// other to a dev server, and then which of the two answers is the
-/// browser's to decide (ADR 0008). The `?` drops whatever was bound first,
-/// which releases it. A machine with no IPv6 loopback has no other one to
-/// leave, so there `127.0.0.1` alone is the whole reservation.
 async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     for addr in loopbacks(port) {
