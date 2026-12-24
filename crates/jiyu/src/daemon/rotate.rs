@@ -56,14 +56,15 @@ pub async fn watch(path: PathBuf, config: crate::config::Watched) {
 }
 
 fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
+    let file = match File::open(path) {
+        Ok(file) => file,
         // There is no log when the daemon was started by hand: its output
         // is on a terminal, and there is nothing here to keep in hand.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
-    keep_private(path, &meta)?;
+    let meta = file.metadata()?;
+    keep_private(&file, &meta)?;
     let size = meta.len();
     if size < limit {
         return Ok(None);
@@ -91,7 +92,7 @@ fn rotate(path: &Path) -> std::io::Result<()> {
         .mode(FILE_MODE)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&previous)?;
-    keep_private(&previous, &kept.metadata()?)?;
+    keep_private(&kept, &kept.metadata()?)?;
     std::io::copy(&mut current, &mut kept)?;
     std::io::copy(&mut current, &mut kept)?;
     // What the log held is on disk before the log itself is emptied, so a
@@ -101,11 +102,11 @@ fn rotate(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn keep_private(path: &Path, meta: &Metadata) -> std::io::Result<()> {
+fn keep_private(file: &File, meta: &Metadata) -> std::io::Result<()> {
     if meta.permissions().mode() & 0o777 == FILE_MODE {
         return Ok(());
     }
-    File::open(path)?.set_permissions(Permissions::from_mode(FILE_MODE))
+    file.set_permissions(Permissions::from_mode(FILE_MODE))
 }
 
 #[cfg(test)]
