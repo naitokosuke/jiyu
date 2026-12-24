@@ -28,7 +28,7 @@ jiyu notices the server, names it after the repository and branch, and serves it
 ## Install
 
 jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
-Linux builds and passes the tests, but has no way to take ports 80 and 443, so it is a build and test target rather than a platform jiyu hands out URLs on ([Requirements](docs/requirements.md))
+On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has not yet been exercised on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
 
 It ships as a single binary for Apple Silicon, from a GitHub release
 The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:
@@ -104,7 +104,7 @@ Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pu
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
 `cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the `mutants` job after the push
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
-`cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, squash merges included, with their branches; it leaves locked ones, ones with changes, and detached ones alone
+`cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, with their branches, since an agent's worktree outlives its pull request and keeps a `target/` of gigabytes; a branch counts as merged when it is an ancestor of `origin/main` or GitHub has a merged pull request from it, which covers squash merges; it leaves locked ones, ones with changes, detached ones, ones whose merge cannot be told, the main checkout, and the checkout it runs from alone
 The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
 GitHub Actions runs `cargo xtask ci` on both Linux and macOS (Apple Silicon)
 
