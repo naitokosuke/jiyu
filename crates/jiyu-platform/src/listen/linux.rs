@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, Side, procnet};
+use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, Side, procnet};
 
 pub(super) fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     let all = listeners::get_all().map_err(|err| ListError(err.to_string()))?;
@@ -44,7 +44,7 @@ pub(super) fn lineage(system: &mut System, pid: u32) -> Lineage {
             lineage.marked = process
                 .environ()
                 .iter()
-                .any(|entry| entry.as_encoded_bytes().starts_with(RUN_MARKER.as_bytes()));
+                .any(|entry| super::is_the_run_marker(entry.as_encoded_bytes()));
         }
         let command: Vec<String> = process
             .cmd()
@@ -58,4 +58,49 @@ pub(super) fn lineage(system: &mut System, pid: u32) -> Lineage {
         next = process.parent().filter(|parent| parent.as_u32() > 1);
     }
     lineage
+}
+
+pub(super) fn started_at(pid: u32) -> Option<u64> {
+    let ticks = start_ticks(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+    micros(ticks, clock_ticks_per_second()?)
+}
+
+fn start_ticks(stat: &str) -> Option<u64> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn micros(ticks: u64, per_second: u64) -> Option<u64> {
+    u64::try_from(u128::from(ticks) * 1_000_000 / u128::from(per_second)).ok()
+}
+
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "sysconf takes no pointer and only reads a constant of the running system"
+)]
+fn clock_ticks_per_second() -> Option<u64> {
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(ticks).ok().filter(|ticks| *ticks > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_is_read_after_the_last_parenthesis_of_the_name() {
+        let plain = "4210 (node) S 4100 4210 4100 0 -1 4194560 1 0 0 0 3 1 0 0 20 0 11 0 987654 1 2 3";
+        assert_eq!(start_ticks(plain), Some(987_654));
+        let tricky = "4210 (a) b) c 1 2 3) S 4100 4210 4100 0 -1 4194560 1 0 0 0 3 1 0 0 20 0 11 0 42 1";
+        assert_eq!(start_ticks(tricky), Some(42));
+        assert_eq!(start_ticks("4210 (node) S 1 2"), None);
+        assert_eq!(start_ticks("garbage"), None);
+    }
+
+    #[test]
+    fn ticks_after_boot_become_microseconds_after_boot() {
+        assert_eq!(micros(210_681, 100), Some(2_106_810_000));
+        assert_eq!(micros(3, 1000), Some(3_000));
+        assert_eq!(micros(u64::MAX, 1), None);
+    }
 }
