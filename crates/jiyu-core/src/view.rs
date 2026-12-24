@@ -251,6 +251,17 @@ pub struct ExcludedServer {
     pub port: u16,
     pub process_name: String,
     pub reason: String,
+    #[serde(default)]
+    pub whose: Whose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Whose {
+    #[default]
+    User,
+    Jiyu,
+    System,
 }
 
 #[cfg(kani)]

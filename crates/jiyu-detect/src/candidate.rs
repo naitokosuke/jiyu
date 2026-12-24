@@ -335,7 +335,9 @@ mod tests {
         };
         assert_eq!(
             reason.to_string(),
-            "not started by a registered command (ran: node server.js, under: zsh)"
+            "not started by a dev command (ran: node server.js, under: zsh) → start it with \
+             `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with \
+             `jiyu register <port>`"
         );
     }
 
