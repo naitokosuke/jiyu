@@ -1,4 +1,5 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 pub(super) fn trust_finding(
     trusted: bool,
@@ -34,7 +35,7 @@ pub(super) fn trust_finding(
         ),
     };
     Finding {
-        title: "Trust",
+        title: Item::Trust.title(),
         state,
         detail,
         fix: (!trusted && supported && refused.is_none()).then_some(Fix::Trust),
@@ -67,7 +68,7 @@ pub(super) fn wider_scope(ca_dir: &std::path::Path, tld: crate::tld::Tld) -> Opt
 /// (ADR 0029).
 pub(super) fn turned_off_trust_finding() -> Finding {
     Finding {
-        title: "Trust",
+        title: Item::Trust.title(),
         state: State::Declined,
         detail: "not registered, as `trust = false` in the config asks; browsers and curl warn \
                  about jiyu's certificates"
