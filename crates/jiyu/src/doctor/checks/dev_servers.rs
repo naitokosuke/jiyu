@@ -235,7 +235,9 @@ mod tests {
         servers.running[0].refused_upgrade = Some(jiyu_api::UpgradeRefused { status: 404 });
         let detail = &upgrade_findings(&servers)[0].detail;
         assert!(
-            detail.contains(r"config.action_cable.allowed_request_origins = [/\Ahttps:\/\/([a-z0-9-]+\.)+test\z/]"),
+            detail.contains(
+                r"config.action_cable.allowed_request_origins = [/\Ahttps:\/\/([a-z0-9-]+\.)+test\z/]"
+            ),
             "{detail}"
         );
         assert!(!detail.contains(".localhost"), "{detail}");
