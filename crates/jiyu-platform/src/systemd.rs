@@ -2,11 +2,10 @@ use std::ffi::CString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 pub const UNIT: &str = "jiyu.service";
 
@@ -224,6 +223,9 @@ fn open_copy(copy: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
+#[cfg(test)]
+mod still;
+
 fn still_at(file: &fs::File, path: &Path) -> io::Result<bool> {
     let opened = file.metadata()?;
     match fs::symlink_metadata(path) {
@@ -237,11 +239,29 @@ fn first_present<'a>(candidates: &[&'a str]) -> Option<&'a str> {
     candidates.iter().copied().find(|path| Path::new(path).is_file())
 }
 
-fn held(file: &fs::File) -> PathBuf {
-    PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()))
+fn setcap(sudo: &str, real: &Path) -> Command {
+    let mut command = Command::new(sudo);
+    command
+        .arg("setcap")
+        .arg(CAPABILITY)
+        .arg(real)
+        .stdin(Stdio::inherit());
+    command
 }
 
 pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
+    grant(copy, first_present(&SUDO), |sudo, real| {
+        setcap(sudo, real)
+            .status()
+            .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))
+    })
+}
+
+fn grant(
+    copy: &Path,
+    sudo: Option<&str>,
+    run: impl FnOnce(&str, &Path) -> io::Result<ExitStatus>,
+) -> io::Result<Result<(), String>> {
     let file = match open_copy(copy) {
         Ok(file) => file,
         Err(err) => return Ok(Err(format!("refusing to grant {}: {err}", copy.display()))),
@@ -253,20 +273,14 @@ pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
             copy.display()
         )));
     }
-    let Some(sudo) = first_present(&SUDO) else {
+    let Some(sudo) = sudo else {
         return Ok(Err(format!(
             "no sudo at {}; run `setcap {CAPABILITY} {}` as root, then `jiyu init` again",
             SUDO.join(" or "),
             real.display()
         )));
     };
-    let status = Command::new(sudo)
-        .arg("setcap")
-        .arg(CAPABILITY)
-        .arg(held(&file))
-        .stdin(Stdio::inherit())
-        .status()
-        .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))?;
+    let status = run(sudo, &real)?;
     if !still_at(&file, &real)? {
         return Ok(Err(format!(
             "{shown} was replaced while sudo ran, so the capability may be on another file; check it with `getcap {shown}`",
@@ -433,6 +447,70 @@ mod tests {
         assert!(open_copy(&copy).is_err());
         let refused = grant_low_ports(&copy).unwrap().unwrap_err();
         assert!(refused.contains("refusing"), "{refused}");
+    }
+
+    fn private_copy(dir: &Path) -> PathBuf {
+        let source = dir.join("jiyu");
+        fs::write(&source, b"binary").unwrap();
+        let copy = binary_path(&dir.join("data"));
+        install_binary(&source, &copy).unwrap();
+        copy
+    }
+
+    fn exited(code: i32) -> ExitStatus {
+        std::os::unix::process::ExitStatusExt::from_raw(code << 8)
+    }
+
+    #[test]
+    fn setcap_is_handed_the_checked_copy_itself_and_not_a_link_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = private_copy(dir.path());
+        let real = fs::canonicalize(&copy).unwrap();
+        let mut handed = None;
+
+        let granted = grant(&copy, Some("/usr/bin/sudo"), |sudo, path| {
+            let args: Vec<_> = setcap(sudo, path).get_args().map(ToOwned::to_owned).collect();
+            handed = Some((path.to_path_buf(), args));
+            let meta = fs::symlink_metadata(path)?;
+            Ok(exited(i32::from(!meta.file_type().is_file())))
+        });
+
+        assert_eq!(
+            granted.unwrap(),
+            Ok(()),
+            "setcap takes only a regular file, never a symlink"
+        );
+        let (path, args) = handed.unwrap();
+        assert_eq!(path, real);
+        assert_eq!(args, ["setcap", CAPABILITY, real.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_copy_swapped_while_sudo_runs_is_not_called_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = private_copy(dir.path());
+        let other = dir.path().join("other");
+        fs::write(&other, b"other").unwrap();
+
+        let granted = grant(&copy, Some("/usr/bin/sudo"), |_, path| {
+            fs::rename(&other, path)?;
+            Ok(exited(0))
+        });
+
+        let refused = granted.unwrap().unwrap_err();
+        assert!(refused.contains("replaced while sudo ran"), "{refused}");
+    }
+
+    #[test]
+    fn a_failed_setcap_and_a_missing_sudo_are_not_called_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = private_copy(dir.path());
+
+        let failed = grant(&copy, Some("/usr/bin/sudo"), |_, _| Ok(exited(1)));
+        assert!(failed.unwrap().unwrap_err().contains("did not succeed"));
+
+        let missing = grant(&copy, None, |_, _| unreachable!("there is no sudo to run"));
+        assert!(missing.unwrap().unwrap_err().contains("no sudo"));
     }
 
     #[test]
