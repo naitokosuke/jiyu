@@ -196,4 +196,41 @@ mod tests {
             "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`"
         );
     }
+
+    #[test]
+    fn every_shell_with_the_hook_is_ok_and_one_with_it_is_never_called_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let hooked = format!("{}\n", ssr::MARKER);
+        std::fs::write(home.path().join(".bashrc"), &hooked).unwrap();
+        let fish = ssr::startup_file(home.path(), ssr::Shell::Fish);
+        std::fs::create_dir_all(fish.parent().unwrap()).unwrap();
+        std::fs::write(&fish, &hooked).unwrap();
+
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Bash, ssr::Shell::Fish],
+            &state_for,
+        );
+        assert_eq!(finding.state, State::Ok);
+        assert_eq!(finding.detail, "set by the hook in bash, fish");
+        assert_eq!(finding.fix, None);
+
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Fish, ssr::Shell::Bash],
+            &state_for,
+        );
+        assert_eq!(finding.state, State::Failing);
+        assert!(
+            finding.detail.starts_with("bash does not source"),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("fish"), "{}", finding.detail);
+    }
 }

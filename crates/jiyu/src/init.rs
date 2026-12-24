@@ -118,7 +118,18 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         }
         _ => {}
     }
-    print!("{}", closing(notifies, hook_added));
+    let config = crate::config::dir()
+        .ok()
+        .and_then(|dir| crate::config::load(&dir).ok())
+        .unwrap_or_default();
+    print!(
+        "{}",
+        closing(
+            config.open_in_browser,
+            notifies && config.notifications,
+            hook_added
+        )
+    );
     // Said last as well as where it happened, so that a run which finished
     // without the trust it asked for does not read as one where everything
     // worked (requirements: 縮退したまま成功したかのように振る舞わない).
@@ -334,14 +345,14 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<bool> {
         targets.join(", ")
     ))? {
         Choices::set(&[Item::ShellHook], false)?;
-        let added = install_shell_hooks(home, &missing)?;
-        if added {
+        let lines = install_shell_hooks(home, &missing)?;
+        if lines.all {
             println!(
                 "✓ New shells set the CA variables and keep jiyu's names out of a proxy; \
                  terminals already open need a restart."
             );
         }
-        Ok(added)
+        Ok(lines.any)
     } else {
         Choices::set(&[Item::ShellHook], true)?;
         println!(
@@ -351,16 +362,32 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<bool> {
     }
 }
 
-pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HookLines {
+    pub any: bool,
+    pub all: bool,
+}
+
+pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<HookLines> {
     let files = ssr::Files::locate()?;
     ssr::ensure(&files)?;
     files.write_hooks()?;
-    let mut all_added = true;
+    add_hook_lines(&files, home, shells)
+}
+
+fn add_hook_lines(files: &ssr::Files, home: &Path, shells: &[ssr::Shell]) -> anyhow::Result<HookLines> {
+    let mut lines = HookLines {
+        any: false,
+        all: true,
+    };
     for shell in shells {
-        match ssr::install(&files, home, *shell)? {
-            ssr::Installed::Added(path) => println!("  added a line to {}", path.display()),
+        match ssr::install(files, home, *shell)? {
+            ssr::Installed::Added(path) => {
+                lines.any = true;
+                println!("  added a line to {}", path.display());
+            }
             ssr::Installed::Managed { path, target, line } => {
-                all_added = false;
+                lines.all = false;
                 let home_manager = shell.home_manager_option();
                 println!(
                     "! {} lives in {}, so another tool manages it.\n  \
@@ -371,7 +398,7 @@ pub(crate) fn install_shell_hooks(home: &Path, shells: &[ssr::Shell]) -> anyhow:
             }
         }
     }
-    Ok(all_added)
+    Ok(lines)
 }
 
 async fn notifications_step(ask: &Asker) -> anyhow::Result<bool> {
@@ -439,11 +466,15 @@ fn declined_start_said() -> String {
     )
 }
 
-fn closing(notifies: bool, hook_added: bool) -> String {
+fn closing(opens: bool, notifies: bool, hook_added: bool) -> String {
     let mut out = format!(
-        "That's all. Start a dev server as usual; within a few seconds jiyu gives it a URL \
-         and opens it in a background browser tab{}.\n\
+        "That's all. Start a dev server as usual; within a few seconds jiyu gives it a URL{}{}.\n\
          `jiyu ls` lists the URLs, and `jiyu open` opens the one for the project you are in.\n",
+        if opens {
+            " and opens it in a background browser tab"
+        } else {
+            ""
+        },
         if notifies { ", with a notification" } else { "" }
     );
     if hook_added {
@@ -823,6 +854,31 @@ mod tests {
     use jiyu_api::Servers;
 
     use super::*;
+
+    #[test]
+    fn a_line_added_for_one_shell_counts_though_another_shell_is_managed_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(elsewhere.join("fish/conf.d")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(".config")).unwrap();
+        std::fs::write(home.join(".bashrc"), "alias ll='ls -l'\n").unwrap();
+        let files = ssr::Files::new(&dir.path().join("data"));
+        files.write_hooks().unwrap();
+
+        let lines = add_hook_lines(&files, &home, &[ssr::Shell::Bash, ssr::Shell::Fish]).unwrap();
+
+        assert_eq!(
+            lines,
+            HookLines {
+                any: true,
+                all: false
+            }
+        );
+        assert!(ssr::is_installed(&home, ssr::Shell::Bash));
+        assert!(!elsewhere.join("fish/conf.d/jiyu.fish").exists());
+    }
     use crate::cli::fixtures::{broken, monorepo};
 
     const ROOT: &str = "/data/ca/root.pem";
@@ -952,7 +1008,7 @@ mod tests {
 
     #[test]
     fn the_closing_lines_say_how_to_see_the_first_url() {
-        let said = closing(true, true);
+        let said = closing(true, true, true);
         assert!(said.contains("`jiyu ls`"), "{said}");
         assert!(said.contains("`jiyu open`"), "{said}");
         assert!(
@@ -962,9 +1018,26 @@ mod tests {
         assert!(said.contains("Restart terminals"), "{said}");
         assert!(said.lines().count() <= 3, "{said}");
 
-        let said = closing(false, false);
+        let said = closing(true, false, false);
         assert!(!said.contains("notification"), "{said}");
         assert!(!said.contains("Restart terminals"), "{said}");
+    }
+
+    #[test]
+    fn the_closing_lines_promise_no_tab_or_notification_the_config_turns_off() {
+        let said = closing(false, false, false);
+        assert!(
+            said.starts_with(
+                "That's all. Start a dev server as usual; within a few seconds jiyu gives it a URL.\n"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("browser tab"), "{said}");
+        assert!(!said.contains("notification"), "{said}");
+
+        let said = closing(false, true, false);
+        assert!(said.contains("gives it a URL, with a notification."), "{said}");
+        assert!(!said.contains("browser tab"), "{said}");
     }
 
     #[test]

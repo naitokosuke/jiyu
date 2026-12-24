@@ -37,11 +37,32 @@ pub struct ChoiceChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Assigned { url: String, first: bool },
-    Stopped { url: String },
-    Reclaimed { url: String },
-    Problem { item: String, cause: String },
-    Recovered { item: String },
+    Assigned {
+        url: String,
+        first: bool,
+    },
+    Stopped {
+        url: String,
+    },
+    Reclaimed {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Reclaim>,
+    },
+    Problem {
+        item: String,
+        cause: String,
+    },
+    Recovered {
+        item: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reclaim {
+    PlaceGone,
+    OverTheLimit,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,12 +141,15 @@ pub enum Standing {
     /// requirements leave to an explicit `jiyu port --take`. The holder is
     /// `None` where it belongs to another user, whose sockets macOS says
     /// nothing about without privilege.
-    Taken { by: Option<Holder> },
+    Taken {
+        by: Option<Holder>,
+    },
     /// Was taken, and nothing listens on it now. jiyu still does not hold
     /// it by itself: `jiyu port --take` does.
     Free,
-    /// Another project declared the same number and holds it.
-    Lost { to: String },
+    Lost {
+        to: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
