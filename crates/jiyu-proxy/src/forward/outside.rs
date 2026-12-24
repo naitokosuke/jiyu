@@ -124,7 +124,7 @@ impl Service<Uri> for Bounded {
                 Err(_) => Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!(
-                        "the connection and TLS handshake did not finish within {} s",
+                        "connecting to the upstream did not finish within {} s",
                         limit.as_secs_f32()
                     ),
                 )
