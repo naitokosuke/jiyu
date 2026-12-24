@@ -108,7 +108,7 @@ jiyu の https の名前は既定値に含まれないため、ハンドシェ�
 * Rails (7.2.3) では、画面の表示と Action Cable の WebSocket を確認しました。
   画面は既定のままではすべて拒否されるため、`config.hosts` を追加する必要があります。
   同じ名前のページから開いたソケットであれば、Action Cable は `allow_same_origin_as_host` の既定値と jiyu の `X-Forwarded-Proto: https` によって通します。
-  別の jiyu の名前から開いたソケットは `404 Page not found` で拒否されるため、`config.action_cable.allowed_request_origins` も追加してください (`playground/rails/server.rb` に理由とともに記述してあります)。
+  別の jiyu の名前から開いたソケットは `404 Page not found` で拒否されるため、`config.action_cable.allowed_request_origins` も追加してください (`playground/rails/server.rb` にこの設定を記述してあります)。
   Puma がプロセスのタイトルを書き換えるため、URL を得るには `jiyu run -- <command>` で起動してください ([ADR 0025](../adr/0025-run-marks-outside-the-process.md))。
 * Laravel (12.69.2、PHP 8.4.25、Vite 7.3.6、laravel-vite-plugin 2.1.0) では、SSR した画面の表示、Vite が配る資材の読み込み、HMR を確認しました。
   Laravel には、Host の検査がどこにもありません。
@@ -137,7 +137,7 @@ jiyu の https の名前は既定値に含まれないため、ハンドシェ�
   laravel-vite-plugin は `server.origin` をアプリ側の origin と解釈し、そこから `server.cors.origin` を作成します。
   そのため `server.origin` を設定すると、Vite が許可するのは自分自身の名前だけになり、画面の名前からの読み込みが CORS で拒否されます。
   2 つの名前は必ず別であり、画面は必ず cross-origin の呼び出し元になります。
-  両方を追加した状態で、資材は jiyu を通って届き、HMR の更新もブラウザに届きます (`playground/laravel/vite.config.js` に理由とともに記述してあります)。
+  両方を追加した状態で、資材は jiyu を通って届き、HMR の更新もブラウザに届きます (`playground/laravel/vite.config.js` にこの設定を記述してあります)。
 * FastAPI (0.141.1、uvicorn 0.51.0) では、画面の表示と WebSocket の往復を確認しました。
   Server-Sent Events が記述したとおりの間隔で届くことも確認しました。
 * Django (5.2.17、Python 3.14.7) では、画面の表示、Server-Sent Events、POST、`ALLOWED_HOSTS` が拒否したときの案内ページを確認しました。
@@ -148,7 +148,7 @@ jiyu の https の名前は既定値に含まれないため、ハンドシェ�
   この設定が無いと、`request.is_secure()` が偽になります。
   その結果、`request.build_absolute_uri()` は https で開いている画面に `http://` の URL を返します。
   POST も `403 CSRF verification failed. Origin checking failed` で拒否されます。
-  ブラウザが送る `Origin: https://<名前>` と、Django が `is_secure()` から組み立てる `http://<名前>` が食い違うためです (`playground/django/manage.py` に理由とともに記述してあります)。
+  ブラウザが送る `Origin: https://<名前>` と、Django が `is_secure()` から組み立てる `http://<名前>` が食い違うためです (`playground/django/manage.py` にこの設定を記述してあります)。
   起動は `python manage.py runserver` のままで問題なく、`manage.py runserver` は preset です。
 * Phoenix (1.8.14、LiveView 1.2.12、Bandit 1.12.5、Elixir 1.18.5、Erlang/OTP 28) では、LiveView の dead render、LiveView の WebSocket、`check_origin` が拒否したときの `jiyu doctor` の表示を確認しました。
   Phoenix には、ホストの許可リストに当たるものが無く、どの `Host` でもページを返します。
