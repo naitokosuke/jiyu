@@ -268,6 +268,32 @@ fn the_hook_follows_cd_in_and_out_of_a_project() {
 }
 
 #[test]
+fn the_hook_keeps_both_bypass_lists_when_they_differ() {
+    let place = Place::new();
+    let root = place.root();
+    let list = format!("{THEIRS},.intra,{}", proxy::entry(jiyu::tld::current().as_str()));
+    let expected = env(&[
+        ("NODE_EXTRA_CA_CERTS", &root),
+        ("DENO_CERT", &root),
+        ("NO_PROXY", &list),
+        ("no_proxy", &list),
+    ]);
+
+    each_shell(|shell, program| {
+        let start = start(shell);
+        let seen = place.session(
+            shell,
+            program,
+            &place.elsewhere,
+            &[("NO_PROXY", THEIRS), ("no_proxy", ".intra")],
+            &[&start, SNAP, r#"cd "$APPS""#, r#"cd "$ELSEWHERE""#, SNAP],
+        );
+        assert_eq!(seen[0], expected, "{} after the hook first runs", shell.name());
+        assert_eq!(seen[1], expected, "{} after it runs again", shell.name());
+    });
+}
+
+#[test]
 fn a_shell_opened_inside_a_project_gives_the_variables_back_when_it_leaves() {
     let place = Place::new();
     let (root, bundle) = (place.root(), place.bundle());
