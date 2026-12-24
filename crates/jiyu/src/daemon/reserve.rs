@@ -53,7 +53,7 @@ pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
     )))
 }
 
-const LOST_DECLARATION: &str = "two projects declare this unified origin and only the one declared first is given it; give the other another port, in the `origin` of `[unified_origin]` in its jiyu.toml or of `[projects.<name>.rewrite]` in the config, whichever declares it";
+const LOST_DECLARATION: &str = "two projects declare this unified origin and only the one declared first is given it; give the other another port in its approved project config's `[unified_origin] origin` or `[projects.<name>.rewrite] origin` in your own config, whichever declares it";
 
 impl Reservations {
     pub fn new(rows: Vec<ReservedPort>, proxy: Arc<jiyu_proxy::Proxy>) -> Self {
@@ -433,8 +433,8 @@ mod tests {
 
     #[test]
     fn a_lost_declaration_points_to_both_places_a_unified_origin_is_declared() {
-        assert!(LOST_DECLARATION.contains("`[unified_origin]` in its jiyu.toml"));
-        assert!(LOST_DECLARATION.contains("`[projects.<name>.rewrite]` in the config"));
+        assert!(LOST_DECLARATION.contains("approved project config's `[unified_origin] origin`"));
+        assert!(LOST_DECLARATION.contains("`[projects.<name>.rewrite] origin` in your own config"));
         assert!(!LOST_DECLARATION.contains("holds it"));
     }
 

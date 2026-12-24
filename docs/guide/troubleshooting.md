@@ -448,7 +448,7 @@ WARN jiyu::daemon::reserve: the port of this project's unified origin is taken; 
 `two projects declare this unified origin` の行は、二つのプロジェクトが同じポートを統一 Origin にしていることを示します。
 そのポートを使えるのは先に記述したほうだけです。
 もう一方の `origin` を別のポートに変えてください。
-`jiyu.toml` の `[unified_origin]` か、設定ファイルの `[projects.<name>.rewrite]` の、記述しているほうを変えます。
+承認したプロジェクト設定の `[unified_origin]` か、グローバル設定の `[projects.<名前>.rewrite]` の、記述しているほうを変えます。
 
 ### URL を割り当てられない
 
