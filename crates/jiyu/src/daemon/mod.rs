@@ -54,6 +54,11 @@ pub use api::{Api, ControlServer, Own};
 /// daemon that cannot stay up asks not to be started again ([`starts`]).
 pub async fn run() -> anyhow::Result<u8> {
     api::mark_start();
+    let path = jiyu_platform::paths::control_socket()?;
+    let bound = match ControlServer::bind(&path).await {
+        Err(err) if err.is::<api::AlreadyRunning>() => return Err(err),
+        bound => bound,
+    };
     // Before the store, the config, and every watcher, so that a daemon
     // which panics in one of them has still recorded that it ran.
     if let Some(crashing) = starts::record() {
@@ -67,13 +72,8 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
+    let server = bound?;
     let dev_connections = dev_connections(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
-    // Before any file is read. A CLI that finds no socket writes the file
-    // itself, and a daemon that had already read it would write its own
-    // copy over that at its next save. Bound here, the socket takes the
-    // CLI's request and holds it until `serve` answers it (ADR 0044).
-    let path = jiyu_platform::paths::control_socket()?;
-    let server = ControlServer::bind(&path).await?;
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
@@ -88,19 +88,22 @@ pub async fn run() -> anyhow::Result<u8> {
     // ends in it, and another one comes with a restart (ADR 0032).
     let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
-    let state::Handles {
-        tx,
-        routes,
-        view,
-        records,
-        health_history,
-        tied_ports,
-        approvals,
-        choices: chosen,
-        events,
-        announcements,
-        notices,
-    } = state::spawn_with(
+    let (
+        state::Handles {
+            tx,
+            routes,
+            view,
+            records,
+            health_history,
+            tied_ports,
+            approvals,
+            choices: chosen,
+            events,
+            announcements,
+            notices,
+        },
+        keeping_the_state,
+    ) = state::actor(
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
@@ -112,6 +115,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("keeping the state", keeping_the_state);
     tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
@@ -244,7 +248,14 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let dns_error = dns::start(tld.as_str()).await;
+    let dns_error = match dns::start(tld.as_str()).await {
+        dns::Started::Serving(socket) => {
+            tasks.spawn("answering DNS", dns::serve(socket, tld.as_str()));
+            None
+        }
+        dns::Started::Off => None,
+        dns::Started::Failed(err) => Some(err),
+    };
     tasks.spawn(
         "checking name resolution",
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
