@@ -359,6 +359,20 @@ mod tests {
     }
 
     #[test]
+    fn the_measure_job_compares_with_main_even_when_listing_main_s_runs_fails() {
+        let jobs = ci_workflow();
+        let listing: Vec<&str> = jobs["measure"]
+            .lines()
+            .filter(|line| line.contains("gh run list"))
+            .collect();
+        let [line] = listing[..] else {
+            panic!("{listing:?}");
+        };
+        assert!(line.starts_with("runs=$(gh run list "), "{line}");
+        assert!(line.ends_with(") || runs=\"\""), "{line}");
+    }
+
+    #[test]
     fn fails_when_cargo_cannot_run() {
         let scratch = Scratch::new("ci-nocargo");
         let missing = scratch.path("bin/missing").display().to_string();

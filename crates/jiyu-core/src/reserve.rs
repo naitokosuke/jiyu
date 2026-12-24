@@ -11,8 +11,6 @@
 //! effect: a dev server that took the number first serves the browser
 //! directly, and no header of jiyu's is on that path.
 
-use std::collections::BTreeMap;
-
 use crate::rewrite::Rewrites;
 
 /// The port a unified origin names, when it is one jiyu can hold.
@@ -35,19 +33,20 @@ pub fn port_of(origin: &str) -> Option<u16> {
     port.parse().ok().filter(|port| *port != 0)
 }
 
-fn is_loopback(host: &str) -> bool {
+#[must_use]
+pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 /// One project's declaration, with a number another project took already
 /// settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Declaration {
+pub struct Declaration<P = String> {
     pub port: u16,
-    pub project: String,
+    pub project: P,
     /// The project holding the number instead, when more than one declared
     /// it.
-    pub lost_to: Option<String>,
+    pub lost_to: Option<P>,
 }
 
 /// The user's own declarations, by project name: the order the user can
@@ -69,26 +68,160 @@ pub fn own(rewrites: &Rewrites) -> impl Iterator<Item = (String, String)> + '_ {
 /// worktrees of one project declare its number once between them.
 #[must_use]
 pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Declaration> {
-    let mut holder: BTreeMap<u16, String> = BTreeMap::new();
     let mut declarations: Vec<Declaration> = Vec::new();
     for (project, origin) in origins {
-        let Some(port) = port_of(&origin) else {
-            continue;
-        };
-        if declarations
-            .iter()
-            .any(|d| d.port == port && d.project == project)
-        {
-            continue;
+        if let Some(port) = port_of(&origin) {
+            settle(&mut declarations, project, port);
         }
-        let held_by = holder.entry(port).or_insert_with(|| project.clone());
-        declarations.push(Declaration {
-            port,
-            lost_to: (*held_by != project).then(|| held_by.clone()),
-            project,
-        });
     }
     declarations
+}
+
+fn settle<P: Clone + PartialEq>(declarations: &mut Vec<Declaration<P>>, project: P, port: u16) {
+    if declarations
+        .iter()
+        .any(|d| d.port == port && d.project == project)
+    {
+        return;
+    }
+    let lost_to = declarations
+        .iter()
+        .find(|d| d.port == port)
+        .map(|first| first.project.clone());
+    declarations.push(Declaration {
+        port,
+        project,
+        lost_to,
+    });
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    type Proved = Declaration<bool>;
+
+    fn any_port() -> u16 {
+        if kani::any() { 3000 } else { 4000 }
+    }
+
+    fn holding(port: u16, project: bool) -> Proved {
+        Declaration {
+            port,
+            project,
+            lost_to: None,
+        }
+    }
+
+    fn settled(before: &[Proved]) -> (Vec<Proved>, bool, u16) {
+        let mut declarations = Vec::with_capacity(before.len() + 1);
+        declarations.extend_from_slice(before);
+        let project = kani::any();
+        let port = any_port();
+        settle(&mut declarations, project, port);
+        (declarations, project, port)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    #[kani::solver(minisat)]
+    fn the_first_declaration_holds_its_port() {
+        let (declarations, project, port) = settled(&[]);
+
+        assert!(declarations == [holding(port, project)]);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    #[kani::solver(minisat)]
+    fn a_second_declaration_names_the_holder_of_its_port() {
+        let first = holding(3000, false);
+
+        let (declarations, project, port) = settled(&[first.clone()]);
+
+        if (port, project) == (first.port, first.project) {
+            assert!(declarations == [first]);
+        } else {
+            let lost_to = (port == first.port).then_some(first.project);
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_declaration_names_the_first_holder_of_its_port() {
+        let first = holding(3000, false);
+        let second = if kani::any() {
+            Declaration {
+                port: 3000,
+                project: true,
+                lost_to: Some(false),
+            }
+        } else {
+            holding(4000, kani::any())
+        };
+
+        let (declarations, project, port) = settled(&[first.clone(), second.clone()]);
+
+        let had = (port, project) == (first.port, first.project)
+            || (port, project) == (second.port, second.project);
+        if had {
+            assert!(declarations == [first, second]);
+        } else {
+            let lost_to = if port == first.port {
+                Some(first.project)
+            } else if port == second.port {
+                Some(second.project)
+            } else {
+                None
+            };
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, second, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_project_on_a_held_port_names_the_first_holder() {
+        let first: Declaration<u8> = Declaration {
+            port: 3000,
+            project: 0,
+            lost_to: None,
+        };
+        let second = Declaration {
+            port: 3000,
+            project: 1,
+            lost_to: Some(0),
+        };
+        let mut declarations = Vec::with_capacity(3);
+        declarations.extend_from_slice(&[first.clone(), second.clone()]);
+        let project: u8 = kani::any();
+        kani::assume(project < 3);
+
+        settle(&mut declarations, project, 3000);
+
+        if project < 2 {
+            assert!(declarations == [first, second]);
+        } else {
+            let added = Declaration {
+                port: 3000,
+                project,
+                lost_to: Some(0),
+            };
+            assert!(declarations == [first, second, added]);
+        }
+    }
 }
 
 #[cfg(test)]
