@@ -34,7 +34,7 @@ pub fn for_notice(notice: &Notice) -> Message {
         "fixes it"
     };
     Message {
-        title: format!("jiyu: {} stopped working", notice.item.name()),
+        title: format!("jiyu: {} stopped working", notice.item.title()),
         body: format!("{}\nClick to copy `{fix}`, which {does}.", notice.cause),
         copy: fix.to_owned(),
     }
@@ -170,7 +170,7 @@ mod tests {
             item: Item::Trust,
             cause: "browsers do not trust jiyu's root CA and will warn".into(),
         });
-        assert_eq!(message.title, "jiyu: trust stopped working");
+        assert_eq!(message.title, "jiyu: Trust stopped working");
         assert_eq!(message.copy, "jiyu trust");
         assert!(message.body.ends_with("which fixes it."), "{}", message.body);
     }

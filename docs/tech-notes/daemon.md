@@ -9,8 +9,9 @@ SMAppService は app bundle を前提とするため、CLI では使用できま
 Linux では `systemctl --user enable` を使用します。
 開発機の graphical login であれば、linger は不要です。
 
-制御ソケットの置き場所は、Linux では `$XDG_RUNTIME_DIR` (0700) です。
-macOS には確立した単一の慣習が無いため、短いパスを選びます。
+制御ソケットの置き場所は、OS によらず `~/.local/state/jiyu/run/` (0700) です。
+`XDG_RUNTIME_DIR` は読みません。
+ssh、cron、`sudo -u` のシェルには無いことがあり、systemd のデーモンと CLI で場所がずれるためです。
 Unix ドメインソケットのパス長には macOS で 104、Linux で 108 バイトの制限があり、深いパスで超過する事故が知られています。
 Unix ドメインソケット上で HTTP と JSON をやり取りする例は、axum が公式に提供しています。
 

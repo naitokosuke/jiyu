@@ -72,6 +72,19 @@ impl Item {
         }
     }
 
+    pub fn title(self) -> &'static str {
+        match self {
+            Item::Trust => "Trust",
+            Item::StandardPorts => "Standard ports",
+            Item::Autostart => "Daemon",
+            Item::Notifications => "Notifications",
+            Item::ShellHook => "SSR trust",
+            Item::NameResolution => "Name resolution",
+            Item::Network => "Local network",
+            Item::Interception => "Interception",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Item> {
         Item::ALL.into_iter().find(|item| item.name() == name)
     }
@@ -426,6 +439,42 @@ mod tests {
             assert_eq!(Item::from_name(item.name()), Some(item), "{}", item.name());
         }
         assert_eq!(Item::from_name("quantum entanglement"), None);
+    }
+
+    #[test]
+    fn a_rows_name_stays_what_the_control_api_has_sent_since_v0_2_0() {
+        let names = Item::ALL.map(Item::name);
+        assert_eq!(
+            names,
+            [
+                "trust",
+                "standard ports",
+                "start at login",
+                "notifications",
+                "shell hook",
+                "name resolution",
+                "local network",
+                "interception",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rows_title_is_what_jiyu_doctor_calls_the_part() {
+        let titles = Item::ALL.map(Item::title);
+        assert_eq!(
+            titles,
+            [
+                "Trust",
+                "Standard ports",
+                "Daemon",
+                "Notifications",
+                "SSR trust",
+                "Name resolution",
+                "Local network",
+                "Interception",
+            ]
+        );
     }
 
     #[test]

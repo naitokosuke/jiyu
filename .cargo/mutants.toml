@@ -1,7 +1,1 @@
-# cargo-mutants (docs/design/README.md, 検証の方針).
-#
-# The Kani harnesses under `mod verification` are compiled by `cargo kani`
-# only, so `cargo test` cannot notice a mutant in them: every one would be
-# reported MISSED and say nothing. Their strength is checked by weakening
-# an assertion by hand and watching the proof fail.
 exclude_re = ["verification::"]
