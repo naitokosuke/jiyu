@@ -1,16 +1,3 @@
-//! Sharing the URLs on the local network (ADR 0012, ADR 0034).
-//!
-//! While `lan = true`, every name is served a second time as one `.local`
-//! label, on ports 80 and 443 of the interfaces it is announced on, under
-//! the network CA, and the running ones are announced over mDNS with this
-//! machine's addresses.
-//! The `.localhost` names stay on the loopback: the sockets here answer for
-//! the shared names only.
-//!
-//! Everything is looked at again every few seconds — the setting, the
-//! addresses, what the network said back — so turning it on or off, and a
-//! new Wi-Fi network, need nothing from the user.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
