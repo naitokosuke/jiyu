@@ -101,7 +101,7 @@ pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
         .as_ref()
         .map_or_else(|| root.join("jiyu.toml"), |file| file.path.clone());
     let text = before.as_ref().map_or("", |file| file.text.as_str());
-    let written = crate::config::with_origin(&path, text, api, origin).with_context(|| {
+    let written = approval::with_origin(&path, text, api, origin).with_context(|| {
         format!(
             "{} is written in a way jiyu cannot add a line to; write `origin = \"{origin}\"` under \
              `[rewrite.{api}]` there yourself",
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Approved);
         let records = approval::load_from(&jiyu.path().join("data/approvals.json"));
         let approved = approval::approved(&records, root.path()).expect("still approved");
-        let rules = crate::config::project_settings(&approved.path, &approved.text).approved();
+        let rules = approved.settings().proxy();
         assert_eq!(
             rules.rewrites["api"].origin.as_deref(),
             Some("http://localhost:3000")
