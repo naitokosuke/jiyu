@@ -148,6 +148,7 @@ fn dev_clients(connect: Duration, owners: &crate::owner::Slot, connections: DevC
         .wrap_connector(connector.clone());
     let mut builder = Client::builder(TokioExecutor::new());
     builder
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
         .pool_max_idle_per_host(IDLE_DEV_CONNECTIONS_PER_HOST)
         .pool_timer(TokioTimer::new());
     (builder.build(connector), builder.build(tls))
