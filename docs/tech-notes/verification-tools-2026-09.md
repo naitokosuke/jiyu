@@ -661,6 +661,23 @@ cargo-mutants は、基準の実行時間から上限を自動で決めます。
 一つの変異がワークスペース全体のテストを一度回すため、crate 全体を回す定期実行は一時間では終わりません。
 そこで、`timeout-minutes` を 180 にしました。
 
+## 手元の `cargo xtask mutants`
+
+`cargo xtask mutants` は、PR の `mutants` ジョブと同じ変異を、push の前に手元で試します。
+比べる相手は `origin/main` で、ジョブが `origin/<base>` を読むのに合わせて、リモートの写しを読みます。
+そのため、先に `git fetch` します。
+差分は、ブランチが分かれた点から作業ツリーまでとし、コミットしていない変更も含めます。
+cargo-mutants は見つけたファイルと合わない差分を拒み、このコマンドはコミットの前にも使うためです。
+差分が `crates/jiyu-core` に触れていなければ、何もしません。
+ジョブもこのパスでだけ動き、変異は `jiyu-core` のものだけだからです。
+
+試し方はジョブと同じ二段です。
+まず `jiyu-core` 自身のテストで試し、捕まえられなかった変異だけを `--iterate --test-workspace=true --timeout 120` でワークスペース全体のテストにかけます。
+cargo-mutants の終了コードは、2 が生存、3 が時間切れです。
+ワークスペース全体のテストでの時間切れは、捕まえたものと数えます。
+その変異では、テストが通ることがないためです。
+二段目で生存した変異は、終了コードではなく `mutants.out/missed.txt` から読みます。
+
 ## 出典
 
 * [Rust の cargo-mutants、proptest、kani、miri を組み合わせた検証](https://zenn.dev/mizchi/articles/rust-mutants-proptest-kani) (道具の順序、参照モデル、長さ 0 の操作、harness 自身の変異)

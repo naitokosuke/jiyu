@@ -2,6 +2,8 @@
 //! startup file (ADR 0009).
 
 use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -244,17 +246,17 @@ pub fn not_sourced(missing: &[&str]) -> String {
 }
 
 pub fn is_installed(home: &Path, shell: Shell) -> bool {
-    fs::read_to_string(startup_file(home, shell)).is_ok_and(|text| text.contains(MARKER))
+    read(&startup_file(home, shell)).is_ok_and(|bytes| bytes.is_some_and(|b| holds_marker(&b)))
 }
 
 pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Installed> {
     let path = startup_file(home, shell);
-    let mut text = fs::read_to_string(&path).unwrap_or_default();
-    if text.contains(MARKER) {
+    let mut bytes = read(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .unwrap_or_default();
+    if holds_marker(&bytes) {
         return Ok(Installed::Added(path));
     }
-    // A symlink means another tool (home-manager, a dotfiles manager) owns
-    // the file; writing through it would edit, or fail to edit, their copy.
     if let Some(target) = managed_link(&path, home) {
         return Ok(Installed::Managed {
             path,
@@ -262,16 +264,53 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
             line: startup_line(files, shell),
         });
     }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
     }
-    text.push_str(&startup_line(files, shell));
-    text.push('\n');
+    bytes.extend_from_slice(startup_line(files, shell).as_bytes());
+    bytes.push(b'\n');
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    replace(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
     Ok(Installed::Added(path))
+}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn holds_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.jiyu-{}", std::process::id()));
+    let mode = match fs::metadata(path) {
+        Ok(meta) => meta.permissions().mode() & 0o7777,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => 0o644,
+        Err(err) => return Err(err),
+    };
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -294,26 +333,27 @@ pub enum Removed {
 /// rather than left empty.
 pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
     let path = startup_file(home, shell);
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Some(bytes) = read(&path).with_context(|| format!("reading {}", path.display()))? else {
         return Ok(Removed::NotThere);
     };
-    if !text.contains(MARKER) {
+    if !holds_marker(&bytes) {
         return Ok(Removed::NotThere);
     }
     if let Some(target) = managed_link(&path, home) {
         return Ok(Removed::Managed { path, target });
     }
-    let kept: Vec<&str> = text.lines().filter(|line| !line.contains(MARKER)).collect();
+    let kept: Vec<u8> = bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|line| !holds_marker(line))
+        .flatten()
+        .copied()
+        .collect();
     let ours = shell == Shell::Fish;
-    if ours && kept.iter().all(|line| line.trim().is_empty()) {
+    if ours && kept.iter().all(u8::is_ascii_whitespace) {
         fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         return Ok(Removed::Removed(path));
     }
-    let mut left = kept.join("\n");
-    if !left.is_empty() {
-        left.push('\n');
-    }
-    fs::write(&path, left).with_context(|| format!("writing {}", path.display()))?;
+    replace(&path, &kept).with_context(|| format!("writing {}", path.display()))?;
     Ok(Removed::Removed(path))
 }
 
@@ -692,6 +732,75 @@ mod tests {
         );
         assert!(!is_installed(tmp.path(), Shell::Bash));
         assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
+    }
+
+    #[test]
+    fn installing_keeps_every_byte_of_a_file_that_is_not_utf8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        let path = tmp.path().join(".bashrc");
+        let original = b"export EDITOR=vim\r\n# \x93\xfa\x96\x7b\r\nalias ll='ls -l'".to_vec();
+        fs::write(&path, &original).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        let installed = fs::read(&path).unwrap();
+        let line = format!("\n{}\n", startup_line(&files, Shell::Bash));
+        assert_eq!(installed, [original.as_slice(), line.as_bytes()].concat());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert!(is_installed(tmp.path(), Shell::Bash));
+
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), installed);
+    }
+
+    #[test]
+    fn uninstalling_keeps_every_other_byte_and_line_ending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".bashrc");
+        let before = b"export EDITOR=vim\r\n# \x93\xfa\r\n".to_vec();
+        let after = b"alias ll='ls -l'\r\n".to_vec();
+        let ours = format!(". hook {MARKER}\n");
+        fs::write(
+            &path,
+            [before.as_slice(), ours.as_bytes(), after.as_slice()].concat(),
+        )
+        .unwrap();
+
+        assert!(is_installed(tmp.path(), Shell::Bash));
+        assert!(matches!(
+            uninstall(tmp.path(), Shell::Bash).unwrap(),
+            Removed::Removed(_)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), [before, after].concat());
+        assert!(!is_installed(tmp.path(), Shell::Bash));
+    }
+
+    #[test]
+    fn a_startup_file_that_cannot_be_read_is_an_error_and_is_left_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        let path = tmp.path().join(".bashrc");
+        fs::create_dir(&path).unwrap();
+
+        assert!(install(&files, tmp.path(), Shell::Bash).is_err());
+        assert!(uninstall(tmp.path(), Shell::Bash).is_err());
+        assert!(!is_installed(tmp.path(), Shell::Bash));
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn installing_leaves_no_temporary_file_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        uninstall(tmp.path(), Shell::Bash).unwrap();
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [".bashrc"]);
     }
 
     #[test]

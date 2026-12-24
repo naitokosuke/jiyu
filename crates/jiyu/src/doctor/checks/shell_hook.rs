@@ -51,7 +51,7 @@ fn hook_finding(
         detail
     };
     Finding {
-        title: "SSR trust",
+        title: Item::ShellHook.title(),
         state: state_for(ok, Item::ShellHook),
         detail,
         fix: (missing.len() > managed.len()).then_some(Fix::ShellHook),
