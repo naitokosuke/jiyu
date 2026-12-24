@@ -225,7 +225,7 @@ mod tests {
             health: vec![network_row(true, None)],
             ..jiyu_api::Servers::default()
         };
-        let finding = network_finding(true, Some(&servers));
+        let finding = network_finding(Some(true), Some(&servers));
         assert_eq!(
             finding.detail,
             "shared on the local network\n\
@@ -233,7 +233,7 @@ mod tests {
              https://a-shop.local  for https://a.shop.localhost"
         );
 
-        let off = network_finding(false, None);
+        let off = network_finding(Some(false), None);
         assert_eq!(off.state, State::Declined, "the setting's choice, daemon or not");
     }
 }
