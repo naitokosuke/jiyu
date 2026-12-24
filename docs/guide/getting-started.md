@@ -13,7 +13,7 @@ clone した直後のリポジトリでも、普段の起動コマンドで URL 
 
 ## 動く環境
 
-jiyu が URL を割り当てるのは、macOS 26 以降です。
+jiyu が URL を割り当てるのは、macOS 26 以降と、systemd の利用者のサービスがある Linux です。
 実機で確認してあるのは macOS 27.0 の Apple Silicon だけで、macOS 26 と Intel の Mac は動く見込みにとどまります。
 Linux では、デーモンは起動して開発サーバーも見つかります。
 systemd の利用者のサービスがある環境では、`jiyu init` が jiyu の複製に標準ポートを取る権限を一度だけ sudo で付け、URL を割り当てます。

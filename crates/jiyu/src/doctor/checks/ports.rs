@@ -48,10 +48,18 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                     reserved.port, reserved.project, reserved.port
                 ),
                 (jiyu_api::Standing::Lost { to }, _) => format!(
-                    "port {} is declared by `{}` and by `{to}`, and `{to}` has it; give `{}` a \
-                     number of its own in `projects.{}.rewrite` or in its project config's \
-                     `unified_origin`",
-                    reserved.port, reserved.project, reserved.project, reserved.project
+                    "port {} is declared by `{}` and by `{to}`, and `{to}` {}; give `{}` a \
+                     number of its own in its approved project config's `[unified_origin] origin` \
+                     or `[projects.{}.rewrite] origin` in your own config",
+                    reserved.port,
+                    reserved.project,
+                    if crate::cli::held_for(servers, reserved.port, to) {
+                        "has it"
+                    } else {
+                        "declared it first"
+                    },
+                    reserved.project,
+                    reserved.project
                 ),
             };
             let held = matches!(reserved.standing, jiyu_api::Standing::Held) && beside.is_none();
@@ -160,10 +168,47 @@ mod tests {
         assert!(findings[2].detail.contains("another user"), "{findings:?}");
         assert!(findings[3].detail.contains("`shop` has it"), "{findings:?}");
         assert!(findings[3].detail.contains(".rewrite"), "{findings:?}");
-        assert!(findings[3].detail.contains("`unified_origin`"), "{findings:?}");
+        assert!(
+            findings[3].detail.contains("`[unified_origin] origin`"),
+            "{findings:?}"
+        );
         // None of the three is `--fix`'s: taking a port cuts off whatever
         // is talking to the process that has it.
         assert!(findings.iter().all(|f| f.fix.is_none()));
+    }
+
+    #[test]
+    fn a_lost_port_names_the_first_project_as_its_holder_only_when_jiyu_holds_it() {
+        let servers = jiyu_api::Servers {
+            reserved: vec![
+                jiyu_api::ReservedPort {
+                    port: 3000,
+                    project: "shop".into(),
+                    standing: jiyu_api::Standing::Free,
+                },
+                jiyu_api::ReservedPort {
+                    port: 3000,
+                    project: "admin".into(),
+                    standing: jiyu_api::Standing::Lost { to: "shop".into() },
+                },
+            ],
+            ..jiyu_api::Servers::default()
+        };
+        let findings = reserved_findings(&servers);
+        assert!(!findings[1].detail.contains("`shop` has it"), "{findings:?}");
+        assert!(
+            findings[1]
+                .detail
+                .contains("`admin` and by `shop`, and `shop` declared it first"),
+            "{findings:?}"
+        );
+        assert!(
+            findings[1].detail.contains(
+                "its approved project config's `[unified_origin] origin` or \
+                 `[projects.admin.rewrite] origin` in your own config"
+            ),
+            "{findings:?}"
+        );
     }
 
     #[test]
