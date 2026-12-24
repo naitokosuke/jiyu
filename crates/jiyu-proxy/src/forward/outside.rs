@@ -61,7 +61,9 @@ fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
         .https_or_http()
         .enable_http1()
         .wrap_connector(connector);
-    Client::builder(TokioExecutor::new()).build(connector)
+    Client::builder(TokioExecutor::new())
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+        .build(connector)
 }
 
 /// Where a request goes, as far as the forwards say.
