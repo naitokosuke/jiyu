@@ -350,6 +350,43 @@ async fn a_forward_to_what_is_not_a_url_says_so() {
 }
 
 #[tokio::test]
+async fn a_forward_with_credentials_in_its_url_sends_nothing_and_names_no_secret() {
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://user:secret@127.0.0.1:{}", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    let get = to(PAGE, Method::GET, "/api/cart")
+        .header("cookie", "sid=1")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(
+        body.contains(&format!("https://127.0.0.1:{}", api.port())),
+        "the answer names the upstream: {body}"
+    );
+    assert!(body.contains("user name or password"), "and says why: {body}");
+    assert!(!body.contains("secret"), "{body}");
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the cookie never left");
+}
+
+#[tokio::test]
+async fn a_forward_to_what_is_not_a_url_names_no_secret() {
+    let (proxy, _) = proxy(
+        &[PAGE],
+        "user:secret@dev-api.example.com",
+        BTreeMap::new(),
+        &tls(),
+    )
+    .await;
+    let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("`dev-api.example.com`"), "{body}");
+}
+
+#[tokio::test]
 async fn an_upstream_answer_with_as_many_headers_as_node_sends_is_carried() {
     let tls = tls();
     let (api, _) = api(&tls).await;

@@ -64,7 +64,7 @@ pub(super) fn upgrade_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                      does this, because its development default names http://localhost:<port> and \
                      no https name. In Rails it is config.action_cable.allowed_request_origins:\n\
                      \x20Rails.application.configure do\n\
-                     +  config.action_cable.allowed_request_origins = [/https:\\/\\/.*\\.localhost/]\n\
+                     +  config.action_cable.allowed_request_origins = [/\\Ahttps:\\/\\/([a-z0-9-]+\\.)+localhost\\z/]\n\
                      \x20end\n\
                      If the path is one this dev server does not serve, it answers the same way \
                      and there is nothing to add.",
@@ -213,8 +213,14 @@ mod tests {
         assert!(detail.contains("404"), "{detail}");
         assert!(detail.contains("Origin"), "{detail}");
         assert!(
-            detail.contains("config.action_cable.allowed_request_origins"),
+            detail.contains(
+                r"config.action_cable.allowed_request_origins = [/\Ahttps:\/\/([a-z0-9-]+\.)+localhost\z/]"
+            ),
             "{detail}"
+        );
+        assert!(
+            !detail.contains(r"/https:\/\/.*\."),
+            "an origin matched anywhere in the string lets https://a.localhost.attacker.example in: {detail}"
         );
     }
 }
