@@ -50,6 +50,7 @@ pub async fn register(port: Option<u16>, json: bool) -> anyhow::Result<ExitCode>
 #[derive(Debug, PartialEq, Eq)]
 enum Waited {
     Url(String),
+    NotAssigned(String),
     NothingListens,
     NoDaemon(String),
 }
@@ -57,6 +58,10 @@ enum Waited {
 fn waited_said(port: u16, waited: &Waited) -> String {
     match waited {
         Waited::Url(url) => url.clone(),
+        Waited::NotAssigned(reason) => format!(
+            "The tie is saved, but port {port} gets no URL: {}.",
+            reason.trim_end_matches('.')
+        ),
         Waited::NothingListens => format!(
             "Nothing listens on {port} yet. Its URL appears when something does; \
              `jiyu url` prints it."
@@ -87,15 +92,15 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
             }
             jiyu_api::PortChange::Untie { port }
         }
+        (None, _) if here_now.is_empty() => {
+            crate::report::error(format!(
+                "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
+                dir.display()
+            ));
+            return Ok(ExitCode::FAILURE);
+        }
         (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
         (None, false) => match here_now.as_slice() {
-            [] => {
-                crate::report::error(format!(
-                    "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
-                    dir.display()
-                ));
-                return Ok(ExitCode::FAILURE);
-            }
             [only] => jiyu_api::PortChange::Untie { port: *only },
             several => {
                 crate::report::error(format!(
@@ -171,11 +176,17 @@ async fn wait_for_url(port: u16) -> Waited {
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
+        let mut excluded = None;
         match client::servers(&socket).await {
             Ok(servers) => {
                 if let Some(server) = servers.running.iter().find(|s| s.port == port) {
                     return Waited::Url(server.url.clone());
                 }
+                excluded = servers
+                    .excluded
+                    .into_iter()
+                    .find(|s| s.port == port)
+                    .map(|s| s.reason);
             }
             Err(err) if err.is::<client::NoAnswer>() => {
                 return Waited::NoDaemon(crate::silence::Cause::read().say());
@@ -183,7 +194,7 @@ async fn wait_for_url(port: u16) -> Waited {
             Err(_) => {}
         }
         if std::time::Instant::now() >= deadline {
-            return Waited::NothingListens;
+            return excluded.map_or(Waited::NothingListens, Waited::NotAssigned);
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
@@ -420,6 +431,12 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         Err(rejected) => rejected,
     };
     print!("{}", crate::ca::report(&outcome, &root));
+    if let Err(err) = ssr::Files::locate().and_then(|files| files.write_bundle()) {
+        crate::report::error(format!(
+            "{}; Python, Ruby and curl keep the old CA in repositories until the daemon restarts",
+            crate::report::said(&err)
+        ));
+    }
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
         Ok(ExitCode::SUCCESS)
@@ -752,6 +769,20 @@ mod tests {
         assert!(!said.contains("Nothing listens"), "{said}");
         let said = waited_said(4000, &Waited::NothingListens);
         assert!(said.starts_with("Nothing listens on 4000 yet"), "{said}");
+    }
+
+    #[test]
+    fn a_tie_on_a_port_listed_as_not_assigned_says_why_rather_than_that_nothing_listens() {
+        let said = waited_said(443, &Waited::NotAssigned("the jiyu daemon itself".into()));
+        assert_eq!(
+            said,
+            "The tie is saved, but port 443 gets no URL: the jiyu daemon itself."
+        );
+        let said = waited_said(3000, &Waited::NotAssigned("still checking.".into()));
+        assert_eq!(
+            said,
+            "The tie is saved, but port 3000 gets no URL: still checking."
+        );
     }
 
     #[tokio::test]
