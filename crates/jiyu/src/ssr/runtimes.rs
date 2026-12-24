@@ -24,11 +24,7 @@ pub fn runtimes(trusted: bool) -> Vec<Runtime> {
         });
     }
     if let Some(output) = version_of("go", &["version"]) {
-        let version = output
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("go"))
-            .unwrap_or(&output)
-            .to_owned();
+        let version = go_version(&output).to_owned();
         let problem = go_problem(&version, cfg!(target_os = "macos"), trusted);
         let trust_store = go_reads_only_the_trust_store(&version, cfg!(target_os = "macos"));
         found.push(Runtime {
@@ -66,6 +62,16 @@ fn version_of(program: &str, args: &[&str]) -> Option<String> {
         output.stdout
     };
     Some(String::from_utf8_lossy(&text).trim().to_owned())
+}
+
+fn go_version(output: &str) -> &str {
+    output
+        .split_whitespace()
+        .find_map(|w| {
+            w.strip_prefix("go")
+                .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .unwrap_or(output)
 }
 
 /// `(major, minor, patch)` from a version such as `1.3.2` or `1.27rc1`.
@@ -115,6 +121,18 @@ mod tests {
         assert!(bun_problem("1.3.1").is_some());
         assert!(bun_problem("1.3.2").is_none());
         assert!(bun_problem("1.4.2").is_none());
+    }
+
+    #[test]
+    fn the_go_version_is_the_word_after_go_version() {
+        assert_eq!(go_version("go version go1.27.0 darwin/arm64"), "1.27.0");
+        assert_eq!(go_version("go version go1.26.7 linux/amd64"), "1.26.7");
+        assert_eq!(
+            go_version("go version devel go1.28-6c7b0a2 Tue Dec 1 2026 darwin/arm64"),
+            "1.28-6c7b0a2"
+        );
+        assert!(go_problem(go_version("go version go1.27.0 darwin/arm64"), true, false).is_none());
+        assert!(go_problem(go_version("go version go1.26.7 darwin/arm64"), true, false).is_some());
     }
 
     #[test]
