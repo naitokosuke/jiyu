@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::name::WORKTREE_LABELS;
 use crate::proxy::origin_host;
 
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +106,8 @@ pub fn api_of(page_host: &str, host: &str, path: &str) -> String {
     let page: Vec<&str> = page_host.rsplit('.').collect();
     let labels: Vec<&str> = host.rsplit('.').collect();
     let shared = page.iter().zip(&labels).take_while(|(a, b)| a == b).count();
-    if shared == labels.len() {
+    let own_worktree = 1 + WORKTREE_LABELS;
+    if shared < own_worktree || shared == labels.len() {
         return host.to_owned();
     }
     labels[shared..]
@@ -293,7 +295,10 @@ mod tests {
             api_of("web.main.shop.localhost", "api.main.shop.localhost", "/"),
             "api"
         );
-        assert_eq!(api_of("shop.localhost", "api.shop.localhost", "/"), "api");
+        assert_eq!(
+            api_of("shop.localhost", "api.shop.localhost", "/"),
+            "api.shop.localhost"
+        );
         assert_eq!(
             api_of("main.shop.localhost", "main.shop.localhost", "/api/cart"),
             "/api"
@@ -306,6 +311,30 @@ mod tests {
         for page in ["main.shop.localhost", "fix-cart.shop.localhost"] {
             assert_eq!(api_of(page, "api.dev.example.com", "/v1"), "api.dev.example.com");
         }
+    }
+
+    #[test]
+    fn a_bare_label_names_a_server_of_the_page_s_own_worktree_only() {
+        assert_eq!(
+            api_of("main.shop.localhost", "api.main.shop.localhost", "/v1"),
+            "api"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.shop.localhost", "/v1"),
+            "api.shop.localhost"
+        );
+        assert_eq!(
+            api_of("web.fix-cart.shop.localhost", "api.shop.localhost", "/v1"),
+            "api.shop.localhost"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.fix-cart.shop.localhost", "/v1"),
+            "api.fix-cart.shop.localhost"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.main.blog.localhost", "/v1"),
+            "api.main.blog.localhost"
+        );
     }
 
     #[test]
