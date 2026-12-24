@@ -512,7 +512,7 @@ fn serve_https(
             jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
         );
     }
-    tasks.spawn("following the CA", follow_ca(resolver, ca_dir));
+    tasks.spawn("following the CA", follow_ca(resolver, ca_dir, tld));
     true
 }
 
@@ -533,18 +533,30 @@ fn serve_https(
 /// are deleted and the new ones are not yet written passes by without
 /// anything being swapped in; the next look, a few seconds later, finds the
 /// finished CA.
-async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
+async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, tld: crate::tld::Tld) {
     // Longer than the settings watcher's tick, because this reads and parses
     // three files rather than taking one `stat`, and nothing is waiting on
     // it more urgently: the deadline is the first handshake after a renew,
     // and the two sudo prompts that renew asks for take longer than this.
     const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut warned = false;
     loop {
         tokio::time::sleep(EVERY).await;
-        match jiyu_pki::Authority::load(&dir) {
-            Ok(authority) => {
-                if resolver.adopt(authority) {
-                    tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+        match follow_ca_once(&resolver, &dir, tld) {
+            Ok(Followed::Same) => warned = false,
+            Ok(Followed::Adopted) => {
+                warned = false;
+                tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+            }
+            Ok(Followed::ForAnotherTld) => {
+                if !warned {
+                    warned = true;
+                    tracing::warn!(
+                        dir = %dir.display(),
+                        tld = %tld,
+                        "the CA on disk was made for another TLD, so this daemon keeps issuing from the CA it has; \
+                         `jiyu daemon stop` and `jiyu daemon start` move it onto the new TLD and CA"
+                    );
                 }
             }
             // Expected for a moment while a new CA is being written. A CA
@@ -554,6 +566,29 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
             Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    Same,
+    Adopted,
+    ForAnotherTld,
+}
+
+fn follow_ca_once(
+    resolver: &jiyu_pki::Resolver,
+    dir: &std::path::Path,
+    tld: crate::tld::Tld,
+) -> Result<Followed, jiyu_pki::CaError> {
+    let authority = jiyu_pki::Authority::load(dir)?;
+    if !crate::tld::covers(dir, tld) {
+        return Ok(Followed::ForAnotherTld);
+    }
+    Ok(if resolver.adopt(authority) {
+        Followed::Adopted
+    } else {
+        Followed::Same
+    })
 }
 
 /// Keeps the proxy's rewrites, and what it writes about the requests it
@@ -598,8 +633,47 @@ pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
 
 #[cfg(test)]
 mod tests {
-    use super::owner_check;
+    use super::*;
     use crate::logs::tests::written_while;
+
+    #[test]
+    fn a_ca_is_followed_only_while_it_vouches_for_the_daemons_tld() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        let resolver = jiyu_pki::Resolver::new(
+            jiyu_pki::Authority::load(dir.path()).unwrap(),
+            "localhost",
+            |_| true,
+        );
+        let tld = crate::tld::Tld::LOCALHOST;
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Adopted
+        );
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::ForAnotherTld
+        );
+        let test: crate::tld::Tld = "test".parse().unwrap();
+        let restarted =
+            jiyu_pki::Resolver::new(jiyu_pki::Authority::load(dir.path()).unwrap(), "test", |_| true);
+        assert_eq!(
+            follow_ca_once(&restarted, dir.path(), test).unwrap(),
+            Followed::Same
+        );
+    }
 
     #[test]
     fn the_start_log_names_the_open_files_the_daemon_runs_with() {
