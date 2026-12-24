@@ -84,12 +84,12 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         .as_ref()
         .map(|servers| servers.health_of(Item::StandardPorts).cloned());
     findings.push(match ports {
-        Some(None) => older_daemon("Standard ports"),
+        Some(None) => older_daemon(Item::StandardPorts.title()),
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
             ports_finding(status, state)
         }
-        None => no_daemon("Standard ports"),
+        None => no_daemon(Item::StandardPorts.title()),
     });
 
     let ca_dir = ca::dir()?;

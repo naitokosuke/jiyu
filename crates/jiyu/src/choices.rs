@@ -1,6 +1,3 @@
-//! What the user turned down in `jiyu init` or `jiyu untrust`, and the history of each
-//! degradable item, kept in the data directory.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,11 +16,6 @@ impl Choices {
         Ok(load_choices_from(&choices_path()?))
     }
 
-    /// Records that the user turned `items` down, or accepted them.
-    ///
-    /// Only for when the daemon is not running to be told (`jiyu init`).
-    /// While it runs it owns this file, so that its idea of what the user
-    /// turned down and the file cannot drift apart.
     pub fn set(items: &[Item], declined: bool) -> anyhow::Result<()> {
         let mut choices = Self::load()?;
         for item in items {
@@ -38,9 +30,6 @@ impl Choices {
     }
 }
 
-/// Records what the user accepted or turned down, telling the daemon when
-/// it is running so that it stops announcing a part they turned down at
-/// once, and writing the file itself when it is not (`jiyu init`).
 pub async fn record(items: &[Item], declined: bool) -> anyhow::Result<()> {
     let socket = jiyu_platform::paths::control_socket()?;
     let change = jiyu_api::ChoiceChange {
