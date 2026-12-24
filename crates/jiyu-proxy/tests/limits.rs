@@ -140,3 +140,26 @@ async fn an_upgraded_connection_keeps_its_place_until_it_closes() {
     let (answer, _) = read_for(&mut second, Duration::from_secs(5)).await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
+
+#[tokio::test]
+async fn a_connection_that_sends_nothing_is_closed_and_lets_the_next_one_in() {
+    let proxy = proxy_limited(Limits {
+        connections: 1,
+        header_read: Duration::from_millis(200),
+    })
+    .await;
+    for sent in ["", "PRI * HTTP"] {
+        let mut idle = TcpStream::connect(proxy).await.unwrap();
+        idle.write_all(sent.as_bytes()).await.unwrap();
+        let mut next = TcpStream::connect(proxy).await.unwrap();
+        next.write_all(get("").as_bytes()).await.unwrap();
+
+        let ((answer, ended), (idle_answer, idle_ended)) = tokio::join!(
+            read_for(&mut next, Duration::from_secs(5)),
+            read_for(&mut idle, Duration::from_secs(5)),
+        );
+        assert!(idle_ended, "a connection that sent {sent:?} was left open");
+        assert_eq!(idle_answer, "", "{sent:?}");
+        assert!(ended && answer.starts_with("HTTP/1.1 200"), "{sent:?}: {answer}");
+    }
+}

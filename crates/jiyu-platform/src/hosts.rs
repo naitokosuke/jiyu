@@ -605,6 +605,21 @@ mod properties {
         }
 
         #[test]
+        fn adding_and_removing_keeps_every_other_line_in_order(
+            text in "(\\PC|\n|\t| |# added by jiyu hosts add|127.0.0.1\tx\t){0,40}",
+            names in prop::collection::btree_set(name(), 1..4),
+        ) {
+            fn content(line: &str) -> &str {
+                line.strip_suffix('\n').unwrap_or(line)
+            }
+            let added = with_names(&text, &names).unwrap_or_else(|| text.clone());
+            prop_assert_eq!(registered(&added), registered(&text).union(&names).cloned().collect());
+            let removed = without_jiyus(&added).unwrap_or(added);
+            let kept: Vec<&str> = text.split_inclusive('\n').filter(|line| !is_jiyus(line)).map(content).collect();
+            prop_assert_eq!(removed.split_inclusive('\n').map(content).collect::<Vec<_>>(), kept);
+        }
+
+        #[test]
         fn any_hosts_file_is_read_without_panicking(text in "(\\PC|\\n|\\t){0,120}") {
             for name in registered(&text) {
                 prop_assert!(!name.contains(char::is_whitespace));
