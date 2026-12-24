@@ -646,7 +646,6 @@ name = "jiyu"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
  "clap",
  "http-body-util",
  "hyper",
@@ -699,6 +698,7 @@ dependencies = [
  "jiyu-core",
  "jiyu-pki",
  "jiyu-platform",
+ "libc",
  "proptest",
  "rcgen",
  "rustls",
@@ -713,6 +713,7 @@ version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
+ "jiyu-core",
  "jiyu-platform",
  "rcgen",
  "rustls",
@@ -729,6 +730,7 @@ name = "jiyu-platform"
 version = "0.2.0"
 dependencies = [
  "block2",
+ "jiyu-core",
  "libc",
  "listeners",
  "objc2",
