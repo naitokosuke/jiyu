@@ -124,8 +124,6 @@ pub enum Standing {
     /// Was taken, and nothing listens on it now. jiyu still does not hold
     /// it by itself: `jiyu port --take` does.
     Free,
-    /// Another project declared the same number first, so the number is
-    /// that project's to hold; its own row says whether jiyu holds it.
     Lost { to: String },
 }
 

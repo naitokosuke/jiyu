@@ -12,8 +12,6 @@ pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedSer
     servers.excluded.iter().find(|server| server.port == port)
 }
 
-/// Whether jiyu holds `port` for `project`, which another project's
-/// `Lost { to }` row names as the one the number is for.
 pub fn held_for(servers: &Servers, port: u16, project: &str) -> bool {
     servers
         .reserved
