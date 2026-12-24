@@ -57,7 +57,7 @@ impl fmt::Display for Exclusion {
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
             Exclusion::NotRegistered { commands } => {
-                write!(f, "not started by a registered command")?;
+                write!(f, "not started by a dev command")?;
                 if let Some(ran) = commands.first() {
                     write!(f, " (ran: {ran}")?;
                     if let Some(under) = commands.get(1) {
@@ -65,7 +65,11 @@ impl fmt::Display for Exclusion {
                     }
                     write!(f, ")")?;
                 }
-                Ok(())
+                write!(
+                    f,
+                    " → start it with `jiyu run -- <command>`, add the command to `dev_commands`, \
+                     or tie the port with `jiyu register <port>`"
+                )
             }
             Exclusion::Renamed { title } => write!(
                 f,

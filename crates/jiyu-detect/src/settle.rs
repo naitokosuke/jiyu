@@ -1,12 +1,8 @@
-//! Holding back changes until they have lasted long enough, so short-lived
-//! processes and flapping listeners do not assign and remove URLs.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::candidate::ServerId;
 
-/// How long a change must last before it is reported (ADR 0007).
 pub const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +33,6 @@ impl Settler {
         let seen: BTreeSet<ServerId> = seen.into_iter().collect();
         let mut changes = Vec::new();
 
-        // A server that disappears before it settles was short-lived; forget it.
         self.appearing.retain(|id, _| seen.contains(id));
         for &id in &seen {
             if self.reported.contains(&id) {
@@ -68,21 +63,12 @@ impl Settler {
         self.reported.contains(&id)
     }
 
-    /// Forgets `id`, so that a server still listening is reported as having
-    /// appeared again.
-    ///
-    /// For when what jiyu makes of a server changes while the server itself
-    /// does not: tying its port to a directory by hand, or untying it
-    /// (ADR 0024). Without this the settler sees no change and nothing is
-    /// reported until the server restarts.
     pub fn forget(&mut self, id: ServerId) {
         self.reported.remove(&id);
         self.appearing.remove(&id);
         self.vanishing.remove(&id);
     }
 
-    /// When the next pending change will have settled, so the caller can
-    /// scan again then instead of waiting for the regular interval.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.appearing
             .values()
