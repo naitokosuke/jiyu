@@ -49,7 +49,7 @@ impl Proxy {
     }
 
     /// Where a request to the reserved `port` goes.
-    pub(super) fn deliver(&self, port: u16, path_and_query: &str) -> Delivery {
+    pub(super) fn deliver(&self, port: u16, path_and_query: &str, form: Option<&str>) -> Delivery {
         let by_host = self.unified.load();
         let routes = self.routes.load();
         let mut callbacks = Vec::new();
@@ -65,7 +65,7 @@ impl Proxy {
         }
         candidates.sort();
         self.logins()
-            .deliver(path_and_query, &callbacks, &candidates, Instant::now())
+            .deliver_posted(path_and_query, form, &callbacks, &candidates, Instant::now())
     }
 
     fn logins(&self) -> std::sync::MutexGuard<'_, Logins> {
@@ -117,11 +117,15 @@ impl Converted {
             .get_all(header::SET_COOKIE)
             .iter()
             .map(|sent| {
-                let kept = sent
-                    .to_str()
-                    .ok()
-                    .and_then(unified::cookie)
-                    .and_then(|cookie| HeaderValue::from_str(&cookie).ok());
+                let text: String = sent.as_bytes().iter().copied().map(char::from).collect();
+                let kept = unified::cookie(&text)
+                    .and_then(|cookie| {
+                        cookie
+                            .chars()
+                            .map(|c| u8::try_from(c).ok())
+                            .collect::<Option<Vec<u8>>>()
+                    })
+                    .and_then(|bytes| HeaderValue::from_bytes(&bytes).ok());
                 changed |= kept.is_some();
                 kept.unwrap_or_else(|| sent.clone())
             })
@@ -132,5 +136,42 @@ impl Converted {
                 headers.append(header::SET_COOKIE, cookie);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answered(sent: &[&[u8]]) -> Vec<Vec<u8>> {
+        let mut headers = HeaderMap::new();
+        for cookie in sent {
+            headers.append(header::SET_COOKIE, HeaderValue::from_bytes(cookie).unwrap());
+        }
+        Converted { browser_origin: None }.answer(&mut headers);
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.as_bytes().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn a_cookie_whose_value_is_utf_8_loses_its_domain_like_any_other() {
+        assert_eq!(
+            answered(&[
+                "name=山田; Domain=dev-api.example.com; Path=/".as_bytes(),
+                b"sid=1; Domain=example.com"
+            ]),
+            ["name=山田; Path=/".as_bytes(), b"sid=1"]
+        );
+    }
+
+    #[test]
+    fn a_cookie_with_bytes_that_are_not_utf_8_keeps_them_and_loses_its_domain() {
+        assert_eq!(
+            answered(&[b"name=\xff\xa0; Domain=example.com; SameSite=None"]),
+            [b"name=\xff\xa0; SameSite=None; Secure"]
+        );
     }
 }

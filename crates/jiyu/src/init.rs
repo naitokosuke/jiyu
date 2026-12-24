@@ -93,7 +93,14 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
             ),
         }
         if ports == Ports::Ipv4Only {
-            println!("  launchd could not open ::1, so names that resolve to IPv6 first may not connect.");
+            println!(
+                "  {} could not open ::1, so names that resolve to IPv6 first may not connect.",
+                if cfg!(target_os = "linux") {
+                    "jiyu"
+                } else {
+                    service::MANAGER
+                }
+            );
         }
     } else {
         Choices::set(&[Item::Autostart, Item::StandardPorts], true)?;
@@ -425,9 +432,11 @@ async fn notifications_step(ask: &Asker) -> anyhow::Result<bool> {
 }
 
 fn declined_start_said() -> String {
-    "- Skipped. Without launchd, jiyu has no ports 80 and 443, so it gives out no URLs.\n  \
-     Run `jiyu init` again, or `jiyu doctor --fix`, when you want jiyu.\n"
-        .to_owned()
+    format!(
+        "- Skipped. Without {}, jiyu has no ports 80 and 443, so it gives out no URLs.\n  \
+         Run `jiyu init` again, or `jiyu doctor --fix`, when you want jiyu.\n",
+        service::MANAGER
+    )
 }
 
 fn closing(notifies: bool, hook_added: bool) -> String {
@@ -628,8 +637,9 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         }
         Starting::ByHand => {
             eprintln!(
-                "A jiyu daemon started with `jiyu daemon run` is running, and launchd cannot start one \
-                 beside it; stop it with Ctrl-C where it runs, then run `jiyu daemon start` again."
+                "A jiyu daemon started with `jiyu daemon run` is running, and {} cannot start one \
+                 beside it; stop it with Ctrl-C where it runs, then run `jiyu daemon start` again.",
+                service::MANAGER
             );
             return Ok(ExitCode::FAILURE);
         }
@@ -663,11 +673,7 @@ pub async fn start() -> anyhow::Result<ExitCode> {
     if let Err(err) = service::bootstrap(&plist)? {
         anyhow::bail!(
             "{} refused to start jiyu: {err}; `jiyu doctor --fix` registers the daemon again",
-            if cfg!(target_os = "linux") {
-                "systemd"
-            } else {
-                "launchd"
-            }
+            service::MANAGER
         );
     }
     wait_for_daemon(&socket).await?;
@@ -717,7 +723,10 @@ fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result
     if let Err(err) = refused
         && still_loaded
     {
-        anyhow::bail!("launchd refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job");
+        anyhow::bail!(
+            "{} refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job",
+            service::MANAGER
+        );
     }
     Ok(())
 }
@@ -938,6 +947,7 @@ mod tests {
         assert!(said.contains("`jiyu doctor --fix`"), "{said}");
         assert!(said.contains("`jiyu init`"), "{said}");
         assert!(!said.contains("daemon run"), "{said}");
+        assert!(said.contains(service::MANAGER), "{said}");
     }
 
     #[test]
