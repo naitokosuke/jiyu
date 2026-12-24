@@ -59,7 +59,9 @@ Docker Desktop が公開するポートは、ユーザー所有の `com.docker.b
 ただし、その作業ディレクトリはプロジェクトと無関係です。
 コンテナとの対応付けには、Docker Engine API の併用が必要です。
 
-crate は、列挙とプロセス名に listeners、作業ディレクトリに sysinfo、Git 情報に gix を使用します。
+待ち受けの列挙とプロセス名は、macOS では jiyu が自分で読み、Linux では listeners を使用します。
+作業ディレクトリには sysinfo を使用します。
+Git 情報は crate を使わず、`.git` の中のファイルを直接読みます ([依存の見直し](../tech-notes/dependencies-2026-09.md))。
 netstat2 はプロセス名を返しません。
 libproc crate の作業ディレクトリの取得は、macOS のビルドで未実装のエラーを返します。
 
