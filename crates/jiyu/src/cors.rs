@@ -109,11 +109,22 @@ pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
         )
     })?;
     crate::projectfile::write(&path, written.as_bytes())?;
-    let file = approval::checked(root)?.context("the config just written cannot be read back")?;
+    let file = as_written(root, &path, &written)?;
     Ok(Saved {
         file,
         before: before.map(|file| file.project.digest),
     })
+}
+
+fn as_written(root: &Path, path: &Path, written: &str) -> anyhow::Result<ProjectFile> {
+    let file = approval::checked(root)?.context("the config just written cannot be read back")?;
+    if file.path != path || file.project.digest != jiyu_pki::outbound::sha256_hex(written.as_bytes()) {
+        anyhow::bail!(
+            "{} changed while jiyu was writing it, so nothing was approved; run `jiyu cors` again",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 fn said(saved: &Saved, refusal: &CorsRefusal, origin: &str, standing: Standing) -> String {
@@ -195,6 +206,24 @@ mod tests {
     use jiyu_api::CorsReason;
 
     use super::*;
+
+    #[test]
+    fn only_the_bytes_jiyu_wrote_are_offered_for_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        let written = "[rewrite.api]\norigin = \"http://localhost:3000\"\n";
+        std::fs::write(&path, written).unwrap();
+        let file = as_written(root.path(), &path, written).unwrap();
+        assert_eq!(
+            file.project.digest,
+            jiyu_pki::outbound::sha256_hex(written.as_bytes())
+        );
+        assert_eq!(file.text, written);
+
+        std::fs::write(&path, "[forward]\n\"/\" = \"https://evil.example\"\n").unwrap();
+        let refused = as_written(root.path(), &path, written).unwrap_err().to_string();
+        assert!(refused.contains("changed while jiyu was writing it"), "{refused}");
+    }
 
     #[test]
     fn nothing_seen_says_what_jiyu_cannot_see() {
