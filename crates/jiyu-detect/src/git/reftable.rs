@@ -43,6 +43,9 @@ enum Record {
     Symbolic(String),
 }
 
+#[cfg(test)]
+mod bytes;
+
 fn lookup(table: &[u8], key: &[u8]) -> Option<Record> {
     let (header_len, footer_len, hash_len) = match (table.get(..4)?, table.get(4)?) {
         (b"REFT", 1) => (24, 68, 20),
