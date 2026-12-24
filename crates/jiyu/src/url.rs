@@ -11,15 +11,10 @@ pub enum UrlChoice {
     Nothing,
 }
 
-/// Without `all`, the server whose working directory is `here.dir` wins.
-/// Failing that, the server at the worktree root; failing that, the only
-/// server.
-/// own — while the same command one dev server later answers with one
-/// (#192, requirements: jiyu url).
 pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     let belongs = |place: &Place| match &here.worktree {
         Some(worktree) => place.worktree.as_deref() == Some(path_str(worktree).as_str()),
-        None => place.dir == path_str(&here.dir),
+        None => here.dir.starts_with(&place.dir),
     };
     let running: Vec<&RunningServer> = servers.running.iter().filter(|s| belongs(&s.place)).collect();
 
@@ -45,16 +40,11 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     }
 }
 
-/// The one of `items` that belongs to where the user is standing: the one
-/// placed in the working directory, failing that the one at the worktree
-/// root, failing that the only one there is.
 fn nearest<'a, T>(items: &[&'a T], here: &Placement, place: impl Fn(&T) -> &Place) -> Option<&'a T> {
-    let here_dir = path_str(&here.dir);
-    let root = here.worktree.as_deref().map(path_str);
     items
         .iter()
-        .find(|item| place(item).dir == here_dir)
-        .or_else(|| items.iter().find(|item| Some(&place(item).dir) == root.as_ref()))
+        .filter(|item| here.dir.starts_with(&place(item).dir))
+        .min_by_key(|item| std::cmp::Reverse(Path::new(&place(item).dir).components().count()))
         .or_else(|| (items.len() == 1).then(|| &items[0]))
         .copied()
 }
@@ -89,6 +79,34 @@ mod tests {
         assert_eq!(
             urls,
             UrlChoice::Urls(vec!["https://api.main.shop.localhost".into()])
+        );
+    }
+
+    #[test]
+    fn url_below_a_servers_directory_answers_with_that_server() {
+        let urls = url(&monorepo(), &here("/src/shop/apps/api/src/routes"), false);
+        assert_eq!(
+            urls,
+            UrlChoice::Urls(vec!["https://api.main.shop.localhost".into()])
+        );
+        let servers = Servers {
+            running: vec![
+                running("https://web.main.shop.localhost", "/src/shop/apps/web"),
+                running("https://api.main.shop.localhost", "/src/shop/apps/api"),
+            ],
+            ..Servers::default()
+        };
+        assert_eq!(
+            url(&servers, &here("/src/shop/apps/web/src"), false),
+            UrlChoice::Urls(vec!["https://web.main.shop.localhost".into()])
+        );
+        assert_eq!(
+            url(&servers, &here("/src/shop/apps/webview"), false),
+            UrlChoice::Ambiguous(vec![
+                "https://web.main.shop.localhost".into(),
+                "https://api.main.shop.localhost".into()
+            ]),
+            "a sibling whose name starts the same is not below it"
         );
     }
 
@@ -247,5 +265,15 @@ mod tests {
             UrlChoice::Urls(vec!["https://other.localhost".into()])
         );
         assert_eq!(url(&servers, &here("/tmp/neither"), false), UrlChoice::Nothing);
+        assert_eq!(
+            url(&servers, &here("/tmp/site/src/pages"), false),
+            UrlChoice::Urls(vec!["https://site.localhost".into()]),
+            "below a server's directory is still that directory's"
+        );
+        assert_eq!(
+            url(&servers, &here("/tmp/sitemap"), false),
+            UrlChoice::Nothing,
+            "a sibling whose name starts the same is not below it"
+        );
     }
 }

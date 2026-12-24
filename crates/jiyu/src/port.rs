@@ -163,6 +163,9 @@ fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String)
 }
 
 #[cfg(test)]
+mod asking;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use jiyu_api::{ExcludedServer, Place, RunningServer};
