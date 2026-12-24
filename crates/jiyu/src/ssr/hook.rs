@@ -29,34 +29,35 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// So `_jiyu_ca_stale` runs at each prompt and does the least that can
 /// notice: it looks at the three variables, and only when one of them still
 /// names the bundle does it ask the filesystem whether the bundle is there.
-///
-/// appended, once — the guard is a match on the entry, so a shell that
-/// inherited it from its parent and then changed directory does not grow
-/// the list a second time. Nothing has to undo it when jiyu goes away: an
-/// entry for a TLD nothing answers costs a name lookup nobody makes,
-/// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root, shell);
     let bundle = quote(&files.bundle, shell);
     let repos = quote(&files.repos, shell);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
-    let bypass = super::proxy::entry(crate::tld::current().as_str());
+    let tld = crate::tld::current().as_str();
+    let bypass = super::proxy::entry(tld);
     match shell {
         Shell::Zsh => format!(
             r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    [[ -z ${{(P)v-}} && -r $root ]] && export $v=$root
+    if [[ -r $root ]]; then
+      [[ -z ${{(P)v-}} ]] && export $v=$root
+    elif [[ ${{(P)v-}} == "$root" ]]; then
+      unset $v
+    fi
   done
   np=${{NO_PROXY-}}
   if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
-  case ",$np," in
-    *",{bypass},"*) ;;
-    *) np=${{np:+$np,}}{bypass} ;;
+  case ",${{np// /}}," in
+    *",*,"*|*",{tld},"*|*",{bypass},"*) ;;
+    *)
+      np=${{np:+$np,}}{bypass}
+      export NO_PROXY=$np no_proxy=$np
+      ;;
   esac
-  export NO_PROXY=$np no_proxy=$np
   if [[ -r $repos ]]; then
     here=${{PWD:A}}
     while IFS= read -r dir; do
@@ -77,7 +78,13 @@ _jiyu_ca_env() {{
   done
 }}
 _jiyu_ca_stale() {{
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{(P)v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{(P)v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -96,15 +103,21 @@ _jiyu_ca_env
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    if [[ -z ${{!v-}} && -r $root ]]; then export "$v=$root"; fi
+    if [[ -r $root ]]; then
+      if [[ -z ${{!v-}} ]]; then export "$v=$root"; fi
+    elif [[ ${{!v-}} == "$root" ]]; then
+      unset "$v"
+    fi
   done
   np=${{NO_PROXY-}}
   if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
-  case ",$np," in
-    *",{bypass},"*) ;;
-    *) np=${{np:+$np,}}{bypass} ;;
+  case ",${{np// /}}," in
+    *",*,"*|*",{tld},"*|*",{bypass},"*) ;;
+    *)
+      np=${{np:+$np,}}{bypass}
+      export NO_PROXY="$np" no_proxy="$np"
+      ;;
   esac
-  export NO_PROXY="$np" no_proxy="$np"
   if [[ -r $repos ]]; then
     here=$(pwd -P)
     while IFS= read -r dir; do
@@ -127,7 +140,13 @@ _jiyu_ca_env() {{
 }}
 _jiyu_ca_env_prompt() {{
   if [[ $PWD != "${{_jiyu_ca_env_pwd-}}" ]]; then _jiyu_ca_env; return; fi
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{!v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{!v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -149,8 +168,12 @@ function _jiyu_ca_env --on-variable PWD
     set -l bundle {bundle}
     set -l repos {repos}
     for v in {adding}
-        if test -z "$$v"; and test -r $root
-            set -gx $v $root
+        if test -r $root
+            if test -z "$$v"
+                set -gx $v $root
+            end
+        else if test "$$v" = "$root"
+            set -e $v
         end
     end
     set -l np $NO_PROXY
@@ -161,15 +184,16 @@ function _jiyu_ca_env --on-variable PWD
             set np "$np,$no_proxy"
         end
     end
-    if not string match -q -- '*,{bypass},*' ",$np,"
+    set -l listed (string split -- , "$np" | string trim)
+    if not contains -- '*' $listed; and not contains -- {tld} $listed; and not contains -- {bypass} $listed
         if test -z "$np"
             set np {bypass}
         else
             set np "$np,{bypass}"
         end
+        set -gx NO_PROXY $np
+        set -gx no_proxy $np
     end
-    set -gx NO_PROXY $np
-    set -gx no_proxy $np
     set -l inside 0
     if test -r $repos
         set -l here (builtin pwd -P)
@@ -202,7 +226,16 @@ function _jiyu_ca_env --on-variable PWD
     end
 end
 function _jiyu_ca_stale --on-event fish_prompt
+    set -l root {root}
     set -l bundle {bundle}
+    for v in {adding}
+        if test "$$v" = "$root"
+            if not test -r $root
+                _jiyu_ca_env
+            end
+            break
+        end
+    end
     for v in {replacing}
         if test "$$v" = "$bundle"
             if not test -r $bundle
@@ -556,6 +589,41 @@ mod tests {
 
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_prompt_lets_go_of_the_adding_variables_when_the_root_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let root = files.root.display().to_string();
+
+        for shell in Shell::ALL {
+            let prompt = match shell {
+                Shell::Zsh => "for f in $precmd_functions; do $f; done",
+                Shell::Bash => r#"eval "$PROMPT_COMMAND""#,
+                Shell::Fish => "function __fish_on_interactive; end; emit fish_prompt",
+            };
+            let print = r#"echo "$NODE_EXTRA_CA_CERTS|$DENO_CERT""#;
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let Some(set) = run(shell, &files, &elsewhere, &[], &format!("{prompt}; {print}")) else {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            };
+            assert_eq!(set.trim(), format!("{root}|{root}"), "{}", shell.name());
+
+            let script = format!("rm -f '{root}'; {prompt}; {print}");
+            let gone = run(shell, &files, &elsewhere, &[], &script).unwrap();
+            assert_eq!(gone.trim(), "|", "{}", shell.name());
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let mine = [("NODE_EXTRA_CA_CERTS", "/mine.pem")];
+            let kept = run(shell, &files, &elsewhere, &mine, &script).unwrap();
+            assert_eq!(kept.trim(), "/mine.pem|", "{}", shell.name());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_puts_jiyus_tld_in_the_proxy_bypass_list() {
         let tmp = tempfile::tempdir().unwrap();
         let files = files(&tmp.path().join("data"));
@@ -601,8 +669,61 @@ mod tests {
             // A shell that inherited the entry and then moved does not
             // grow the list a second time.
             let again = format!("cd '{}'; _jiyu_ca_env; {print}", elsewhere.display());
-            let twice = run(shell, &files, &elsewhere, &[("NO_PROXY", &entry)], &again).unwrap();
+            let twice = run(
+                shell,
+                &files,
+                &elsewhere,
+                &[("NO_PROXY", &entry), ("no_proxy", &entry)],
+                &again,
+            )
+            .unwrap();
             assert_eq!(twice.trim(), format!("{entry}|{entry}"), "{}", shell.name());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_hook_leaves_a_list_that_already_lets_jiyus_names_past_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let tld = crate::tld::current().as_str();
+        let entry = super::super::proxy::entry(tld);
+
+        for shell in Shell::ALL {
+            let print = r#"echo "$NO_PROXY|$no_proxy""#;
+            if run(shell, &files, &elsewhere, &[], "true").is_none() {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            }
+            for list in [
+                "*".to_owned(),
+                tld.to_owned(),
+                entry.clone(),
+                format!(".corp, {entry}"),
+                format!("{tld},.corp"),
+            ] {
+                assert_eq!(
+                    super::super::proxy::bypass(Some(&list), tld),
+                    None,
+                    "the other routes leave {list:?} alone too"
+                );
+                let upper = run(shell, &files, &elsewhere, &[("NO_PROXY", &list)], print).unwrap();
+                assert_eq!(
+                    upper.trim_end(),
+                    format!("{list}|"),
+                    "{} with {list:?}",
+                    shell.name()
+                );
+                let lower = run(shell, &files, &elsewhere, &[("no_proxy", &list)], print).unwrap();
+                assert_eq!(
+                    lower.trim_end(),
+                    format!("|{list}"),
+                    "{} with {list:?}",
+                    shell.name()
+                );
+            }
         }
     }
 
