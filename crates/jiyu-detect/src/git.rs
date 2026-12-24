@@ -318,7 +318,12 @@ fn presence_of(worktree: Option<&Path>, branch: Option<&str>, dir: &Path, device
         return missing(device, device_under(worktree));
     }
     match (branch, common_git_dir(worktree)) {
-        (Some(branch), Some(common)) if branch_is_gone(&common, branch) => Presence::Gone,
+        (Some(branch), Some(common))
+            if branch_is_gone(&common, branch)
+                && checked_out(worktree) != CheckedOut::Branch(branch.to_owned()) =>
+        {
+            Presence::Gone
+        }
         _ => Presence::Present,
     }
 }
@@ -653,6 +658,30 @@ mod tests {
 
         git(&root, &["worktree", "remove", linked.to_str().unwrap()]);
         assert!(is_gone(Some(&linked), Some("fix/cart"), &linked));
+    }
+
+    #[test]
+    fn a_checked_out_branch_with_no_commit_yet_is_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("fresh");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        let root = canonical(&root);
+        assert!(!root.join(".git/refs/heads/main").exists());
+        assert!(!is_gone(Some(&root), Some("main"), &root));
+
+        fs::write(root.join("README"), "x").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        git(&root, &["switch", "-q", "--orphan", "gh-pages"]);
+        assert!(!is_gone(Some(&root), Some("gh-pages"), &root));
+        assert!(!is_gone(Some(&root), Some("main"), &root));
+
+        git(&root, &["switch", "-q", "main"]);
+        assert!(
+            is_gone(Some(&root), Some("gh-pages"), &root),
+            "a branch nobody checked out and nobody committed to is not there"
+        );
     }
 
     #[test]
