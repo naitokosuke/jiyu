@@ -65,6 +65,7 @@ pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
+const INSPECTION_PATIENCE: Duration = Duration::from_secs(2);
 
 struct Suspect {
     addr: SocketAddr,
@@ -148,6 +149,7 @@ fn dev_clients(connect: Duration, owners: &crate::owner::Slot, connections: DevC
         .wrap_connector(connector.clone());
     let mut builder = Client::builder(TokioExecutor::new());
     builder
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
         .pool_max_idle_per_host(IDLE_DEV_CONNECTIONS_PER_HOST)
         .pool_timer(TokioTimer::new());
     (builder.build(connector), builder.build(tls))
@@ -429,13 +431,15 @@ impl Proxy {
         }
         if err.is_connect() {
             self.mark_suspect(host, addr);
+            return self.unavailable(host, Situation::NotAnswering, navigation);
         }
-        self.unavailable(host, Situation::NotAnswering, navigation)
+        self.unavailable(host, Situation::AnsweredBadly, navigation)
     }
 
     fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
-            return guide::page(host, situation, self.routes.load().running_hosts());
+            let routes = self.routes.load();
+            return guide::page(host, situation, routes.running_hosts(), self.routes.version());
         }
         match situation {
             Situation::Unassigned => text(
@@ -449,6 +453,10 @@ impl Proxy {
             Situation::NotAnswering => text(
                 StatusCode::BAD_GATEWAY,
                 &format!("The dev server for {host} is not answering.\n"),
+            ),
+            Situation::AnsweredBadly => text(
+                StatusCode::BAD_GATEWAY,
+                &format!("The dev server for {host} sent an answer jiyu could not read.\n"),
             ),
         }
     }
@@ -467,7 +475,11 @@ fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Bo
         );
     }
     if req.uri().path() == guide::EVENTS_PATH && req.method() == Method::GET {
-        return guide::events(proxy.routes.clone(), host);
+        return guide::events(
+            proxy.routes.clone(),
+            host,
+            guide::Waiting::from_query(req.uri().query()),
+        );
     }
     text(StatusCode::NOT_FOUND, "Not found.\n")
 }
@@ -711,6 +723,9 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
         Ok(authority) => authority.host,
         Err(body) => return text(StatusCode::BAD_REQUEST, body),
     };
+    if let Some(res) = asterisk_form(req) {
+        return res;
+    }
     let path = path_and_query(req.uri());
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
         return text(
@@ -722,6 +737,24 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     *res.status_mut() = StatusCode::TEMPORARY_REDIRECT;
     res.headers_mut().insert(header::LOCATION, location);
     res
+}
+
+fn asterisk_form<B>(req: &Request<B>) -> Option<Response<Body>> {
+    if req
+        .uri()
+        .path_and_query()
+        .is_none_or(|target| target.as_str() != "*")
+    {
+        return None;
+    }
+    Some(if req.method() == Method::OPTIONS {
+        let mut res = Response::new(empty());
+        res.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        res
+    } else {
+        text(StatusCode::BAD_REQUEST, "The target * is only for OPTIONS.\n")
+    })
 }
 
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
@@ -855,6 +888,10 @@ async fn forward(
             StatusCode::MISDIRECTED_REQUEST,
             &format!("This port answers only names under .{}.\n", proxy.tld),
         );
+    }
+
+    if let Some(res) = asterisk_form(&req) {
+        return res;
     }
 
     let hops = hops(req.headers());
@@ -1087,7 +1124,7 @@ async fn forward(
         && might_be_rejection(&res)
     {
         let (parts, body) = res.into_parts();
-        let bytes = match read_capped(body, compat::MAX_BODY).await {
+        let bytes = match read_capped(body, compat::MAX_BODY, INSPECTION_PATIENCE).await {
             Ok(Read::Whole(bytes)) => bytes,
             // Longer than the cap, so the body is sent on as it comes —
             // but what was read of it is still looked at, because a
@@ -1104,7 +1141,7 @@ async fn forward(
             }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
-                return proxy.unavailable(host, Situation::NotAnswering, navigation);
+                return proxy.unavailable(host, Situation::AnsweredBadly, navigation);
             }
         };
         if let Some(page) = proxy.turned_away(host, parts.status, &bytes, pid) {
@@ -1218,27 +1255,22 @@ enum Read {
     Streaming { prefix: Bytes, body: Body },
 }
 
-async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
+async fn read_capped(body: Incoming, cap: usize, patience: Duration) -> Result<Read, hyper::Error> {
+    let deadline = tokio::time::Instant::now() + patience;
     let mut stream = http_body_util::BodyStream::new(body);
     let mut frames: Vec<Frame<Bytes>> = Vec::new();
     let mut read = 0;
-    while let Some(frame) = stream.next().await {
-        let frame = frame?;
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next()).await;
+        let frame = match next {
+            Ok(Some(frame)) => frame?,
+            Ok(None) => break,
+            Err(_) => return Ok(streaming(frames, read, stream)),
+        };
         read += frame.data_ref().map_or(0, Bytes::len);
         frames.push(frame);
         if read > cap {
-            let mut prefix = Vec::with_capacity(read);
-            for frame in &frames {
-                if let Some(data) = frame.data_ref() {
-                    prefix.extend_from_slice(data);
-                }
-            }
-            let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
-            let body = StreamBody::new(buffered.chain(stream)).boxed();
-            return Ok(Read::Streaming {
-                prefix: Bytes::from(prefix),
-                body,
-            });
+            return Ok(streaming(frames, read, stream));
         }
     }
     let mut whole = Vec::with_capacity(read);
@@ -1248,6 +1280,20 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
         }
     }
     Ok(Read::Whole(Bytes::from(whole)))
+}
+
+fn streaming(frames: Vec<Frame<Bytes>>, read: usize, rest: http_body_util::BodyStream<Incoming>) -> Read {
+    let mut prefix = Vec::with_capacity(read);
+    for frame in &frames {
+        if let Some(data) = frame.data_ref() {
+            prefix.extend_from_slice(data);
+        }
+    }
+    let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
+    Read::Streaming {
+        prefix: Bytes::from(prefix),
+        body: StreamBody::new(buffered.chain(rest)).boxed(),
+    }
 }
 
 /// The status is the whole of it. A `Content-Length` is not required: Node
@@ -1807,6 +1853,26 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn the_asterisk_form_is_answered_without_a_redirect() {
+        let asking = |method: Method| {
+            Request::builder()
+                .method(method)
+                .uri("*")
+                .header(header::HOST, "main.shop.localhost")
+                .body(())
+                .unwrap()
+        };
+        let res = redirect_to_https(&asking(Method::OPTIONS));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::LOCATION).is_none());
+        assert_eq!(
+            redirect_to_https(&asking(Method::GET)).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(asterisk_form(&Request::get("/").body(()).unwrap()).is_none());
     }
 
     #[test]

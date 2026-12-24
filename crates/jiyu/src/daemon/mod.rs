@@ -92,19 +92,22 @@ pub async fn run() -> anyhow::Result<u8> {
     // ends in it, and another one comes with a restart (ADR 0032).
     let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
-    let state::Handles {
-        tx,
-        routes,
-        view,
-        records,
-        health_history,
-        tied_ports,
-        approvals,
-        choices: chosen,
-        events,
-        announcements,
-        notices,
-    } = state::spawn_with(
+    let (
+        state::Handles {
+            tx,
+            routes,
+            view,
+            records,
+            health_history,
+            tied_ports,
+            approvals,
+            choices: chosen,
+            events,
+            announcements,
+            notices,
+        },
+        keeping_the_state,
+    ) = state::actor(
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
@@ -116,6 +119,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("keeping the state", keeping_the_state);
     tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
@@ -248,7 +252,14 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let dns_error = dns::start(tld.as_str()).await;
+    let dns_error = match dns::start(tld.as_str()).await {
+        dns::Started::Serving(socket) => {
+            tasks.spawn("answering DNS", dns::serve(socket, tld.as_str()));
+            None
+        }
+        dns::Started::Off => None,
+        dns::Started::Failed(err) => Some(err),
+    };
     tasks.spawn(
         "checking name resolution",
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
@@ -591,6 +602,7 @@ pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
 
 #[cfg(test)]
 mod tests {
+    use super::owner_check;
     use crate::logs::tests::written_while;
 
     #[test]
@@ -605,5 +617,26 @@ mod tests {
         });
         assert!(written.contains("WARN"), "{written}");
         assert!(written.contains("open_files=256"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn the_owner_check_passes_this_processs_own_listener_and_refuses_an_address_nobody_listens_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let _accepted = listener.accept().await.unwrap();
+        let check = owner_check();
+        assert!(
+            check(client.local_addr().unwrap(), client.peer_addr().unwrap()),
+            "a listener of this process, so of this user, is a dev server jiyu may talk to"
+        );
+
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(
+            !check(client.local_addr().unwrap(), held.local_addr().unwrap()),
+            "an address nobody listens on has no owner, so it must not pass"
+        );
     }
 }
