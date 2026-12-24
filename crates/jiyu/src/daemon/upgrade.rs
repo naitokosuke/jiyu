@@ -52,6 +52,7 @@ pub async fn watch(bundle: PathBuf, version: String, handover: Handover) {
         bundle,
         version,
         seen: None,
+        settling: None,
     };
     loop {
         tokio::time::sleep(EVERY).await;
@@ -113,20 +114,30 @@ struct Watcher {
     bundle: PathBuf,
     version: String,
     seen: Option<Fingerprint>,
+    settling: Option<Fingerprint>,
 }
 
 impl Watcher {
     fn round(&mut self) -> io::Result<bool> {
         let now = Fingerprint::of(&self.source)?;
         if self.seen == Some(now) {
+            self.settling = None;
             return Ok(false);
         }
+        if self.seen.is_some() && self.settling != Some(now) {
+            self.settling = Some(now);
+            return Ok(false);
+        }
+        self.settling = None;
         let stale = !bundle::is_built_from(&self.bundle, &self.source)?;
         if stale {
             // The bundle has to hold the new binary before the daemon
             // goes; otherwise launchd starts the old copy again and the
             // upgrade is exactly where it was.
             bundle::install_if_stale(&self.source, &self.bundle, &self.version)?;
+            if Fingerprint::of(&self.source)? != now {
+                return Ok(false);
+            }
         }
         self.seen = Some(now);
         Ok(stale)
@@ -174,6 +185,7 @@ mod tests {
             bundle,
             version: "0.1.0".to_owned(),
             seen: None,
+            settling: None,
         }
     }
 
@@ -192,6 +204,10 @@ mod tests {
         // this is the adversarial case for the cheap check: the same name,
         // the same inode, the same modification time, other contents.
         std::fs::copy("/usr/bin/false", &watcher.source).unwrap();
+        assert!(
+            !watcher.round().unwrap(),
+            "a binary that just changed is given a round to finish being written"
+        );
         assert!(watcher.round().unwrap(), "the upgrade must be seen");
         assert!(
             bundle::is_built_from(&watcher.bundle, &watcher.source).unwrap(),
@@ -258,7 +274,35 @@ mod tests {
         assert_eq!(watcher.seen, seen, "nothing was learned, so nothing is kept");
 
         std::fs::copy("/usr/bin/false", &watcher.source).unwrap();
+        assert!(!watcher.round().unwrap());
         assert!(watcher.round().unwrap(), "the upgrade must still be seen");
+    }
+
+    #[test]
+    fn a_binary_still_being_written_is_never_built_into_the_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("jiyu");
+        std::fs::write(&source, b"jiyu 0.1.0").unwrap();
+        let not_a_bundle = dir.path().join("jiyu.app");
+        std::fs::write(&not_a_bundle, b"").unwrap();
+        let mut watcher = Watcher {
+            seen: Some(Fingerprint::of(&source).unwrap()),
+            source,
+            bundle: not_a_bundle,
+            version: "0.1.0".to_owned(),
+            settling: None,
+        };
+        for written in 1..=5 {
+            std::fs::write(&watcher.source, "x".repeat(written * 1000)).unwrap();
+            assert!(
+                !watcher.round().expect("the bundle was never read"),
+                "round {written} of a binary that keeps changing"
+            );
+        }
+        assert!(
+            watcher.round().is_err(),
+            "once the binary holds still, the next round goes on to the bundle"
+        );
     }
 
     #[test]
