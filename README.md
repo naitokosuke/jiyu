@@ -1,9 +1,15 @@
 # jiyu
 
+> [!WARNING]
+> **jiyu is an experimental project, and distribution is paused until it is finished**
+>
+> There are no published binaries right now: the install script, Homebrew and `jiyu self-update` install nothing
+> Expect breaking changes; to try jiyu, build it from source as shown in [Install](#install)
+
 Stable, named HTTPS URLs for every dev server you run, across all your Git Worktrees, without changing how you start them
 
 jiyu runs on macOS today
-Install it from a GitHub release, then follow the [Quickstart](#quickstart)
+Build it from source, then follow the [Quickstart](#quickstart)
 
 ## What it does
 
@@ -30,21 +36,16 @@ jiyu notices the server, names it after the repository and branch, and serves it
 jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
 On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has not yet been exercised on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
 
-It ships as a single binary for Apple Silicon, from a GitHub release
-The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:
+Distribution is paused until jiyu is finished, so no binaries are published and there is no install script or Homebrew formula to use
+To try it, build it from source with the Rust pinned in `rust-toolchain.toml`, on Apple Silicon or Intel alike:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
+git clone https://github.com/naitokosuke/jiyu
+cd jiyu
+cargo install --locked --path crates/jiyu
 ```
 
-Or with Homebrew, which takes this repository as its tap:
-
-```sh
-brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
-brew install naitokosuke/jiyu/jiyu
-```
-
-On Linux or an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
+This puts the single `jiyu` binary in `~/.cargo/bin`; to update it, pull the repository and run the same `cargo install` again
 
 ## Quickstart
 
@@ -97,13 +98,14 @@ The [troubleshooting guide](docs/guide/troubleshooting.md) (in Japanese) covers 
 Set the version in the workspace `Cargo.toml`, merge it, and push the tag `v<version>`; the Release workflow builds and publishes the binary
 Only a repository admin can create, move or delete a `v*` tag, which the `release tags` ruleset enforces
 Releases from v0.2.0 on are immutable once published, so the tag cannot move and the assets cannot change; check the commit before pushing the tag
-Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pull request
+While distribution is paused, push no tag and publish no release
 
 ## Development
 
 `cargo xtask ci` runs the same checks as GitHub Actions: format, lint (clippy, configured in the workspace `Cargo.toml`), test, and dependencies (cargo-deny, `deny.toml`)
 `cargo xtask mutants` runs a pull request's mutation testing of `jiyu-core` against `origin/main` (`git fetch` first); run it before pushing a change to `jiyu-core`, since a missed mutant otherwise surfaces only in the `mutants` job after the push
 `cargo xtask measure` runs the measurements behind the numbers in the requirements, in a release build; GitHub Actions runs them in a job of their own
+Before a push, run `cargo xtask ci` and then `cargo xtask measure`, the second on an otherwise idle machine: they are what the `check`, `check-macos` and `measure` jobs run, so a failure shows up before the push instead of in a red run that has to be fixed and run again
 `cargo xtask prune-worktrees` removes the worktrees whose branches have merged into `origin/main`, with their branches, since an agent's worktree outlives its pull request and keeps a `target/` of gigabytes; a branch counts as merged when it is an ancestor of `origin/main` or GitHub has a merged pull request from it, which covers squash merges; it leaves locked ones, ones with changes, detached ones, ones whose merge cannot be told, the main checkout, and the checkout it runs from alone
 The Rust version is pinned in `rust-toolchain.toml`, which rustup follows; with Nix, direnv loads it from `flake.nix` on entering the repository (`direnv allow` once), or use `nix develop -c cargo xtask ci`
 GitHub Actions runs `cargo xtask ci` on both Linux and macOS (Apple Silicon)
