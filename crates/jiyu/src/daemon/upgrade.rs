@@ -126,7 +126,7 @@ impl Watcher {
             // The bundle has to hold the new binary before the daemon
             // goes; otherwise launchd starts the old copy again and the
             // upgrade is exactly where it was.
-            bundle::install(&self.source, &self.bundle, &self.version)?;
+            bundle::install_if_stale(&self.source, &self.bundle, &self.version)?;
         }
         self.seen = Some(now);
         Ok(stale)
