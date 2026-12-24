@@ -164,4 +164,69 @@ mod tests {
         tokio::time::advance(QUIET).await;
         assert_ne!(fail_once(&mut patience).await, first);
     }
+
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn logged_after(failures_first: u32) -> String {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut attempts = 0;
+                Patience::default()
+                    .accept(
+                        || {
+                            attempts += 1;
+                            std::future::ready(if attempts <= failures_first {
+                                Err(io::Error::from_raw_os_error(libc::EMFILE))
+                            } else {
+                                Ok(())
+                            })
+                        },
+                        || "127.0.0.1:80",
+                    )
+                    .await;
+            });
+        });
+        let bytes = lines
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_success_after_failures_is_logged_once_with_their_count_and_a_first_success_is_not() {
+        let recovered = "a connection was accepted after failed attempts";
+        assert!(!logged_after(0).contains(recovered));
+        let after_two = logged_after(2);
+        assert_eq!(after_two.matches(recovered).count(), 1, "{after_two}");
+        assert!(after_two.contains("failures=2"), "{after_two}");
+    }
 }
