@@ -1,7 +1,3 @@
-//! The answer check and the proxy's decisions, as properties
-//! (docs/design/README.md, 開発サーバーの判定 and 転送), tried over
-//! whatever a generator makes.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use jiyu_core::health::{self, Check, Health, Item};
@@ -10,9 +6,6 @@ use jiyu_core::proxy::{self, Header, Outcome};
 use jiyu_core::rewrite::Rewrite;
 use jiyu_core::server::Scheme;
 use proptest::prelude::*;
-
-// ---------------------------------------------------------------------------
-// The answer check
 
 fn any_answer() -> impl Strategy<Value = Answer> {
     prop_oneof![
@@ -66,9 +59,6 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The address a listener is reached on
-
 fn any_ip() -> impl Strategy<Value = IpAddr> {
     prop_oneof![
         Just(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
@@ -110,9 +100,6 @@ proptest! {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// What the upstream is shown
 
 fn any_url() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -175,8 +162,6 @@ proptest! {
                     .collect();
                 prop_assert_eq!(&recorded, &expected);
                 prop_assert_eq!(&set, &expected);
-                // The record says of each header what was sent, so a reader
-                // can tell a header that was kept from one that never came.
                 for (header, sent) in [(Header::Origin, &origin), (Header::Referer, &referer)] {
                     let outcome = record.of(header);
                     match sent {
@@ -237,9 +222,6 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The browser's copy of a page (#271)
-
 fn any_field() -> impl Strategy<Value = String> {
     prop_oneof![
         Just("Cache-Control".to_owned()),
@@ -267,9 +249,6 @@ proptest! {
         prop_assert_eq!(added, (navigation && !said).then_some("no-cache"));
     }
 }
-
-// ---------------------------------------------------------------------------
-// The interception port held by another program (ADR 0042)
 
 proptest! {
     #[test]

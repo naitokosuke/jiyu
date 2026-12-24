@@ -61,3 +61,4 @@
 * [`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)
 * [待ち受けごとに同時に受け持つ接続の数を限り、超えた接続は空きが出るまで待たせる](0047-bounding-what-clients-hold.md)
 * [TLS の設定を rustls の安全な既定値に揃え、中間 CA の用途を TLS のサーバー認証に限る](0048-tls-settings.md)
+* [Linux では、jiyu が持つ自分の複製に cap_net_bind_service を付け、systemd の利用者のサービスとして動かす](0049-linux-standard-ports.md)
