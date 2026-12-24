@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 /// macOS has `open -g` for this. Linux's `xdg-open` has no equivalent, so
 /// the browser may come forward there.
 pub fn open_in_background(url: &str) -> io::Result<()> {
-    run(background_command(url))
+    run(background_command(url, crate::service::started_by_service()))
 }
 
 pub fn open(url: &str) -> io::Result<()> {
@@ -46,14 +46,25 @@ fn pipe_into(program: &str, args: &[&str], text: &str) -> io::Result<()> {
     }
 }
 
-fn background_command(url: &str) -> Command {
+fn background_command(url: &str, in_service: bool) -> Command {
     if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/open");
         command.arg("-g").arg(url);
         command
+    } else if in_service {
+        in_scope_that_outlives_the_service(&foreground_command(url))
     } else {
         foreground_command(url)
     }
+}
+
+fn in_scope_that_outlives_the_service(command: &Command) -> Command {
+    let mut scoped = Command::new("systemd-run");
+    scoped
+        .args(["--user", "--scope", "--collect", "--quiet", "--"])
+        .arg(command.get_program())
+        .args(command.get_args());
+    scoped
 }
 
 fn foreground_command(url: &str) -> Command {
@@ -94,10 +105,12 @@ mod tests {
 
     #[test]
     fn opens_without_taking_the_focus_on_macos() {
-        let command = background_command("https://main.shop.localhost");
-        assert_eq!(command.get_program(), "/usr/bin/open");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["-g", "https://main.shop.localhost"]);
+        for in_service in [false, true] {
+            let command = background_command("https://main.shop.localhost", in_service);
+            assert_eq!(command.get_program(), "/usr/bin/open");
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(args, ["-g", "https://main.shop.localhost"]);
+        }
     }
 
     #[test]
@@ -120,5 +133,37 @@ mod tests {
         let err = pipe_into("/usr/bin/false", &[], "https://main.shop.localhost").unwrap_err();
         assert!(err.to_string().starts_with("/usr/bin/false exited with"), "{err}");
         pipe_into("/bin/cat", &[], "https://main.shop.localhost").unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn under_the_service_the_opener_runs_in_a_scope_of_its_own() {
+        let command = background_command("https://main.shop.localhost", true);
+        assert_eq!(command.get_program(), "systemd-run");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "--user",
+                "--scope",
+                "--collect",
+                "--quiet",
+                "--",
+                "xdg-open",
+                "https://main.shop.localhost"
+            ]
+        );
+    }
+
+    #[test]
+    fn outside_the_service_the_opener_runs_as_it_is() {
+        let command = background_command("https://main.shop.localhost", false);
+        assert_eq!(command.get_program(), "xdg-open");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["https://main.shop.localhost"]);
     }
 }
