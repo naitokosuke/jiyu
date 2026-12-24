@@ -225,7 +225,7 @@ pub(crate) mod verification {
 
         let covered = [first, second]
             .iter()
-            .any(|prefix| covers(path.as_bytes(), trimmed(prefix.as_bytes())));
+            .any(|prefix| prefix.starts_with('/') && covers(path.as_bytes(), trimmed(prefix.as_bytes())));
         assert!(unified.applies(path) == (by_path && covered));
     }
 }
