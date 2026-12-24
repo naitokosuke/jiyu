@@ -28,18 +28,13 @@ const SOCKET_FILE: &str = "jiyu.sock";
 /// environment and the CLI and the daemon must agree on it.
 pub fn control_socket() -> Result<PathBuf, PathError> {
     let home = std::env::home_dir().ok_or(PathError::NoHome)?;
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-    let path = control_socket_in(&home, runtime_dir.as_deref());
+    let path = control_socket_in(&home);
     check_socket_path(&path)?;
     Ok(path)
 }
 
-fn control_socket_in(home: &Path, runtime_dir: Option<&OsStr>) -> PathBuf {
-    let base = match runtime_dir {
-        Some(dir) if cfg!(target_os = "linux") && !dir.is_empty() => PathBuf::from(dir).join("jiyu"),
-        _ => home.join(".local/state/jiyu"),
-    };
-    base.join("run").join(SOCKET_FILE)
+fn control_socket_in(home: &Path) -> PathBuf {
+    home.join(".local/state/jiyu/run").join(SOCKET_FILE)
 }
 
 /// Directory for data the daemon keeps across restarts: `$XDG_DATA_HOME/jiyu`,
@@ -94,28 +89,7 @@ mod tests {
 
     #[test]
     fn socket_lives_in_a_dedicated_run_directory() {
-        let path = control_socket_in(Path::new("/Users/a"), None);
-        assert_eq!(path, Path::new("/Users/a/.local/state/jiyu/run/jiyu.sock"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_prefers_the_runtime_directory() {
-        let path = control_socket_in(Path::new("/home/a"), Some(OsStr::new("/run/user/1000")));
-        assert_eq!(path, Path::new("/run/user/1000/jiyu/run/jiyu.sock"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_ignores_an_empty_runtime_directory() {
-        let path = control_socket_in(Path::new("/home/a"), Some(OsStr::new("")));
-        assert_eq!(path, Path::new("/home/a/.local/state/jiyu/run/jiyu.sock"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_ignores_the_runtime_directory() {
-        let path = control_socket_in(Path::new("/Users/a"), Some(OsStr::new("/tmp/x")));
+        let path = control_socket_in(Path::new("/Users/a"));
         assert_eq!(path, Path::new("/Users/a/.local/state/jiyu/run/jiyu.sock"));
     }
 
