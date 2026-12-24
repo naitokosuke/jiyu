@@ -588,6 +588,7 @@ pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
 
 #[cfg(test)]
 mod tests {
+    use super::owner_check;
     use crate::logs::tests::written_while;
 
     #[test]
@@ -602,5 +603,26 @@ mod tests {
         });
         assert!(written.contains("WARN"), "{written}");
         assert!(written.contains("open_files=256"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn the_owner_check_passes_this_processs_own_listener_and_refuses_an_address_nobody_listens_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let _accepted = listener.accept().await.unwrap();
+        let check = owner_check();
+        assert!(
+            check(client.local_addr().unwrap(), client.peer_addr().unwrap()),
+            "a listener of this process, so of this user, is a dev server jiyu may talk to"
+        );
+
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(
+            !check(client.local_addr().unwrap(), held.local_addr().unwrap()),
+            "an address nobody listens on has no owner, so it must not pass"
+        );
     }
 }
