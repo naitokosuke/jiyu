@@ -52,8 +52,5 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSDictionary", "NSError", "NSObject", "NSArray", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationTrigger"] }
 
-# Both OSes read their listeners themselves; macOS keeps the crate to
-# check its reading against.
-
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 listeners.workspace = true
