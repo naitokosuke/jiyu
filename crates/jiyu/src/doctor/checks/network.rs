@@ -32,7 +32,12 @@ pub fn network_finding(lan: Option<bool>, servers: Option<&jiyu_api::Servers>) -
         return older_daemon(Item::Network.title());
     };
     if row.declined && lan.is_none() {
-        return off();
+        return finding(
+            State::Declined,
+            "not shared by the daemon, which keeps the last config it could read; the config does not parse now"
+                .to_owned(),
+            None,
+        );
     }
     if row.declined {
         return finding(
@@ -134,6 +139,12 @@ mod tests {
         let finding = network_finding(None, Some(&turned_off));
         assert_eq!(finding.state, State::Declined);
         assert!(finding.detail.starts_with("not shared"), "{}", finding.detail);
+        assert!(
+            finding.detail.contains("last config it could read"),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("lan = true"), "{}", finding.detail);
 
         assert_eq!(network_finding(None, None).state, State::Unknown);
     }
