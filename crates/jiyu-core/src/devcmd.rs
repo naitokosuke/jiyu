@@ -367,7 +367,9 @@ mod tests {
             Some("manage.py runserver")
         );
         assert_eq!(
-            presets().find(&[argv("bun --hot --preload=./a.ts /src/app/node_modules/.bin/next dev")]),
+            presets().find(&[argv(
+                "bun --hot --preload=./a.ts /src/app/node_modules/.bin/next dev"
+            )]),
             Some("next dev")
         );
         assert_eq!(
