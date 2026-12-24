@@ -302,12 +302,12 @@ fn a_listener_handed_to_a_child_is_listed_for_whoever_still_holds_it() {
     let parent = Helper::spawn("hand");
     let child = Orphan(parent.words[1].parse().unwrap());
     let port = parent.port();
-    let holders = [parent.pid(), child.0];
-    let listed = pids_on(port);
-    assert!(!listed.is_empty(), "the shared listener is listed");
-    assert!(
-        listed.iter().all(|pid| holders.contains(pid)),
-        "{listed:?} {holders:?}"
+    let mut holders = [parent.pid(), child.0];
+    holders.sort_unstable();
+    assert_eq!(
+        pids_on(port),
+        holders,
+        "every process that holds the shared listener is listed (#130)"
     );
     drop(child);
     let deadline = Instant::now() + Duration::from_secs(10);
