@@ -520,6 +520,7 @@ mod tests {
             let mut leaves = state.leaves.lock().unwrap();
             let leaves = leaves.as_mut().unwrap();
             let not_after = leaves.issued["d0.example.com"].not_after;
+            let not_before = leaves.issued["d0.example.com"].not_before;
             for n in 1..LEAF_LIMIT - 1 {
                 leaves.issued.insert(
                     format!("d{n}.example.com"),
