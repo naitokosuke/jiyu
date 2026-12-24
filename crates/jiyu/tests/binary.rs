@@ -121,6 +121,7 @@ impl Daemon {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: handles.tx.clone(),
             rejections: std::sync::Arc::default(),
             refusals: std::sync::Arc::default(),
@@ -331,7 +332,6 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
     for args in [
         &["ls"][..],
         &["ls", "--json"],
-        &["url"],
         &["open"],
         &["watch"],
         &["port"],
@@ -357,6 +357,25 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         debugged.stderr.contains("Caused by"),
         "JIYU_DEBUG shows the whole chain\n{debugged:?}"
     );
+
+    for args in [&["url"][..], &["url", "--wait=600"]] {
+        let started = std::time::Instant::now();
+        let ran = machine.jiyu(args);
+        assert_eq!(ran.code, Some(3), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            started.elapsed() < DEADLINE,
+            "jiyu {args:?} waited for a daemon that is not there"
+        );
+        assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("Run `jiyu init`"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            !ran.stderr.contains("jiyu doctor --fix"),
+            "jiyu {args:?}\n{ran:?}"
+        );
+        assert!(ran.stderr.starts_with("error: "), "jiyu {args:?}\n{ran:?}");
+        assert!(!ran.stderr.contains("Caused by"), "jiyu {args:?}\n{ran:?}");
+    }
 
     let logs = machine.jiyu(&["logs"]);
     assert_eq!(logs.code, Some(1), "{logs:?}");
@@ -662,14 +681,21 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     let empty = machine.jiyu_async(&["ls"]).await;
     assert_eq!(empty.code, Some(0), "{empty:?}");
     assert!(!empty.stdout.contains("https://"), "{empty:?}");
-    let url = machine.jiyu_async(&["url"]).await;
-    assert_eq!(url.code, Some(1), "{url:?}");
-    assert!(url.stdout.is_empty(), "{url:?}");
+    for args in [&["url"][..], &["url", "--wait=1"]] {
+        let url = machine.jiyu_async(args).await;
+        assert_eq!(url.code, Some(4), "jiyu {args:?}\n{url:?}");
+        assert!(url.stdout.is_empty(), "jiyu {args:?}\n{url:?}");
+    }
     let open = machine.jiyu_async(&["open"]).await;
     assert_eq!(open.code, Some(1), "nothing to open\n{open:?}");
     assert!(open.stdout.is_empty(), "{open:?}");
 
-    daemon.up(&machine.shop, 5173).await;
+    let (waited, ()) = tokio::join!(machine.jiyu_async(&["url", "--wait", "8"]), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        daemon.up(&machine.shop, 5173).await;
+    });
+    assert_eq!(waited.code, Some(0), "{waited:?}");
+    assert_eq!(waited.stdout, "https://shop.localhost\n", "{waited:?}");
     let ls = machine.jiyu_async(&["ls"]).await;
     assert_eq!(ls.code, Some(0), "{ls:?}");
     let row = ls
@@ -693,10 +719,10 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     }
 
     daemon.failing(Item::StandardPorts).await;
-    let url = machine.jiyu_async(&["url"]).await;
+    let url = machine.jiyu_async(&["url", "--wait"]).await;
     assert_eq!(
         url.code,
-        Some(1),
+        Some(3),
         "a URL that reaches nothing is not handed out\n{url:?}"
     );
     assert!(url.stdout.is_empty(), "{url:?}");
