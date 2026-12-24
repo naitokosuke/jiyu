@@ -413,8 +413,6 @@ pub fn load(dir: &Path) -> anyhow::Result<Config> {
     parse(&path, &text).with_context(|| format!("reading {}", path.display()))
 }
 
-/// A file that cannot be read means the default, unless its `trust` key
-/// alone can be; `jiyu doctor` names the error on its `Config` line.
 pub fn registers_trust() -> bool {
     dir().map_or(true, |dir| registers_trust_in(&dir))
 }
