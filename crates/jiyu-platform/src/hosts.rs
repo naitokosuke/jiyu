@@ -26,6 +26,8 @@ pub enum HostsError {
         "`sudo {0}` did not succeed ({1}); sudo needs your password here, so run the command again to retry"
     )]
     Refused(&'static str, std::process::ExitStatus),
+    #[error("editing {0} as root failed ({1}); the error above says why")]
+    AsRoot(PathBuf, std::process::ExitStatus),
     #[error("{0:?} is not a host name, so jiyu will not write it into the hosts file")]
     NotAName(String),
     #[error("{0} kept changing while jiyu was writing it, so jiyu left it as it was; run the command again")]
@@ -172,14 +174,19 @@ impl HostsFile {
             .map_err(write_error)?;
         let status = crate::feed(&mut self.replace_command(original.path()), text)
             .map_err(|err| HostsError::Spawn(SH, err))?;
+        self.replaced(status)
+    }
+
+    fn replaced(&self, status: std::process::ExitStatus) -> Result<Replaced, HostsError> {
         match status.code() {
             Some(0) => Ok(Replaced::Done),
             Some(CHANGED) => Ok(Replaced::Changed),
             Some(LINK) => Err(HostsError::Link(self.path.clone())),
-            _ if self.as_root => Err(HostsError::Refused(SH, status)),
-            _ => Err(write_error(std::io::Error::other(format!(
-                "{SH} exited with {status}"
-            )))),
+            _ if self.as_root => Err(HostsError::AsRoot(self.path.clone(), status)),
+            _ => Err(HostsError::Write(
+                self.path.clone(),
+                std::io::Error::other(format!("{SH} exited with {status}")),
+            )),
         }
     }
 
@@ -275,6 +282,28 @@ mod tests {
 
     fn names(list: &[&str]) -> BTreeSet<String> {
         list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_failed_edit_as_root_is_not_put_down_to_the_password() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let failed = std::process::ExitStatus::from_raw(1 << 8);
+        let hosts = HostsFile {
+            as_root: true,
+            ..HostsFile::at(PathBuf::from(PATH))
+        };
+        let said = hosts
+            .replaced(failed)
+            .expect_err("exit status 1 is a failure")
+            .to_string();
+        assert!(said.contains(PATH), "{said}");
+        assert!(said.contains("exit status: 1"), "{said}");
+        assert!(!said.contains("password"), "{said}");
+        assert!(!said.contains("again"), "{said}");
+        assert!(
+            HostsError::Refused("-v", failed).to_string().contains("password"),
+            "a failed `sudo -v` still asks for the password"
+        );
     }
 
     fn file(text: &str) -> (tempfile::TempDir, HostsFile) {

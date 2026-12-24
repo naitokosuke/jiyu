@@ -54,6 +54,11 @@ pub use api::{Api, ControlServer, Own};
 /// daemon that cannot stay up asks not to be started again ([`starts`]).
 pub async fn run() -> anyhow::Result<u8> {
     api::mark_start();
+    let path = jiyu_platform::paths::control_socket()?;
+    let bound = match ControlServer::bind(&path).await {
+        Err(err) if err.is::<api::AlreadyRunning>() => return Err(err),
+        bound => bound,
+    };
     // Before the store, the config, and every watcher, so that a daemon
     // which panics in one of them has still recorded that it ran.
     if let Some(crashing) = starts::record() {
@@ -67,13 +72,8 @@ pub async fn run() -> anyhow::Result<u8> {
         );
         return Ok(0);
     }
+    let server = bound?;
     let dev_connections = dev_connections(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
-    // Before any file is read. A CLI that finds no socket writes the file
-    // itself, and a daemon that had already read it would write its own
-    // copy over that at its next save. Bound here, the socket takes the
-    // CLI's request and holds it until `serve` answers it (ADR 0044).
-    let path = jiyu_platform::paths::control_socket()?;
-    let server = ControlServer::bind(&path).await?;
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
@@ -88,19 +88,22 @@ pub async fn run() -> anyhow::Result<u8> {
     // ends in it, and another one comes with a restart (ADR 0032).
     let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
-    let state::Handles {
-        tx,
-        routes,
-        view,
-        records,
-        health_history,
-        tied_ports,
-        approvals,
-        choices: chosen,
-        events,
-        announcements,
-        notices,
-    } = state::spawn_with(
+    let (
+        state::Handles {
+            tx,
+            routes,
+            view,
+            records,
+            health_history,
+            tied_ports,
+            approvals,
+            choices: chosen,
+            events,
+            announcements,
+            notices,
+        },
+        keeping_the_state,
+    ) = state::actor(
         Registry::asking(table, jiyu_detect::git::presence),
         Health::new(crate::choices::load_history()?, choices.declined),
         crate::registered::load(),
@@ -112,6 +115,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let ssr = crate::ssr::Files::new(&data_dir);
 
     let mut tasks = tasks::Tasks::default();
+    tasks.spawn("keeping the state", keeping_the_state);
     tasks.spawn("following the config file", following_config);
     let ties = tied_ports.clone();
     let saved_ports = tied_ports.clone();
@@ -244,7 +248,14 @@ pub async fn run() -> anyhow::Result<u8> {
         }),
     );
 
-    let dns_error = dns::start(tld.as_str()).await;
+    let dns_error = match dns::start(tld.as_str()).await {
+        dns::Started::Serving(socket) => {
+            tasks.spawn("answering DNS", dns::serve(socket, tld.as_str()));
+            None
+        }
+        dns::Started::Off => None,
+        dns::Started::Failed(err) => Some(err),
+    };
     tasks.spawn(
         "checking name resolution",
         health::watch_name_resolution(dns_error, tld, routes.clone(), tx.clone()),
@@ -501,7 +512,7 @@ fn serve_https(
             jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
         );
     }
-    tasks.spawn("following the CA", follow_ca(resolver, ca_dir));
+    tasks.spawn("following the CA", follow_ca(resolver, ca_dir, tld));
     true
 }
 
@@ -522,18 +533,30 @@ fn serve_https(
 /// are deleted and the new ones are not yet written passes by without
 /// anything being swapped in; the next look, a few seconds later, finds the
 /// finished CA.
-async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
+async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, tld: crate::tld::Tld) {
     // Longer than the settings watcher's tick, because this reads and parses
     // three files rather than taking one `stat`, and nothing is waiting on
     // it more urgently: the deadline is the first handshake after a renew,
     // and the two sudo prompts that renew asks for take longer than this.
     const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut warned = false;
     loop {
         tokio::time::sleep(EVERY).await;
-        match jiyu_pki::Authority::load(&dir) {
-            Ok(authority) => {
-                if resolver.adopt(authority) {
-                    tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+        match follow_ca_once(&resolver, &dir, tld) {
+            Ok(Followed::Same) => warned = false,
+            Ok(Followed::Adopted) => {
+                warned = false;
+                tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+            }
+            Ok(Followed::ForAnotherTld) => {
+                if !warned {
+                    warned = true;
+                    tracing::warn!(
+                        dir = %dir.display(),
+                        tld = %tld,
+                        "the CA on disk was made for another TLD, so this daemon keeps issuing from the CA it has; \
+                         `jiyu daemon stop` and `jiyu daemon start` move it onto the new TLD and CA"
+                    );
                 }
             }
             // Expected for a moment while a new CA is being written. A CA
@@ -543,6 +566,29 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf) {
             Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    Same,
+    Adopted,
+    ForAnotherTld,
+}
+
+fn follow_ca_once(
+    resolver: &jiyu_pki::Resolver,
+    dir: &std::path::Path,
+    tld: crate::tld::Tld,
+) -> Result<Followed, jiyu_pki::CaError> {
+    let authority = jiyu_pki::Authority::load(dir)?;
+    if !crate::tld::covers(dir, tld) {
+        return Ok(Followed::ForAnotherTld);
+    }
+    Ok(if resolver.adopt(authority) {
+        Followed::Adopted
+    } else {
+        Followed::Same
+    })
 }
 
 /// Keeps the proxy's rewrites, and what it writes about the requests it
@@ -587,7 +633,47 @@ pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::logs::tests::written_while;
+
+    #[test]
+    fn a_ca_is_followed_only_while_it_vouches_for_the_daemons_tld() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        let resolver = jiyu_pki::Resolver::new(
+            jiyu_pki::Authority::load(dir.path()).unwrap(),
+            "localhost",
+            |_| true,
+        );
+        let tld = crate::tld::Tld::LOCALHOST;
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Adopted
+        );
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::ForAnotherTld
+        );
+        let test: crate::tld::Tld = "test".parse().unwrap();
+        let restarted =
+            jiyu_pki::Resolver::new(jiyu_pki::Authority::load(dir.path()).unwrap(), "test", |_| true);
+        assert_eq!(
+            follow_ca_once(&restarted, dir.path(), test).unwrap(),
+            Followed::Same
+        );
+    }
 
     #[test]
     fn the_start_log_names_the_open_files_the_daemon_runs_with() {
@@ -601,5 +687,26 @@ mod tests {
         });
         assert!(written.contains("WARN"), "{written}");
         assert!(written.contains("open_files=256"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn the_owner_check_passes_this_processs_own_listener_and_refuses_an_address_nobody_listens_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let _accepted = listener.accept().await.unwrap();
+        let check = owner_check();
+        assert!(
+            check(client.local_addr().unwrap(), client.peer_addr().unwrap()),
+            "a listener of this process, so of this user, is a dev server jiyu may talk to"
+        );
+
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(
+            !check(client.local_addr().unwrap(), held.local_addr().unwrap()),
+            "an address nobody listens on has no owner, so it must not pass"
+        );
     }
 }
