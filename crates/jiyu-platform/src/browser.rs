@@ -32,17 +32,8 @@ pub struct Installed {
 }
 
 pub trait Browsers {
-    /// The first of [`CHROMIUM`] installed.
-    ///
-    /// Looks where [`looked_in`] says. Not checked on a machine yet.
     fn find(&self) -> Option<Installed>;
 
-    /// Starts `browser` with `args`, as a process of its own even while
-    /// the same browser runs on the user's everyday profile.
-    ///
-    /// `open -n` on macOS, and a process group of its own elsewhere; on a
-    /// profile that is already open, Chromium hands the URL to the process
-    /// that has it and exits. Not checked on a machine yet.
     fn launch(&self, browser: &Installed, args: &[String]) -> io::Result<()>;
 }
 
