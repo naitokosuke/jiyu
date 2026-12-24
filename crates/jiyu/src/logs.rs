@@ -49,7 +49,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         }
         let _ = out.flush();
     }
-    if log.lines.is_empty() && !follow {
+    if says_nothing_yet(log.lines.len(), asked, follow) {
         eprintln!(
             "Nothing in {log_path} yet: the daemon writes it as it runs, and the one running now has written nothing."
         );
@@ -137,6 +137,10 @@ fn plain(line: &str) -> std::borrow::Cow<'_, str> {
 /// previous log is a plain file anyone can open. So the honest answer is
 /// to show what the current file has and say where the older lines are,
 /// rather than to show fewer lines than asked without a word.
+fn says_nothing_yet(shown: usize, asked: usize, follow: bool) -> bool {
+    shown == 0 && asked > 0 && !follow
+}
+
 fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<String> {
     if shown >= asked {
         return None;
@@ -171,6 +175,14 @@ pub(crate) mod tests {
         // and saying otherwise would send the user to a file that is not
         // there.
         assert_eq!(older_note(3, 200, None), None);
+    }
+
+    #[test]
+    fn an_empty_log_is_said_only_when_lines_were_asked_for() {
+        assert!(says_nothing_yet(0, 200, false));
+        assert!(!says_nothing_yet(0, 0, false), "-n 0 asked for no lines");
+        assert!(!says_nothing_yet(0, 200, true), "-f goes on to show what comes");
+        assert!(!says_nothing_yet(3, 200, false));
     }
 
     #[derive(Clone, Default)]
