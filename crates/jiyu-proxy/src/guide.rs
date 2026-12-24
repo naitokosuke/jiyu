@@ -124,18 +124,27 @@ pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<B
 /// What the browser gets for an auth provider's answer that cannot be told
 /// apart: the worktrees it could be for, each link carrying the path and
 /// query the provider sent (ADR 0020).
-pub fn choose_worktree(port: u16, urls: &[String]) -> Response<Body> {
+pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, String)]>) -> Response<Body> {
     let list = if urls.is_empty() {
         "<p class=\"none\">No dev servers are running.</p>".to_owned()
     } else {
         let items = urls.iter().fold(String::new(), |mut items, url| {
             let host = jiyu_core::proxy::origin_host(url).unwrap_or_default();
-            let _ = write!(
-                items,
-                "<li><a href=\"{}\">{}</a></li>",
-                escape(url),
-                escape(&host)
-            );
+            let _ = match posted {
+                Some(fields) => write!(
+                    items,
+                    "<li><form method=\"post\" action=\"{}\">{}<button type=\"submit\">{}</button></form></li>",
+                    escape(url),
+                    hidden_inputs(fields),
+                    escape(&host)
+                ),
+                None => write!(
+                    items,
+                    "<li><a href=\"{}\">{}</a></li>",
+                    escape(url),
+                    escape(&host)
+                ),
+            };
             items
         });
         format!("<ul>{items}</ul>")
@@ -158,6 +167,18 @@ pub fn choose_worktree(port: u16, urls: &[String]) -> Response<Body> {
         HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
     );
     res
+}
+
+fn hidden_inputs(fields: &[(String, String)]) -> String {
+    fields.iter().fold(String::new(), |mut inputs, (name, value)| {
+        let _ = write!(
+            inputs,
+            "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+            escape(name),
+            escape(value)
+        );
+        inputs
+    })
 }
 
 fn list_of(running: &[String]) -> String {
@@ -360,6 +381,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 li { margin: .25rem 0; }
 a { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; word-break: break-all; }
 a:hover { text-decoration: underline; }
+button { font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; word-break: break-all; text-align: left; }
+button:hover { text-decoration: underline; }
 .none { color: var(--muted); }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre { background: color-mix(in srgb, var(--line) 35%, transparent); padding: .75rem 1rem; border-radius: .5rem; overflow-x: auto; }
