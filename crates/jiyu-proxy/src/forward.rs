@@ -1330,10 +1330,6 @@ fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
 }
 
 impl Proxy {
-    /// Whether the upstream was shown another `Origin` than the browser
-    /// sent: only then is an answer's `Access-Control-Allow-Origin` put back
-    /// to the browser's, since otherwise it is the upstream's own answer to
-    /// the page.
     pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) -> bool {
         let record = presented.apply(|which, value| {
             let name = match which {
