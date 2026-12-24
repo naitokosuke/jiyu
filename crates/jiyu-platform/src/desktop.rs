@@ -8,10 +8,6 @@ use std::process::{Command, Stdio};
 ///
 /// macOS has `open -g` for this. Linux's `xdg-open` has no equivalent, so
 /// the browser may come forward there.
-///
-/// This is what the daemon calls. Under the jiyu unit on Linux, a browser
-/// `xdg-open` starts would otherwise join `jiyu.service`, and systemd would
-/// kill it with the daemon (#735), so the opener gets a scope of its own.
 pub fn open_in_background(url: &str) -> io::Result<()> {
     run(background_command(url, crate::service::started_by_service()))
 }
@@ -50,33 +46,19 @@ fn pipe_into(program: &str, args: &[&str], text: &str) -> io::Result<()> {
     }
 }
 
-/// `in_service` says the caller runs under jiyu's own service. It only
-/// changes anything on Linux: `open -g` hands the URL to the system,
-/// which starts the browser outside the daemon's job.
 fn background_command(url: &str, in_service: bool) -> Command {
     if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/open");
         command.arg("-g").arg(url);
         command
     } else if in_service {
-        in_own_scope(&foreground_command(url))
+        in_scope_that_outlives_the_service(&foreground_command(url))
     } else {
         foreground_command(url)
     }
 }
 
-/// `command` run in a transient scope of the user's service manager rather
-/// than in the caller's unit.
-///
-/// Everything a systemd service starts stays in the service's cgroup, and
-/// stopping the service kills all of it. A scope is how systemd-run(1) lets
-/// a process outlive the unit that started it (its example 5 runs `screen`
-/// this way because "a service unit would be terminated"). systemd-run
-/// moves itself into the scope and then runs the command as itself, so the
-/// exit status is the command's, and whatever the command starts, such as
-/// the browser, stays in the scope. `--collect` unloads the scope once it is
-/// empty, even if the command failed.
-fn in_own_scope(command: &Command) -> Command {
+fn in_scope_that_outlives_the_service(command: &Command) -> Command {
     let mut scoped = Command::new("systemd-run");
     scoped
         .args(["--user", "--scope", "--collect", "--quiet", "--"])
