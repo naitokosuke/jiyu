@@ -203,3 +203,16 @@ async fn an_answer_no_login_was_seen_for_goes_to_the_one_worktree_in_use() {
     );
     assert_eq!(location(&res), None);
 }
+
+#[tokio::test]
+async fn a_page_opened_by_a_host_with_capitals_and_a_trailing_dot_is_answered_at_its_canonical_name() {
+    let setup = setup().await;
+    send(setup.proxy, "Fix-Cart.Shop.Localhost.", "/account").await;
+
+    let res = back(&setup, "/callback?code=1").await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&res),
+        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+    );
+}
