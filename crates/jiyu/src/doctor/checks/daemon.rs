@@ -1,4 +1,5 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 pub(super) fn daemon_finding(
     daemon: Option<&jiyu_api::Status>,
@@ -8,7 +9,7 @@ pub(super) fn daemon_finding(
 ) -> Finding {
     match (daemon, agent_loaded) {
         (Some(status), true) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: State::Ok,
             detail: format!(
                 "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
@@ -18,7 +19,7 @@ pub(super) fn daemon_finding(
             fix: None,
         },
         (Some(status), false) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: unset,
             detail: format!(
                 "running by hand (jiyu {}){}; it will not start at login\n\
@@ -30,7 +31,7 @@ pub(super) fn daemon_finding(
             fix: None,
         },
         (None, _) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: unset,
             detail: if agent_installed {
                 "not running; `jiyu daemon start` starts it".to_owned()
@@ -46,7 +47,7 @@ pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now
     use crate::daemon::starts::{ago, seconds};
 
     Finding {
-        title: "Daemon",
+        title: Item::Autostart.title(),
         state: State::Failing,
         detail: format!(
             "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
