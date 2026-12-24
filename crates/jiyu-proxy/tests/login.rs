@@ -306,3 +306,16 @@ async fn a_post_that_is_not_a_form_still_keeps_its_method_and_body() {
         Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
     );
 }
+
+#[tokio::test]
+async fn a_page_opened_by_a_host_with_capitals_and_a_trailing_dot_is_answered_at_its_canonical_name() {
+    let setup = setup().await;
+    send(setup.proxy, "Fix-Cart.Shop.Localhost.", "/account").await;
+
+    let res = back(&setup, "/callback?code=1").await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&res),
+        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+    );
+}
