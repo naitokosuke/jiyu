@@ -49,7 +49,8 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                 ),
                 (jiyu_api::Standing::Lost { to }, _) => format!(
                     "port {} is declared by `{}` and by `{to}`, and `{to}` {}; give `{}` a \
-                     number of its own in `projects.{}.rewrite`",
+                     number of its own in its approved project config's `[unified_origin] origin` \
+                     or `[projects.{}.rewrite] origin` in your own config",
                     reserved.port,
                     reserved.project,
                     if crate::cli::held_for(servers, reserved.port, to) {
@@ -194,6 +195,13 @@ mod tests {
             findings[1]
                 .detail
                 .contains("`admin` and by `shop`, and `shop` declared it first"),
+            "{findings:?}"
+        );
+        assert!(
+            findings[1].detail.contains(
+                "its approved project config's `[unified_origin] origin` or \
+                 `[projects.admin.rewrite] origin` in your own config"
+            ),
             "{findings:?}"
         );
     }

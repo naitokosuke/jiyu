@@ -44,8 +44,9 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
                 )),
                 jiyu_api::Standing::Lost { to } => Some(format!(
                     "port {port} is declared by `{project}` and by `{to}`, and `{to}` {}  \
-                     → give `{project}` a number of its own in `projects.{project}.rewrite` \
-                     or in its project config's `unified_origin`",
+                     → give `{project}` a number of its own in its approved project config's \
+                     `[unified_origin] origin` or `[projects.{project}.rewrite] origin` \
+                     in your own config",
                     if crate::cli::held_for(servers, port, to) {
                         "has it"
                     } else {
@@ -357,7 +358,13 @@ mod tests {
         assert!(out.contains("caddy (pid 812)"), "{out}");
         assert!(out.contains("jiyu port --take 4000"), "{out}");
         assert!(out.contains("`admin` and by `shop`, and `shop` has it"), "{out}");
-        assert!(out.contains("projects.admin.rewrite"), "{out}");
+        assert!(
+            out.contains(
+                "its approved project config's `[unified_origin] origin` or \
+                 `[projects.admin.rewrite] origin` in your own config"
+            ),
+            "{out}"
+        );
     }
 
     #[test]
