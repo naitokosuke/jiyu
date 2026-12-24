@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::path::Path;
 
 use jiyu_core::rewrite::Rewrite;
-use jiyu_core::unified::UnifiedOrigin;
+use jiyu_core::unified::{Route, UnifiedOrigin};
 use serde::{Deserialize, Serialize};
 
 use super::ProjectFile;
@@ -66,6 +67,72 @@ impl ApprovedSettings {
 
 pub fn needs_approval(path: &Path, text: &str) -> bool {
     Gated::read(path, text).turns_something_on()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    UnifiedOrigin,
+    Interception,
+    Forwards,
+    Rewrites,
+    Cors,
+}
+
+pub fn summary(path: &Path, text: &str) -> Result<Vec<(Kind, Vec<String>)>, crate::config::Unreadable> {
+    let gated: Gated = crate::config::read_strict(path, text)?;
+    let mut kinds = Vec::new();
+    let unified = &gated.unified_origin;
+    if let Some(origin) = &unified.origin {
+        let route = match unified.route {
+            Route::Path => "path",
+            Route::Domain => "domain",
+        };
+        let mut entries = vec![format!("origin {origin}"), format!("route {route}")];
+        entries.extend(unified.paths.iter().map(|path| format!("path {path}")));
+        entries.extend(
+            unified
+                .callbacks
+                .iter()
+                .map(|callback| format!("callback {callback}")),
+        );
+        kinds.push((Kind::UnifiedOrigin, entries));
+    }
+    if !gated.intercept.is_empty() {
+        kinds.push((Kind::Interception, gated.intercept.clone()));
+    }
+    if !gated.forward.is_empty() {
+        let entries = gated
+            .forward
+            .iter()
+            .map(|(path, to)| format!("{path} -> {to}"))
+            .collect();
+        kinds.push((Kind::Forwards, entries));
+    }
+    let rewrites: Vec<String> = gated
+        .rewrite
+        .iter()
+        .filter(|(_, rewrite)| !rewrite.is_empty())
+        .map(|(api, rewrite)| rewrite_entry(api, rewrite))
+        .collect();
+    if !rewrites.is_empty() {
+        kinds.push((Kind::Rewrites, rewrites));
+    }
+    if !gated.cors.allow.is_empty() {
+        kinds.push((Kind::Cors, gated.cors.allow.clone()));
+    }
+    Ok(kinds)
+}
+
+fn rewrite_entry(api: &str, rewrite: &Rewrite) -> String {
+    let mut entry = api.to_owned();
+    if let Some(origin) = &rewrite.origin {
+        let _ = write!(entry, ": Origin {origin}");
+    }
+    if let Some(referer) = &rewrite.referer {
+        let separator = if rewrite.origin.is_some() { "," } else { ":" };
+        let _ = write!(entry, "{separator} Referer {referer}");
+    }
+    entry
 }
 
 pub fn with_origin(path: &Path, text: &str, api: &str, origin: &str) -> Option<String> {
