@@ -87,7 +87,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         Some(None) => older_daemon(Item::StandardPorts.title()),
         Some(Some(status)) => {
             let state = state_for(status.ok, Item::StandardPorts);
-            ports_finding(status, state)
+            ports_finding(status, state, crate::tld::current())
         }
         None => no_daemon(Item::StandardPorts.title()),
     });
@@ -149,7 +149,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
     if cfg!(target_os = "macos") {
         findings.push(notifications_finding(state_for));
     }
-    let lan = crate::config::load(&config_dir).is_ok_and(|config| config.lan);
+    let lan = crate::config::load(&config_dir).ok().map(|config| config.lan);
     findings.push(network_finding(lan, servers.as_ref()));
     if let Some(servers) = &servers {
         let row = servers.health_of(Item::Interception);
