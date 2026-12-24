@@ -99,10 +99,6 @@ pub fn is_active() -> bool {
         })
 }
 
-/// `systemctl is-active` succeeds only for `active`, `reloading` and
-/// `refreshing`, but a unit waiting out `RestartSec` after the daemon
-/// exited is `activating` (sub-state `auto-restart`), and systemd starts
-/// the daemon again on its own from there.
 fn holds_the_daemon(active_state: &str) -> bool {
     matches!(
         active_state,
