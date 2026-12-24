@@ -212,8 +212,14 @@ pub fn system_certificates() -> std::io::Result<String> {
         "/etc/ssl/ca-bundle.pem",
     ];
     if cfg!(target_os = "macos") {
+        let dumped = dumped_trust_settings();
+        let configured = configured_names(&dumped);
         let mut anchors = Anchors::default();
-        anchors.extend(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?);
+        for root in certificates(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?) {
+            if !named_in(root, &configured) || trusted_as_tls_root(root) {
+                anchors.add(root);
+            }
+        }
         for candidate in certificates(&find_certificates(&[])?) {
             if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
                 anchors.add(candidate);
@@ -251,6 +257,48 @@ fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn dumped_trust_settings() -> String {
+    [&[][..], &["-d"][..]]
+        .into_iter()
+        .filter_map(|domain| {
+            Command::new("/usr/bin/security")
+                .arg("dump-trust-settings")
+                .args(domain)
+                .output()
+                .ok()
+        })
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn configured_names(dumped: &str) -> Vec<&str> {
+    dumped
+        .lines()
+        .filter_map(|line| {
+            let (index, name) = line.trim().strip_prefix("Cert ")?.split_once(':')?;
+            index.chars().all(|c| c.is_ascii_digit()).then(|| name.trim())
+        })
+        .collect()
+}
+
+fn named_in(certificate: &str, names: &[&str]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(certificate.as_bytes()) else {
+        return true;
+    };
+    let Ok(certificate) = pem.parse_x509() else {
+        return true;
+    };
+    certificate
+        .subject()
+        .iter_attributes()
+        .filter_map(|attribute| attribute.as_str().ok())
+        .any(|value| names.contains(&value))
 }
 
 fn certificates(text: &str) -> impl Iterator<Item = &str> {
@@ -635,6 +683,47 @@ mod tests {
         assert_eq!(certificates(&text).collect::<Vec<_>>(), [ONE, TWO]);
         assert_eq!(certificates("").count(), 0);
         assert_eq!(certificates("nothing here\n").count(), 0);
+    }
+
+    const DUMPED: &str = "SecTrustSettingsCopyCertificates: No Trust Settings were found.\n\
+        \n\
+        Number of trusted certs = 2\n\
+        Cert 0: jiyu Local Root CA\n   \
+        Number of trust settings : 1\n   \
+        Trust Setting 0:\n      \
+        Policy OID            : SSL\n\
+        Cert 1: Not the jiyu Local Root CA\n   \
+        Number of trust settings : 0\n";
+
+    #[test]
+    fn the_certificates_with_trust_settings_are_read_by_name() {
+        assert_eq!(
+            configured_names(DUMPED),
+            ["jiyu Local Root CA", "Not the jiyu Local Root CA"]
+        );
+        assert!(
+            configured_names("SecTrustSettingsCopyCertificates: No Trust Settings were found.\n").is_empty()
+        );
+        assert!(configured_names("").is_empty());
+        assert!(configured_names("Certificate: x\nCert x: y\n").is_empty());
+    }
+
+    #[test]
+    fn only_a_system_root_with_trust_settings_is_put_to_the_os() {
+        let ours = include_str!("../testdata/ours.pem");
+        let inside = include_str!("../testdata/inside.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        assert!(named_in(ours, &["jiyu Local Root CA"]));
+        assert!(named_in(inside, &configured_names(DUMPED)));
+        assert!(!named_in(longer, &configured_names(DUMPED)));
+        assert!(!named_in(ours, &[]));
+        assert!(!named_in(ours, &["jiyu Local Root"]));
+    }
+
+    #[test]
+    fn a_system_root_that_cannot_be_read_is_put_to_the_os_rather_than_kept() {
+        assert!(named_in(ONE, &["jiyu Local Root CA"]));
+        assert!(!named_in(ONE, &[]));
     }
 
     #[test]
