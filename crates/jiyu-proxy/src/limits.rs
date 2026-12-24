@@ -15,6 +15,7 @@ use tokio::time::Sleep;
 use crate::accept::Patience;
 
 const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
+pub(crate) const UPSTREAM_HEADER_COUNT: usize = 2000;
 const HTTP2_STREAMS: u32 = 32;
 pub(crate) const IDLE_DEV_CONNECTIONS_PER_HOST: usize = 16;
 pub const OPEN_FILES: u64 = 10_240;

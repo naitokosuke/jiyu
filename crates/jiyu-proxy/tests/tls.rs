@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::{HOST_NAME, body_text, dev_server};
 use http_body_util::Empty;
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{CONNECTION, HOST, UPGRADE};
+use hyper::header::{CONNECTION, COOKIE, HOST, UPGRADE};
 use hyper::{Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use jiyu_core::server::{Scheme, Upstream};
@@ -238,6 +238,58 @@ async fn http2_requests_reach_the_dev_server_with_the_right_host() {
         body_text(res).await,
         format!("host={HOST_NAME} xfh={HOST_NAME} xfp=https xff=127.0.0.1 hops=1 path=/echo")
     );
+}
+
+async fn upstream_echoing_cookie_lines() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                let lines: Vec<String> = String::from_utf8_lossy(&head)
+                    .lines()
+                    .filter(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                    .map(str::to_owned)
+                    .collect();
+                let body = lines.join("\n");
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn http2_cookie_crumbs_reach_the_dev_server_as_one_cookie_line() {
+    let setup = https_proxy_to(upstream_echoing_cookie_lines().await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get(format!("https://{HOST_NAME}/"))
+        .version(Version::HTTP_2)
+        .header(COOKIE, "a=1")
+        .header(COOKIE, "sessionid=2")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_text(res).await, "cookie: a=1; sessionid=2");
 }
 
 #[tokio::test]
