@@ -117,7 +117,7 @@ impl ControlServer {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                bail!(already_running(path));
+                return Err(AlreadyRunning(path.to_owned()).into());
             }
             Err(fs::TryLockError::Error(err)) => {
                 return Err(err).with_context(|| format!("locking {}", lock_path.display()));
@@ -127,7 +127,7 @@ impl ControlServer {
         // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
-                bail!(already_running(path));
+                return Err(AlreadyRunning(path.to_owned()).into());
             }
             fs::remove_file(path).with_context(|| format!("removing stale socket {}", path.display()))?;
         }
@@ -664,13 +664,21 @@ fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn already_running(socket: &Path) -> String {
-    format!(
-        "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
-         or with Ctrl-C where `jiyu daemon run` is running, before starting another",
-        socket.display()
-    )
+#[derive(Debug)]
+pub struct AlreadyRunning(PathBuf);
+
+impl std::fmt::Display for AlreadyRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
+             or with Ctrl-C where `jiyu daemon run` is running, before starting another",
+            self.0.display()
+        )
+    }
 }
+
+impl std::error::Error for AlreadyRunning {}
 
 pub async fn shutdown_signal() {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
