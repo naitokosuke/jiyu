@@ -306,13 +306,13 @@ fn named_in(certificate: &str, names: &[&str]) -> bool {
 fn subject_holds(certificate: &str, names: &[&str]) -> Option<bool> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(certificate.as_bytes()).ok()?;
     let certificate = pem.parse_x509().ok()?;
-    Some(
-        certificate
-            .subject()
-            .iter_attributes()
-            .filter_map(|attribute| attribute.as_str().ok())
-            .any(|value| names.contains(&value)),
-    )
+    let values = certificate
+        .subject()
+        .iter_attributes()
+        .map(x509_parser::prelude::AttributeTypeAndValue::as_str)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    Some(values.iter().any(|value| names.contains(&value.trim())))
 }
 
 fn certificates(text: &str) -> impl Iterator<Item = &str> {
@@ -772,6 +772,18 @@ mod tests {
             kept(&[longer], &[ours, inside], &configured_names(DUMPED), |_| false),
             [longer]
         );
+    }
+
+    #[test]
+    fn an_unreadable_subject_is_put_to_the_os_despite_a_same_named_certificate() {
+        let bmp = include_str!("../testdata/bmp.pem");
+        let ours = include_str!("../testdata/ours.pem");
+        let names = ["jiyu Local Root CA"];
+        assert_eq!(subject_holds(bmp, &names), None);
+        assert!(named_in(bmp, &names));
+        assert!(!named_in(bmp, &[]));
+        assert!(kept(&[bmp], &[ours], &names, |_| false).is_empty());
+        assert_eq!(kept(&[bmp], &[ours], &[], |_| false), [bmp]);
     }
 
     #[test]
