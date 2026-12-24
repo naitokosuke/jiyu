@@ -1,5 +1,6 @@
 use jiyu_api::Servers;
 
+use crate::cli::title_of;
 use crate::ls::ls_numbered;
 
 #[derive(Debug, Default)]
@@ -89,8 +90,8 @@ pub fn event_line(event: &jiyu_api::Event) -> String {
             "x {url}  (removed to make room: the least recently used stopped URL past the ones jiyu keeps)"
         ),
         Event::Reclaimed { url, why: None } => format!("x {url}  (removed)"),
-        Event::Problem { item, cause } => format!("! {item}: {cause}"),
-        Event::Recovered { item } => format!("✓ {item} works again"),
+        Event::Problem { item, cause } => format!("! {}: {cause}", title_of(item)),
+        Event::Recovered { item } => format!("✓ {} works again", title_of(item)),
     }
 }
 
@@ -119,7 +120,7 @@ mod tests {
                 item: "trust".into(),
                 cause: "untrusted".into()
             }),
-            "! trust: untrusted"
+            "! Trust: untrusted"
         );
         assert_eq!(
             event_line(&Event::Reclaimed {
@@ -144,7 +145,7 @@ mod tests {
         );
         assert_eq!(
             event_line(&Event::Recovered { item: "trust".into() }),
-            "✓ trust works again"
+            "✓ Trust works again"
         );
     }
 
@@ -207,6 +208,6 @@ mod tests {
             },
             &mut picks,
         );
-        assert_eq!(problem, "! trust: gone");
+        assert_eq!(problem, "! Trust: gone");
     }
 }

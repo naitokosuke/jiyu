@@ -294,6 +294,31 @@ async fn a_rewrite_for_a_path_leaves_the_rest_of_the_page_alone() {
 }
 
 #[tokio::test]
+async fn a_page_on_another_port_of_a_plain_http_name_gets_no_allowance() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", None, true);
+    let from = |origin: &str| {
+        Request::get("/none")
+            .header(HOST, API)
+            .header("origin", origin)
+            .body(Empty::new())
+            .unwrap()
+    };
+    let squatter = "http://main.shop.localhost:9999";
+    let (_, headers) = exchange(fixture.addr, from(squatter)).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), None);
+    let (_, headers) = exchange(fixture.addr, from("http://main.shop.localhost")).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), None);
+
+    let own = format!("http://main.shop.localhost:{}", fixture.addr.port());
+    let (_, headers) = exchange(fixture.addr, from(&own)).await;
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(own.as_str())
+    );
+}
+
+#[tokio::test]
 async fn the_users_own_setting_comes_before_the_projects() {
     let fixture = fixture().await;
     approve(&fixture.proxy, API, "api", Some("http://localhost:3000"), false);
