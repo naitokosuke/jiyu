@@ -79,10 +79,12 @@ fn client(config: std::sync::Arc<rustls::ClientConfig>, limit: Duration) -> Outs
         .https_or_http()
         .enable_http1()
         .wrap_connector(connector);
-    Client::builder(TokioExecutor::new()).build(Bounded {
-        inner: connector,
-        limit,
-    })
+    Client::builder(TokioExecutor::new())
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+        .build(Bounded {
+            inner: connector,
+            limit,
+        })
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
