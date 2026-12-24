@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, Side, procnet};
+use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, Side, procnet};
 
 pub(super) fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
     let all = listeners::get_all().map_err(|err| ListError(err.to_string()))?;
@@ -44,7 +44,7 @@ pub(super) fn lineage(system: &mut System, pid: u32) -> Lineage {
             lineage.marked = process
                 .environ()
                 .iter()
-                .any(|entry| entry.as_encoded_bytes().starts_with(RUN_MARKER.as_bytes()));
+                .any(|entry| super::is_the_run_marker(entry.as_encoded_bytes()));
         }
         let command: Vec<String> = process
             .cmd()
