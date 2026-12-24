@@ -613,6 +613,25 @@ mod properties {
         }
 
         #[test]
+        fn adding_and_removing_keeps_every_other_line_in_order(
+            text in "(\\PC|\n|\t| |# added by jiyu hosts add|127.0.0.1\tx\t){0,40}",
+            names in prop::collection::btree_set(name(), 1..4),
+        ) {
+            fn content(line: &[u8]) -> &[u8] {
+                line.strip_suffix(b"\n").unwrap_or(line)
+            }
+            fn is_newline(byte: &u8) -> bool {
+                *byte == b'\n'
+            }
+            let text = text.as_bytes();
+            let added = with_names(text, &names).unwrap_or_else(|| text.to_vec());
+            prop_assert_eq!(registered(&added), registered(text).union(&names).cloned().collect());
+            let removed = without_jiyus(&added).unwrap_or(added);
+            let kept: Vec<&[u8]> = text.split_inclusive(is_newline).filter(|line| !is_jiyus(line)).map(content).collect();
+            prop_assert_eq!(removed.split_inclusive(is_newline).map(content).collect::<Vec<_>>(), kept);
+        }
+
+        #[test]
         fn any_hosts_file_is_read_without_panicking(text in prop::collection::vec(any::<u8>(), 0..160)) {
             for name in registered(&text) {
                 prop_assert!(!name.contains(char::is_whitespace));
