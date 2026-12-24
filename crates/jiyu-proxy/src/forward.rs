@@ -120,6 +120,7 @@ pub struct Proxy {
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
+    local_addresses: arc_swap::ArcSwapOption<Vec<std::net::IpAddr>>,
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
@@ -183,6 +184,7 @@ impl Proxy {
             announced: Mutex::new(HashSet::new()),
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            local_addresses: arc_swap::ArcSwapOption::empty(),
             outside: outside::Outside::default(),
             tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
@@ -199,6 +201,17 @@ impl Proxy {
 
     fn answers_for(&self, host: &str) -> bool {
         self.tld.covers(host) || is_loopback(host)
+    }
+
+    pub fn answer_only_on(&self, addresses: Vec<std::net::IpAddr>) {
+        self.local_addresses.store(Some(Arc::new(addresses)));
+    }
+
+    fn answers_on(&self, local: std::io::Result<SocketAddr>) -> bool {
+        match &*self.local_addresses.load() {
+            None => true,
+            Some(addresses) => local.is_ok_and(|local| addresses.contains(&local.ip())),
+        }
     }
 
     pub fn close_connections(&self) {
@@ -636,13 +649,23 @@ pub async fn serve_redirect(listener: TcpListener) {
         listener,
         Limits::default(),
         watch::channel(false).1,
-        redirect_to_https,
+        |_| true,
+        |req| std::future::ready(redirect_to_https(&req)),
     )
     .await;
 }
 
 pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
-    answer_each(listener, proxy.limits, proxy.closed(), redirect_to_https).await;
+    let limits = proxy.limits;
+    let closed = proxy.closed();
+    answer_each(
+        listener,
+        limits,
+        closed,
+        move |local| proxy.answers_on(local),
+        |req| std::future::ready(redirect_to_https(&req)),
+    )
+    .await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -653,39 +676,94 @@ pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
     let closed = proxy.closed();
-    answer_each(listener, limits, closed, move |req| {
-        if !request_authority(req).is_ok_and(|authority| is_loopback(&authority.host)) {
-            return text(
-                StatusCode::MISDIRECTED_REQUEST,
-                "This port answers only localhost.\n",
-            );
-        }
-        match proxy.deliver(port, path_and_query(req.uri())) {
-            jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
-            jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
-            jiyu_core::login::Delivery::Guide => {
-                guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
-            }
-        }
-    })
+    answer_each(
+        listener,
+        limits,
+        closed,
+        |_| true,
+        move |req| {
+            let proxy = proxy.clone();
+            let project = project.clone();
+            async move { answer_reserved(req, &proxy, port, &project).await }
+        },
+    )
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, limits: Limits, closed: watch::Receiver<bool>, answer: F)
-where
-    F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
+const FORM_LIMIT: usize = 64 * 1024;
+const FORM_DEADLINE: Duration = Duration::from_secs(10);
+
+async fn answer_reserved(req: Request<Incoming>, proxy: &Proxy, port: u16, project: &str) -> Response<Body> {
+    if !request_authority(&req).is_ok_and(|authority| is_loopback(&authority.host)) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            "This port answers only localhost.\n",
+        );
+    }
+    let method = req.method().clone();
+    let path_and_query = path_and_query(req.uri()).to_owned();
+    let form = posted_form(req).await;
+    match proxy.deliver(port, &path_and_query, form.as_deref()) {
+        jiyu_core::login::Delivery::To(url) => login_redirect(port, &url, &method),
+        jiyu_core::login::Delivery::Choose(urls) => {
+            let fields = form
+                .as_deref()
+                .filter(|_| method == Method::POST)
+                .map(jiyu_core::login::form_fields);
+            guide::choose_worktree(port, &urls, fields.as_deref())
+        }
+        jiyu_core::login::Delivery::Guide => {
+            guide::reserved_port(port, project, proxy.routes.load().running_hosts())
+        }
+    }
+}
+
+async fn posted_form(req: Request<Incoming>) -> Option<String> {
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    let is_form = header_text(req.headers(), header::CONTENT_TYPE).is_some_and(|value| {
+        value.split(';').next().is_some_and(|kind| {
+            kind.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+    });
+    if !is_form {
+        return None;
+    }
+    let body = http_body_util::Limited::new(req.into_body(), FORM_LIMIT);
+    let collected = tokio::time::timeout(FORM_DEADLINE, body.collect())
+        .await
+        .ok()?
+        .ok()?;
+    String::from_utf8(collected.to_bytes().to_vec()).ok()
+}
+
+async fn answer_each<F, A>(
+    listener: TcpListener,
+    limits: Limits,
+    closed: watch::Receiver<bool>,
+    admits: impl Fn(std::io::Result<SocketAddr>) -> bool,
+    answer: F,
+) where
+    F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response<Body>> + Send + 'static,
 {
     let slots = Slots::new(&limits);
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !admits(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let answer = answer.clone();
         let closed = closed.clone();
         tokio::spawn(until_closed(
             async move {
                 let service = service_fn(move |req: Request<Incoming>| {
-                    let res = answer(&req);
-                    async move { Ok::<_, Infallible>(res) }
+                    let res = answer(req);
+                    async move { Ok::<_, Infallible>(res.await) }
                 });
                 if let Err(err) = http1_builder(&limits)
                     .serve_connection(TokioIo::new(stream), service)
@@ -701,7 +779,7 @@ where
 
 /// The URL carries the provider's `code`, so the log names only where it
 /// went.
-fn login_redirect(port: u16, url: &str) -> Response<Body> {
+fn login_redirect(port: u16, url: &str, method: &Method) -> Response<Body> {
     let Ok(location) = HeaderValue::try_from(url) else {
         return text(StatusCode::BAD_REQUEST, "The request cannot be sent on.\n");
     };
@@ -711,7 +789,11 @@ fn login_redirect(port: u16, url: &str) -> Response<Body> {
         "an auth answer to the unified origin went to the worktree that started the login"
     );
     let mut res = Response::new(empty());
-    *res.status_mut() = StatusCode::FOUND;
+    *res.status_mut() = if matches!(*method, Method::GET | Method::HEAD) {
+        StatusCode::FOUND
+    } else {
+        StatusCode::TEMPORARY_REDIRECT
+    };
     res.headers_mut().insert(header::LOCATION, location);
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -763,6 +845,10 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !proxy.answers_on(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         let closed = proxy.closed();
@@ -976,6 +1062,7 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     let converted = proxy.convert_request(host, &mut parts);
+    let mut origin_presented = false;
     if converted.is_none()
         && let Some(rewrite) = &rewrite
     {
@@ -985,7 +1072,7 @@ async fn forward(
             header_text(&parts.headers, header::REFERER),
         );
         if let Some(presented) = presented {
-            proxy.present(host, &mut parts.headers, presented);
+            origin_presented = proxy.present(host, &mut parts.headers, presented);
         }
     }
     let mut template = Template::new(parts, authority, upgrade, &conn, hops);
@@ -1111,7 +1198,7 @@ async fn forward(
     }
     if let Some(converted) = &converted {
         converted.answer(res.headers_mut());
-    } else if (rewrite.is_some() || allow_cors.is_some())
+    } else if (origin_presented || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -1374,7 +1461,7 @@ fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
 }
 
 impl Proxy {
-    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) {
+    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) -> bool {
         let record = presented.apply(|which, value| {
             let name = match which {
                 decide::Header::Origin => header::ORIGIN,
@@ -1385,6 +1472,7 @@ impl Proxy {
             }
         });
         self.note_rewrite(host, &record);
+        record.origin.presented().is_some()
     }
 
     fn note_rewrite(&self, host: &str, record: &decide::Record) {
@@ -1464,9 +1552,22 @@ impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
-            decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
-            decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
-            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
+            decide::Outcome::Kept(sent) => write!(f, "{} (kept)", Unqueried(sent)),
+            decide::Outcome::Changed { sent, presented } => {
+                write!(f, "{} -> {}", Unqueried(sent), Unqueried(presented))
+            }
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {}", Unqueried(presented)),
+        }
+    }
+}
+
+struct Unqueried<'a>(&'a str);
+
+impl std::fmt::Display for Unqueried<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('?') {
+            Some((before, _)) => write!(f, "{before}?…"),
+            None => f.write_str(self.0),
         }
     }
 }
@@ -2094,6 +2195,22 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_rewrite_log_leaves_a_referers_query_out() {
+        let proxy = Proxy::new(crate::routes::shared(crate::Routes::default()));
+        let presented = jiyu_core::unified::present(
+            "http://localhost:3000",
+            None,
+            Some("https://main.shop.localhost/callback?code=SECRET&state=S"),
+        )
+        .unwrap();
+        let leaked = crate::logged::lines_about("SECRET", || {
+            let mut headers = HeaderMap::new();
+            proxy.present("main.shop.localhost", &mut headers, presented);
+        });
+        assert_eq!(leaked, 0, "a login's code stays out of daemon.log");
     }
 
     #[tokio::test(start_paused = true)]

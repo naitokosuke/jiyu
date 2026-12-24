@@ -314,10 +314,9 @@ pub fn ca_env(shell: Option<Shell>) -> anyhow::Result<ExitCode> {
             "jiyu: no URL has been assigned in this directory, so {left_out} are left as they are: \
              they replace the CA list for every command in this shell, not just jiyu's names."
         );
-        eprintln!(
-            "jiyu: Node, Bun and Deno already trust jiyu here. Start a dev server in this \
-             directory once, and Python, Ruby and curl follow from then on."
-        );
+        for line in files.outside_a_repo_said(|name| std::env::var(name).ok()) {
+            eprintln!("jiyu: {line}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -416,8 +415,7 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
 /// `jiyu doctor --fix`'s, which also restarts the daemon (ADR 0032).
 async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     let root = jiyu_pki::ca::root_path(dir);
-    println!("Making a new CA that vouches only for jiyu's own names, and trusting it.");
-    println!("The old one is taken out of the System keychain first; sudo will ask for your password.");
+    print!("{}", renewing_said(jiyu_platform::trust::is_supported()));
     let tld = crate::tld::in_effect(crate::tld::configured(), dir);
     if let Err(err) = crate::ca::replace(dir, tld, true) {
         crate::report::error(crate::report::said(&err));
@@ -442,6 +440,15 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         Ok(ExitCode::SUCCESS)
     } else {
         Ok(ExitCode::FAILURE)
+    }
+}
+
+fn renewing_said(trust_store: bool) -> &'static str {
+    if trust_store {
+        "Making a new CA that vouches only for jiyu's own names, and trusting it.\n\
+         The old one is taken out of the System keychain first; sudo will ask for your password.\n"
+    } else {
+        "Making a new CA that vouches only for jiyu's own names.\n"
     }
 }
 
@@ -470,9 +477,22 @@ pub async fn open() -> anyhow::Result<ExitCode> {
     let Some(url) = url_here().await? else {
         return Ok(ExitCode::FAILURE);
     };
-    jiyu_platform::desktop::open(&url)?;
-    println!("{url}");
-    Ok(ExitCode::SUCCESS)
+    let (printed, failed) = after_opening(&url, jiyu_platform::desktop::open(&url));
+    println!("{printed}");
+    match failed {
+        None => Ok(ExitCode::SUCCESS),
+        Some(said) => {
+            crate::report::error(said);
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn after_opening(url: &str, opened: std::io::Result<()>) -> (&str, Option<String>) {
+    let failed = opened
+        .err()
+        .map(|err| format!("No browser was opened ({err}); open the URL above yourself."));
+    (url, failed)
 }
 
 /// The URL of this worktree that `jiyu open` and `jiyu browser` open, or
@@ -710,6 +730,36 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn the_url_is_printed_whether_or_not_a_browser_opened() {
+        let url = "https://main.shop.localhost";
+        assert_eq!(after_opening(url, Ok(())), (url, None));
+
+        let missing = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "running xdg-open: No such file or directory (os error 2)",
+        );
+        let (printed, failed) = after_opening(url, Err(missing));
+        assert_eq!(printed, url);
+        let failed = failed.expect("a browser that did not open is said");
+        assert!(failed.contains("No browser was opened"), "{failed}");
+        assert!(failed.contains("xdg-open"), "{failed}");
+    }
+
+    #[test]
+    fn renewing_names_the_keychain_and_sudo_only_where_there_is_a_trust_store() {
+        let mac = renewing_said(true);
+        assert!(mac.contains("and trusting it"), "{mac}");
+        assert!(mac.contains("System keychain"), "{mac}");
+        assert!(mac.contains("sudo"), "{mac}");
+
+        let linux = renewing_said(false);
+        assert!(linux.starts_with("Making a new CA"), "{linux}");
+        assert!(!linux.contains("trusting"), "{linux}");
+        assert!(!linux.contains("keychain"), "{linux}");
+        assert!(!linux.contains("sudo"), "{linux}");
+    }
 
     #[test]
     fn the_json_list_of_ties_has_each_port_and_its_directory() {

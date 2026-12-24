@@ -52,7 +52,8 @@ impl fmt::Display for Exclusion {
                 "listening on the port held for the unified origin of `{project}`, which jiyu \
                  answers on, so this server is unreachable through it \
                  → stop it listening on every interface (Vite: `server.host`, `--host`), or take \
-                 the port out of `projects.{project}.rewrite`"
+                 the port out of `projects.{project}.rewrite` or out of its project config's \
+                 `unified_origin`"
             ),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
@@ -333,6 +334,8 @@ mod tests {
         let said = exclusion.to_string();
         assert!(said.contains("`shop`"), "{said}");
         assert!(said.contains('→'), "the line carries the way out: {said}");
+        assert!(said.contains("`projects.shop.rewrite`"), "{said}");
+        assert!(said.contains("project config's `unified_origin`"), "{said}");
     }
 
     #[test]
