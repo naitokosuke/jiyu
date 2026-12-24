@@ -214,7 +214,10 @@ mod tests {
             panic!("the names of the directory")
         };
         names.sort();
-        assert_eq!(names, ["https://fix.shop.localhost", "https://main.shop.localhost"]);
+        assert_eq!(
+            names,
+            ["https://fix.shop.localhost", "https://main.shop.localhost"]
+        );
     }
 
     #[test]
