@@ -397,20 +397,17 @@ fn a_full_table_keeps_the_row_promised_to_a_run() {
     for i in limit..2 * limit {
         started(&mut registry, i, &mut now);
     }
-    assert!(
-        registry
-            .promised()
-            .all(|(_, key)| registry.table().get(key).is_some())
-    );
+    let promised = registry
+        .promised()
+        .all(|(_, key)| registry.table().get(key).is_some());
     now += 1;
     let other = up(&mut registry, 20_001, 3000, None, "/work/shop", now);
     now += 1;
     let run = up(&mut registry, 20_002, 5173, Some(mark(1)), "/src/shop", now);
-    assert_ne!(
-        other, told,
-        "another server is not given the URL the run was told"
+    assert!(
+        promised && other != told && run == told,
+        "the run was told {told:?}; another server got {other:?}, and the run got {run:?}"
     );
-    assert_eq!(run, told, "the run gets the URL it was told");
 }
 
 // ---------------------------------------------------------------------------
