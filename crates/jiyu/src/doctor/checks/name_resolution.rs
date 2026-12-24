@@ -1,3 +1,4 @@
+use jiyu_core::health::Item;
 use std::collections::BTreeSet;
 use std::net::ToSocketAddrs;
 
@@ -61,7 +62,7 @@ pub(super) fn name_resolution_finding(
     let helper = jiyu_platform::resolver::path(tld.as_str());
     if resolves {
         return Finding {
-            title: "Name resolution",
+            title: Item::NameResolution.title(),
             state: State::Ok,
             // Two facts rather than one cause: with the file in place the
             // names would also resolve on a machine that does it natively,
@@ -80,7 +81,7 @@ pub(super) fn name_resolution_finding(
     match lacking {
         Some([]) => {
             return Finding {
-                title: "Name resolution",
+                title: Item::NameResolution.title(),
                 state: State::Ok,
                 detail: format!(
                     "*.{tld} does not resolve to loopback by itself, and {} has every name jiyu \
@@ -92,7 +93,7 @@ pub(super) fn name_resolution_finding(
         }
         Some(lacking) => {
             return Finding {
-                title: "Name resolution",
+                title: Item::NameResolution.title(),
                 state: State::Failing,
                 detail: crate::hosts::lacking_cause(tld, lacking),
                 fix: None,
@@ -106,7 +107,7 @@ pub(super) fn name_resolution_finding(
     );
     if !jiyu_platform::resolver::is_supported() {
         return Finding {
-            title: "Name resolution",
+            title: Item::NameResolution.title(),
             state: State::Failing,
             detail: if tld.browsers_resolve() {
                 format!(
@@ -140,7 +141,7 @@ pub(super) fn name_resolution_finding(
         format!("{lost}; {} would send them to jiyu's own DNS", helper.display())
     };
     Finding {
-        title: "Name resolution",
+        title: Item::NameResolution.title(),
         state: if declined { State::Declined } else { State::Failing },
         detail,
         fix: Some(Fix::NameResolution),

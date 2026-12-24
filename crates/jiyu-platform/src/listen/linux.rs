@@ -4,7 +4,7 @@ use std::path::Path;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, covers};
+use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, Side, procnet};
 
 /// `TCP_LISTEN` as the `st` column of `/proc/net/tcp` writes it.
 const LISTEN: &str = "0A";
@@ -99,13 +99,8 @@ fn listening_entry(line: &str, v6: bool) -> Option<(u64, SocketAddr)> {
     (inode != 0).then_some((inode, SocketAddr::new(ip, port)))
 }
 
-pub(super) fn owner_of_peer(peer: SocketAddr) -> Option<u32> {
-    let pids: Vec<u32> = listening_tcp()
-        .ok()?
-        .into_iter()
-        .filter(|socket| covers(socket.addr, peer))
-        .map(|socket| socket.pid)
-        .collect();
+pub(super) fn owner_of_peer(local: SocketAddr, peer: SocketAddr, side: Side) -> Option<u32> {
+    let pids = procnet::serving(local, peer, side);
     let uid = crate::current_uid();
     let owners = Processes::new().inspect(&pids);
     pids.into_iter()
