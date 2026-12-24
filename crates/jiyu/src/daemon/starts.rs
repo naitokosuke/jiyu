@@ -158,7 +158,7 @@ fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
 }
 
 /// The last [`IN_A_ROW`] unplanned starts, if they all fall within
-/// [`WINDOW`] and the newest start, the one being judged, is one of them.
+/// [`WINDOW`].
 ///
 /// Planned starts are left out rather than breaking the run: a handover in
 /// the middle of a crash loop does not make the crashes on either side of
