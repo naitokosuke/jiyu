@@ -1459,7 +1459,6 @@ fn join_cookie_crumbs(headers: &mut HeaderMap) {
     }
 }
 
-
 const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-for",
     "forwarded",
