@@ -4,25 +4,32 @@ use jiyu_core::health::Item;
 pub(super) fn trust_finding(
     trusted: bool,
     wider: Option<&str>,
+    refused: Option<&str>,
     supported: bool,
     root: &std::path::Path,
     state: State,
 ) -> Finding {
-    let detail = match (trusted, wider) {
-        (true, None) => "the System keychain trusts jiyu's root CA".to_owned(),
-        (true, Some(scope)) => format!(
+    let detail = match (trusted, wider, refused) {
+        (true, None, _) => "the System keychain trusts jiyu's root CA".to_owned(),
+        (true, Some(scope), _) => format!(
             "the System keychain trusts jiyu's root CA, which can vouch for {scope} rather than \
              only jiyu's own names; `jiyu trust --renew` makes one that cannot"
         ),
-        (false, _) if !supported => format!(
+        (false, _, _) if !supported => format!(
             "this OS has no trust store jiyu can register with; browsers and curl warn about \
              jiyu's certificates, and {} is the root to take to the clients that need it",
             root.display()
         ),
-        (false, _) if state == State::Declined => {
+        (false, _, _) if state == State::Declined => {
             "browsers and curl warn about jiyu's certificates, as you chose".to_owned()
         }
-        (false, _) => format!(
+        (false, _, Some(reason)) => format!(
+            "browsers and curl warn about jiyu's certificates, and jiyu will not trust the root CA \
+             on disk: {reason}; `jiyu trust --renew` makes a new CA in {} that vouches only for \
+             jiyu's own names, and trusts it",
+            root.parent().unwrap_or(root).display()
+        ),
+        (false, _, None) => format!(
             "browsers and curl warn about jiyu's certificates\n{}",
             crate::ca::manual_steps(root)
         ),
@@ -31,8 +38,20 @@ pub(super) fn trust_finding(
         title: Item::Trust.title(),
         state,
         detail,
-        fix: (!trusted && supported).then_some(Fix::Trust),
+        fix: (!trusted && supported && refused.is_none()).then_some(Fix::Trust),
     }
+}
+
+pub(super) fn refusal(ca_dir: &std::path::Path, tld: crate::tld::Tld, trusted: bool) -> Option<String> {
+    if trusted || !jiyu_pki::ca::exists(ca_dir) {
+        return None;
+    }
+    crate::ca::checked(ca_dir, tld)
+        .err()
+        .map(|refused| match refused {
+            crate::ca::Trusted::Rejected(reason) => reason,
+            other => other.said(),
+        })
 }
 
 pub(super) fn wider_scope(ca_dir: &std::path::Path, tld: crate::tld::Tld) -> Option<String> {
@@ -65,14 +84,14 @@ mod tests {
     #[test]
     fn an_untrusted_root_says_how_to_trust_it_by_hand() {
         let root = std::path::Path::new("/data/ca/root.pem");
-        let finding = trust_finding(false, None, true, root, State::Failing);
+        let finding = trust_finding(false, None, None, true, root, State::Failing);
         assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
         assert!(finding.detail.contains("add-trusted-cert"), "{}", finding.detail);
         assert!(finding.detail.contains("Keychain Access"), "{}", finding.detail);
         assert_eq!(finding.fix, Some(Fix::Trust));
 
         // A root the OS trusts has nothing to hand over.
-        let ok = trust_finding(true, None, true, root, State::Ok);
+        let ok = trust_finding(true, None, None, true, root, State::Ok);
         assert_eq!(ok.detail, "the System keychain trusts jiyu's root CA");
         assert_eq!(ok.fix, None);
     }
@@ -82,7 +101,7 @@ mod tests {
         // `jiyu init` and `jiyu untrust` both end here, so the line names
         // neither (requirements: 縮退と修復).
         let root = std::path::Path::new("/data/ca/root.pem");
-        let finding = trust_finding(false, None, true, root, State::Declined);
+        let finding = trust_finding(false, None, None, true, root, State::Declined);
         assert!(finding.detail.contains("warn"), "{}", finding.detail);
         assert!(!finding.detail.contains("add-trusted-cert"), "{}", finding.detail);
         assert!(!finding.detail.contains("Keychain Access"), "{}", finding.detail);
@@ -104,7 +123,7 @@ mod tests {
     #[test]
     fn an_os_without_a_trust_store_is_offered_no_fix() {
         let root = std::path::Path::new("/data/ca/root.pem");
-        let finding = trust_finding(false, None, false, root, State::Failing);
+        let finding = trust_finding(false, None, None, false, root, State::Failing);
         assert_eq!(finding.fix, None);
         assert!(!finding.detail.contains("sudo"), "{}", finding.detail);
         assert!(finding.detail.contains("no trust store"), "{}", finding.detail);
@@ -129,7 +148,7 @@ mod tests {
         );
 
         let root = std::path::Path::new("/data/ca/root.pem");
-        let finding = trust_finding(true, Some(&wider), true, root, State::Ok);
+        let finding = trust_finding(true, Some(&wider), None, true, root, State::Ok);
         assert!(finding.detail.contains(".test"), "{}", finding.detail);
         assert!(
             finding.detail.contains("jiyu trust --renew"),
@@ -139,5 +158,40 @@ mod tests {
 
         jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
         assert_eq!(wider_scope(dir.path(), crate::tld::Tld::LOCALHOST), None);
+    }
+
+    #[test]
+    fn a_root_jiyu_will_not_trust_is_handed_over_neither_by_hand_nor_as_a_fix() {
+        let root = std::path::Path::new("/data/ca/root.pem");
+        let reason = "the root can vouch for every name, not only for names under .localhost";
+        let finding = trust_finding(false, None, Some(reason), true, root, State::Failing);
+        assert!(finding.detail.contains(reason), "{}", finding.detail);
+        assert!(
+            finding.detail.contains("jiyu trust --renew"),
+            "{}",
+            finding.detail
+        );
+        assert!(finding.detail.contains("/data/ca"), "{}", finding.detail);
+        assert!(!finding.detail.contains("add-trusted-cert"), "{}", finding.detail);
+        assert!(!finding.detail.contains("Keychain Access"), "{}", finding.detail);
+        assert_eq!(finding.fix, None);
+    }
+
+    #[test]
+    fn the_refusal_is_the_question_jiyu_trust_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let tld = crate::tld::Tld::LOCALHOST;
+        assert_eq!(refusal(dir.path(), tld, false), None);
+
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        assert_eq!(refusal(dir.path(), tld, false), None);
+
+        jiyu_pki::ca::renew(dir.path(), &["localhost", "test"]).unwrap();
+        let refused = refusal(dir.path(), tld, false).expect("a root wider than .localhost");
+        assert!(refused.contains(".test"), "{refused}");
+        assert_eq!(refusal(dir.path(), tld, true), None);
+
+        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
+        assert_eq!(refusal(dir.path(), tld, false), None);
     }
 }
