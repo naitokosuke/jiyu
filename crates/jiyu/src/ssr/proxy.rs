@@ -81,9 +81,12 @@ fn found(read: impl Fn(&str) -> Option<String>, tld: &str) -> Option<Proxy> {
 }
 
 fn listed_here(read: impl Fn(&str) -> Option<String>) -> Option<String> {
-    BYPASS
+    let mut lists: Vec<String> = BYPASS
         .into_iter()
-        .find_map(|name| read(name).filter(|v| !v.is_empty()))
+        .filter_map(|name| read(name).filter(|v| !v.is_empty()))
+        .collect();
+    lists.dedup();
+    (!lists.is_empty()).then(|| lists.join(","))
 }
 
 /// Whether `list` already lets jiyu's names past the proxy.
@@ -175,6 +178,38 @@ mod tests {
         );
         assert_eq!(found(env(&[("HTTPS_PROXY", "")]), "localhost"), None);
         assert_eq!(found(env(&[]), "localhost"), None);
+    }
+
+    #[test]
+    fn both_spellings_are_kept_when_they_hold_different_lists() {
+        assert_eq!(
+            listed_here(env(&[
+                ("NO_PROXY", ".corp.example"),
+                ("no_proxy", "intranet.example")
+            ]))
+            .as_deref(),
+            Some(".corp.example,intranet.example")
+        );
+        assert_eq!(
+            listed_here(env(&[("NO_PROXY", ".corp"), ("no_proxy", ".corp")])).as_deref(),
+            Some(".corp")
+        );
+        assert_eq!(
+            listed_here(env(&[("NO_PROXY", ""), ("no_proxy", ".corp")])).as_deref(),
+            Some(".corp")
+        );
+        assert_eq!(listed_here(env(&[])), None);
+        assert_eq!(
+            found(
+                env(&[
+                    ("HTTPS_PROXY", "http://127.0.0.1:9"),
+                    ("NO_PROXY", ".corp"),
+                    ("no_proxy", ".localhost")
+                ]),
+                "localhost"
+            ),
+            None
+        );
     }
 
     #[test]
