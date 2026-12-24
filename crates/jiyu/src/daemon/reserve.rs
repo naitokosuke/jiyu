@@ -343,13 +343,24 @@ async fn claim(list: &List, port: u16) -> Result<Vec<TcpListener>, Option<Holder
 /// Both loopbacks or neither: a reservation on one of them leaves the
 /// other to a dev server, and then which of the two answers is the
 /// browser's to decide (ADR 0008). The `?` drops whatever was bound first,
-/// which releases it.
+/// which releases it. A machine with no IPv6 loopback has no other one to
+/// leave, so there `127.0.0.1` alone is the whole reservation.
 async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     for addr in loopbacks(port) {
-        listeners.push(TcpListener::bind(addr).await?);
+        match TcpListener::bind(addr).await {
+            Ok(listener) => listeners.push(listener),
+            Err(err) if addr.is_ipv6() && no_ipv6_loopback(&err) => {
+                tracing::debug!(port, %err, "this machine has no ::1, so the port is held on 127.0.0.1 alone");
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(listeners)
+}
+
+fn no_ipv6_loopback(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL))
 }
 
 fn loopbacks(port: u16) -> [SocketAddr; 2] {
@@ -429,6 +440,36 @@ mod tests {
         assert!(LOST_DECLARATION.contains("`[unified_origin]` in its jiyu.toml"));
         assert!(LOST_DECLARATION.contains("`[projects.<name>.rewrite]` in the config"));
         assert!(!LOST_DECLARATION.contains("holds it"));
+    }
+
+    #[test]
+    fn only_a_missing_ipv6_loopback_lets_one_loopback_stand_for_both() {
+        for errno in [libc::EAFNOSUPPORT, libc::EADDRNOTAVAIL] {
+            assert!(no_ipv6_loopback(&std::io::Error::from_raw_os_error(errno)));
+        }
+        for errno in [libc::EADDRINUSE, libc::EACCES] {
+            assert!(!no_ipv6_loopback(&std::io::Error::from_raw_os_error(errno)));
+        }
+        assert!(!no_ipv6_loopback(&std::io::Error::other("no errno")));
+    }
+
+    #[tokio::test]
+    async fn both_loopbacks_are_held_where_there_are_two_and_one_where_there_is_one() {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let ipv6 = match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            Ok(_) => true,
+            Err(err) if no_ipv6_loopback(&err) => false,
+            Err(err) => panic!("binding ::1 failed in another way: {err}"),
+        };
+        let held = bind(port).await.unwrap();
+        let addrs: Vec<SocketAddr> = held.iter().map(|l| l.local_addr().unwrap()).collect();
+        assert_eq!(addrs[0], SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        assert_eq!(addrs.len(), if ipv6 { 2 } else { 1 }, "{addrs:?}");
     }
 
     #[tokio::test]
