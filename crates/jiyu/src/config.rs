@@ -464,15 +464,11 @@ pub(crate) async fn follow_every(
         tick.tick().await;
         loop {
             tick.tick().await;
-            let read = tokio::task::spawn_blocking(move || {
+            let (read, changed) = crate::daemon::tasks::off_the_runtime(move || {
                 let changed = reader.refresh();
                 (reader, changed)
             })
             .await;
-            let Ok((read, changed)) = read else {
-                tracing::error!("reading the config file panicked");
-                return;
-            };
             reader = read;
             if changed {
                 publish.send_replace(Arc::new(reader.config.clone()));
