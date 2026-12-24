@@ -98,7 +98,7 @@ axum の graceful shutdown は、開いている接続の終了を待ちます�
 * プロセスの所有者と作業ディレクトリとコマンドライン (sysinfo)
 * 活動の手がかり (libc の `proc_listpids` と `proc_pidinfo`)
 
-調べたところ、三つとも `crates/jiyu-platform/src/listen.rs` の中だけで使用されていました。
+調べたところ、三つとも `crates/jiyu-platform/src/listen/` の中だけで使用されていました。
 境界はすでに 1 つのモジュールに閉じており、三重化で実際に困るのは次の二点でした。
 
 * ファイル記述子の走査が二重になります。手がかりを取得するときに自分のユーザーのプロセスを歩き、列挙でまた全プロセスを歩きます。

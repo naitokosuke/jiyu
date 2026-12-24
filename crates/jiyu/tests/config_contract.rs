@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use jiyu::approval::{self, Approvals, ApprovedSettings};
 use jiyu::config::{self, Config, ProjectConfig};
 use jiyu_core::ignore::Ignore;
 use jiyu_core::rewrite::Rewrite;
@@ -8,6 +9,33 @@ use serde_json::json;
 
 fn toml_value(text: &str) -> toml::Value {
     toml::from_str(text).expect("the expected settings are TOML")
+}
+
+fn read_approved_project(name: &str, text: &str) -> (ProjectConfig, ApprovedSettings) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(name), text).unwrap();
+    let mut approvals = Approvals::default();
+    approvals.approve(approval::read(dir.path()).expect("a project file").project, 1);
+    let approved = approval::approved(&approvals, dir.path()).expect("approved as it reads");
+    (config::project_config(dir.path()), approved.settings())
+}
+
+fn project_toml((open, gated): &(ProjectConfig, ApprovedSettings)) -> toml::Value {
+    let mut value = toml::Value::try_from(open).unwrap();
+    let toml::Value::Table(gated) = toml::Value::try_from(gated).unwrap() else {
+        panic!("the approved settings are a table");
+    };
+    value.as_table_mut().unwrap().extend(gated);
+    value
+}
+
+fn project_json((open, gated): &(ProjectConfig, ApprovedSettings)) -> serde_json::Value {
+    let mut value = serde_json::to_value(open).unwrap();
+    let serde_json::Value::Object(gated) = serde_json::to_value(gated).unwrap() else {
+        panic!("the approved settings are an object");
+    };
+    value.as_object_mut().unwrap().extend(gated);
+    value
 }
 
 fn read_global(name: &str, text: &str) -> Config {
@@ -174,8 +202,9 @@ referer = "http://localhost:1111/"
 
 #[test]
 fn the_project_defaults_are_pinned() {
+    let defaults = read_approved_project("jiyu.toml", "");
     assert_eq!(
-        toml::Value::try_from(ProjectConfig::default()).unwrap(),
+        project_toml(&defaults),
         toml_value(
             r#"
 dev_commands = []
@@ -203,7 +232,7 @@ allow = []
         )
     );
     assert_eq!(
-        serde_json::to_value(ProjectConfig::default()).unwrap(),
+        project_json(&defaults),
         json!({
             "dev_commands": [],
             "services": {},
@@ -269,19 +298,45 @@ allow = ["api"]
         "intercept": ["api.dev.example.com"],
         "forward": {"/api": "https://dev-api.example.com/api"}
     });
-    let from_toml = config::project_settings(Path::new("/src/shop/jiyu.toml"), toml);
-    assert_eq!(serde_json::to_value(&from_toml).unwrap(), expected);
-    let from_json = config::project_settings(Path::new("/src/shop/jiyu.json"), &expected.to_string());
-    assert_eq!(serde_json::to_value(&from_json).unwrap(), expected);
-    assert!(from_toml.needs_approval());
+    assert_eq!(project_json(&read_approved_project("jiyu.toml", toml)), expected);
+    assert_eq!(
+        project_json(&read_approved_project("jiyu.json", &expected.to_string())),
+        expected
+    );
+    assert!(approval::needs_approval(Path::new("/src/shop/jiyu.toml"), toml));
 }
 
 #[test]
 fn a_project_file_with_only_services_reads_with_the_rest_at_their_defaults() {
-    let project = config::project_settings(Path::new("/src/shop/jiyu.toml"), "[services]\nweb = 5173\n");
+    let text = "[services]\nweb = 5173\n";
+    let project = config::project_settings(Path::new("/src/shop/jiyu.toml"), text);
     assert_eq!(project.services, BTreeMap::from([("web".to_owned(), 5173)]));
-    assert!(!project.needs_approval());
-    let mut expected = serde_json::to_value(ProjectConfig::default()).unwrap();
+    assert!(!approval::needs_approval(Path::new("/src/shop/jiyu.toml"), text));
+    let mut expected = project_json(&read_approved_project("jiyu.toml", ""));
     expected["services"] = json!({"web": 5173});
-    assert_eq!(serde_json::to_value(&project).unwrap(), expected);
+    assert_eq!(project_json(&read_approved_project("jiyu.toml", text)), expected);
+}
+
+#[test]
+fn what_setup_summarizes_is_exactly_what_needs_approval() {
+    let path = Path::new("/src/shop/jiyu.toml");
+    for text in [
+        "",
+        "[services]\nweb = 5173\n",
+        "intercept = [\"api.dev.example.com\"]\n",
+        "[unified_origin]\norigin = \"http://localhost:3000\"\n",
+        "[unified_origin]\npaths = [\"/api\"]\ncallbacks = [\"/callback\"]\n",
+        "[rewrite.api]\norigin = \"http://localhost:3000\"\n",
+        "[rewrite.api]\nreferer = \"http://localhost:3000/\"\n",
+        "[rewrite.api]\n",
+        "[cors]\nallow = [\"api\"]\n",
+        "[forward]\n\"/api\" = \"https://dev-api.example.com/api\"\n",
+    ] {
+        let summary = approval::summary(path, text).expect("a project config");
+        assert_eq!(
+            summary.is_empty(),
+            !approval::needs_approval(path, text),
+            "{text:?}"
+        );
+    }
 }
