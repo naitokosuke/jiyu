@@ -41,7 +41,7 @@ impl Cause {
     pub fn read() -> Self {
         // A home directory jiyu cannot find is not a plist that is missing,
         // so the question moves on to launchd rather than claiming an answer.
-        let installed = std::env::home_dir().is_none_or(|home| service::plist_path(&home).exists());
+        let installed = std::env::home_dir().is_none_or(|home| service::definition_path(&home).exists());
         let installed = match (installed, autostart_declined()) {
             (true, _) => Installed::Yes,
             (false, true) => Installed::Declined,
@@ -140,7 +140,8 @@ fn autostart_declined() -> bool {
 }
 
 pub fn never_set_up() -> bool {
-    std::env::home_dir().is_some_and(|home| !service::plist_path(&home).exists()) && !autostart_declined()
+    std::env::home_dir().is_some_and(|home| !service::definition_path(&home).exists())
+        && !autostart_declined()
 }
 
 #[cfg(test)]
