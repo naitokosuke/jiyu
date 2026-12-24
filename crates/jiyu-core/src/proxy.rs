@@ -1,6 +1,3 @@
-//! What the proxy decides about a request and its answer, with nothing of
-//! hyper in it (docs/design/README.md, プロキシ, 転送).
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::rewrite::Rewrite;
@@ -34,13 +31,6 @@ pub fn is_navigation(sec_fetch_mode: Option<&str>, accept: Option<&str>) -> bool
     }
 }
 
-/// The host of an origin or a URL as a browser writes it in `Origin` or
-/// `Referer`, lowercased and without its port, or `None` for anything
-/// that is not one.
-///
-/// This is how the proxy asks whether a request came from a page jiyu
-/// itself serves: `https://api.main.shop.localhost/cart?x=1` is
-/// `api.main.shop.localhost`.
 pub fn origin_host(url: &str) -> Option<String> {
     let (_, host, _) = split_origin(url)?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
@@ -73,12 +63,6 @@ fn split_origin(url: &str) -> Option<(bool, &str, Option<&str>)> {
     })
 }
 
-/// The header a request came from, as far as a rewrite is concerned: the
-/// `Origin` where the browser sent one, else the `Referer`. A stylesheet, a
-/// font, an image, a plain script and an ordinary navigation carry only
-/// the latter, and those are exactly the requests an API that allow-lists
-/// by `Referer` sees. A request with neither — curl, server-to-server —
-/// has no provenance, and no rewrite.
 pub fn provenance<'a>(origin: Option<&'a str>, referer: Option<&'a str>) -> Option<&'a str> {
     origin.or(referer)
 }
@@ -89,13 +73,6 @@ pub enum Header {
     Referer,
 }
 
-/// What a rewrite presents to the upstream in place of what the browser
-/// sent.
-///
-/// The values are reached only through [`Presented::apply`], which hands
-/// back the [`Record`] of what changed. A path that presents a rewrite and
-/// does not record it cannot be written: the record is what `apply`
-/// returns, and it must be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Presented {
     record: Record,
@@ -105,15 +82,8 @@ pub struct Presented {
 pub enum Outcome {
     NotSent,
     Kept(String),
-    Changed {
-        sent: String,
-        presented: String,
-    },
-    /// Presented where the browser sent nothing, which only a unified
-    /// origin does ([`crate::unified`]).
-    Added {
-        presented: String,
-    },
+    Changed { sent: String, presented: String },
+    Added { presented: String },
 }
 
 impl Outcome {
@@ -136,9 +106,6 @@ impl Outcome {
     }
 }
 
-/// What a rewrite did to one request, for the log: both headers, so that
-/// the line tells a header that was never sent from one that was sent and
-/// kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "a request that was changed is recorded; drop this only after writing it"]
 pub struct Record {
@@ -161,14 +128,6 @@ impl Record {
     }
 }
 
-/// What to present to the upstream, or `None` when the rewrite leaves the
-/// request as it is.
-///
-/// Only a header the browser sent is replaced: adding a `Referer` the
-/// browser withheld would tell the upstream something that is not so.
-/// Each of the two is decided on its own, so a project that pins only the
-/// `Referer` changes a request that carries an `Origin` too, and one that
-/// carries no `Origin` at all.
 pub fn present(
     rewrite: &Rewrite,
     sent_origin: Option<&str>,
@@ -195,21 +154,12 @@ impl Presented {
     }
 }
 
-/// How to put the browser's own origin back into an answer the upstream
-/// gave to another origin, so that the browser accepts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reflection {
     pub allow_origin: String,
-    /// Whether `Vary: Origin` has to be added: the answer now depends on
-    /// the origin that asked, and must not be cached for another one.
     pub add_vary: bool,
 }
 
-/// What to change in an answer, or `None` when nothing is: only an answer
-/// that already allows an origin is touched, because an upstream that
-/// allows none still allows none.
-///
-/// `vary` is every field the answer's `Vary` headers list.
 pub fn reflect<'a>(
     browser_origin: &str,
     allows_an_origin: bool,
@@ -227,20 +177,6 @@ pub fn reflect<'a>(
     })
 }
 
-/// The `Cache-Control` a dev server's answer to a page is given, or `None`
-/// when it is left as it is.
-///
-/// A dev server's pages are not meant to outlive it. One that says nothing
-/// of caching — `python3 -m http.server` sends `Last-Modified` alone — is
-/// kept by the browser's heuristic, and the page opened again after the
-/// dev server stopped comes from that cache instead of the waiting page
-/// (#271). `no-cache` has the browser ask jiyu each time, and an answer
-/// that carries `ETag` or `Last-Modified` is still revalidated to a 304.
-/// An answer that says how it may be cached, with `Cache-Control` or
-/// `Expires`, says what its dev server meant, and is not touched
-/// (ADR 0014).
-///
-/// `fields` is the name of every header the answer carries.
 pub fn revalidation<'a>(navigation: bool, mut fields: impl Iterator<Item = &'a str>) -> Option<&'static str> {
     (navigation && !fields.any(says_how_to_keep)).then_some("no-cache")
 }
@@ -249,19 +185,12 @@ fn says_how_to_keep(field: &str) -> bool {
     field.eq_ignore_ascii_case("cache-control") || field.eq_ignore_ascii_case("expires")
 }
 
-/// What a preflight asks to send.
 #[derive(Clone, Copy, Debug)]
 pub struct Preflight<'a> {
     pub method: &'a str,
     pub headers: Option<&'a str>,
 }
 
-/// The CORS headers jiyu answers a preflight with, or sets on an answer,
-/// for a name whose approved project config allows CORS (ADR 0038): the
-/// page's own origin, with credentials, and what the preflight asked for.
-///
-/// Like [`Presented`], the headers are reached only through
-/// [`Allowance::apply`], which hands back what was granted for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Allowance {
     headers: Vec<(&'static str, String)>,
