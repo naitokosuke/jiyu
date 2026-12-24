@@ -35,10 +35,8 @@ fn hook_finding(
     } else if ok {
         format!("set by the hook in {}", names(&installed))
     } else {
-        let mut detail = format!(
-            "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
-            names(&missing)
-        );
+        let missing_names: Vec<&str> = missing.iter().map(|s| s.name()).collect();
+        let mut detail = ssr::not_sourced(&missing_names);
         for (shell, target) in &managed {
             let _ = write!(
                 detail,
@@ -140,6 +138,24 @@ mod tests {
         );
         assert_eq!(finding.fix, Some(Fix::ShellHook));
         assert!(!finding.detail.contains("bashrcExtra"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn several_shells_without_the_hook_are_named_with_a_plural_verb() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Bash, ssr::Shell::Fish],
+            &state_for,
+        );
+        assert_eq!(
+            finding.detail,
+            "bash, fish do not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
     }
 
     #[test]
