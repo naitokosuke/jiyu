@@ -171,15 +171,6 @@ pub const RUN_MARKER: &str = "JIYU_RUN";
 /// the shell that started it.
 const MAX_ANCESTORS: usize = 16;
 
-/// When a process started, in microseconds since the epoch, as the kernel
-/// took it down at fork.
-///
-/// It survives `exec`, so it still names the process after `jiyu run` has
-/// replaced itself with the command it was given, and it tells a process
-/// apart from a later one that happens to have the same pid (#127).
-///
-/// `None` for a process that is gone, which means a mark left by
-/// `jiyu run` cannot be checked and is not believed.
 pub fn started_at(pid: u32) -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
