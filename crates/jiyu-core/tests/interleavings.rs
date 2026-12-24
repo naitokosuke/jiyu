@@ -389,6 +389,7 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                     id,
                     process_name: "postgres".into(),
                     reason: "known non-HTTP service".into(),
+                    whose: jiyu_core::view::Whose::User,
                 },
                 now,
             )?;

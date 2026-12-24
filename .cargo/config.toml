@@ -1,3 +1,2 @@
 [alias]
-# `cargo xtask ci` runs the same checks as GitHub Actions (xtask/src/main.rs).
 xtask = "run --quiet --package xtask --"
