@@ -193,12 +193,6 @@ const STDIN: &str = "/dev/stdin";
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
-/// On Linux, the distribution's bundle. On macOS there are two sources and
-/// Apple's root store is taken as it stands. The alternative,
-/// `/etc/ssl/cert.pem`, is a narrower file but a stale one: measured on
-/// macOS 27 it held 128 certificates against the store's 158, and the 30 it
-/// lacked were not only Apple's code-signing and S/MIME roots but current
-/// TLS roots — GTS Root R1 to R4, ISRG Root X2, `GlobalSign` Root R46 and
 /// The keychain search list — the login keychain and the System keychain —
 /// is where CAs the user added live, which is why ADR 0009 reads it at all.
 /// So each of them is put to the OS's own question instead
@@ -214,13 +208,15 @@ pub fn system_certificates() -> std::io::Result<String> {
     if cfg!(target_os = "macos") {
         let dumped = dumped_trust_settings();
         let configured = configured_names(&dumped);
+        let system = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?;
+        let search_list = find_certificates(&[])?;
+        let roots: Vec<&str> = certificates(&system).collect();
+        let others: Vec<&str> = certificates(&search_list).collect();
         let mut anchors = Anchors::default();
-        for root in certificates(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?) {
-            if !named_in(root, &configured) || trusted_as_tls_root(root) {
-                anchors.add(root);
-            }
+        for root in kept(&roots, &others, &configured, trusted_as_tls_root) {
+            anchors.add(root);
         }
-        for candidate in certificates(&find_certificates(&[])?) {
+        for candidate in others {
             if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
                 anchors.add(candidate);
             }
@@ -284,21 +280,39 @@ fn configured_names(dumped: &str) -> Vec<&str> {
         .collect()
 }
 
+fn kept<'a>(
+    roots: &[&'a str],
+    others: &[&str],
+    names: &[&str],
+    trusted: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let unmatched = names.iter().any(|name| {
+        !roots
+            .iter()
+            .chain(others)
+            .any(|certificate| subject_holds(certificate, &[name]) == Some(true))
+    });
+    roots
+        .iter()
+        .copied()
+        .filter(|root| (!unmatched && !named_in(root, names)) || trusted(root))
+        .collect()
+}
+
 fn named_in(certificate: &str, names: &[&str]) -> bool {
-    if names.is_empty() {
-        return false;
-    }
-    let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(certificate.as_bytes()) else {
-        return true;
-    };
-    let Ok(certificate) = pem.parse_x509() else {
-        return true;
-    };
-    certificate
-        .subject()
-        .iter_attributes()
-        .filter_map(|attribute| attribute.as_str().ok())
-        .any(|value| names.contains(&value))
+    !names.is_empty() && subject_holds(certificate, names).unwrap_or(true)
+}
+
+fn subject_holds(certificate: &str, names: &[&str]) -> Option<bool> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(certificate.as_bytes()).ok()?;
+    let certificate = pem.parse_x509().ok()?;
+    Some(
+        certificate
+            .subject()
+            .iter_attributes()
+            .filter_map(|attribute| attribute.as_str().ok())
+            .any(|value| names.contains(&value)),
+    )
 }
 
 fn certificates(text: &str) -> impl Iterator<Item = &str> {
@@ -724,6 +738,40 @@ mod tests {
     fn a_system_root_that_cannot_be_read_is_put_to_the_os_rather_than_kept() {
         assert!(named_in(ONE, &["jiyu Local Root CA"]));
         assert!(!named_in(ONE, &[]));
+    }
+
+    #[test]
+    fn a_root_without_trust_settings_is_kept_without_asking_and_a_named_one_follows_the_os() {
+        let ours = include_str!("../testdata/ours.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        let names = ["jiyu Local Root CA"];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refuse = |root: &str| {
+            asked.borrow_mut().push(root.to_owned());
+            false
+        };
+        assert_eq!(kept(&[ours, longer], &[], &names, refuse), [longer]);
+        assert_eq!(*asked.borrow(), [ours]);
+        assert_eq!(kept(&[ours, longer], &[], &names, |_| true), [ours, longer]);
+        assert_eq!(kept(&[ours, longer], &[], &[], |_| false), [ours, longer]);
+    }
+
+    #[test]
+    fn a_trust_setting_that_names_no_certificate_puts_every_root_to_the_os() {
+        let ours = include_str!("../testdata/ours.pem");
+        let inside = include_str!("../testdata/inside.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        let names = ["jiyu Local Root CA", "Bj\u{f6}rk Root"];
+        assert!(kept(&[ours, longer], &[], &names, |_| false).is_empty());
+        assert_eq!(
+            kept(&[ours, longer], &[], &names, |root| root == longer),
+            [longer]
+        );
+        assert!(kept(&[ONE, longer], &[], &["jiyu Local Root CA"], |_| false).is_empty());
+        assert_eq!(
+            kept(&[longer], &[ours, inside], &configured_names(DUMPED), |_| false),
+            [longer]
+        );
     }
 
     #[test]
