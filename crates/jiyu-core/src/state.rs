@@ -1042,6 +1042,38 @@ mod tests {
     }
 
     #[test]
+    fn a_table_full_of_running_servers_assigns_no_url_announces_nothing_and_holds_no_name_for_a_run() {
+        let mut state = state();
+        let limit = u32::try_from(crate::table::DEFAULT_LIMIT).unwrap();
+        for pid in 1..=limit {
+            state.step(up_on(pid, 3000, &format!("b{pid}")), u64::from(pid));
+        }
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let over = limit + 1;
+        let mut log = Log::default();
+        let effects = log.take(state.step(up_on(over, 3000, "one-too-many"), u64::from(over)));
+        assert!(!effects.persist, "{effects:?}");
+        assert!(log.announcements.is_empty(), "{:?}", log.announcements);
+        assert!(log.events.is_empty(), "{:?}", log.events);
+        assert!(state.routes().get("one-too-many.shop.localhost").is_none());
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let (answer, effects) = state.reserve(
+            Process {
+                pid: over + 1,
+                started_at: u64::from(over + 1),
+            },
+            "pnpm dev".into(),
+            placement("held"),
+            u64::from(over) + 1,
+        );
+        assert_eq!(answer, None, "{effects:?}");
+        assert!(!effects.persist, "{effects:?}");
+        assert!(state.routes().get("held.shop.localhost").is_none());
+    }
+
+    #[test]
     fn the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
         state.step(standard_ports(health_failing("something took them")), 1);
