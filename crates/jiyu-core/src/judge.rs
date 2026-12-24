@@ -52,7 +52,8 @@ impl fmt::Display for Exclusion {
                 "listening on the port held for the unified origin of `{project}`, which jiyu \
                  answers on, so this server is unreachable through it \
                  → stop it listening on every interface (Vite: `server.host`, `--host`), or take \
-                 the port out of `projects.{project}.rewrite`"
+                 the port out of `projects.{project}.rewrite` or out of its project config's \
+                 `unified_origin`"
             ),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
@@ -129,11 +130,10 @@ pub const DEBUGGER_PORTS: &[(u16, &str)] = &[
     (6499, "node worker thread"),
 ];
 
-/// The ports macOS picks from when a process binds port 0
-/// (`net.inet.ip.portrange.first` to `last`, IANA's dynamic range). A dev
-/// server tells the user a port it chose; one the OS picked is how the
-/// processes it started find each other (ADR 0023, #274).
+#[cfg(target_os = "macos")]
 pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
+#[cfg(not(target_os = "macos"))]
+pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started<'a> {
@@ -334,6 +334,8 @@ mod tests {
         let said = exclusion.to_string();
         assert!(said.contains("`shop`"), "{said}");
         assert!(said.contains('→'), "the line carries the way out: {said}");
+        assert!(said.contains("`projects.shop.rewrite`"), "{said}");
+        assert!(said.contains("project config's `unified_origin`"), "{said}");
     }
 
     #[test]

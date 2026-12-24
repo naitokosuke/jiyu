@@ -62,10 +62,18 @@ fn specifiers(text: &str) -> String {
 }
 
 fn quote(text: &str) -> String {
-    format!(
-        "\"{}\"",
-        specifiers(&text.replace('\\', "\\\\").replace('"', "\\\""))
-    )
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            c if c.is_ascii_control() => {
+                let _ = write!(escaped, "\\x{:02x}", u32::from(c));
+            }
+            c => escaped.push(c),
+        }
+    }
+    format!("\"{}\"", specifiers(&escaped))
 }
 
 pub fn start() -> io::Result<Result<(), String>> {
@@ -89,12 +97,20 @@ pub fn forget() -> io::Result<Result<(), String>> {
 
 pub fn is_active() -> bool {
     Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", UNIT])
+        .args(["--user", "show", "--property=ActiveState", "--value", UNIT])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && holds_the_daemon(String::from_utf8_lossy(&out.stdout).trim())
+        })
+}
+
+fn holds_the_daemon(active_state: &str) -> bool {
+    matches!(
+        active_state,
+        "active" | "activating" | "reloading" | "refreshing" | "deactivating"
+    )
 }
 
 fn systemctl(args: &[&str]) -> io::Result<Result<(), String>> {
@@ -293,6 +309,20 @@ fn grant(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_unit_waiting_out_restart_sec_still_holds_the_daemon() {
+        assert!(holds_the_daemon("active"));
+        assert!(
+            holds_the_daemon("activating"),
+            "activating (auto-restart): systemd starts it again after RestartSec"
+        );
+        assert!(holds_the_daemon("reloading"));
+        assert!(holds_the_daemon("deactivating"));
+        assert!(!holds_the_daemon("inactive"));
+        assert!(!holds_the_daemon("failed"));
+        assert!(!holds_the_daemon(""));
+    }
+
     fn unit() -> Unit {
         Unit {
             program: PathBuf::from("/home/a/.local/share/jiyu/bin/jiyu"),
@@ -328,6 +358,44 @@ mod tests {
         .text();
         assert!(
             text.contains("ExecStart=\"/home/a b/100%%/\\\"x\\\"/jiyu\" daemon run\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_dollar_sign_in_the_program_path_is_written_as_it_is() {
+        let text = Unit {
+            program: PathBuf::from("/home/a/$work/jiyu"),
+            ..unit()
+        }
+        .text();
+        assert!(
+            text.contains("ExecStart=\"/home/a/$work/jiyu\" daemon run\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_control_character_in_a_value_stays_on_its_own_line() {
+        let text = Unit {
+            program: PathBuf::from("/home/a/bin\n/jiyu"),
+            environment: vec![(
+                "XDG_DATA_HOME".into(),
+                "/home/a/data\nExecStartPre=/bin/false\t".into(),
+            )],
+            ..unit()
+        }
+        .text();
+        assert!(
+            text.contains("ExecStart=\"/home/a/bin\\x0a/jiyu\" daemon run\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Environment=\"XDG_DATA_HOME=/home/a/data\\x0aExecStartPre=/bin/false\\x09\"\n"),
+            "{text}"
+        );
+        assert!(
+            !text.lines().any(|line| line.starts_with("ExecStartPre")),
             "{text}"
         );
     }
