@@ -222,6 +222,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: String::new(),
+                whose: jiyu_api::Whose::User,
             }],
             ..Servers::default()
         };

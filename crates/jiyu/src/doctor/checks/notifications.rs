@@ -30,7 +30,7 @@ pub(super) fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> 
         Err(err) => (false, format!("checking failed: {err:#}"), None),
     };
     Finding {
-        title: "Notifications",
+        title: Item::Notifications.title(),
         state: state_for(ok, Item::Notifications),
         detail,
         fix,
