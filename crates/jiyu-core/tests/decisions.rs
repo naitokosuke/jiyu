@@ -65,6 +65,7 @@ fn any_ip() -> impl Strategy<Value = IpAddr> {
         Just(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         Just(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         Just(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        any::<[u8; 3]>().prop_map(|[b, c, d]| IpAddr::V4(Ipv4Addr::new(127, b, c, d))),
         any::<[u8; 4]>().prop_map(|o| IpAddr::V4(o.into())),
         any::<[u16; 8]>().prop_map(|s| IpAddr::V6(s.into())),
     ]
@@ -83,15 +84,19 @@ proptest! {
         }
         let reached = reached.expect("a listener is reachable");
         prop_assert_eq!(reached.port(), port);
-        let local = |ip: &IpAddr| ip.is_loopback() || ip.is_unspecified();
-        let v4 = addrs.iter().any(|ip| ip.is_ipv4() && local(ip));
-        let v6 = addrs.iter().any(|ip| ip.is_ipv6() && local(ip));
+        let v4 = addrs
+            .iter()
+            .any(|ip| *ip == IpAddr::V4(Ipv4Addr::LOCALHOST) || *ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let v6 = addrs.iter().any(|ip| ip.is_ipv6() && (ip.is_loopback() || ip.is_unspecified()));
         if v4 {
             prop_assert_eq!(reached.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         } else if v6 {
             prop_assert_eq!(reached.ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
         } else {
             prop_assert!(addrs.contains(&reached.ip()), "{reached} is not one the server listens on");
+            if addrs.iter().any(IpAddr::is_loopback) {
+                prop_assert!(reached.ip().is_loopback(), "{reached} is not on loopback");
+            }
         }
     }
 }
