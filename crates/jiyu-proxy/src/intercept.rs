@@ -500,6 +500,48 @@ mod tests {
     }
 
     #[test]
+    fn past_the_limit_the_kept_certificates_are_dropped_and_each_domain_still_gets_one() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+        let kept = |state: &State| {
+            state
+                .leaves
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or_default(|leaves| leaves.issued.len())
+        };
+
+        let first = state.leaf_for("d0.example.com").expect("a certificate");
+        {
+            let mut leaves = state.leaves.lock().unwrap();
+            let leaves = leaves.as_mut().unwrap();
+            let not_after = leaves.issued["d0.example.com"].not_after;
+            for n in 1..LEAF_LIMIT - 1 {
+                leaves.issued.insert(
+                    format!("d{n}.example.com"),
+                    jiyu_pki::ca::Leaf {
+                        key: first.clone(),
+                        not_after,
+                    },
+                );
+            }
+        }
+        let last = format!("d{}.example.com", LEAF_LIMIT - 1);
+        state.leaf_for(&last).expect("a certificate");
+        assert_eq!(kept(&state), LEAF_LIMIT);
+
+        state
+            .leaf_for("over.example.com")
+            .expect("a certificate past the limit");
+        assert_eq!(kept(&state), 1);
+        let again = state.leaf_for("d0.example.com").expect("a certificate");
+        assert!(!Arc::ptr_eq(&first, &again), "a dropped domain is issued afresh");
+        assert_eq!(kept(&state), 2);
+    }
+
+    #[test]
     fn a_domain_is_announced_once() {
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path());
