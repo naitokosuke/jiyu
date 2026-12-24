@@ -7,31 +7,22 @@ version = "0.2.0"
 edition = "2024"
 publish = false
 
-# Lints every crate inherits with `[lints] workspace = true`. The set follows
-# what uv, ruff, and oxc share: pedantic minus the lints meant for published
-# library APIs, and a few restriction lints picked one by one.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
-# `cfg(kani)` guards the bounded proofs `cargo kani` runs (docs/design/README.md, 検証の方針).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# Manners for published library APIs; jiyu's crates are not published.
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 module_name_repetitions = "allow"
-# Noise more often than help.
 similar_names = "allow"
 too_many_lines = "allow"
-# Its fix, `assert_eq!(v, [] as [T; 0])`, reads worse than `assert!(v.is_empty())`.
 assert_is_empty = "allow"
-# Restriction lints, picked one by one.
 dbg_macro = "warn"
 todo = "warn"
-# Output goes through tracing; the CLI's own output is allowed where it is written.
 print_stdout = "warn"
 print_stderr = "warn"
 exit = "warn"
@@ -40,7 +31,6 @@ undocumented_unsafe_blocks = "warn"
 empty_drop = "warn"
 rc_buffer = "warn"
 rc_mutex = "warn"
-# Nursery, the one worth having.
 redundant_clone = "warn"
 
 [workspace.dependencies]
@@ -61,8 +51,6 @@ libc = "0.2"
 listeners = "0.6"
 proptest = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-# aws-lc-rs is the only crypto provider (ADR 0045); ring would be a second one.
-# prefer-post-quantum puts X25519MLKEM768 first among the key exchanges.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -75,9 +63,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Full debug info for every crate, dependencies included, grew one checkout's
-# target/ to 18 GiB (#305). Line tables keep the file and line in a panic's
-# backtrace; what goes is lldb showing variables, which nobody here uses.
 [profile.dev]
 debug = "line-tables-only"
 

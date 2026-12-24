@@ -56,9 +56,20 @@ Docker 由来のポートは既定で対象外で、後で説明する `jiyu reg
 
 jiyu が開発サーバーとみなすのは、登録したコマンドで起動したものだけです。
 `pnpm dev`、`npm run dev`、`vp run dev`、`cargo run` などの定番のコマンドは、preset として最初から登録してあります。
-`jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示します。
+`jiyu ls --all` は、登録と一致しなかったプロセスと、その祖先のコマンドラインを示し、続けて次の手順を示します。
+
+```text
+Not assigned:
+port 3001  pid 4242  node  not started by a dev command (ran: node server.js, under: zsh) → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`
++5 not shown: 3 of jiyu's own, 2 outside your home and Git repositories  → `jiyu ls --json` lists them
+```
+
 それ以外のコマンドで起動する場合は、そのコマンドを設定の `dev_commands` に登録してください。
 `jiyu run -- <command>` で起動する方法もあります。
+
+この一覧からは、jiyu 自身が待ち受けるポートと、ホームディレクトリの外で Git のリポジトリにも属さないディレクトリで動くプロセス (macOS の AirPlay 受信や rapportd などのシステムのサービス) を省き、その数だけを最後の 1 行に示します。
+省いたものも含めてすべてを見るには、`jiyu ls --json` を使ってください。
+各項目の `whose` が、利用者のもの (`user`)、jiyu 自身のもの (`jiyu`)、システムのもの (`system`) のどれかを示します。
 
 テストの実行中に立ち上がるサーバー (`cargo test` や `pnpm test` の下で立ち上がるもの) は、登録したコマンドと一致しません。
 そのため、こうしたサーバーに URL は割り当てられません。
@@ -166,7 +177,7 @@ systemd-resolved のある環境なら、追加の設定は必要ありません
 Linux で解決できないときと、`/etc/resolver/localhost` を断ったときに、`jiyu doctor` がこの方法を示します。
 書き込むたびに sudo のパスワードが必要です。
 また、あとから割り当てた名前は、もう一度実行するまで解決しません。
-足りない名前は、`jiyu doctor` と `jiyu ls` の `name resolution` の行に挙がります。
+足りない名前は、`jiyu doctor` と `jiyu ls` の `Name resolution` の行に挙がります。
 
 ```
 ✗ Name resolution  *.localhost does not resolve to loopback by itself, and /etc/hosts has jiyu's names but not fix.shop.localhost, which Safari, curl, and SSR cannot reach; `jiyu hosts add` writes them
@@ -338,6 +349,17 @@ error: `sudo /usr/bin/tee` did not succeed (exit status: 1); sudo needs your pas
 同じコマンドをもう一度実行して、パスワードを入力してください。
 Root CA の登録が失敗した場合は、jiyu は手で登録する手順を示し、そのほかの設定を続けます ([導入と撤去](getting-started.md#jiyu-init-を実行する))。
 
+Root CA を System キーチェーンから取り除けなかった場合は、`jiyu untrust` が次のように示して失敗を返します。
+
+```
+! Removing it failed: `sudo security remove-trusted-cert` did not succeed (exit status: 1)
+  Keychain Access can remove "jiyu Local Root CA" from the System keychain by hand.
+```
+
+`jiyu trust --renew` では、`removing the old CA from the trust store failed` で始まるエラーを示し、CA を作り直さずに終わります。
+もう一度実行してパスワードを入力するか、キーチェーンアクセスで System キーチェーンから "jiyu Local Root CA" を手で削除してください。
+"jiyu Local Root CA" という名前の証明書の SHA-1 フィンガープリントを読めなかった場合も、sudo を求める前に同じように失敗します。
+
 ## jiyu run がコマンドを起動できない
 
 `jiyu run -- <command>` に渡したコマンドが見つからなければ、次のように示して失敗します。
@@ -445,6 +467,24 @@ WARN jiyu::daemon::rotate: rotating the daemon's log failed, so it keeps growing
 
 ログを `previous` へ移せなかったため、`file` が上限を超えて大きくなり続けます。
 ディスクの空きと、二つのファイルの持ち主を確かめてください。
+
+### 開けるファイルの上限を引き上げられない
+
+```
+WARN jiyu::daemon: the limit on open files could not be raised, so the daemon counts on only 256 err=... open_files=256
+```
+
+デーモンは起動時に、同時に開けるファイルの上限を 10240 まで引き上げます。
+OS が許す上限がそれより低い場合は、その上限までです。
+引き上げた値は、`open_files=` として起動時のログに残します。
+開発サーバーへの接続は、この値の 4 分の 1 まで開きます。
+それを使い切ると、新しい要求は開発サーバーへの接続が一つ閉じるまで待ちます。
+
+上限を引き上げられなかった場合は、この行が出ます。
+このときデーモンは上限を 256 とみなし、開発サーバーへの接続は 64 までになります。
+
+また、1 つの HTTP/2 接続で同時に開けるストリームは 32 までです。
+ブラウザはこの数を守って待ちますが、それを守らずに開いた 33 本目からのストリームは `REFUSED_STREAM` で断ります。
 
 ## 何が起きたかを追う
 
