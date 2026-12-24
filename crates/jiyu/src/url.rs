@@ -40,8 +40,13 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
             &on_branch
         };
         return UrlChoice::StoppedOnly(match nearest(mine, here, |n| &n.place) {
-            Some(name) if !all => vec![name.url.clone()],
             _ if all => stopped.iter().map(|n| n.url.clone()).collect(),
+            Some(name) if on_branch.is_empty() => stopped
+                .iter()
+                .filter(|n| n.place.dir == name.place.dir)
+                .map(|n| n.url.clone())
+                .collect(),
+            Some(name) => vec![name.url.clone()],
             // Nothing here is this directory's own, so all of them are said,
             // as the running branch says all of an ambiguous worktree's.
             _ => mine.iter().map(|n| n.url.clone()).collect(),
@@ -187,10 +192,11 @@ mod tests {
         assert_eq!(all.len(), 2);
         let mut elsewhere = here("/src/shop");
         elsewhere.branch = Some("other".into());
-        assert_eq!(
-            url(&servers, &elsewhere, false),
-            UrlChoice::StoppedOnly(vec!["https://fix.shop.localhost".into()])
-        );
+        let UrlChoice::StoppedOnly(mut names) = url(&servers, &elsewhere, false) else {
+            panic!("the names of the directory")
+        };
+        names.sort();
+        assert_eq!(names, ["https://fix.shop.localhost", "https://main.shop.localhost"]);
     }
 
     #[test]
