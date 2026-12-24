@@ -135,6 +135,7 @@ struct Sharing {
     names: BTreeMap<String, String>,
     refused: BTreeSet<String>,
     addresses: Vec<String>,
+    last_on: Vec<String>,
     changed: Option<AddressChange>,
 }
 
@@ -172,16 +173,21 @@ impl Sharing {
         let mut now: Vec<String> = interfaces.iter().map(|i| i.addr.to_string()).collect();
         now.sort();
         now.dedup();
-        if now.is_empty() || now == self.addresses {
+        if now == self.addresses {
             return;
         }
-        if !self.addresses.is_empty() {
-            tracing::info!(from = ?self.addresses, to = ?now, "the address on the local network changed");
+        if now.is_empty() {
+            self.addresses = now;
+            return;
+        }
+        if !self.last_on.is_empty() && now != self.last_on {
+            tracing::info!(from = ?self.last_on, to = ?now, "the address on the local network changed");
             self.changed = Some(AddressChange {
-                from: std::mem::take(&mut self.addresses),
+                from: std::mem::take(&mut self.last_on),
                 at: super::starts::now(),
             });
         }
+        self.last_on.clone_from(&now);
         self.addresses = now;
     }
 
@@ -444,6 +450,11 @@ mod tests {
         // Off the network for a while, then on with another address.
         sharing.share(&table(), &[], &mut Fake(network.clone()), &serving);
         assert!(network.lock().unwrap().announced.is_empty());
+        assert!(
+            sharing.shared().network.addresses.is_empty(),
+            "on no network, no address is shared"
+        );
+        assert_eq!(sharing.shared().network.changed, None);
         sharing.share(&table(), &wifi(9), &mut Fake(network.clone()), &serving);
 
         let announced = network.lock().unwrap().announced.clone();
@@ -459,6 +470,20 @@ mod tests {
             "main-shop.local",
             "the name stays"
         );
+    }
+
+    #[tokio::test]
+    async fn coming_back_on_the_same_address_is_no_change() {
+        let (serving, _dir) = serving().await;
+        let network = Arc::new(Mutex::new(Air::default()));
+        let mut sharing = Sharing::default();
+        sharing.share(&table(), &wifi(5), &mut Fake(network.clone()), &serving);
+        sharing.share(&table(), &[], &mut Fake(network.clone()), &serving);
+        sharing.share(&table(), &wifi(5), &mut Fake(network), &serving);
+
+        let shared = sharing.shared().network;
+        assert_eq!(shared.addresses, ["192.168.1.5"]);
+        assert_eq!(shared.changed, None);
     }
 
     #[tokio::test(start_paused = true)]
