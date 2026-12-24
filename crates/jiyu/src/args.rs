@@ -41,6 +41,14 @@ pub enum Command {
         /// Print every running URL in the current worktree
         #[arg(long)]
         all: bool,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            num_args = 0..=1,
+            default_missing_value = "10",
+            help = "Wait for a running URL here, 10 seconds unless given"
+        )]
+        wait: Option<u64>,
     },
     /// Check what works and what does not, and how to fix it
     Doctor {

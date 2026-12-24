@@ -5,16 +5,22 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use hyper::server::conn::http1;
+use hyper::server::conn::{http1, http2};
 use hyper_util::rt::{TokioExecutor, TokioTimer};
-use hyper_util::server::conn::auto;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Sleep;
 
 use crate::accept::Patience;
 
 const HTTP2_HEAD_LIMIT: u32 = 64 * 1024;
+pub(crate) const UPSTREAM_HEADER_COUNT: usize = 2000;
+const HTTP2_STREAMS: u32 = 32;
+pub(crate) const IDLE_DEV_CONNECTIONS_PER_HOST: usize = 16;
+pub const OPEN_FILES: u64 = 10_240;
+
+const HTTP2_PREFACE_LEN: usize = 24;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -36,6 +42,35 @@ pub(crate) struct Slots(Arc<Semaphore>);
 impl Slots {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self(Arc::new(Semaphore::new(limits.connections)))
+    }
+}
+
+#[derive(Clone)]
+pub struct DevConnections(Arc<Semaphore>);
+
+impl DevConnections {
+    #[must_use]
+    pub fn new(count: usize) -> Self {
+        Self(Arc::new(Semaphore::new(count.clamp(1, Semaphore::MAX_PERMITS))))
+    }
+
+    #[must_use]
+    pub fn within(open_files: u64) -> Self {
+        Self::new(usize::try_from(open_files / 4).unwrap_or(usize::MAX))
+    }
+
+    pub(crate) async fn take(&self) -> OwnedSemaphorePermit {
+        self.0
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the dev server connections are never closed")
+    }
+}
+
+impl Default for DevConnections {
+    fn default() -> Self {
+        Self::within(OPEN_FILES)
     }
 }
 
@@ -63,13 +98,14 @@ pub(crate) async fn accept(
     (Held { stream, _slot: slot }, peer)
 }
 
-pub(crate) fn auto_builder(limits: &Limits) -> auto::Builder<TokioExecutor> {
-    let mut builder = auto::Builder::new(TokioExecutor::new());
+pub(crate) fn http2_builder(limits: &Limits) -> http2::Builder<TokioExecutor> {
+    let mut builder = http2::Builder::new(TokioExecutor::new());
     builder
-        .http1()
         .timer(TokioTimer::new())
-        .header_read_timeout(limits.header_read);
-    builder.http2().max_header_list_size(HTTP2_HEAD_LIMIT);
+        .keep_alive_interval(limits.header_read)
+        .keep_alive_timeout(limits.header_read)
+        .max_header_list_size(HTTP2_HEAD_LIMIT)
+        .max_concurrent_streams(HTTP2_STREAMS);
     builder
 }
 
@@ -84,6 +120,12 @@ pub(crate) fn http1_builder(limits: &Limits) -> http1::Builder {
 pub(crate) struct Held {
     stream: TcpStream,
     _slot: OwnedSemaphorePermit,
+}
+
+impl Held {
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.stream.local_addr()
+    }
 }
 
 impl AsyncRead for Held {
@@ -119,5 +161,88 @@ impl AsyncWrite for Held {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+pub(crate) struct Preface<T> {
+    io: T,
+    left: usize,
+    deadline: Pin<Box<Sleep>>,
+}
+
+impl<T> Preface<T> {
+    pub(crate) fn within(io: T, limits: &Limits) -> Self {
+        Self {
+            io,
+            left: HTTP2_PREFACE_LEN,
+            deadline: Box::pin(tokio::time::sleep(limits.header_read)),
+        }
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Preface<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        if this.left > 0 && this.deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the HTTP/2 preface did not arrive in time",
+            )));
+        }
+        let before = buf.filled().len();
+        let read = Pin::new(&mut this.io).poll_read(cx, buf);
+        this.left = this.left.saturating_sub(buf.filled().len() - before);
+        read
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Preface<T> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_connections_take_a_quarter_of_the_open_files() {
+        assert_eq!(DevConnections::within(10_240).0.available_permits(), 2_560);
+        assert_eq!(DevConnections::within(256).0.available_permits(), 64);
+        assert_eq!(DevConnections::default().0.available_permits(), 2_560);
+    }
+
+    #[test]
+    fn dev_connections_are_never_none_and_never_past_what_a_semaphore_holds() {
+        assert_eq!(DevConnections::within(0).0.available_permits(), 1);
+        assert_eq!(
+            DevConnections::within(u64::MAX).0.available_permits(),
+            Semaphore::MAX_PERMITS
+        );
     }
 }
