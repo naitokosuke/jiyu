@@ -15,8 +15,12 @@
 //! descriptor follows, because an appending write then lands at offset
 //! zero of the same path.
 
+use std::fs::{File, Metadata, OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use jiyu_platform::private::FILE_MODE;
 
 /// Looking only at startup would miss the case the limit exists for: a
 /// daemon that has been running since a login weeks ago is exactly the one
@@ -48,13 +52,16 @@ pub async fn watch(path: PathBuf, config: crate::config::Watched) {
 }
 
 fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
-    let size = match std::fs::metadata(path) {
-        Ok(meta) => meta.len(),
+    let file = match File::open(path) {
+        Ok(file) => file,
         // There is no log when the daemon was started by hand: its output
         // is on a terminal, and there is nothing here to keep in hand.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
+    let meta = file.metadata()?;
+    keep_private(&file, &meta)?;
+    let size = meta.len();
     if size < limit {
         return Ok(None);
     }
@@ -73,8 +80,15 @@ fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
 /// rather than removed.
 fn rotate(path: &Path) -> std::io::Result<()> {
     let previous = crate::daemon::logfile::previous_path(path);
-    let mut current = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let mut kept = std::fs::File::create(&previous)?;
+    let mut current = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut kept = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(FILE_MODE)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&previous)?;
+    keep_private(&kept, &kept.metadata()?)?;
     std::io::copy(&mut current, &mut kept)?;
     std::io::copy(&mut current, &mut kept)?;
     // What the log held is on disk before the log itself is emptied, so a
@@ -82,6 +96,13 @@ fn rotate(path: &Path) -> std::io::Result<()> {
     kept.sync_all()?;
     current.set_len(0)?;
     Ok(())
+}
+
+fn keep_private(file: &File, meta: &Metadata) -> std::io::Result<()> {
+    if meta.permissions().mode() & 0o777 == FILE_MODE {
+        return Ok(());
+    }
+    file.set_permissions(Permissions::from_mode(FILE_MODE))
 }
 
 #[cfg(test)]
@@ -174,6 +195,53 @@ mod tests {
         std::fs::write(&path, "x".repeat(4096)).unwrap();
         assert_eq!(rotate_if_large(&path, limit).unwrap(), Some(4096));
         assert_eq!(previous_len(&path), Some(4096));
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_log_other_users_could_read_is_made_the_owners_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        std::fs::write(&path, "one\n").unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(rotate_if_large(&path, 1024).unwrap(), None);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn the_previous_log_is_the_owners_alone_even_when_it_was_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let previous_path = crate::daemon::logfile::previous_path(&path);
+
+        std::fs::write(&path, "first\n").unwrap();
+        rotate(&path).unwrap();
+        assert_eq!(mode(&previous_path), 0o600);
+
+        std::fs::set_permissions(&previous_path, Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&path, "second\n").unwrap();
+        rotate(&path).unwrap();
+        assert_eq!(mode(&previous_path), 0o600);
+        assert_eq!(previous(&path), "second\n");
+    }
+
+    #[test]
+    fn a_previous_log_that_is_a_link_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "theirs\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, crate::daemon::logfile::previous_path(&path)).unwrap();
+        std::fs::write(&path, "x".repeat(2048)).unwrap();
+
+        assert!(rotate_if_large(&path, 1024).is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "theirs\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 2048);
     }
 
     #[test]

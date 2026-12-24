@@ -356,6 +356,12 @@ TLD を置き換えていて ([ADR](adr/0002-default-tld-localhost.md))、jiyu �
 jiyu は単一の実行可能バイナリとして配布し、外部依存の事前インストールを要しません ([ADR](adr/0001-pure-rust-single-binary.md))。
 一部の機能が外部コマンドを要する場合も、そのコマンドが無いことは機能の縮退にとどめます。
 
+jiyu が完成するまで、配布は止めています ([#932](https://github.com/naitokosuke/jiyu/issues/932))。
+既存のリリースはすべて pre-release にしたため、インストールスクリプトの既定の経路と `jiyu self-update` は何も導入しません。
+Homebrew の formula も外しました。
+そのあいだは、ソースからビルドして導入します。
+以下は、配布を再開したときの経路です。
+
 導入経路は Homebrew とインストールスクリプトの二つです ([#210](https://github.com/naitokosuke/jiyu/issues/210))。
 どちらの経路も、同じリリースの binary を導入します。
 
@@ -389,7 +395,7 @@ v0.2.0 からは、その attestation の Sigstore bundle も `jiyu-aarch64-appl
 
 最初のリリースは v0.1.0 です。
 
-Homebrew の formula は、このリポジトリの `Formula/jiyu.rb` です。
+Homebrew の formula は、このリポジトリの `Formula/jiyu.rb` に置きます (配布を止めているあいだは外しています)。
 別の tap のリポジトリは作らず、`brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu` でこのリポジトリを tap にします。
 formula はリリースの binary をそのまま導入し、Apple Silicon の macOS だけを対象とします。
 リリースを公開したあと、formula の URL と SHA-256 をその版へ更新する PR を出します。
@@ -538,6 +544,7 @@ CA、resolver ファイル、プロキシの除外リスト、内蔵 DNS の応�
 * 開発サーバーが終了したら、その URL へのルーティングを外し、URL は停止中として保持します。
 * Worktree、ブランチ、Git 管理下にないディレクトリのいずれかが削除されたら、保持していた URL を回収します。
   回収は、途中の状態を残さずに一度に行います。
+  まだコミットのないブランチ (`git init` の直後や `git switch --orphan`) は、Worktree がそのブランチをチェックアウトしている間、削除されたとみなしません。
 * 名前の元になった文字列 (ブランチ名など) は、外部のコマンドや OS の設定へ渡す前に無害化し、コマンドの注入を防ぎます。
 
 ### URL の通知と案内ページ
@@ -685,6 +692,9 @@ jiyu はこの構成を扱い、許可されているこの値を「統一 Origi
 * LAN 側のアドレスが変わった場合は、公開用の URL を新しいアドレスに追従させ、変わったことを `jiyu ls` に示します。
 * 別の端末で警告なしに HTTPS を使うには、公開用の名前を証明する CA をその端末へ手で導入する必要があります。
   jiyu は、その手順を示します ([ADR](adr/0034-network-ca.md))。
+* 公開用の名前への要求は、パスによらず開発サーバーへ届けます。
+  承認したプロジェクト設定の転送 ([ADR](adr/0041-path-forward.md))、`Origin` の書き換え ([ADR](adr/0038-approved-rewrite.md))、CORS の許可、統一 Origin の変換 ([ADR](adr/0035-unified-origin-conversion.md)) と、グローバル設定の `projects.<name>.rewrite` は、このマシンの名前にだけ効きます。
+  これらは開発者自身のブラウザのためのもので、公開用の名前に効かせると、ネットワーク上のどの端末からも、このマシンの資格情報で外部の転送先へ届けられてしまうためです。
 * 自宅や社内など信頼できるネットワークでの利用を前提とし、公衆 Wi-Fi 向けのアクセス制御は扱いません。
 
 ### 常駐と管理
@@ -731,6 +741,7 @@ jiyu はこの構成を扱い、許可されているこの値を「統一 Origi
 * 保持する URL の上限は 500 とします。
   上限を超えた場合も、稼働中の開発サーバーへの割り当ては拒否しません。
   代わりに、停止中の URL のうち、最後に使われた時期が古いものから回収します。
+  `jiyu run` に約束した URL は、その開発サーバーが待ち受けるまで回収しません。
 
 ### 常駐時の資源
 
