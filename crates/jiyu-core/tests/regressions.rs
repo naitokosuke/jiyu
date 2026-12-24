@@ -1,8 +1,3 @@
-//! Past fixes to the core, each held as a property over generated input so
-//! that the bug cannot come back in a shape the fix's own example did not
-//! have. The fixes whose property was added with the fix live beside the
-//! rule they are about (`judgement.rs` for #275, `decisions.rs` for #272).
-
 use std::path::PathBuf;
 
 use jiyu_core::name::Origin;
@@ -36,11 +31,6 @@ fn process(pid: u32) -> Process {
     }
 }
 
-/// One `jiyu run pnpm dev` in the one place: servers started by hand
-/// listen first, then the run may listen, then the servers in `stop` (a
-/// mask over the running ones, in order) stop. Every run borrows the rows
-/// of the ones before it, which is what #324 needs and what the wider
-/// generator in `name_table.rs` seldom builds.
 #[derive(Clone, Debug)]
 struct Round {
     by_hand: Vec<usize>,
@@ -108,9 +98,6 @@ fn check(registry: &Registry, rounds: &[Round]) -> Result<(), TestCaseError> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
-    /// #324: a row borrowed for a run is left with the server that came
-    /// back on its port before the run listened, so no server runs on a row
-    /// that is gone and no two rows' servers answer on one name.
     #[test]
     fn runs_that_borrow_a_row_leave_every_server_on_a_row_of_its_own(
         rounds in proptest::collection::vec(round(), 0..6),

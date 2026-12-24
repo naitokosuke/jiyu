@@ -654,6 +654,42 @@ async fn forwarding_headers_say_what_jiyu_saw_and_keep_the_chain_before_it() {
 }
 
 #[tokio::test]
+async fn a_host_that_is_not_a_name_and_a_port_reaches_no_dev_server() {
+    let dev = upstream(|_req| async { Response::new(full("reached")) }).await;
+    let proxy = proxy_to(dev).await;
+
+    for host in [
+        format!("{HOST_NAME}:1@evil.example"),
+        format!("{HOST_NAME}:x"),
+        format!("{HOST_NAME}:443\"<"),
+    ] {
+        let req = Request::get("/").header(HOST, &host).body(empty()).unwrap();
+        let res = ask(proxy, req).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{host}");
+        assert_eq!(
+            text(res).await,
+            "The request has an invalid Host header.\n",
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_reaches_the_dev_server_as_its_lowercase_name_and_port() {
+    let dev = upstream(headers_seen).await;
+    let proxy = proxy_to(dev).await;
+
+    let req = Request::get("/")
+        .header(HOST, "Main.Shop.Localhost.:8480")
+        .body(empty())
+        .unwrap();
+    let seen = text(ask(proxy, req).await).await;
+    let host = format!("{HOST_NAME}:8480");
+    assert_eq!(values(&seen, "host"), [host.as_str()], "{seen}");
+    assert_eq!(values(&seen, "x-forwarded-host"), [host.as_str()], "{seen}");
+}
+
+#[tokio::test]
 async fn hop_by_hop_headers_stop_at_jiyu_in_both_directions() {
     let dev = upstream(headers_seen).await;
     let proxy = proxy_to(dev).await;
@@ -756,4 +792,31 @@ async fn an_http_1_0_client_without_a_host_is_told_so() {
         .unwrap();
     assert!(answer.contains(" 400 Bad Request\r\n"), "{answer}");
     assert!(answer.ends_with("The request has no Host header.\n"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_answer_with_as_many_headers_as_node_sends_reaches_the_browser() {
+    let dev = upstream(|_req| async {
+        let mut res = Response::new(full("ok"));
+        for i in 0..1500 {
+            res.headers_mut().append(
+                "link",
+                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+            );
+        }
+        res
+    })
+    .await;
+    let proxy = proxy_to(dev).await;
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let res = within("the answer", sender.send_request(get("/").body(empty()).unwrap())).await;
+    let res = res.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
 }
