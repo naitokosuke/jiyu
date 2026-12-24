@@ -396,7 +396,9 @@ impl State {
             .connect(name, tcp)
             .await
             .map_err(|err| err.to_string())?;
-        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        let (sender, conn) = hyper::client::conn::http1::Builder::new()
+            .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+            .handshake(TokioIo::new(tls))
             .await
             .map_err(|err| err.to_string())?;
         tokio::spawn(async move {
@@ -518,11 +520,13 @@ mod tests {
             let mut leaves = state.leaves.lock().unwrap();
             let leaves = leaves.as_mut().unwrap();
             let not_after = leaves.issued["d0.example.com"].not_after;
+            let not_before = leaves.issued["d0.example.com"].not_before;
             for n in 1..LEAF_LIMIT - 1 {
                 leaves.issued.insert(
                     format!("d{n}.example.com"),
                     jiyu_pki::ca::Leaf {
                         key: first.clone(),
+                        not_before,
                         not_after,
                     },
                 );
