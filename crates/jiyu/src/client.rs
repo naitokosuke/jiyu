@@ -88,12 +88,11 @@ async fn stream<T>(
     mut on_item: impl FnMut(T) -> bool,
 ) -> anyhow::Result<()> {
     let mut body = request(socket, path).await?.into_body();
-    let mut pending = String::new();
+    let mut pending = Vec::new();
     while let Some(frame) = body.frame().await {
         let Ok(data) = frame?.into_data() else { continue };
-        pending.push_str(&String::from_utf8_lossy(&data));
-        while let Some(end) = pending.find("\n\n") {
-            let block: String = pending.drain(..end + 2).collect();
+        pending.extend_from_slice(&data);
+        while let Some(block) = next_block(&mut pending) {
             for item in read(&block) {
                 if !on_item(item) {
                     return Ok(());
@@ -102,6 +101,12 @@ async fn stream<T>(
         }
     }
     Ok(())
+}
+
+fn next_block(pending: &mut Vec<u8>) -> Option<String> {
+    let end = pending.windows(2).position(|pair| pair == b"\n\n")?;
+    let block: Vec<u8> = pending.drain(..end + 2).collect();
+    Some(String::from_utf8_lossy(&block).into_owned())
 }
 
 fn read_events(block: &str) -> Vec<Streamed> {
@@ -281,6 +286,54 @@ mod tests {
     }
 
     #[test]
+    fn a_block_is_taken_only_once_it_has_all_arrived() {
+        let mut pending = "data: \"起動しました\"\n\ndata: \"次\"".as_bytes()[..8].to_vec();
+        assert_eq!(next_block(&mut pending), None);
+        pending.extend_from_slice(&"data: \"起動しました\"\n\ndata: \"次\"".as_bytes()[8..]);
+        assert_eq!(
+            next_block(&mut pending).as_deref(),
+            Some("data: \"起動しました\"\n\n")
+        );
+        assert_eq!(next_block(&mut pending), None);
+        assert_eq!(pending, "data: \"次\"".as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_log_line_split_inside_a_character_arrives_whole() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("jiyu.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            let event = "data: \"起動しました\"\n\n".as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n",
+                event.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&event[..8]).await.unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            stream.write_all(&event[8..]).await.unwrap();
+            stream.write_all(b"\r\n0\r\n\r\n").await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let mut lines = Vec::new();
+        follow_log(&socket, |line| {
+            lines.push(line);
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(lines, ["起動しました"]);
+    }
+
+    #[test]
     fn a_failing_daemon_points_at_its_log() {
         let said = answered(hyper::StatusCode::INTERNAL_SERVER_ERROR, STATUS_PATH).to_string();
         assert!(said.contains("`jiyu logs`"), "{said}");
@@ -324,6 +377,32 @@ mod properties {
             block.push('\n');
             let sent: Vec<Event> = events.into_iter().map(|(event, _, _)| event).collect();
             prop_assert_eq!(parse_sse_block::<Event>(&block), sent);
+        }
+
+        #[test]
+        fn events_split_at_any_bytes_are_read_as_sent(
+            urls in prop::collection::vec("\\PC{0,12}", 1..4),
+            cuts in prop::collection::vec(any::<prop::sample::Index>(), 0..6),
+        ) {
+            let sent: Vec<Event> = urls.into_iter().map(|url| Event::Stopped { url }).collect();
+            let bytes: Vec<u8> = sent
+                .iter()
+                .flat_map(|event| format!("data: {}\n\n", serde_json::to_string(event).unwrap()).into_bytes())
+                .collect();
+            let mut at: Vec<usize> = cuts.iter().map(|cut| cut.index(bytes.len() + 1)).collect();
+            at.push(0);
+            at.push(bytes.len());
+            at.sort_unstable();
+            let mut pending = Vec::new();
+            let mut read = Vec::new();
+            for pair in at.windows(2) {
+                pending.extend_from_slice(&bytes[pair[0]..pair[1]]);
+                while let Some(block) = next_block(&mut pending) {
+                    read.extend(parse_sse_block::<Event>(&block));
+                }
+            }
+            prop_assert_eq!(read, sent);
+            prop_assert!(pending.is_empty());
         }
 
         #[test]

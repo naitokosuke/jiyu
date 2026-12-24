@@ -125,6 +125,7 @@ pub struct Proxy {
     tld: jiyu_core::tld::Tld,
     closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
+    plain_pages: Mutex<Vec<u16>>,
 }
 
 const MAX_SHAPES: usize = 256;
@@ -185,6 +186,7 @@ impl Proxy {
             tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
             limits: Limits::default(),
+            plain_pages: Mutex::new(Vec::new()),
         }
     }
 
@@ -334,7 +336,12 @@ impl Proxy {
     }
 
     pub(crate) fn serves(&self, origin: &str) -> bool {
-        decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
+        let plain_pages = self
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        decide::page_host(origin, |port| plain_pages.contains(&port))
+            .is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
@@ -495,6 +502,7 @@ impl Template {
     ) -> Self {
         strip_hop_by_hop(&mut parts.headers, upgrade);
         append_forwarded_for(&mut parts.headers, conn.peer);
+        join_cookie_crumbs(&mut parts.headers);
         if let Ok(authority) = HeaderValue::try_from(authority.to_string()) {
             // The dev server sees the name the browser used (ADR 0014).
             parts.headers.insert(header::HOST, authority.clone());
@@ -559,6 +567,10 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let _pages = listener
+        .local_addr()
+        .ok()
+        .map(|addr| PlainPages::new(Arc::clone(&proxy), addr.port()));
     let slots = Slots::new(&proxy.limits);
     let mut patience = Patience::default();
     loop {
@@ -574,6 +586,35 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
             proxy,
             false,
         ));
+    }
+}
+
+struct PlainPages {
+    proxy: Arc<Proxy>,
+    port: u16,
+}
+
+impl PlainPages {
+    fn new(proxy: Arc<Proxy>, port: u16) -> Self {
+        proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(port);
+        Self { proxy, port }
+    }
+}
+
+impl Drop for PlainPages {
+    fn drop(&mut self) {
+        let mut ports = self
+            .proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = ports.iter().position(|port| *port == self.port) {
+            ports.swap_remove(at);
+        }
     }
 }
 
@@ -1444,6 +1485,21 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     }
 }
 
+fn join_cookie_crumbs(headers: &mut HeaderMap) {
+    let mut crumbs = headers.get_all(header::COOKIE).iter();
+    let (Some(first), Some(_)) = (crumbs.next(), crumbs.next()) else {
+        return;
+    };
+    let mut joined = first.as_bytes().to_vec();
+    for crumb in headers.get_all(header::COOKIE).iter().skip(1) {
+        joined.extend_from_slice(b"; ");
+        joined.extend_from_slice(crumb.as_bytes());
+    }
+    if let Ok(value) = HeaderValue::from_bytes(&joined) {
+        headers.insert(header::COOKIE, value);
+    }
+}
+
 const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-for",
     "forwarded",
@@ -1717,6 +1773,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_http_page_is_jiyus_only_while_jiyu_serves_pages_on_its_port() {
+        let (routes, _) = hub("main.shop.localhost", 5173);
+        let proxy = Arc::new(Proxy::new(routes));
+        assert!(proxy.serves("https://main.shop.localhost"));
+        assert!(proxy.serves("https://main.shop.localhost:8443"));
+        assert!(!proxy.serves("https://other.shop.localhost"));
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
+
+        let first = PlainPages::new(Arc::clone(&proxy), 8480);
+        let second = PlainPages::new(Arc::clone(&proxy), 8480);
+        assert!(proxy.serves("http://main.shop.localhost:8480"));
+        assert!(!proxy.serves("http://main.shop.localhost:9999"));
+        assert!(!proxy.serves("http://main.shop.localhost"));
+        drop(first);
+        assert!(
+            proxy.serves("http://main.shop.localhost:8480"),
+            "the other listener on the port still serves"
+        );
+        drop(second);
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
+    }
+
+    #[test]
     fn hop_by_hop_headers_are_removed_including_those_named_in_connection() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1729,6 +1808,31 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn cookie_crumbs_are_joined_into_one_header_in_their_order() {
+        let mut headers = HeaderMap::new();
+        for crumb in ["a=1", "sessionid=2", "theme=dark"] {
+            headers.append(header::COOKIE, HeaderValue::from_static(crumb));
+        }
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        join_cookie_crumbs(&mut headers);
+        let cookies: Vec<_> = headers.get_all(header::COOKIE).iter().collect();
+        assert_eq!(cookies, ["a=1; sessionid=2; theme=dark"]);
+        assert_eq!(headers[header::ACCEPT], "*/*");
+
+        let mut one = HeaderMap::new();
+        one.insert(header::COOKIE, HeaderValue::from_static("a=1; b=2"));
+        join_cookie_crumbs(&mut one);
+        assert_eq!(
+            one.get_all(header::COOKIE).iter().collect::<Vec<_>>(),
+            ["a=1; b=2"]
+        );
+
+        let mut none = HeaderMap::new();
+        join_cookie_crumbs(&mut none);
+        assert!(none.is_empty());
     }
 
     #[test]
