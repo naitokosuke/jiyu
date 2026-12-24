@@ -450,8 +450,23 @@ fn events_are_pinned() {
         (
             Event::Reclaimed {
                 url: "https://shop.localhost".to_owned(),
+                why: None,
             },
             json!({"kind": "reclaimed", "url": "https://shop.localhost"}),
+        ),
+        (
+            Event::Reclaimed {
+                url: "https://shop.localhost".to_owned(),
+                why: Some(jiyu_api::Reclaim::OverTheLimit),
+            },
+            json!({"kind": "reclaimed", "url": "https://shop.localhost", "why": "over_the_limit"}),
+        ),
+        (
+            Event::Reclaimed {
+                url: "https://shop.localhost".to_owned(),
+                why: Some(jiyu_api::Reclaim::PlaceGone),
+            },
+            json!({"kind": "reclaimed", "url": "https://shop.localhost", "why": "place_gone"}),
         ),
         (
             Event::Problem {

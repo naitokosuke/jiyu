@@ -8,7 +8,7 @@
 
 Stable, named HTTPS URLs for every dev server you run, across all your Git Worktrees, without changing how you start them
 
-jiyu runs on macOS today
+jiyu runs on macOS, and on Linux with a systemd user session
 Build it from source, then follow the [Quickstart](#quickstart)
 
 ## What it does
