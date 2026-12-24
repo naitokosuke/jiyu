@@ -9,7 +9,7 @@ use jiyu_platform::service;
 pub async fn run() -> anyhow::Result<ExitCode> {
     let socket = jiyu_platform::paths::control_socket()?;
     let status = crate::client::status(&socket).await.ok();
-    let installed = service::plist_path(&crate::home()?).exists();
+    let installed = service::definition_path(&crate::home()?).exists();
     let at_login = installed && status.is_some() && service::is_loaded();
     println!(
         "{}",
