@@ -4,17 +4,18 @@ mod common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{HOST_NAME, body_text, dev_server};
 use http_body_util::Empty;
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{CONNECTION, HOST, UPGRADE};
+use hyper::header::{CONNECTION, COOKIE, HOST, UPGRADE};
 use hyper::{Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_pki::{Authority, Resolver, ca};
 use jiyu_proxy::routes::shared;
-use jiyu_proxy::{Proxy, Route, Routes};
+use jiyu_proxy::{Limits, Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +30,10 @@ struct Setup {
 }
 
 async fn https_proxy_to(dev: SocketAddr) -> Setup {
+    https_proxy_limited(dev, Limits::default()).await
+}
+
+async fn https_proxy_limited(dev: SocketAddr, limits: Limits) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     ca::generate(dir.path(), &["localhost"]).unwrap();
     let authority = Authority::load(dir.path()).unwrap();
@@ -47,7 +52,7 @@ async fn https_proxy_to(dev: SocketAddr) -> Setup {
     let config = jiyu_proxy::tls_config(Arc::new(resolver));
     tokio::spawn(jiyu_proxy::serve_tls(
         listener,
-        Arc::new(Proxy::new(shared(routes))),
+        Arc::new(Proxy::new(shared(routes)).limited(limits)),
         config,
     ));
     Setup {
@@ -235,6 +240,58 @@ async fn http2_requests_reach_the_dev_server_with_the_right_host() {
     );
 }
 
+async fn upstream_echoing_cookie_lines() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                let lines: Vec<String> = String::from_utf8_lossy(&head)
+                    .lines()
+                    .filter(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                    .map(str::to_owned)
+                    .collect();
+                let body = lines.join("\n");
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn http2_cookie_crumbs_reach_the_dev_server_as_one_cookie_line() {
+    let setup = https_proxy_to(upstream_echoing_cookie_lines().await).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get(format!("https://{HOST_NAME}/"))
+        .version(Version::HTTP_2)
+        .header(COOKIE, "a=1")
+        .header(COOKIE, "sessionid=2")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_text(res).await, "cookie: a=1; sessionid=2");
+}
+
 #[tokio::test]
 async fn upgrades_work_over_https_with_http1() {
     let setup = https_proxy_to(dev_server("127.0.0.1:0").await).await;
@@ -302,5 +359,41 @@ async fn an_http2_request_head_over_64_kib_is_answered_431() {
             .unwrap();
         let res = sender.send_request(req).await.unwrap();
         assert_eq!(res.status(), expected, "a cookie of {size} bytes");
+    }
+}
+
+#[tokio::test]
+async fn a_tls_connection_that_sends_nothing_is_closed_and_lets_the_next_one_in() {
+    let limits = Limits {
+        connections: 1,
+        header_read: Duration::from_millis(200),
+    };
+    let setup = https_proxy_limited(dev_server("127.0.0.1:0").await, limits).await;
+    for (alpn, sent) in [
+        ("h2", ""),
+        ("h2", "PRI * HTTP"),
+        ("http/1.1", ""),
+        ("http/1.1", "PRI * HTTP"),
+    ] {
+        let mut idle = connect(&setup, HOST_NAME, alpn.as_bytes()).await.unwrap();
+        idle.write_all(sent.as_bytes()).await.unwrap();
+        idle.flush().await.unwrap();
+
+        let next = async {
+            let tls = connect(&setup, HOST_NAME, b"http/1.1").await.unwrap();
+            let req = Request::get("/echo")
+                .header(HOST, HOST_NAME)
+                .body(Empty::new())
+                .unwrap();
+            send_h1(tls, req).await.status()
+        };
+        let mut rest = Vec::new();
+        let (closed, answered) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), idle.read_to_end(&mut rest)),
+            tokio::time::timeout(Duration::from_secs(5), next),
+        );
+        let case = format!("{alpn} after {sent:?}");
+        assert!(closed.is_ok(), "{case} was left open");
+        assert_eq!(answered.ok(), Some(StatusCode::OK), "{case}");
     }
 }
