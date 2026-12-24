@@ -362,7 +362,10 @@ mod tests {
         .unwrap();
 
         let table = store.load().unwrap();
-        let hosts: Vec<_> = table.iter().map(|(_, entry)| entry.name.host("localhost")).collect();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
         assert_eq!(hosts, ["main.blog.localhost"]);
         assert!(!store.path.with_extension("json.unreadable").exists());
     }
@@ -383,7 +386,10 @@ mod tests {
         .unwrap();
 
         let table = store.load().unwrap();
-        let hosts: Vec<_> = table.iter().map(|(_, entry)| entry.name.host("localhost")).collect();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
         assert_eq!(hosts, ["main.blog.localhost"]);
         assert!(!store.path.with_extension("json.unreadable").exists());
     }
