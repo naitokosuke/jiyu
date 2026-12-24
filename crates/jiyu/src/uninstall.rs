@@ -98,14 +98,14 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
         return Ok(());
     }
     if found.at_login {
-        if loaded && let Err(err) = service::bootout() {
+        if loaded && let Some(err) = failed(service::bootout(), service::is_loaded) {
             println!("! Stopping the launchd job failed: {err}");
         }
         // The one-shot job that loads the agent again for the daemon
         // (`crate::daemon::retake`) has run and exited, and launchd holds it
         // until the next login. Its plist goes with the rest of jiyu's files.
         if service::reload_is_loaded()
-            && let Err(err) = service::bootout_reload()
+            && let Some(err) = failed(service::bootout_reload(), service::reload_is_loaded)
         {
             println!("! Removing jiyu's reload job from launchd failed: {err}");
         }
@@ -129,6 +129,14 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
         *failed = true;
     }
     Ok(())
+}
+
+fn failed(done: std::io::Result<Result<(), String>>, still_loaded: impl FnOnce() -> bool) -> Option<String> {
+    match done {
+        Ok(Ok(())) => None,
+        Ok(Err(refused)) => still_loaded().then_some(refused),
+        Err(err) => Some(err.to_string()),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -238,12 +246,16 @@ fn open_shells_note() -> String {
 }
 
 fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    let dir = ca::dir()?;
-    let root = jiyu_pki::ca::root_path(&dir);
     // What the keychain holds decides, not what is left on disk: removing
     // jiyu's files first, or saying no to this step once, must not leave a
     // trusted certificate behind that nothing mentions again.
-    let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
+    let installed = match trust::installed(jiyu_pki::ca::ROOT_NAME) {
+        Ok(installed) => installed,
+        Err(err) => {
+            println!("{}", ca::removal_failed(&err));
+            return Ok(());
+        }
+    };
     if installed.is_empty() {
         println!("- The System keychain holds no jiyu CA; nothing to untrust.");
         return Ok(());
@@ -259,7 +271,7 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
         println!("- Kept. The System keychain still trusts jiyu's CA.");
         return Ok(());
     }
-    match trust::unregister(Some(&root), jiyu_pki::ca::ROOT_NAME) {
+    match trust::unregister(jiyu_pki::ca::ROOT_NAME) {
         Ok(()) => println!("✓ jiyu's root CA is out of the System keychain."),
         Err(err) => {
             *failed = true;
@@ -448,6 +460,34 @@ mod tests {
         let left = ending(true);
         assert!(!left.contains("Done."), "{left}");
         assert!(left.contains("marked !"), "{left}");
+    }
+
+    #[test]
+    fn launchctl_refusing_is_a_failure_as_much_as_launchctl_not_running() {
+        assert_eq!(failed(Ok(Ok(())), || true), None);
+        assert_eq!(
+            failed(
+                Ok(Err("Boot-out failed: 5: Input/output error".to_owned())),
+                || true
+            )
+            .as_deref(),
+            Some("Boot-out failed: 5: Input/output error")
+        );
+        let not_run = std::io::Error::new(std::io::ErrorKind::NotFound, "running /bin/launchctl: not found");
+        assert_eq!(
+            failed(Err(not_run), || true).as_deref(),
+            Some("running /bin/launchctl: not found")
+        );
+    }
+
+    #[test]
+    fn a_job_launchd_finished_removing_on_its_own_is_not_a_failure() {
+        assert_eq!(
+            failed(Ok(Err("Boot-out failed: 3: No such process".to_owned())), || {
+                false
+            }),
+            None
+        );
     }
 
     #[test]
