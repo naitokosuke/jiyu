@@ -28,11 +28,27 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+pub fn limit_open_files(limit: u64) -> io::Result<()> {
+    let mut rlimit = open_files()?;
+    rlimit.rlim_cur = limit;
+    set_open_files(&rlimit)
+}
+
+pub fn raise_open_files(ceiling: u64) -> io::Result<u64> {
+    let mut rlimit = open_files()?;
+    let wanted = ceiling.min(rlimit.rlim_max);
+    if rlimit.rlim_cur < wanted {
+        rlimit.rlim_cur = wanted;
+        set_open_files(&rlimit)?;
+    }
+    Ok(rlimit.rlim_cur)
+}
+
 #[allow(
     clippy::undocumented_unsafe_blocks,
-    reason = "getrlimit and setrlimit read and write only the rlimit they are given"
+    reason = "getrlimit writes only the rlimit it is given"
 )]
-pub fn limit_open_files(limit: u64) -> io::Result<()> {
+fn open_files() -> io::Result<libc::rlimit> {
     let mut rlimit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -40,8 +56,15 @@ pub fn limit_open_files(limit: u64) -> io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut rlimit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    rlimit.rlim_cur = limit;
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const rlimit) } != 0 {
+    Ok(rlimit)
+}
+
+#[allow(
+    clippy::undocumented_unsafe_blocks,
+    reason = "setrlimit reads only the rlimit it is given"
+)]
+fn set_open_files(rlimit: &libc::rlimit) -> io::Result<()> {
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, rlimit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -152,6 +175,20 @@ mod tests {
             assert_eq!(super::unescape_xml(&super::escape_xml(path)), path);
         }
         assert!(!super::escape_xml("/a/R&D/jiyu").contains("R&D"));
+    }
+
+    #[test]
+    fn raising_the_open_files_never_lowers_them_and_stops_at_the_hard_limit() {
+        let before = super::open_files().unwrap();
+        assert_eq!(super::raise_open_files(0).unwrap(), before.rlim_cur);
+        let wanted = before.rlim_cur.saturating_add(1);
+        assert_eq!(
+            super::raise_open_files(wanted).unwrap(),
+            wanted.min(before.rlim_max)
+        );
+        let after = super::open_files().unwrap();
+        assert_eq!(after.rlim_cur, wanted.min(before.rlim_max));
+        assert_eq!(after.rlim_max, before.rlim_max);
     }
 }
 
