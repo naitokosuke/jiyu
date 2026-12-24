@@ -43,7 +43,11 @@ pub fn script(files: &Files, shell: Shell) -> String {
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    [[ -z ${{(P)v-}} && -r $root ]] && export $v=$root
+    if [[ -r $root ]]; then
+      [[ -z ${{(P)v-}} ]] && export $v=$root
+    elif [[ ${{(P)v-}} == "$root" ]]; then
+      unset $v
+    fi
   done
   np=${{NO_PROXY:-${{no_proxy-}}}}
   case ",${{np// /}}," in
@@ -73,7 +77,13 @@ _jiyu_ca_env() {{
   done
 }}
 _jiyu_ca_stale() {{
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{(P)v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{(P)v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -92,7 +102,11 @@ _jiyu_ca_env
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    if [[ -z ${{!v-}} && -r $root ]]; then export "$v=$root"; fi
+    if [[ -r $root ]]; then
+      if [[ -z ${{!v-}} ]]; then export "$v=$root"; fi
+    elif [[ ${{!v-}} == "$root" ]]; then
+      unset "$v"
+    fi
   done
   np=${{NO_PROXY:-${{no_proxy-}}}}
   case ",${{np// /}}," in
@@ -124,7 +138,13 @@ _jiyu_ca_env() {{
 }}
 _jiyu_ca_env_prompt() {{
   if [[ $PWD != "${{_jiyu_ca_env_pwd-}}" ]]; then _jiyu_ca_env; return; fi
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{!v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{!v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -146,8 +166,12 @@ function _jiyu_ca_env --on-variable PWD
     set -l bundle {bundle}
     set -l repos {repos}
     for v in {adding}
-        if test -z "$$v"; and test -r $root
-            set -gx $v $root
+        if test -r $root
+            if test -z "$$v"
+                set -gx $v $root
+            end
+        else if test "$$v" = "$root"
+            set -e $v
         end
     end
     set -l np $NO_PROXY
@@ -196,7 +220,16 @@ function _jiyu_ca_env --on-variable PWD
     end
 end
 function _jiyu_ca_stale --on-event fish_prompt
+    set -l root {root}
     set -l bundle {bundle}
+    for v in {adding}
+        if test "$$v" = "$root"
+            if not test -r $root
+                _jiyu_ca_env
+            end
+            break
+        end
+    end
     for v in {replacing}
         if test "$$v" = "$bundle"
             if not test -r $bundle
@@ -545,6 +578,41 @@ mod tests {
             let bare = run(shell, &files, &repo, &[], &script).unwrap();
             let unset = if shell == Shell::Fish { "" } else { "unset" };
             assert_eq!(bare.trim(), format!("{root}|{unset}"), "{}", shell.name());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_prompt_lets_go_of_the_adding_variables_when_the_root_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let root = files.root.display().to_string();
+
+        for shell in Shell::ALL {
+            let prompt = match shell {
+                Shell::Zsh => "for f in $precmd_functions; do $f; done",
+                Shell::Bash => r#"eval "$PROMPT_COMMAND""#,
+                Shell::Fish => "function __fish_on_interactive; end; emit fish_prompt",
+            };
+            let print = r#"echo "$NODE_EXTRA_CA_CERTS|$DENO_CERT""#;
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let Some(set) = run(shell, &files, &elsewhere, &[], &format!("{prompt}; {print}")) else {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            };
+            assert_eq!(set.trim(), format!("{root}|{root}"), "{}", shell.name());
+
+            let script = format!("rm -f '{root}'; {prompt}; {print}");
+            let gone = run(shell, &files, &elsewhere, &[], &script).unwrap();
+            assert_eq!(gone.trim(), "|", "{}", shell.name());
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let mine = [("NODE_EXTRA_CA_CERTS", "/mine.pem")];
+            let kept = run(shell, &files, &elsewhere, &mine, &script).unwrap();
+            assert_eq!(kept.trim(), "/mine.pem|", "{}", shell.name());
         }
     }
 

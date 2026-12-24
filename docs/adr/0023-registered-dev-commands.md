@@ -80,6 +80,8 @@ JavaScript の開発サーバーを起動するコマンドは、開発に使っ
 * パッケージマネージャーのスクリプトは、`pnpm dev`、`pnpm run dev`、`npm run dev`、`yarn dev`、`yarn run dev`、`bun dev`、`bun run dev` です。
 * フレームワークの CLI は、`vite`、`vite dev`、`vp dev`、`next dev`、`nuxt dev`、`astro dev`、`wrangler dev` です。
 
+Vite+ のタスクランナーで起動する `vp run dev` も、パッケージマネージャーのスクリプトと同じく preset にしています。
+
 読んだコマンドラインの形は、パッケージマネージャーごとに異なりました。
 pnpm 12 と Bun は単体の実行ファイルで、打ったとおりの `pnpm dev` や `bun run dev` を持ちます。
 Yarn は classic も Berry も、Nix がシェバンを付けたスクリプトです。
