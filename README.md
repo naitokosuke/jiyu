@@ -1,9 +1,15 @@
 # jiyu
 
+> [!WARNING]
+> **jiyu is an experimental project, and distribution is paused until it is finished**
+>
+> There are no published binaries right now: the install script, Homebrew and `jiyu self-update` install nothing
+> Expect breaking changes; to try jiyu, build it from source as shown in [Install](#install)
+
 Stable, named HTTPS URLs for every dev server you run, across all your Git Worktrees, without changing how you start them
 
 jiyu runs on macOS today
-Install it from a GitHub release, then follow the [Quickstart](#quickstart)
+Build it from source, then follow the [Quickstart](#quickstart)
 
 ## What it does
 
@@ -30,21 +36,16 @@ jiyu notices the server, names it after the repository and branch, and serves it
 jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
 On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has not yet been exercised on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
 
-It ships as a single binary for Apple Silicon, from a GitHub release
-The install script puts it in `~/.local/bin` without touching your shell profile, and `jiyu self-update` updates it later:
+Distribution is paused until jiyu is finished, so no binaries are published and there is no install script or Homebrew formula to use
+To try it, build it from source with the Rust pinned in `rust-toolchain.toml`, on Apple Silicon or Intel alike:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
+git clone https://github.com/naitokosuke/jiyu
+cd jiyu
+cargo install --locked --path crates/jiyu
 ```
 
-Or with Homebrew, which takes this repository as its tap:
-
-```sh
-brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
-brew install naitokosuke/jiyu/jiyu
-```
-
-On an Intel Mac, build it from the source with the Rust pinned in `rust-toolchain.toml`
+This puts the single `jiyu` binary in `~/.cargo/bin`; to update it, pull the repository and run the same `cargo install` again
 
 ## Quickstart
 
@@ -97,7 +98,7 @@ The [troubleshooting guide](docs/guide/troubleshooting.md) (in Japanese) covers 
 Set the version in the workspace `Cargo.toml`, merge it, and push the tag `v<version>`; the Release workflow builds and publishes the binary
 Only a repository admin can create, move or delete a `v*` tag, which the `release tags` ruleset enforces
 Releases from v0.2.0 on are immutable once published, so the tag cannot move and the assets cannot change; check the commit before pushing the tag
-Then update `url` and `sha256` in `Formula/jiyu.rb` to the new release's in a pull request
+While distribution is paused, push no tag and publish no release
 
 ## Development
 
