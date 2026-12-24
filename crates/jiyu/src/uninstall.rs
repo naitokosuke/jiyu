@@ -257,7 +257,7 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
         }
     };
     if installed.is_empty() {
-        println!("- The System keychain holds no jiyu CA; nothing to untrust.");
+        println!("- No trust store holds jiyu's root CA; nothing to untrust.");
         return Ok(());
     }
     let how_many = match installed.len() {
