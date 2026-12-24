@@ -93,10 +93,17 @@ pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     };
     Some(Unreachable {
         reach,
-        with_cause: format!("{consequence}\n{item}: {cause}"),
+        with_cause: format!("{consequence}\n{}: {cause}", title_of(item)),
         consequence,
         at_the_head: !row.declined,
     })
+}
+
+pub(crate) fn title_of(item: &str) -> &str {
+    match Item::from_name(item) {
+        Some(part) => part.title(),
+        None => item,
+    }
 }
 
 pub(crate) fn place_cells(place: &Place) -> [String; 2] {
