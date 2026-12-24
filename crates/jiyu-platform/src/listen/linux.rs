@@ -4,7 +4,7 @@ use std::path::Path;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, RUN_MARKER, Side, procnet};
+use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, Side, procnet};
 
 const LISTEN: &str = "0A";
 
@@ -118,7 +118,7 @@ pub(super) fn lineage(system: &mut System, pid: u32) -> Lineage {
             lineage.marked = process
                 .environ()
                 .iter()
-                .any(|entry| entry.as_encoded_bytes().starts_with(RUN_MARKER.as_bytes()));
+                .any(|entry| super::is_the_run_marker(entry.as_encoded_bytes()));
         }
         let command: Vec<String> = process
             .cmd()
