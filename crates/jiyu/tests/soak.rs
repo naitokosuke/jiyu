@@ -248,6 +248,7 @@ async fn browse(daemon: &Daemon, host: &str) {
                 .header(HOST, host)
                 .body(Empty::<Bytes>::new())
                 .unwrap();
+            sender.ready().await.unwrap();
             let res = sender.send_request(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "plain HTTP to {host}");
             res.into_body().collect().await.unwrap();
