@@ -34,6 +34,7 @@ pub(super) async fn clients_finding(
             variables_set: clients::variables_set_here(),
             browsers: clients::browsers_installed(home),
             ca_root: ca_root.to_owned(),
+            store: clients::Store::here(home),
             proxy,
             tld: tld.as_str(),
         },
