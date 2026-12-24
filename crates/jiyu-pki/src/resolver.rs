@@ -34,8 +34,6 @@ const CACHE_LIMIT: usize = 1024;
 const UNASSIGNED_PER_WINDOW: u32 = 30;
 const UNASSIGNED_WINDOW: Duration = Duration::from_secs(10);
 
-const MAX_LABELS: usize = 4;
-
 pub struct Resolver {
     tld: String,
     is_assigned: Box<dyn Fn(&str) -> bool + Send + Sync>,
@@ -88,7 +86,7 @@ impl Resolver {
 
     pub fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if !self.within_names(&host) {
+        if !jiyu_core::name::is_within(&host, &self.tld) {
             return None;
         }
         let now = Instant::now();
@@ -139,17 +137,6 @@ impl Resolver {
             },
         );
         Some(key)
-    }
-
-    fn within_names(&self, host: &str) -> bool {
-        let Some(rest) = host
-            .strip_suffix(&self.tld)
-            .and_then(|rest| rest.strip_suffix('.'))
-        else {
-            return false;
-        };
-        let labels: Vec<&str> = rest.split('.').collect();
-        labels.len() <= MAX_LABELS && labels.iter().all(|label| is_dns_label(label))
     }
 
     /// Nothing happens when `authority` is the CA already in use, which is
@@ -211,16 +198,6 @@ const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
 /// the day would keep presenting a certificate that expired days ago.
 pub(crate) fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
     not_before <= now && now + RENEW_BEFORE < not_after
-}
-
-fn is_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[cfg(test)]
