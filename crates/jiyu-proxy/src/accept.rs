@@ -183,6 +183,7 @@ mod tests {
     }
 
     fn logged_after(failures_first: u32) -> String {
+        crate::logged::callsites_first_hit_on_other_threads_ask_every_subscriber();
         let lines = Lines::default();
         let writer = lines.clone();
         let subscriber = tracing_subscriber::fmt()
