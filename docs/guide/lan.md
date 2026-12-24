@@ -36,6 +36,10 @@ https://api.main.shop.localhost      -> https://api-main-shop.local
 開いた `.local` の名前は、`X-Forwarded-Host` で届きます。
 そのため、Vite などのホスト検証はそのまま通り、開発サーバーの設定を変える必要はありません。
 
+別の端末が自分で付けた `X-Forwarded-For`、`Forwarded`、`X-Real-IP`、`X-Forwarded-Host`、`X-Forwarded-Proto` などの転送のヘッダーは、取り除いてから開発サーバーへ渡します。
+`X-Forwarded-For` には、その端末のアドレスだけが届きます。
+そのため、開発サーバーが別の端末からの要求を自分のマシンからの要求と取り違えることはありません。
+
 ## 公開中の表示
 
 公開している間は、`jiyu ls` の先頭に公開中であることとマシンのアドレスが表示されます。

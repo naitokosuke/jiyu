@@ -1,0 +1,877 @@
+use std::collections::hash_map::DefaultHasher;
+use std::ffi::{CStr, c_int, c_short, c_uchar, c_uint, c_ushort};
+use std::hash::{Hash as _, Hasher as _};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use super::{Lineage, ListeningSocket, MAX_ANCESTORS, RUN_MARKER};
+
+const PROC_UID_ONLY: u32 = 4;
+
+const PROC_PIDFDSOCKETINFO: c_int = 3;
+
+const SOCKINFO_TCP: c_int = 2;
+
+const LISTEN: c_int = 1;
+
+/// `insi_vflag`: which slot of `insi_laddr` holds the address. The
+/// family does not say, because an `AF_INET6` socket bound to an
+/// IPv4-mapped address keeps it in the four-byte slot.
+const INI_IPV4: u8 = 0x1;
+const INI_IPV6: u8 = 0x2;
+
+const PATH_MAX: usize = 4096;
+
+pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
+    let mut found = Vec::new();
+    for pid in pids_of_this_user() {
+        let addrs = listening_addrs(pid);
+        if addrs.is_empty() {
+            continue;
+        }
+        let name = process_name(pid);
+        let executable = process_path(pid);
+        let Ok(pid_u32) = u32::try_from(pid) else {
+            continue;
+        };
+        found.extend(addrs.into_iter().map(|addr| ListeningSocket {
+            pid: pid_u32,
+            process_name: name.clone(),
+            executable: executable.clone(),
+            addr,
+        }));
+    }
+    found
+}
+
+fn listening_addrs(pid: i32) -> Vec<SocketAddr> {
+    socket_fds(pid)
+        .iter()
+        .filter_map(|fd| listening_addr(pid, *fd))
+        .collect()
+}
+
+fn listening_addr(pid: i32, fd: i32) -> Option<SocketAddr> {
+    let tcp = tcp_socket(pid, fd)?;
+    if tcp.tcpsi_state != LISTEN {
+        return None;
+    }
+    let inet = tcp.tcpsi_ini;
+    end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr)
+}
+
+pub(super) fn serves_peer(pid: i32, local: SocketAddr, peer: SocketAddr, side: super::Side) -> bool {
+    socket_fds(pid)
+        .iter()
+        .filter_map(|fd| tcp_socket(pid, *fd))
+        .any(|tcp| {
+            let inet = tcp.tcpsi_ini;
+            let Some(here) = end(inet.insi_vflag, inet.insi_lport, &inet.insi_laddr) else {
+                return false;
+            };
+            if tcp.tcpsi_state == LISTEN {
+                return side == super::Side::Server && super::covers(here, peer);
+            }
+            here == peer && end(inet.insi_vflag, inet.insi_fport, &inet.insi_faddr) == Some(local)
+        })
+}
+
+pub(super) fn owned_by_this_user(pid: i32) -> bool {
+    bsd_info(pid).is_some_and(|info| info.pbi_uid == crate::current_uid())
+}
+
+fn end(vflag: u8, raw_port: c_int, addr: &InAddr46) -> Option<SocketAddr> {
+    let port = u16::from_be(u16::try_from(raw_port & 0xffff).ok()?);
+    let ip = local_addr(vflag, addr)?;
+    Some(SocketAddr::new(ip, port))
+}
+
+fn tcp_socket(pid: i32, fd: i32) -> Option<TcpSockinfo> {
+    // SAFETY: socket_fdinfo is plain data, so zeroes are a valid value.
+    let mut info = unsafe { std::mem::zeroed::<SocketFdInfo>() };
+    let size = c_int::try_from(size_of::<SocketFdInfo>()).ok()?;
+    // SAFETY: the buffer is one whole `socket_fdinfo`, as the call is told.
+    let read = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            PROC_PIDFDSOCKETINFO,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    if read < size || info.psi.soi_kind != SOCKINFO_TCP {
+        return None;
+    }
+    // SAFETY: `soi_kind` says the TCP arm of the union is the live one.
+    Some(unsafe { info.psi.soi_proto.pri_tcp })
+}
+
+fn local_addr(vflag: u8, addr: &InAddr46) -> Option<IpAddr> {
+    if vflag & INI_IPV6 != 0 {
+        // SAFETY: the flag says the sixteen-byte slot is the live one.
+        let raw = unsafe { addr.ina_6.addr8 };
+        return Some(IpAddr::V6(Ipv6Addr::from(raw)));
+    }
+    if vflag & INI_IPV4 != 0 {
+        // SAFETY: the flag says the four-byte slot is the live one.
+        let raw = unsafe { addr.ina_46.i46a_addr4.s_addr };
+        return Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))));
+    }
+    None
+}
+
+fn process_name(pid: i32) -> String {
+    let mut buf = [0i8; 64];
+    // SAFETY: the call writes at most `buf.len()` bytes, ending in NUL.
+    let written = unsafe {
+        libc::proc_name(
+            pid,
+            buf.as_mut_ptr().cast(),
+            u32::try_from(buf.len()).unwrap_or(0),
+        )
+    };
+    if written <= 0 {
+        return String::new();
+    }
+    // SAFETY: the call NUL-terminates what it writes.
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn process_path(pid: i32) -> String {
+    let mut buf = vec![0u8; PATH_MAX];
+    // SAFETY: the call writes at most `buf.len()` bytes, ending in NUL.
+    let written = unsafe {
+        libc::proc_pidpath(
+            pid,
+            buf.as_mut_ptr().cast(),
+            u32::try_from(buf.len()).unwrap_or(0),
+        )
+    };
+    let Ok(written) = usize::try_from(written) else {
+        return String::new();
+    };
+    buf.truncate(written);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SocketFdInfo {
+    pfi: ProcFileInfo,
+    psi: SocketInfo,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: i64,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SocketInfo {
+    soi_stat: VinfoStat,
+    soi_so: u64,
+    soi_pcb: u64,
+    soi_type: c_int,
+    soi_protocol: c_int,
+    soi_family: c_int,
+    soi_options: c_short,
+    soi_linger: c_short,
+    soi_state: c_short,
+    soi_qlen: c_short,
+    soi_incqlen: c_short,
+    soi_qlimit: c_short,
+    soi_timeo: c_short,
+    soi_error: c_ushort,
+    soi_oobmark: u32,
+    soi_rcv: SockbufInfo,
+    soi_snd: SockbufInfo,
+    soi_kind: c_int,
+    rfu_1: u32,
+    soi_proto: SocketInfoProto,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VinfoStat {
+    vst_dev: u32,
+    vst_mode: u16,
+    vst_nlink: u16,
+    vst_ino: u64,
+    vst_uid: c_uint,
+    vst_gid: c_uint,
+    vst_atime: i64,
+    vst_atimensec: i64,
+    vst_mtime: i64,
+    vst_mtimensec: i64,
+    vst_ctime: i64,
+    vst_ctimensec: i64,
+    vst_birthtime: i64,
+    vst_birthtimensec: i64,
+    vst_size: i64,
+    vst_blocks: i64,
+    vst_blksize: i32,
+    vst_flags: u32,
+    vst_gen: u32,
+    vst_rdev: u32,
+    vst_qspare: [i64; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SockbufInfo {
+    sbi_cc: u32,
+    sbi_hiwat: u32,
+    sbi_mbcnt: u32,
+    sbi_mbmax: u32,
+    sbi_lowat: u32,
+    sbi_flags: c_short,
+    sbi_timeo: c_short,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union SocketInfoProto {
+    pri_tcp: TcpSockinfo,
+    _align: [u64; 66],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TcpSockinfo {
+    tcpsi_ini: InSockinfo,
+    tcpsi_state: c_int,
+    tcpsi_timer: [c_int; 4],
+    tcpsi_mss: c_int,
+    tcpsi_flags: u32,
+    rfu_1: u32,
+    tcpsi_tp: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InSockinfo {
+    insi_fport: c_int,
+    insi_lport: c_int,
+    insi_gencnt: u64,
+    insi_flags: u32,
+    insi_flow: u32,
+    insi_vflag: u8,
+    insi_ip_ttl: u8,
+    rfu_1: u32,
+    insi_faddr: InAddr46,
+    insi_laddr: InAddr46,
+    insi_v4: InSockinfoV4,
+    insi_v6: InSockinfoV6,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union InAddr46 {
+    ina_46: In4in6Addr,
+    ina_6: In6Addr,
+    _align: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct In4in6Addr {
+    i46a_pad32: [c_uint; 3],
+    i46a_addr4: InAddr,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InAddr {
+    s_addr: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct In6Addr {
+    addr8: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InSockinfoV4 {
+    in4_tos: c_uchar,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InSockinfoV6 {
+    in6_hlim: u8,
+    in6_cksum: c_int,
+    in6_ifindex: c_ushort,
+    in6_hops: c_short,
+}
+
+pub(super) fn activity_summary(watched: &[u32]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for pid in watched {
+        let Ok(pid) = i32::try_from(*pid) else { continue };
+        let addrs = listening_addrs(pid);
+        if addrs.is_empty() {
+            continue;
+        }
+        pid.hash(&mut hasher);
+        addrs.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+pub(super) fn pids_of_this_user() -> Vec<i32> {
+    let uid = crate::current_uid();
+    let mut pids = vec![0i32; 4096];
+    loop {
+        let Ok(capacity) = i32::try_from(pids.len() * size_of::<i32>()) else {
+            return Vec::new();
+        };
+        // SAFETY: the call fills at most `capacity` bytes of the buffer.
+        let bytes = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), capacity) };
+        let Ok(bytes) = usize::try_from(bytes) else {
+            return Vec::new();
+        };
+        let count = bytes / size_of::<i32>();
+        // A full buffer may mean there were more processes than it holds.
+        if count == pids.len() && pids.len() < 65_536 {
+            pids = vec![0i32; pids.len() * 2];
+            continue;
+        }
+        pids.truncate(count);
+        pids.retain(|pid| *pid > 0);
+        pids.sort_unstable();
+        return pids;
+    }
+}
+
+fn socket_fds(pid: i32) -> Vec<i32> {
+    // SAFETY: asking with no buffer returns the size one would need.
+    let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let Ok(size) = usize::try_from(size) else {
+        return Vec::new();
+    };
+    let capacity = size / size_of::<libc::proc_fdinfo>();
+    let Ok(bytes) = i32::try_from(capacity * size_of::<libc::proc_fdinfo>()) else {
+        return Vec::new();
+    };
+    // SAFETY: proc_fdinfo is plain data, so zeroes are a valid value.
+    let mut fds = vec![unsafe { std::mem::zeroed::<libc::proc_fdinfo>() }; capacity];
+    // SAFETY: the buffer holds `capacity` entries, as the call asked for.
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
+    let read = usize::try_from(read).unwrap_or(0) / size_of::<libc::proc_fdinfo>();
+    fds.truncate(read.min(capacity));
+    fds.iter()
+        .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
+        .map(|fd| fd.proc_fd)
+        .collect()
+}
+
+pub(super) fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+    // SAFETY: proc_bsdinfo is plain data, so zeroes are a valid value.
+    let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdinfo>() };
+    let size = c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer is one whole `proc_bsdinfo`, as the call is told.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    (read >= size).then_some(info)
+}
+
+pub(super) fn started_at(info: &libc::proc_bsdinfo) -> u64 {
+    info.pbi_start_tvsec
+        .saturating_mul(1_000_000)
+        .saturating_add(info.pbi_start_tvusec)
+}
+
+pub(super) fn lineage(pid: u32) -> Lineage {
+    let mut lineage = Lineage::default();
+    let mut next = i32::try_from(pid).ok();
+    for step in 0..MAX_ANCESTORS {
+        let Some(current) = next.take() else { break };
+        let Some(info) = bsd_info(current) else { break };
+        let Ok(current_u32) = u32::try_from(current) else {
+            break;
+        };
+        lineage.pids.push(current_u32);
+        record(&mut lineage, step, current_u32, arguments(current));
+        next = (info.pbi_ppid > 1).then(|| i32::try_from(info.pbi_ppid).unwrap_or(0));
+    }
+    lineage
+}
+
+fn record(lineage: &mut Lineage, step: usize, pid: u32, arguments: Arguments) {
+    match arguments {
+        Arguments::Read { argv, marked } => {
+            if step == 0 {
+                lineage.marked = marked;
+            }
+            if !argv.is_empty() {
+                lineage.commands.push(argv);
+                lineage.command_pids.push(pid);
+            }
+        }
+        // An ancestor's title is matched as its command line: npm
+        // writes `npm run dev` there, and Puma's title matches nothing.
+        Arguments::Renamed { title } if step > 0 => {
+            let words: Vec<String> = title.split_whitespace().map(str::to_owned).collect();
+            if !words.is_empty() {
+                lineage.commands.push(words);
+                lineage.command_pids.push(pid);
+            }
+        }
+        Arguments::Renamed { title } => lineage.renamed = Some(title),
+        Arguments::Unknown => {}
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Arguments {
+    Read { argv: Vec<String>, marked: bool },
+    Renamed { title: String },
+    Unknown,
+}
+
+fn arguments(pid: i32) -> Arguments {
+    let Some(buf) = proc_args(pid) else {
+        return Arguments::Unknown;
+    };
+    parse_proc_args(&buf)
+}
+
+/// This is not a copy the kernel took at `exec`: it reads the region at
+/// the top of the process's own stack, which is why a process that
+/// writes over it leaves nothing for anyone to read (#127).
+fn proc_args(pid: i32) -> Option<Vec<u8>> {
+    let mut max: c_int = 0;
+    let mut size = size_of::<c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: the call writes one `c_int`, as `size` says.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            std::ptr::from_mut(&mut max).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let capacity = usize::try_from(max).ok()?;
+    if read != 0 || capacity == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; capacity];
+    let mut size = capacity;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: the buffer holds `size` bytes, as the call is told.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    buf.truncate(size.min(capacity));
+    Some(buf)
+}
+
+/// Only the kernel's count of arguments is read, and never a byte past
+/// it. Reading on past it is how the environment came to be printed as
+/// though it were the command line (#127).
+///
+/// A process that writes a title over the region keeps the count and
+/// the first string, and leaves NULs where the rest of the command
+/// line was, so an argument that reads as empty, or a count that is
+/// never met, is the tell. A process that really ran with one argument
+/// and renamed itself cannot be told from one that did not, and jiyu
+/// takes it at its word.
+///
+/// The environment is not part of that judgement, because a missing
+/// environment means nothing: macOS keeps the environment of a binary
+/// Apple signed out of this answer, so `/bin/zsh` has none here while
+/// a Ruby from Nix has its own. That also means the marker `jiyu run`
+/// sets is invisible for such a binary, which is the other reason
+/// `jiyu run` leaves a mark that does not live in the process.
+fn parse_proc_args(buf: &[u8]) -> Arguments {
+    let Some((count, rest)) = buf.split_at_checked(size_of::<c_int>()) else {
+        return Arguments::Unknown;
+    };
+    let argc = c_int::from_ne_bytes(count.try_into().unwrap_or([0; 4]));
+    let Ok(argc) = usize::try_from(argc) else {
+        return Arguments::Unknown;
+    };
+    let mut strings = rest.split(|byte| *byte == 0);
+    // The path the process was executed from, then the padding that
+    // aligns what follows. This is the only run of NULs jiyu skips:
+    // the arguments and the environment sit one after another.
+    if strings.next().is_none() {
+        return Arguments::Unknown;
+    }
+    let mut strings = strings.skip_while(|word| word.is_empty());
+    // Not reserved by `argc`: the count is read out of the answer, and
+    // the loop below is bounded by the answer's own length anyway.
+    let mut argv = Vec::new();
+    for _ in 0..argc {
+        let Some(word) = strings.next() else {
+            break;
+        };
+        if word.is_empty() && !argv.is_empty() {
+            return renamed(&argv);
+        }
+        argv.push(String::from_utf8_lossy(word).into_owned());
+    }
+    if argv.len() < argc || argv.is_empty() {
+        return renamed(&argv);
+    }
+    // The environment ends at the empty string standing for the NULL
+    // that terminates it; what follows is dyld's own, not the user's.
+    let marked = strings
+        .take_while(|entry| !entry.is_empty())
+        .any(|entry| entry.split(|byte| *byte == b'=').next() == Some(RUN_MARKER.as_bytes()));
+    Arguments::Read { argv, marked }
+}
+
+fn renamed(argv: &[String]) -> Arguments {
+    match argv.first() {
+        Some(title) => Arguments::Renamed {
+            title: title.trim_end().to_owned(),
+        },
+        None => Arguments::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn word() -> impl Strategy<Value = String> {
+        "[ -~]{1,12}"
+    }
+
+    fn answer(argc: usize, exec_path: &str, padding: usize, strings: &[String]) -> Vec<u8> {
+        let mut buf = c_int::try_from(argc).unwrap().to_ne_bytes().to_vec();
+        buf.extend_from_slice(exec_path.as_bytes());
+        buf.resize(buf.len() + 1 + padding, 0);
+        for word in strings {
+            buf.extend_from_slice(word.as_bytes());
+            buf.push(0);
+        }
+        buf
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_command_line_and_its_marker_are_read_as_the_kernel_wrote_them(
+            exec_path in "[a-z/]{0,16}",
+            padding in 0usize..8,
+            argv in prop::collection::vec(word(), 1..5),
+            environment in prop::collection::vec("[A-Z_]{1,8}=[ -~]{0,8}", 0..4),
+            marked in any::<bool>(),
+        ) {
+            let mut strings = argv.clone();
+            strings.extend(environment.iter().cloned());
+            if marked {
+                strings.push(format!("{RUN_MARKER}=1"));
+            }
+            strings.extend([String::new(), format!("{RUN_MARKER}=dyld")]);
+            let buf = answer(argv.len(), &exec_path, padding, &strings);
+            let marked = marked || environment.iter().any(|entry| entry.split('=').next() == Some(RUN_MARKER));
+            prop_assert_eq!(parse_proc_args(&buf), Arguments::Read { argv, marked });
+        }
+
+        #[test]
+        fn any_answer_from_the_kernel_is_read_without_panicking(
+            buf in prop::collection::vec(any::<u8>(), 0..96),
+            argc in prop_oneof![Just(None), any::<c_int>().prop_map(Some)],
+        ) {
+            let mut buf = buf;
+            if let Some(argc) = argc {
+                buf.splice(..buf.len().min(size_of::<c_int>()), argc.to_ne_bytes());
+            }
+            let _ = parse_proc_args(&buf);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(argc: i32, exec_path: &str, strings: &[&str], padding: usize) -> Vec<u8> {
+        let mut buf = argc.to_ne_bytes().to_vec();
+        buf.extend_from_slice(exec_path.as_bytes());
+        buf.push(0);
+        // The kernel aligns what follows the path.
+        buf.resize(buf.len() + padding, 0);
+        for word in strings {
+            buf.extend_from_slice(word.as_bytes());
+            buf.push(0);
+        }
+        buf
+    }
+
+    /// Taken from a `ruby server.rb` on this Mac.
+    #[test]
+    fn a_command_line_is_read_up_to_the_count_the_kernel_gives() {
+        let buf = answer(
+            2,
+            "/nix/store/x-ruby-3.4.9/bin/ruby",
+            &[
+                "ruby",
+                "server.rb",
+                "SHELL=/bin/zsh",
+                "TERM=xterm",
+                "",
+                "ptr_munge=",
+            ],
+            7,
+        );
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Read {
+                argv: vec!["ruby".to_owned(), "server.rb".to_owned()],
+                marked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_marker_is_read_from_the_environment_beside_the_command_line() {
+        let buf = answer(1, "/bin/x", &["x", "JIYU_RUN=1", "TERM=xterm"], 0);
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Read {
+                argv: vec!["x".to_owned()],
+                marked: true,
+            }
+        );
+        // A variable whose name merely begins the same way is not it.
+        let buf = answer(1, "/bin/x", &["x", "JIYU_RUNNER=1"], 0);
+        assert!(matches!(
+            parse_proc_args(&buf),
+            Arguments::Read { marked: false, .. }
+        ));
+    }
+
+    /// Taken from the playground's Rails server, which runs under Puma:
+    /// the count still says two arguments, and the second of them, and
+    /// the whole environment, are NULs (#127).
+    #[test]
+    fn a_process_that_wrote_a_title_over_its_command_line_says_nothing_but_the_title() {
+        let buf = answer(
+            2,
+            "/nix/store/x-ruby-3.4.9/bin/ruby",
+            &["puma 8.0.2 (tcp://127.0.0.1:3003) [rails] ", "", "", ""],
+            7,
+        );
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Renamed {
+                title: "puma 8.0.2 (tcp://127.0.0.1:3003) [rails]".to_owned(),
+            }
+        );
+    }
+
+    /// Taken from `npm run dev` on this Mac, under the Vite it started:
+    /// npm writes the command it was given over its command line, and
+    /// for an ancestor that title is the only thing left to match a
+    /// registered command against (#270). The process itself is still
+    /// taken for one that says nothing but its title.
+    #[test]
+    fn an_ancestor_that_wrote_a_title_over_its_command_line_is_read_by_the_title() {
+        let vite = answer(
+            3,
+            "/nix/store/x-nodejs-slim-26.13.0/bin/node",
+            &["node", "/src/shop/node_modules/vite/bin/vite.js", "dev"],
+            0,
+        );
+        let npm = answer(
+            4,
+            "/nix/store/x-nodejs-slim-26.13.0/bin/node",
+            &["npm run dev", "", "", ""],
+            0,
+        );
+        let mut lineage = Lineage::default();
+        record(&mut lineage, 0, 20, parse_proc_args(&vite));
+        record(&mut lineage, 1, 10, parse_proc_args(&npm));
+        assert_eq!(lineage.commands[1], ["npm", "run", "dev"]);
+        assert_eq!(lineage.command_pids, [20, 10]);
+        assert_eq!(lineage.renamed, None);
+
+        let mut alone = Lineage::default();
+        record(&mut alone, 0, 10, parse_proc_args(&npm));
+        assert!(alone.commands.is_empty());
+        assert_eq!(alone.renamed.as_deref(), Some("npm run dev"));
+    }
+
+    /// The region ends part-way through the arguments, with no NUL
+    /// after the last of them, so the loop runs out rather than
+    /// meeting an empty word. What was read is a title, not a command
+    /// line the count says is longer than it is.
+    #[test]
+    fn a_region_that_ends_before_the_count_is_met_is_a_title() {
+        let mut buf = 3i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/x\0");
+        buf.extend_from_slice(b"puma 8.0.2\0[rails]");
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Renamed {
+                title: "puma 8.0.2".to_owned(),
+            }
+        );
+    }
+
+    /// A count of none leaves nothing to read, and nothing read is not
+    /// a command line a dev server can be judged by (ADR 0022).
+    #[test]
+    fn a_count_of_no_arguments_says_nothing() {
+        assert_eq!(parse_proc_args(&answer(0, "/bin/x", &[], 0)), Arguments::Unknown);
+        assert_eq!(
+            parse_proc_args(&answer(0, "/bin/x", &["TERM=xterm"], 0)),
+            Arguments::Unknown,
+            "an environment without a command line is still no command line"
+        );
+    }
+
+    /// The same process, its title short enough that the region ends
+    /// before the count of arguments is met.
+    #[test]
+    fn a_command_line_that_runs_out_before_the_count_is_a_title_too() {
+        let buf = answer(3, "/bin/x", &["puma 8.0.2 [rails]"], 3);
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Renamed {
+                title: "puma 8.0.2 [rails]".to_owned(),
+            }
+        );
+    }
+
+    /// Measured on this Mac: macOS answers for `/bin/zsh -l` with its
+    /// two arguments and nothing else, because the environment of a
+    /// binary Apple signed is kept out of this answer. Such a process
+    /// says what it ran perfectly well, and taking a missing
+    /// environment for a rewritten command line would put every
+    /// Apple-signed program in the wrong bucket.
+    #[test]
+    fn a_binary_whose_environment_macos_hides_still_says_what_it_ran() {
+        let buf = answer(2, "/bin/zsh", &["-/bin/zsh", "-l"], 7);
+        assert_eq!(
+            parse_proc_args(&buf),
+            Arguments::Read {
+                argv: vec!["-/bin/zsh".to_owned(), "-l".to_owned()],
+                marked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn an_answer_the_kernel_could_not_fill_says_nothing() {
+        assert_eq!(parse_proc_args(&[]), Arguments::Unknown);
+        assert_eq!(parse_proc_args(&1i32.to_ne_bytes()), Arguments::Unknown);
+    }
+
+    /// The reading above against the real thing: this process knows
+    /// what it was run with and when it started.
+    #[test]
+    fn this_process_reads_as_what_it_was_run_with() {
+        let pid = i32::try_from(std::process::id()).unwrap();
+        let own: Vec<String> = std::env::args().collect();
+        let Arguments::Read { argv, .. } = arguments(pid) else {
+            panic!("a test binary does not rename itself");
+        };
+        assert_eq!(argv, own);
+        assert!(bsd_info(pid).is_some_and(|info| started_at(&info) > 0));
+    }
+
+    #[test]
+    fn every_listener_matches_the_reference_crate() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(
+            super::super::listening_tcp()
+                .unwrap()
+                .iter()
+                .any(|s| s.addr == addr),
+            "a listener this test just opened is found"
+        );
+
+        // Dev servers start and stop on a developer's machine while this
+        // runs, and one that began listening after jiyu's listing would
+        // read here as a socket jiyu cannot see. So the reference crate is
+        // asked on either side of jiyu's listing, and only what it found
+        // both times — and which was therefore listening throughout — is
+        // held against it.
+        let before = theirs();
+        let ours: std::collections::BTreeSet<Socket> = super::super::listening_tcp()
+            .unwrap()
+            .iter()
+            .map(|s| socket(s.pid, s.addr))
+            .collect();
+        let after = theirs();
+
+        // Only this user's processes are ours to read at all.
+        let uid = crate::current_uid();
+        let pids: Vec<u32> = before.iter().map(|(pid, ..)| *pid).collect();
+        let mine: std::collections::BTreeSet<u32> = super::super::Processes::new()
+            .inspect(&pids)
+            .into_iter()
+            .filter(|(_, info)| info.uid == Some(uid))
+            .map(|(pid, _)| pid)
+            .collect();
+
+        let missing: Vec<&Socket> = before
+            .intersection(&after)
+            .filter(|(pid, ..)| mine.contains(pid))
+            .filter(|socket| !ours.contains(socket))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the reference crate found listeners jiyu did not: {missing:?}"
+        );
+    }
+
+    type Socket = (u32, Option<std::net::IpAddr>, u16);
+
+    fn socket(pid: u32, addr: SocketAddr) -> Socket {
+        let ip = (!addr.ip().is_unspecified()).then(|| addr.ip());
+        (pid, ip, addr.port())
+    }
+
+    fn theirs() -> std::collections::BTreeSet<Socket> {
+        listeners::get_all()
+            .expect("the reference crate lists listeners")
+            .into_iter()
+            .filter(|l| {
+                l.protocol == listeners::Protocol::TCP
+                    && l.state == listeners::SocketState::Listen
+                    && l.process.pid != std::process::id()
+            })
+            .map(|l| socket(l.process.pid, l.socket))
+            .collect()
+    }
+}
