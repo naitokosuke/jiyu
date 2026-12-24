@@ -8,12 +8,19 @@ on:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/unified.rs"
+      - "crates/jiyu-core/src/forward.rs"
+      - "crates/jiyu-core/src/approval.rs"
+      - "crates/jiyu-core/src/view.rs"
+      - "crates/jiyu-core/src/tld.rs"
       - "crates/jiyu-core/src/health.rs"
       - "crates/jiyu-core/src/judge.rs"
       - "crates/jiyu-core/src/probe.rs"
       - "crates/jiyu-core/src/name.rs"
       - "crates/jiyu-core/src/rewrite.rs"
       - "crates/jiyu-platform/src/resolver.rs"
+      - "crates/jiyu-core/src/reserve.rs"
+      - "crates/jiyu-core/src/ports.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -44,6 +51,9 @@ jobs:
               --harness label::verification::normalize_yields_a_label
               --harness label::verification::normalize_cuts_at_the_limit
               --harness label::verification::with_suffix_fits_and_keeps_the_suffix
+          - group: tld
+            harnesses: >-
+              --harness tld::verification::every_tld_is_a_label_that_parses_back
           # One job per table harness. Each takes minutes on the runner, and
           # two of them in one job ran past the thirty-minute cap.
           - group: table-stop
@@ -64,6 +74,26 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: path-under
+            harnesses: >-
+              --harness unified::verification::under_matches_whole_segments_only
+              --harness unified::verification::applies_is_any_prefix_covering_the_path
+          - group: path-longest
+            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
+          - group: path-forward
+            harnesses: >-
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_with_a_path
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_without_a_path
+          - group: approval
+            harnesses: >-
+              --harness approval::verification::standing_answers_as_the_record_says
+              --harness approval::verification::a_rewrite_carries_only_approved_content
+              --harness view::verification::root_is_the_worktree_or_else_the_dir
+          - group: approval-approve
+            harnesses: >-
+              --harness approval::verification::approve_over_one_record_replaces_it_only_at_its_root
+              --harness approval::verification::approve_over_two_records_keeps_the_other_root_in_place
+              --harness approval::verification::approve_over_three_records_keeps_the_others_in_order
           - group: health
             harnesses: >-
               --harness health::verification::report_moves_only_along_the_designed_transitions
@@ -87,6 +117,20 @@ jobs:
           - group: resolver
             package: jiyu-platform
             harnesses: --harness resolver::verification::a_domain_is_one_path_component_that_is_not_a_dot
+          - group: reserve
+            harnesses: >-
+              --harness reserve::verification::the_first_declaration_holds_its_port
+              --harness reserve::verification::a_second_declaration_names_the_holder_of_its_port
+              --harness reserve::verification::a_third_declaration_names_the_first_holder_of_its_port
+              --harness reserve::verification::a_third_project_on_a_held_port_names_the_first_holder
+          - group: ports-add
+            harnesses: >-
+              --harness ports::verification::add_to_a_table_of_one_ties_the_port_in_order
+              --harness ports::verification::add_to_a_table_of_two_ties_the_port_in_order
+          - group: ports-remove
+            harnesses: >-
+              --harness ports::verification::remove_from_a_table_of_two_frees_only_that_port
+              --harness ports::verification::remove_all_in_keeps_the_invariant_and_frees_what_it_held
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
