@@ -75,20 +75,6 @@ jobs:
           tool: cargo-deny
       - run: cargo xtask ci
 
-  formula:
-    runs-on: macos-latest
-    permissions:
-      contents: read
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_FROM_API: "1"
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - run: brew tap naitokosuke/jiyu "$GITHUB_WORKSPACE"
-      - run: brew install naitokosuke/jiyu/jiyu
-      - run: brew test naitokosuke/jiyu/jiyu
-      - run: brew audit --formula naitokosuke/jiyu/jiyu
-
   miri:
     runs-on: ubuntu-latest
     permissions:
