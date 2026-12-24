@@ -136,6 +136,7 @@ fn check(der: &[u8], tlds: &[&str]) -> Result<Scope, String> {
     if subject.as_raw() != certificate.issuer().as_raw() {
         return Err("the root is not self-issued".to_owned());
     }
+    signed_by_itself(&certificate)?;
     match certificate.basic_constraints() {
         Ok(Some(constraints)) if constraints.value.ca => {}
         _ => return Err("the root is not a CA certificate".to_owned()),
@@ -149,6 +150,26 @@ fn check(der: &[u8], tlds: &[&str]) -> Result<Scope, String> {
         ));
     }
     Ok(scope)
+}
+
+fn signed_by_itself(certificate: &X509Certificate<'_>) -> Result<(), String> {
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+    use x509_parser::oid_registry::OID_SIG_ECDSA_WITH_SHA256;
+
+    if certificate.signature_algorithm.algorithm != OID_SIG_ECDSA_WITH_SHA256 {
+        return Err(
+            "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots".to_owned(),
+        );
+    }
+    UnparsedPublicKey::new(
+        &ECDSA_P256_SHA256_ASN1,
+        certificate.public_key().subject_public_key.data.as_ref(),
+    )
+    .verify(
+        certificate.tbs_certificate.as_ref(),
+        certificate.signature_value.data.as_ref(),
+    )
+    .map_err(|_| "the root is not signed by its own key".to_owned())
 }
 
 fn scope_of(certificate: &X509Certificate<'_>) -> Result<Scope, String> {
@@ -370,6 +391,55 @@ mod tests {
             let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
             assert!(err.contains(ROOT_NAME), "{err}");
         }
+    }
+
+    #[test]
+    fn a_root_signed_by_another_key_is_refused() {
+        let mut params = CertificateParams::default();
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, ROOT_NAME);
+        name.push(DnType::OrganizationName, ORGANIZATION);
+        params.distinguished_name = name;
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: dns(&["localhost"]),
+            excluded_subtrees: Vec::new(),
+        });
+        let own = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let der = params
+            .signed_by(&own, &rcgen::Issuer::from_params(&params, &other))
+            .unwrap()
+            .der()
+            .to_vec();
+        let (_, parsed) = X509Certificate::from_der(&der).unwrap();
+        assert_eq!(parsed.subject().as_raw(), parsed.issuer().as_raw());
+
+        let dir = in_dir(&der);
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("not signed by its own key"), "{err}");
+
+        let dir = in_dir(&certificate(ROOT_NAME, true, dns(&["localhost"])));
+        assert!(trustable(dir.path(), &["localhost"]).is_ok());
+    }
+
+    #[test]
+    fn a_root_signed_another_way_than_jiyus_is_refused() {
+        let mut params = CertificateParams::default();
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, ROOT_NAME);
+        name.push(DnType::OrganizationName, ORGANIZATION);
+        params.distinguished_name = name;
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: dns(&["localhost"]),
+            excluded_subtrees: Vec::new(),
+        });
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let der = params.self_signed(&key).unwrap().der().to_vec();
+        let dir = in_dir(&der);
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("ECDSA P-256 and SHA-256"), "{err}");
     }
 
     #[test]

@@ -50,6 +50,7 @@ pub async fn register(port: Option<u16>, json: bool) -> anyhow::Result<ExitCode>
 #[derive(Debug, PartialEq, Eq)]
 enum Waited {
     Url(String),
+    NotAssigned(String),
     NothingListens,
     NoDaemon(String),
 }
@@ -57,6 +58,10 @@ enum Waited {
 fn waited_said(port: u16, waited: &Waited) -> String {
     match waited {
         Waited::Url(url) => url.clone(),
+        Waited::NotAssigned(reason) => format!(
+            "The tie is saved, but port {port} gets no URL: {}.",
+            reason.trim_end_matches('.')
+        ),
         Waited::NothingListens => format!(
             "Nothing listens on {port} yet. Its URL appears when something does; \
              `jiyu url` prints it."
@@ -87,15 +92,15 @@ pub async fn unregister(port: Option<u16>, all: bool) -> anyhow::Result<ExitCode
             }
             jiyu_api::PortChange::Untie { port }
         }
+        (None, _) if here_now.is_empty() => {
+            crate::report::error(format!(
+                "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
+                dir.display()
+            ));
+            return Ok(ExitCode::FAILURE);
+        }
         (None, true) => jiyu_api::PortChange::UntieAll { dir: dir.clone() },
         (None, false) => match here_now.as_slice() {
-            [] => {
-                crate::report::error(format!(
-                    "No port is tied to {}; `jiyu register` lists the ports that are, and where.",
-                    dir.display()
-                ));
-                return Ok(ExitCode::FAILURE);
-            }
             [only] => jiyu_api::PortChange::Untie { port: *only },
             several => {
                 crate::report::error(format!(
@@ -171,11 +176,17 @@ async fn wait_for_url(port: u16) -> Waited {
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
+        let mut excluded = None;
         match client::servers(&socket).await {
             Ok(servers) => {
                 if let Some(server) = servers.running.iter().find(|s| s.port == port) {
                     return Waited::Url(server.url.clone());
                 }
+                excluded = servers
+                    .excluded
+                    .into_iter()
+                    .find(|s| s.port == port)
+                    .map(|s| s.reason);
             }
             Err(err) if err.is::<client::NoAnswer>() => {
                 return Waited::NoDaemon(crate::silence::Cause::read().say());
@@ -183,7 +194,7 @@ async fn wait_for_url(port: u16) -> Waited {
             Err(_) => {}
         }
         if std::time::Instant::now() >= deadline {
-            return Waited::NothingListens;
+            return excluded.map_or(Waited::NothingListens, Waited::NotAssigned);
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
@@ -420,6 +431,12 @@ async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
         Err(rejected) => rejected,
     };
     print!("{}", crate::ca::report(&outcome, &root));
+    if let Err(err) = ssr::Files::locate().and_then(|files| files.write_bundle()) {
+        crate::report::error(format!(
+            "{}; Python, Ruby and curl keep the old CA in repositories until the daemon restarts",
+            crate::report::said(&err)
+        ));
+    }
     println!("{}", daemon_takes_up_the_new_ca().await);
     if outcome.is_trusted() {
         Ok(ExitCode::SUCCESS)
@@ -613,11 +630,20 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
             },
         }
     }
-    stream.await??;
+    stream_ended(stream.await?)?;
     crate::report::error(
         "The jiyu daemon closed the connection; `jiyu doctor` says whether it is still running.",
     );
     Ok(ExitCode::FAILURE)
+}
+
+/// The daemon never ends the event stream: one that stops or restarts cuts
+/// the chunked body off, which hyper reports as an error reading it.
+fn stream_ended(ended: anyhow::Result<()>) -> anyhow::Result<()> {
+    match ended {
+        Err(err) if err.is::<hyper::Error>() => Ok(()),
+        ended => ended,
+    }
 }
 
 pub async fn watch_output(
@@ -743,6 +769,49 @@ mod tests {
         assert!(!said.contains("Nothing listens"), "{said}");
         let said = waited_said(4000, &Waited::NothingListens);
         assert!(said.starts_with("Nothing listens on 4000 yet"), "{said}");
+    }
+
+    #[test]
+    fn a_tie_on_a_port_listed_as_not_assigned_says_why_rather_than_that_nothing_listens() {
+        let said = waited_said(443, &Waited::NotAssigned("the jiyu daemon itself".into()));
+        assert_eq!(
+            said,
+            "The tie is saved, but port 443 gets no URL: the jiyu daemon itself."
+        );
+        let said = waited_said(3000, &Waited::NotAssigned("still checking.".into()));
+        assert_eq!(
+            said,
+            "The tie is saved, but port 3000 gets no URL: still checking."
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_the_daemon_cuts_off_reads_as_the_daemon_closing_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("jiyu.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 1024];
+            let _ = stream.read(&mut head).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                      transfer-encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let ended = client::events(&socket, |_| true).await;
+        assert!(ended.is_err(), "a cut-off stream is an error to hyper");
+        stream_ended(ended).expect("and the daemon closing the connection to watch");
+
+        let refused = client::events(&tmp.path().join("none.sock"), |_| true).await;
+        assert!(
+            stream_ended(refused).is_err(),
+            "no daemon at all is still an error"
+        );
     }
 
     #[tokio::test]
