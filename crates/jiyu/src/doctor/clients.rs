@@ -326,7 +326,11 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         lines.push(asked_past_the_proxy_line(s.tld));
     }
     if !trusted.is_empty() && (!untrusted.is_empty() || proxy) {
-        lines.push(format!("{} open it without a warning", list(&trusted)));
+        lines.push(format!(
+            "{} {} it without a warning",
+            list(&trusted),
+            agree(trusted.len(), "opens", "open")
+        ));
     }
     if !unasked.is_empty() {
         for a in asked {
@@ -361,7 +365,11 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
     } else {
         (
             State::Ok,
-            format!("{} open {url} without a warning", list(&trusted)),
+            format!(
+                "{} {} {url} without a warning",
+                list(&trusted),
+                agree(trusted.len(), "opens", "open")
+            ),
         )
     };
     Finding {
@@ -396,6 +404,18 @@ impl Group {
     fn named(&self) -> Option<(String, String)> {
         (!self.clients.is_empty()).then(|| (self.clients.join(", "), self.variables.join(", ")))
     }
+
+    fn clients<'a>(&self, one: &'a str, many: &'a str) -> &'a str {
+        agree(self.clients.len(), one, many)
+    }
+
+    fn variables<'a>(&self, one: &'a str, many: &'a str) -> &'a str {
+        agree(self.variables.len(), one, many)
+    }
+}
+
+fn agree<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
 }
 
 /// Why the clients that refused did, as far as jiyu can see from here, and
@@ -421,22 +441,31 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     }
     let mut lines = Vec::new();
     if let Some((clients, vars)) = unset.named() {
+        let (is, reaches, it) = (
+            unset.variables("is", "are"),
+            unset.variables("reaches", "reach"),
+            unset.variables("it", "them"),
+        );
         lines.push(format!(
-            "{vars} is what reaches {clients} (ADR 0009) and nothing set it here; \
-             `jiyu run -- <command>` sets it for one command and `eval \"$(jiyu ca-env)\"` for \
+            "{vars} {is} what {reaches} {clients} (ADR 0009) and nothing set {it} here; \
+             `jiyu run -- <command>` sets {it} for one command and `eval \"$(jiyu ca-env)\"` for \
              this shell, neither of which touches a startup file"
         ));
     }
     if let Some((clients, vars)) = outside.named() {
+        let keep = outside.clients("keeps its", "keep their");
+        let it = outside.variables("it", "them");
         lines.push(format!(
             "jiyu sets {vars} only inside a repository it has given a URL to, and this directory \
-             is not one (ADR 0009), so {clients} keep their own CAs here; \
-             `jiyu run -- <command>` sets it anywhere"
+             is not one (ADR 0009), so {clients} {keep} own CAs here; \
+             `jiyu run -- <command>` sets {it} anywhere"
         ));
     }
     if let Some((clients, vars)) = set_anyway.named() {
+        let is = set_anyway.variables("is", "are");
+        let files = set_anyway.variables("the file it points at is", "the files they point at are");
         lines.push(format!(
-            "{vars} is set and {clients} refused anyway, so the file it points at is not the CA \
+            "{vars} {is} set and {clients} refused anyway, so {files} not the CA \
              that signed this certificate; `jiyu trust --renew` and a new shell"
         ));
     }
@@ -653,8 +682,97 @@ mod tests {
         assert!(detail.contains("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "{detail}");
         assert!(detail.contains("NODE_EXTRA_CA_CERTS"), "{detail}");
         assert!(detail.contains("jiyu run -- <command>"), "{detail}");
-        assert!(detail.contains("curl open it without a warning"), "{detail}");
+        assert!(detail.contains("curl opens it without a warning"), "{detail}");
         assert!(!detail.contains(".zshenv"), "{detail}");
+    }
+
+    #[test]
+    fn each_sentence_agrees_in_number_with_the_clients_and_variables_it_names() {
+        let refused = |client, variable| {
+            asked(
+                client,
+                variable,
+                Reach::Untrusted("unable to get local issuer certificate".to_owned()),
+            )
+        };
+        let url = "https://jiyu-doctor.localhost";
+
+        let unset = finding(
+            url,
+            &[
+                refused("node", "NODE_EXTRA_CA_CERTS"),
+                refused("deno", "DENO_CERT"),
+            ],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            unset.detail.contains(
+                "NODE_EXTRA_CA_CERTS, DENO_CERT are what reach node, deno (ADR 0009) and nothing set them here; \
+                 `jiyu run -- <command>` sets them for one command"
+            ),
+            "{}",
+            unset.detail
+        );
+
+        let outside = finding(
+            url,
+            &[refused("python3", "SSL_CERT_FILE")],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            outside
+                .detail
+                .contains("so python3 keeps its own CAs here; `jiyu run -- <command>` sets it anywhere"),
+            "{}",
+            outside.detail
+        );
+        let outside = finding(
+            url,
+            &[
+                refused("python3", "SSL_CERT_FILE"),
+                refused("curl", "CURL_CA_BUNDLE"),
+            ],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            outside.detail.contains(
+                "so python3, curl keep their own CAs here; `jiyu run -- <command>` sets them anywhere"
+            ),
+            "{}",
+            outside.detail
+        );
+
+        let set = Surroundings {
+            variables_set: vec!["CURL_CA_BUNDLE", "SSL_CERT_FILE"],
+            ..surroundings()
+        };
+        let set_anyway = finding(
+            url,
+            &[
+                refused("curl", "CURL_CA_BUNDLE"),
+                refused("python3", "SSL_CERT_FILE"),
+            ],
+            false,
+            &set,
+        );
+        assert!(
+            set_anyway.detail.contains(
+                "CURL_CA_BUNDLE, SSL_CERT_FILE are set and curl, python3 refused anyway, so the files they point at are not the CA"
+            ),
+            "{}",
+            set_anyway.detail
+        );
+
+        let one = finding(
+            url,
+            &[asked("curl", "CURL_CA_BUNDLE", Reach::Trusted)],
+            false,
+            &surroundings(),
+        );
+        assert_eq!(one.detail, format!("curl opens {url} without a warning"));
     }
 
     #[test]

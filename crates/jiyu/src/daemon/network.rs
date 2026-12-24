@@ -98,7 +98,9 @@ pub async fn run(parts: Parts) {
             };
             match started {
                 Ok(started) => {
-                    let heard = sharing.share(&routes.load(), &interfaces(), &mut *advertiser, &started);
+                    let found = interfaces();
+                    started.answer_on(&found);
+                    let heard = sharing.share(&routes.load(), &found, &mut *advertiser, &started);
                     serving = Some(started);
                     publish.send_replace(Some(Arc::new(sharing.shared())));
                     match heard.refusal {
@@ -231,6 +233,7 @@ fn records(routes: &Routes, names: &BTreeMap<String, String>, interfaces: &[Inte
 struct Serving {
     routes: SharedRoutes,
     proxy: Arc<jiyu_proxy::Proxy>,
+    local: Vec<std::net::SocketAddr>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -267,16 +270,31 @@ impl Serving {
                 .sharing(dev_connections)
                 .checking_owners(super::owner_check()),
         );
+        proxy.answer_only_on(Vec::new());
         let tls = jiyu_proxy::tls_config(Arc::new(resolver));
-        tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
+        let local: Vec<std::net::SocketAddr> = [&http, &https]
+            .into_iter()
+            .filter_map(|listener| listener.local_addr().ok())
+            .collect();
+        tracing::info!(addrs = ?local, "sharing the URLs on the local network");
         Ok(Self {
             routes,
             proxy: proxy.clone(),
+            local,
             tasks: vec![
                 tokio::spawn(jiyu_proxy::serve_redirect_for(http, proxy.clone())),
                 tokio::spawn(jiyu_proxy::serve_tls(https, proxy, tls)),
             ],
         })
+    }
+
+    fn answer_on(&self, interfaces: &[Interface]) {
+        self.proxy.answer_only_on(
+            interfaces
+                .iter()
+                .map(|interface| std::net::IpAddr::V4(interface.addr))
+                .collect(),
+        );
     }
 
     fn publish(&self, local: &Routes, names: &BTreeMap<String, String>) {
@@ -295,7 +313,7 @@ impl Drop for Serving {
         }
         self.proxy.close_connections();
         self.routes.publish(Routes::default());
-        tracing::info!("stopped sharing the URLs on the local network");
+        tracing::info!(addrs = ?self.local, "stopped sharing the URLs on the local network");
     }
 }
 
@@ -306,6 +324,7 @@ mod tests {
 
     use jiyu_core::server::{Scheme, Upstream};
     use jiyu_proxy::Route;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -532,5 +551,56 @@ mod tests {
         drop(rx);
         task.abort();
         following.abort();
+    }
+
+    fn loopback() -> Vec<Interface> {
+        vec![Interface {
+            name: "lo".to_owned(),
+            index: 1,
+            addr: Ipv4Addr::LOCALHOST,
+        }]
+    }
+
+    async fn first_line(addr: std::net::SocketAddr) -> Option<String> {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _ = stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: main-shop.local\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer).await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        answer.lines().next().map(str::to_owned)
+    }
+
+    async fn closed_at_once(addr: std::net::SocketAddr) -> bool {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut byte = [0_u8; 1];
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), stream.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn the_shared_names_are_answered_only_on_the_addresses_they_are_announced_on() {
+        let (serving, _dir) = serving().await;
+        let [http, https] = [serving.local[0], serving.local[1]];
+        assert_eq!(first_line(http).await, None, "before any interface is known");
+        assert!(closed_at_once(https).await);
+
+        serving.answer_on(&wifi(5));
+        assert_eq!(
+            first_line(http).await,
+            None,
+            "the loopback is not an interface the names are announced on"
+        );
+        assert!(closed_at_once(https).await);
+
+        serving.answer_on(&loopback());
+        assert_eq!(
+            first_line(http).await.as_deref(),
+            Some("HTTP/1.1 307 Temporary Redirect")
+        );
+        assert!(!closed_at_once(https).await, "the TLS handshake is waited for");
     }
 }
