@@ -7,7 +7,14 @@
 //! CAs the OS trusts, as the interception checks the real domains
 //! ([`crate::intercept`]).
 
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
 use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::http::uri::Scheme;
 use hyper::{Response, StatusCode, Uri};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
@@ -15,11 +22,16 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use jiyu_core::forward::Forward;
 use tokio::sync::OnceCell;
+use tower_service::Service;
 
 use super::{Body, Proxy, path_and_query, text};
 use crate::intercept::{self, Roots};
 
-pub(super) type OutsideClient = Client<HttpsConnector<HttpConnector>, Body>;
+pub(super) type OutsideClient = Client<Bounded, Body>;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const CONNECT_LIMIT: Duration = intercept::CONNECT_TIMEOUT.saturating_add(HANDSHAKE_TIMEOUT);
 
 /// Made on the first forward rather than with the proxy: reading the CAs
 /// asks the OS about each one, which nothing needs until a config forwards
@@ -28,27 +40,44 @@ pub(super) type OutsideClient = Client<HttpsConnector<HttpConnector>, Body>;
 pub(super) struct Outside {
     roots: Option<Roots>,
     client: OnceCell<OutsideClient>,
+    plain: OnceCell<OutsideClient>,
 }
 
 impl Outside {
     pub(super) fn trusting(roots: Roots) -> Self {
         Self {
             roots: Some(roots),
-            client: OnceCell::new(),
+            ..Self::default()
         }
     }
 
-    async fn client(&self) -> Result<&OutsideClient, String> {
+    async fn client_for(&self, uri: &Uri) -> Result<&OutsideClient, String> {
+        if uri.scheme() == Some(&Scheme::HTTP) {
+            return Ok(self
+                .plain
+                .get_or_init(|| async { client(no_certificates(), CONNECT_LIMIT) })
+                .await);
+        }
         self.client
             .get_or_try_init(|| async {
                 let roots = self.roots.clone().ok_or("there are no CAs to check it against")?;
-                Ok(client(intercept::client_config(roots).await?))
+                Ok(client(intercept::client_config(roots).await?, CONNECT_LIMIT))
             })
             .await
     }
 }
 
-fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
+fn no_certificates() -> std::sync::Arc<rustls::ClientConfig> {
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default protocol versions")
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    std::sync::Arc::new(config)
+}
+
+fn client(config: std::sync::Arc<rustls::ClientConfig>, limit: Duration) -> OutsideClient {
     let mut config = std::sync::Arc::unwrap_or_clone(config);
     // The connector names HTTP/1.1 itself, and refuses a config that has.
     config.alpn_protocols.clear();
@@ -63,7 +92,46 @@ fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
         .wrap_connector(connector);
     Client::builder(TokioExecutor::new())
         .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
-        .build(connector)
+        .build(Bounded {
+            inner: connector,
+            limit,
+        })
+}
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Clone)]
+pub(super) struct Bounded {
+    inner: HttpsConnector<HttpConnector>,
+    limit: Duration,
+}
+
+impl Service<Uri> for Bounded {
+    type Response = <HttpsConnector<HttpConnector> as Service<Uri>>::Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, uri: Uri) -> Self::Future {
+        let connecting = self.inner.call(uri);
+        let limit = self.limit;
+        Box::pin(async move {
+            match tokio::time::timeout(limit, connecting).await {
+                Ok(connected) => connected,
+                Err(_) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "the connection and TLS handshake did not finish within {} s",
+                        limit.as_secs_f32()
+                    ),
+                )
+                .into()),
+            }
+        })
+    }
 }
 
 /// Where a request goes, as far as the forwards say.
@@ -96,7 +164,7 @@ impl Proxy {
         {
             return Way::Answer(credentials_in_url(host, &named(&uri)));
         }
-        match self.outside.client().await {
+        match self.outside.client_for(&uri).await {
             Ok(client) => Way::Outside(uri, client),
             Err(err) => {
                 let upstream = named(&uri);
@@ -181,7 +249,45 @@ pub(super) fn not_reached(host: &str, uri: &Uri, err: &hyper_util::client::legac
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use hyper::{Request, Uri};
+    use rustls::ClientConfig;
+    use tokio::net::TcpListener;
+
+    use super::super::empty;
     use super::*;
+
+    fn config() -> Arc<ClientConfig> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        Arc::new(
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth(),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_never_finishes_the_handshake_is_given_up_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limit = Duration::from_millis(300);
+        let client = client(config(), limit);
+        let uri = Uri::try_from(format!("https://{addr}/")).unwrap();
+        let request = Request::get(uri).body(empty()).unwrap();
+
+        let started = Instant::now();
+        let answer = tokio::time::timeout(Duration::from_secs(5), client.request(request))
+            .await
+            .expect("the connect gives up on its own, well before the test's deadline");
+        let err = answer.expect_err("nothing answered the handshake");
+        assert!(err.is_connect(), "{err:?}");
+        assert!(started.elapsed() >= limit, "{:?}", started.elapsed());
+        drop(listener);
+    }
 
     #[test]
     fn userinfo_is_left_out_of_what_names_an_upstream() {
