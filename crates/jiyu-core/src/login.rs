@@ -364,6 +364,129 @@ mod tests {
         );
     }
 
+    fn redirecting_to(redirect_uri: &str) -> String {
+        format!("https://auth.example.com/authorize?redirect_uri={redirect_uri}&state=s")
+    }
+
+    #[test]
+    fn a_redirect_uri_that_only_begins_like_the_unified_origin_is_no_login_start() {
+        for redirect_uri in [
+            "http://localhost:3000.evil.example/callback",
+            "http://localhost:3000@evil.example/callback",
+            "http://localhost:3000%5Cevil.example/callback",
+            "http://localhost:3000%23callback",
+            "https://localhost:3000/callback",
+            "http://localhost/callback",
+        ] {
+            assert_eq!(
+                login_started(&redirecting_to(redirect_uri), UNIFIED),
+                None,
+                "{redirect_uri}"
+            );
+        }
+        for redirect_uri in [
+            "http://localhost:3000",
+            "http://localhost:3000/",
+            "http://localhost:3000?next=1",
+        ] {
+            assert_eq!(
+                login_started(&redirecting_to(redirect_uri), UNIFIED).as_deref(),
+                Some("s"),
+                "{redirect_uri}"
+            );
+            assert_eq!(
+                login_started(&redirecting_to(redirect_uri), "http://localhost:3000/").as_deref(),
+                Some("s"),
+                "an origin written with a trailing slash: {redirect_uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_location_is_read_up_to_its_fragment_and_the_first_state_counts() {
+        assert_eq!(
+            login_started(
+                "https://auth.example.com/authorize#?redirect_uri=http://localhost:3000&state=s",
+                UNIFIED
+            ),
+            None
+        );
+        assert_eq!(
+            login_started(
+                "https://auth.example.com/authorize?redirect_uri=http://localhost:3000&state=first&state=second",
+                UNIFIED
+            )
+            .as_deref(),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn a_state_in_utf_8_is_read_whole_encoded_or_not() {
+        for state in ["%E5%B1%B1%E7%94%B0", "山田"] {
+            assert_eq!(
+                login_started(&authorize(state), UNIFIED).as_deref(),
+                Some("山田"),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_is_kept_until_the_window_ends() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.started("a".into(), MAIN, now);
+        assert_eq!(
+            logins.deliver(
+                "/other?state=a",
+                &callbacks(),
+                &candidates(),
+                now + WINDOW.saturating_sub(Duration::from_millis(1))
+            ),
+            Delivery::To(format!("{MAIN}/other?state=a"))
+        );
+    }
+
+    #[test]
+    fn opening_a_worktree_again_restarts_its_window_with_the_origin_it_was_opened_as() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.navigated("main.shop.localhost", MAIN, now);
+        let later = now + WINDOW / 2;
+        logins.navigated("main.shop.localhost", "http://main.shop.localhost", later);
+        assert_eq!(
+            logins.deliver("/callback?code=1", &callbacks(), &candidates(), now + WINDOW),
+            Delivery::To("http://main.shop.localhost/callback?code=1".into())
+        );
+    }
+
+    #[test]
+    fn a_worktree_in_a_full_table_is_still_refreshed_and_the_oldest_start_goes() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.navigated("main.shop.localhost", MAIN, now);
+        for n in 1..LIMIT {
+            logins.navigated(&format!("{n}.shop.localhost"), FIX, now);
+        }
+        assert_eq!(logins.seen.len(), LIMIT);
+        logins.navigated("main.shop.localhost", "http://main.shop.localhost", now);
+        assert_eq!(logins.seen["main.shop.localhost"].0, "http://main.shop.localhost");
+
+        for n in 0..=LIMIT {
+            logins.started(n.to_string(), MAIN, now);
+        }
+        assert_eq!(
+            logins.deliver("/x?state=0", &[], &[], now),
+            Delivery::Guide,
+            "the oldest start went to make room"
+        );
+        assert_eq!(
+            logins.deliver("/x?state=1", &[], &[], now),
+            Delivery::To(format!("{MAIN}/x?state=1"))
+        );
+    }
+
     proptest! {
         #[test]
         fn a_value_survives_encoding(value in "[ -~]{0,20}") {
