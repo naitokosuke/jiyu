@@ -130,11 +130,10 @@ pub const DEBUGGER_PORTS: &[(u16, &str)] = &[
     (6499, "node worker thread"),
 ];
 
-/// The ports macOS picks from when a process binds port 0
-/// (`net.inet.ip.portrange.first` to `last`, IANA's dynamic range). A dev
-/// server tells the user a port it chose; one the OS picked is how the
-/// processes it started find each other (ADR 0023, #274).
+#[cfg(target_os = "macos")]
 pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
+#[cfg(not(target_os = "macos"))]
+pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started<'a> {

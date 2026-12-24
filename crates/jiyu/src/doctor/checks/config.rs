@@ -174,4 +174,30 @@ mod tests {
             finding.detail
         );
     }
+
+    #[test]
+    fn the_rewrite_line_names_every_project_with_a_rewrite_in_order_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[projects.zoo.rewrite]\norigin = \"http://localhost:1111\"\n\n\
+             [projects.plain]\n\n\
+             [projects.admin.rewrite]\norigin = \"http://localhost:2222\"\n",
+        )
+        .unwrap();
+        let finding = rewrite_finding(dir.path()).expect("a finding");
+        assert!(
+            finding.detail.starts_with("on for admin, zoo;"),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("plain"), "{}", finding.detail);
+
+        std::fs::write(&path, "[projects.shop.rewrite\n").unwrap();
+        assert!(
+            rewrite_finding(dir.path()).is_none(),
+            "the config line already says it does not parse"
+        );
+    }
 }

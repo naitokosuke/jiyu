@@ -1,21 +1,95 @@
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, Side, procnet};
 
+const LISTEN: &str = "0A";
+
 pub(super) fn listening_tcp() -> Result<Vec<ListeningSocket>, ListError> {
-    let all = listeners::get_all().map_err(|err| ListError(err.to_string()))?;
-    Ok(all
-        .into_iter()
-        .filter(|l| l.protocol == listeners::Protocol::TCP && l.state == listeners::SocketState::Listen)
-        .map(|l| ListeningSocket {
-            pid: l.process.pid,
-            process_name: l.process.name,
-            executable: l.process.path,
-            addr: l.socket,
+    let mut addrs: HashMap<u64, SocketAddr> = HashMap::new();
+    for (table, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
+        let text = match std::fs::read_to_string(table) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(ListError(format!("{table}: {err}"))),
+        };
+        addrs.extend(text.lines().skip(1).filter_map(|line| listening_entry(line, v6)));
+    }
+    let procs = std::fs::read_dir("/proc").map_err(|err| ListError(format!("/proc: {err}")))?;
+    let mut found = Vec::new();
+    for entry in procs.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let dir = entry.path();
+        let mut held = held_addrs(&dir, &addrs);
+        if held.is_empty() {
+            continue;
+        }
+        held.sort_unstable();
+        held.dedup();
+        let process_name = std::fs::read_to_string(dir.join("comm"))
+            .map_or_else(|_| String::new(), |name| name.trim_end_matches('\n').to_owned());
+        let executable = std::fs::read_link(dir.join("exe"))
+            .map_or_else(|_| String::new(), |path| path.to_string_lossy().into_owned());
+        found.extend(held.into_iter().map(|addr| ListeningSocket {
+            pid,
+            process_name: process_name.clone(),
+            executable: executable.clone(),
+            addr,
+        }));
+    }
+    Ok(found)
+}
+
+fn held_addrs(dir: &Path, addrs: &HashMap<u64, SocketAddr>) -> Vec<SocketAddr> {
+    let Ok(fds) = std::fs::read_dir(dir.join("fd")) else {
+        return Vec::new();
+    };
+    fds.flatten()
+        .filter_map(|fd| {
+            let link = std::fs::read_link(fd.path()).ok()?;
+            let inode: u64 = link
+                .to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?
+                .parse()
+                .ok()?;
+            addrs.get(&inode).copied()
         })
-        .collect())
+        .collect()
+}
+
+fn listening_entry(line: &str, v6: bool) -> Option<(u64, SocketAddr)> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.get(3) != Some(&LISTEN) {
+        return None;
+    }
+    let (ip, port) = fields.get(1)?.split_once(':')?;
+    let port = u16::from_str_radix(port, 16).ok()?;
+    let words: Vec<[u8; 4]> = (0..ip.len() / 8)
+        .map(|i| {
+            ip.get(i * 8..i * 8 + 8)
+                .and_then(|w| u32::from_str_radix(w, 16).ok())
+                .map(u32::to_ne_bytes)
+        })
+        .collect::<Option<_>>()?;
+    let ip = match (v6, words.as_slice()) {
+        (false, [a]) => IpAddr::V4(Ipv4Addr::from(*a)),
+        (true, [a, b, c, d]) => IpAddr::V6(Ipv6Addr::from(
+            <[u8; 16]>::try_from([*a, *b, *c, *d].concat()).ok()?,
+        )),
+        _ => return None,
+    };
+    let inode: u64 = fields.get(9)?.parse().ok()?;
+    (inode != 0).then_some((inode, SocketAddr::new(ip, port)))
 }
 
 pub(super) fn owner_of_peer(local: SocketAddr, peer: SocketAddr, side: Side) -> Option<u32> {
@@ -86,6 +160,26 @@ fn clock_ticks_per_second() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_listeners_from_the_tables_rows() {
+        let v4 = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 100 0 0 10 0";
+        assert_eq!(
+            listening_entry(v4, false),
+            Some((4242, "127.0.0.1:8080".parse().unwrap()))
+        );
+        let v6 = "   0: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4243 1 0 100 0 0 10 0";
+        assert_eq!(
+            listening_entry(v6, true),
+            Some((4243, "[::1]:8080".parse().unwrap()))
+        );
+        let established = v4.replace(" 0A ", " 01 ");
+        assert_eq!(listening_entry(&established, false), None);
+        assert_eq!(
+            listening_entry("  sl  local_address rem_address   st", false),
+            None
+        );
+    }
 
     #[test]
     fn the_start_is_read_after_the_last_parenthesis_of_the_name() {
