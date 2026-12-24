@@ -173,18 +173,27 @@ pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<B
 /// What the browser gets for an auth provider's answer that cannot be told
 /// apart: the worktrees it could be for, each link carrying the path and
 /// query the provider sent (ADR 0020).
-pub fn choose_worktree(port: u16, urls: &[String]) -> Response<Body> {
+pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, String)]>) -> Response<Body> {
     let list = if urls.is_empty() {
         "<p class=\"none\">No dev servers are running.</p>".to_owned()
     } else {
         let items = urls.iter().fold(String::new(), |mut items, url| {
             let host = jiyu_core::proxy::origin_host(url).unwrap_or_default();
-            let _ = write!(
-                items,
-                "<li><a href=\"{}\">{}</a></li>",
-                escape(url),
-                escape(&host)
-            );
+            let _ = match posted {
+                Some(fields) => write!(
+                    items,
+                    "<li><form method=\"post\" action=\"{}\">{}<button type=\"submit\">{}</button></form></li>",
+                    escape(url),
+                    hidden_inputs(fields),
+                    escape(&host)
+                ),
+                None => write!(
+                    items,
+                    "<li><a href=\"{}\">{}</a></li>",
+                    escape(url),
+                    escape(&host)
+                ),
+            };
             items
         });
         format!("<ul>{items}</ul>")
@@ -209,6 +218,18 @@ pub fn choose_worktree(port: u16, urls: &[String]) -> Response<Body> {
     res
 }
 
+fn hidden_inputs(fields: &[(String, String)]) -> String {
+    fields.iter().fold(String::new(), |mut inputs, (name, value)| {
+        let _ = write!(
+            inputs,
+            "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+            escape(name),
+            escape(value)
+        );
+        inputs
+    })
+}
+
 fn list_of(running: &[String]) -> String {
     if running.is_empty() {
         return "<p class=\"none\">No dev servers are running.</p>".to_owned();
@@ -224,14 +245,7 @@ fn list_of(running: &[String]) -> String {
 /// The page shown instead of a dev server's host check rejection: which
 /// setting turned the name away, and the change that lets it through.
 pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
-    let html = REJECTED_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{framework}", rejection.framework)
-        .replace("{host}", &escape(host))
-        .replace("{file}", &escape(rejection.file))
-        .replace("{tld}", &escape(host.rsplit('.').next().unwrap_or_default()))
-        .replace("{diff}", &escape(&rejection.diff_for(host)));
-    let mut res = Response::new(full(html));
+    let mut res = Response::new(full(rejected_html(host, rejection)));
     *res.status_mut() = StatusCode::FORBIDDEN;
     let headers = res.headers_mut();
     headers.insert(
@@ -391,6 +405,16 @@ const CHOOSE_TEMPLATE: &str = r#"<!doctype html>
 </html>
 "#;
 
+fn rejected_html(host: &str, rejection: crate::compat::Rejection) -> String {
+    REJECTED_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{framework}", rejection.framework)
+        .replace("{host}", &escape(host))
+        .replace("{file}", &escape(rejection.file))
+        .replace("{entry}", &escape(&rejection.entry_for(host)))
+        .replace("{diff}", &escape(&rejection.diff_for(host)))
+}
+
 const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -404,7 +428,7 @@ const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <h1>{framework} turned this name away</h1>
 <p class="host">{host}</p>
 <p>{framework} checks the Host header against a list of allowed names, and this project's list does not include jiyu's names.
-Add <code>.{tld}</code> to it in <code>{file}</code>, then reload:</p>
+Add <code>{entry}</code> to it in <code>{file}</code>, then reload:</p>
 <pre>{diff}</pre>
 <p class="none">jiyu does not edit your project; this is the change to make.</p>
 </main>
@@ -428,6 +452,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 li { margin: .25rem 0; }
 a { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-decoration: none; word-break: break-all; }
 a:hover { text-decoration: underline; }
+button { font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; word-break: break-all; text-align: left; }
+button:hover { text-decoration: underline; }
 .none { color: var(--muted); }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre { background: color-mix(in srgb, var(--line) 35%, transparent); padding: .75rem 1rem; border-radius: .5rem; overflow-x: auto; }
@@ -512,5 +538,28 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+    }
+
+    #[test]
+    fn the_rejection_page_names_the_entry_its_diff_adds() {
+        for rejection in jiyu_core::compat::KNOWN {
+            for host in ["main.shop.localhost", "main.shop.test"] {
+                let html = rejected_html(host, rejection);
+                let entry = escape(&rejection.entry_for(host));
+                assert!(
+                    html.contains(&format!("Add <code>{entry}</code> to it")),
+                    "{} for {host}: {html}",
+                    rejection.framework
+                );
+                assert!(
+                    escape(&rejection.diff_for(host)).contains(&entry),
+                    "{} for {host}",
+                    rejection.framework
+                );
+            }
+        }
+        let rails = jiyu_core::compat::by_framework("Rails").unwrap();
+        let html = rejected_html("main.shop.localhost", rails);
+        assert!(!html.contains("Add <code>.localhost</code>"), "{html}");
     }
 }
