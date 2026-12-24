@@ -170,3 +170,47 @@ impl Refusals {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(project: &str) -> Refusal {
+        Refusal {
+            project: project.to_owned(),
+            api: "https://dev-api.example.com".to_owned(),
+            host: "dev-api.example.com".to_owned(),
+            path: "/cart".to_owned(),
+            method: "GET".to_owned(),
+            origin: format!("https://main.{project}.localhost"),
+            status: 200,
+            preflight: false,
+            reason: Reason::NoAllowedOrigin,
+            allowed: Vec::new(),
+            intercepted: false,
+        }
+    }
+
+    #[test]
+    fn past_the_kept_pairs_the_oldest_goes_and_only_a_pair_not_kept_begins() {
+        let refusals = Refusals::default();
+        for n in 0..KEPT {
+            assert!(refusals.keep(refusal(&format!("p{n}"))));
+        }
+        assert!(
+            !refusals.keep(refusal("p0")),
+            "a pair kept already does not begin again"
+        );
+        assert!(refusals.keep(refusal("over")));
+
+        let kept = refusals.now();
+        assert_eq!(kept.len(), KEPT);
+        assert!(
+            kept.iter().any(|r| r.project == "p0"),
+            "a pair seen again moves to the newest"
+        );
+        assert!(!kept.iter().any(|r| r.project == "p1"), "the oldest went");
+        assert_eq!(kept.last().map(|r| r.project.as_str()), Some("over"));
+        assert!(refusals.keep(refusal("p1")), "a pair that went begins again");
+    }
+}
