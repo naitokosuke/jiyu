@@ -64,6 +64,10 @@ async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, host: &str) -> Ans
             let Some(status) = status_of(&text) else {
                 return Answer::Silent;
             };
+            if (100..200).contains(&status) && status != 101 {
+                read.drain(..end + 4);
+                continue;
+            }
             if !compat::could_be_a_rejection(status) {
                 return verdict(status, &text, &[]);
             }
@@ -121,6 +125,69 @@ fn is_html(head: &str) -> bool {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    async fn answering(reply: &'static [u8]) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream.write_all(reply).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn an_interim_answer_before_the_page_is_skipped() {
+        let addr = answering(
+            b"HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload; as=style\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
+        )
+        .await;
+        assert_eq!(
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(2)
+            )
+            .await,
+            Answer::Page
+        );
+
+        let addr = answering(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n\
+              HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        assert_eq!(
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(2)
+            )
+            .await,
+            Answer::NoPage { status: 404 },
+            "the final answer decides, after every interim one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switching_protocols_answer_nobody_asked_for_is_final() {
+        let addr = answering(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\n").await;
+        assert_eq!(
+            shows_a_page(
+                addr,
+                Scheme::Http,
+                "web.main.shop.localhost",
+                Duration::from_secs(2)
+            )
+            .await,
+            Answer::NoPage { status: 101 }
+        );
+    }
 
     const VITE_403: &str = "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\n\
                             To allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js.";
