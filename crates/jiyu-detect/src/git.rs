@@ -362,9 +362,10 @@ fn branch_is_gone(common: &Path, branch: &str) -> bool {
     if common.join(&reference).is_file() {
         return false;
     }
-    // Repositories using the reftable format keep no loose refs; without
-    // reading the table we cannot tell.
-    if common.join("reftable").exists() {
+    if uses_reftable(common) {
+        return reftable::has_ref(&common.join("reftable"), &reference) == Some(false);
+    }
+    if common.join("reftable").is_dir() {
         return false;
     }
     match read_bounded(&common.join("packed-refs"), PACKED_REFS_LIMIT) {
@@ -834,6 +835,54 @@ mod tests {
         .unwrap();
         assert!(!branch_is_gone(common, "release"), "packed");
         assert!(branch_is_gone(common, "fix/cart"), "in neither");
+    }
+
+    #[test]
+    fn a_reftable_directory_without_ref_storage_in_config_keeps_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        fs::create_dir(common.join("reftable")).unwrap();
+        assert!(!branch_is_gone(common, "fix/cart"), "no config");
+
+        fs::write(
+            common.join("config"),
+            "[extensions]\n\trefStorage = \"reftable\"\n",
+        )
+        .unwrap();
+        assert!(!branch_is_gone(common, "fix/cart"), "quoted value");
+    }
+
+    #[test]
+    fn a_branch_deleted_in_a_reftable_repository_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        fs::create_dir(&root).unwrap();
+        let made = Command::new("git")
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "init",
+                "-q",
+                "--ref-format=reftable",
+            ])
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            return;
+        }
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&root, &["branch", "-q", "fix/cart"]);
+        let common = root.join(".git");
+        assert!(!branch_is_gone(&common, "fix/cart"));
+        assert!(!branch_is_gone(&common, "main"));
+
+        git(&root, &["branch", "-q", "-D", "fix/cart"]);
+        assert!(branch_is_gone(&common, "fix/cart"));
+        assert!(!branch_is_gone(&common, "main"));
     }
 
     #[test]

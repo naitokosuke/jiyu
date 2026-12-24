@@ -13,6 +13,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+static DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const DEADLINE: Duration = Duration::from_secs(120);
 
 struct Machine {
@@ -1030,6 +1032,7 @@ impl Drop for Spawned {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_binary_stays_up_answers_and_stops_on_sigterm() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
     let machine = Machine::new();
     let browser_port = jiyu::browser::PORT;
     let intercepting = std::net::TcpListener::bind(("127.0.0.1", browser_port)).is_ok();
@@ -1128,6 +1131,7 @@ fn uninstall_without_systemctl_still_removes_the_unit_and_the_copy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
     let machine = Machine::new();
     let mut first = Spawned::start(&machine);
     first.answering(&machine).await;
