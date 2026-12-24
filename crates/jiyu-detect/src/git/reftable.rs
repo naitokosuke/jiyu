@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -14,9 +13,18 @@ pub(super) fn head(dir: &Path) -> Option<Head> {
 }
 
 fn head_in_stack(dir: &Path) -> io::Result<Option<Head>> {
-    let list = fs::read_to_string(dir.join("tables.list"))?;
+    if !super::owned(dir) {
+        return Ok(None);
+    }
+    let list = super::read_bounded(&dir.join("tables.list"), super::CONFIG_LIMIT)?;
     for name in list.lines().rev() {
-        let table = fs::read(dir.join(name))?;
+        if name.is_empty() || name.starts_with('.') || name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "table name outside the stack",
+            ));
+        }
+        let table = super::read_bounded_bytes(&dir.join(name), super::REFTABLE_LIMIT)?;
         match lookup(&table, b"HEAD") {
             Some(Record::Absent) => {}
             Some(Record::Deleted) | None => return Ok(None),
@@ -156,6 +164,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::process::Command;
 
     use super::*;
@@ -249,5 +258,63 @@ mod tests {
             }
         }
         assert_eq!(lookup(b"not a reftable at all, just some bytes", b"HEAD"), None);
+    }
+
+    fn reftable_repo(dir: &Path) -> Option<std::path::PathBuf> {
+        if !git(dir, &["init", "-q", "--ref-format=reftable"]) {
+            return None;
+        }
+        assert!(git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]));
+        let reftable = dir.join(".git/reftable");
+        assert!(head(&reftable).is_some());
+        Some(reftable)
+    }
+
+    #[test]
+    fn a_table_named_outside_the_stack_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(reftable) = reftable_repo(tmp.path()) else {
+            return;
+        };
+        let list = fs::read_to_string(reftable.join("tables.list")).unwrap();
+        let mut escaped = Vec::new();
+        for (at, name) in list.lines().enumerate() {
+            fs::copy(reftable.join(name), tmp.path().join(format!("outside-{at}.ref"))).unwrap();
+            escaped.push(format!("../../outside-{at}.ref"));
+        }
+        fs::write(reftable.join("tables.list"), escaped.join("\n")).unwrap();
+        assert_eq!(head(&reftable), None);
+    }
+
+    #[test]
+    fn a_fifo_or_oversized_table_is_refused_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(reftable) = reftable_repo(tmp.path()) else {
+            return;
+        };
+        let list = fs::read_to_string(reftable.join("tables.list")).unwrap();
+        let name = list.lines().last().unwrap().to_owned();
+        fs::remove_file(reftable.join(&name)).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(reftable.join(&name))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(head(&reftable), None);
+        fs::remove_file(reftable.join(&name)).unwrap();
+        let big = fs::File::create(reftable.join(&name)).unwrap();
+        big.set_len(super::super::REFTABLE_LIMIT + 1).unwrap();
+        assert_eq!(head(&reftable), None);
+        fs::remove_file(reftable.join("tables.list")).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(reftable.join("tables.list"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(head(&reftable), None);
     }
 }

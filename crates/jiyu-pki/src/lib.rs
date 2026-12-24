@@ -2,6 +2,7 @@
 
 pub mod ca;
 pub mod loopback;
+pub mod outbound;
 pub mod resolver;
 pub mod root;
 
