@@ -29,15 +29,8 @@ use crate::intercept::{self, Roots};
 
 pub(super) type OutsideClient = Client<Bounded, Body>;
 
-/// What the TLS handshake gets on top of the TCP connect, the same as jiyu
-/// gives the handshakes it accepts itself.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long reaching an upstream may take, TCP and TLS together.
-///
-/// The connector's own timeout covers the TCP connect only (#744): an
-/// upstream that accepts the connection and never finishes the handshake
-/// would otherwise hold the request for as long as the browser does.
 const CONNECT_LIMIT: Duration = intercept::CONNECT_TIMEOUT.saturating_add(HANDSHAKE_TIMEOUT);
 
 /// Made on the first forward rather than with the proxy: reading the CAs
@@ -107,8 +100,6 @@ fn client(config: std::sync::Arc<rustls::ClientConfig>, limit: Duration) -> Outs
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The outside connector, with the whole of reaching the upstream bounded
-/// by `limit`.
 #[derive(Clone)]
 pub(super) struct Bounded {
     inner: HttpsConnector<HttpConnector>,
@@ -249,8 +240,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_upstream_that_never_finishes_the_handshake_is_given_up_on() {
-        // The kernel completes the TCP connect into the backlog, and nothing
-        // ever accepts it, so the ClientHello is never answered.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let limit = Duration::from_millis(300);
