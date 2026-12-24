@@ -10,21 +10,17 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use jiyu_core::login::{self, Delivery, Logins};
 use jiyu_core::unified::{self, UnifiedOrigin};
 
-use super::{Proxy, header_text, reflect_origin};
+use super::{Authority, Proxy, header_text, reflect_origin};
 
 impl Proxy {
     /// The origin of the page a request to `host` is for, when the
     /// project behind it declares a unified origin: what an auth answer
     /// is sent back to.
-    pub(super) fn page_of<B>(&self, host: &str, req: &hyper::Request<B>, scheme: &str) -> Option<String> {
+    pub(super) fn page_of(&self, host: &str, authority: &Authority, scheme: &str) -> Option<String> {
         if !self.unified.load().contains_key(host) {
             return None;
         }
-        let authority = match req.headers().get(header::HOST) {
-            Some(value) => value.to_str().ok()?,
-            None => req.uri().authority()?.as_str(),
-        };
-        Some(format!("{scheme}://{}", authority.to_ascii_lowercase()))
+        Some(format!("{scheme}://{authority}"))
     }
 
     /// A page of the worktree was opened, which makes it a candidate for an
