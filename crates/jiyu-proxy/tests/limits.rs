@@ -36,7 +36,7 @@ async fn read_for(stream: &mut TcpStream, wait: Duration) -> (String, bool) {
 
 async fn answer_to(proxy: SocketAddr, head: &str) -> String {
     let mut stream = TcpStream::connect(proxy).await.unwrap();
-    stream.write_all(head.as_bytes()).await.unwrap();
+    let _ = stream.write_all(head.as_bytes()).await;
     read_for(&mut stream, Duration::from_secs(5)).await.0
 }
 
