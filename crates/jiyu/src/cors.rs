@@ -118,7 +118,7 @@ pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
 
 fn as_written(root: &Path, path: &Path, written: &str) -> anyhow::Result<ProjectFile> {
     let file = approval::checked(root)?.context("the config just written cannot be read back")?;
-    if file.path != path || file.project.digest != approval::digest(written.as_bytes()) {
+    if file.path != path || file.project.digest != jiyu_pki::outbound::sha256_hex(written.as_bytes()) {
         anyhow::bail!(
             "{} changed while jiyu was writing it, so nothing was approved; run `jiyu cors` again",
             path.display()
@@ -203,7 +203,7 @@ mod tests {
         let written = "[rewrite.api]\norigin = \"http://localhost:3000\"\n";
         std::fs::write(&path, written).unwrap();
         let file = as_written(root.path(), &path, written).unwrap();
-        assert_eq!(file.project.digest, approval::digest(written.as_bytes()));
+        assert_eq!(file.project.digest, jiyu_pki::outbound::sha256_hex(written.as_bytes()));
         assert_eq!(file.text, written);
 
         std::fs::write(&path, "[forward]\n\"/\" = \"https://evil.example\"\n").unwrap();
