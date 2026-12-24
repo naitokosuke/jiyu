@@ -550,7 +550,10 @@ impl Reader {
                     err = format!("{err:#}"),
                     "the config file has an error; keeping the last good config until the file is fixed"
                 );
-                false
+                let trust = trust_alone(&self.dir).unwrap_or(self.config.trust);
+                let changed = trust != self.config.trust;
+                self.config.trust = trust;
+                changed
             }
         }
     }
@@ -605,6 +608,20 @@ mod tests {
         assert!(registers_trust_in(dir.path()));
         std::fs::write(dir.path().join("config.toml"), "trust = false\nbroken = [\n").unwrap();
         assert!(registers_trust_in(dir.path()));
+    }
+
+    #[test]
+    fn the_daemon_reads_trust_false_beside_a_value_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "trust = false\n[logs]\nmax_size = 1048576\n",
+        )
+        .unwrap();
+        assert!(load(dir.path()).is_err());
+        assert!(!read_once(dir.path()).borrow().trust);
+        std::fs::write(dir.path().join("config.toml"), "trust = false\nbroken = [\n").unwrap();
+        assert!(read_once(dir.path()).borrow().trust);
     }
 
     #[test]
