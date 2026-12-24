@@ -99,14 +99,12 @@ fn the_assignments_file_is_pinned() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("jiyu/assignments.json");
     let store = Store::new(path.clone());
-    let records = vec![
-        record(Slot::Port(5173)),
-        bare_record(),
-        record(Slot::Run(Process {
-            pid: 900,
-            started_at: 1_699_999_900,
-        })),
-    ];
+    let mut held = record(Slot::Run(Process {
+        pid: 900,
+        started_at: 1_699_999_900,
+    }));
+    held.entry.name = name(&["main-3", "shop"]);
+    let records = vec![record(Slot::Port(5173)), bare_record(), held];
     store.save(records.clone()).unwrap();
 
     let full_entry = json!({
@@ -121,6 +119,8 @@ fn the_assignments_file_is_pinned() {
         "run": "pnpm dev",
         "device": 16_777_220
     });
+    let mut held_entry = full_entry.clone();
+    held_entry["name"] = json!(["main-3", "shop"]);
     assert_eq!(
         on_disk(&path),
         json!({
@@ -146,7 +146,7 @@ fn the_assignments_file_is_pinned() {
                         "dir": "/src/shop/web",
                         "slot": {"run": {"pid": 900, "started_at": 1_699_999_900}}
                     },
-                    "entry": full_entry
+                    "entry": held_entry
                 }
             ]
         })
