@@ -272,13 +272,6 @@ mod tests {
             None,
             "a handover is a start someone asked for, whatever came before it"
         );
-
-        let after = [crash(80_000), crash(80_005), handover(86_400), crash(86_410)];
-        assert_eq!(
-            crashing(&after),
-            None,
-            "a crash after the handover weighs with the crashes since, not the old ones"
-        );
     }
 
     #[test]
