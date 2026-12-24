@@ -676,11 +676,17 @@ pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
     let closed = proxy.closed();
-    answer_each(listener, limits, closed, |_| true, move |req| {
-        let proxy = proxy.clone();
-        let project = project.clone();
-        async move { answer_reserved(req, &proxy, port, &project).await }
-    })
+    answer_each(
+        listener,
+        limits,
+        closed,
+        |_| true,
+        move |req| {
+            let proxy = proxy.clone();
+            let project = project.clone();
+            async move { answer_reserved(req, &proxy, port, &project).await }
+        },
+    )
     .await;
 }
 
