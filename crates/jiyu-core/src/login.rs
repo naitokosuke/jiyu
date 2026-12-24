@@ -1,28 +1,13 @@
-//! Where an auth provider's answer to the unified origin goes: the worktree
-//! that started the login (ADR 0020).
-//!
-//! The proxy sees a login start when a worktree's dev server sends the
-//! browser to the provider with the unified origin as its `redirect_uri`,
-//! and keeps the `state` it carries. The provider sends the browser back to
-//! the unified origin with the same `state`, and that names the worktree.
-//! Where no `state` was seen — a page's script that sends the browser to
-//! the provider itself — the worktree the browser used last is the one,
-//! when only one was used lately; otherwise the user picks.
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// How long a login start is remembered, and how recent a page has to be
-/// for its worktree to count as the one in use.
 pub const WINDOW: Duration = Duration::from_mins(10);
 
-/// Bounds what a page that sends many logins can make the proxy hold.
 const LIMIT: usize = 256;
 
 #[derive(Debug, Default)]
 pub struct Logins {
     started: Vec<Started>,
-    /// The origin each name was last opened as, and when.
     seen: HashMap<String, (String, Instant)>,
 }
 
@@ -33,21 +18,14 @@ struct Started {
     at: Instant,
 }
 
-/// Where the reserved port sends a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// A `302` to this URL: the worktree's own, with the path and query
-    /// the provider sent.
     To(String),
-    /// A page listing these URLs to choose from.
     Choose(Vec<String>),
-    /// Not an auth answer: the page naming the worktrees.
     Guide,
 }
 
 impl Logins {
-    /// `origin` is the page's own, such as `https://main.shop.localhost`,
-    /// for `host` among the names.
     pub fn navigated(&mut self, host: &str, origin: &str, now: Instant) {
         self.forget_old(now);
         if self.seen.len() < LIMIT || self.seen.contains_key(host) {
@@ -68,12 +46,6 @@ impl Logins {
         });
     }
 
-    /// A request to the reserved port for `path_and_query`.
-    ///
-    /// `callbacks` are the paths the projects declared the provider sends
-    /// the browser back to, and `candidates` the names of the worktrees
-    /// that use this unified origin. A `state` seen at a login start is
-    /// used once.
     pub fn deliver(
         &mut self,
         path_and_query: &str,
@@ -127,8 +99,6 @@ impl Logins {
     }
 }
 
-/// The `state` of a login start: a redirect whose `redirect_uri` is on the
-/// unified origin.
 pub fn login_started(location: &str, unified_origin: &str) -> Option<String> {
     let query = location.split('#').next()?.split_once('?')?.1;
     let redirect = param(query, "redirect_uri")?;
@@ -147,7 +117,6 @@ fn param(query: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Percent-decoding as a form encodes a query, `+` for a space included.
 fn decode(text: &str) -> String {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();

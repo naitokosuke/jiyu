@@ -153,7 +153,7 @@ fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -207,15 +207,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_line_written_to_the_log_file_has_no_escape_byte() {
+    pub(crate) fn written_while(f: impl FnOnce()) -> String {
         let kept = Kept::default();
         let ansi = colored(false, None);
         let subscriber = subscriber(tracing_subscriber::EnvFilter::new("info"), ansi, kept.clone());
-        tracing::subscriber::with_default(subscriber, || {
+        tracing::subscriber::with_default(subscriber, f);
+        String::from_utf8(kept.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn the_line_written_to_the_log_file_has_no_escape_byte() {
+        let written = written_while(|| {
             tracing::warn!(dir = "/a/ca", "created the local CA");
         });
-        let written = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
         assert!(written.contains("created the local CA"), "{written}");
         assert!(written.contains("WARN"), "{written}");
         assert!(!written.contains('\u{1b}'), "{written:?}");
