@@ -11,11 +11,6 @@ pub enum UrlChoice {
     Nothing,
 }
 
-/// Without `all`, the server whose working directory is `here.dir`, or the
-/// nearest one above it, wins: the worktree root is above every directory
-/// in the worktree. Failing that, the only server.
-/// own — while the same command one dev server later answers with one
-/// (#192, requirements: jiyu url).
 pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     let belongs = |place: &Place| match &here.worktree {
         Some(worktree) => place.worktree.as_deref() == Some(path_str(worktree).as_str()),
@@ -45,9 +40,6 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
     }
 }
 
-/// The one of `items` that belongs to where the user is standing: the one
-/// placed in the working directory or the nearest directory above it,
-/// failing that the only one there is.
 fn nearest<'a, T>(items: &[&'a T], here: &Placement, place: impl Fn(&T) -> &Place) -> Option<&'a T> {
     items
         .iter()
