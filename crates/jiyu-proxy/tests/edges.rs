@@ -814,3 +814,30 @@ async fn an_http_1_0_client_without_a_host_is_told_so() {
     assert!(answer.contains(" 400 Bad Request\r\n"), "{answer}");
     assert!(answer.ends_with("The request has no Host header.\n"), "{answer}");
 }
+
+#[tokio::test]
+async fn an_answer_with_as_many_headers_as_node_sends_reaches_the_browser() {
+    let dev = upstream(|_req| async {
+        let mut res = Response::new(full("ok"));
+        for i in 0..1500 {
+            res.headers_mut().append(
+                "link",
+                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+            );
+        }
+        res
+    })
+    .await;
+    let proxy = proxy_to(dev).await;
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let res = within("the answer", sender.send_request(get("/").body(empty()).unwrap())).await;
+    let res = res.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
+}
