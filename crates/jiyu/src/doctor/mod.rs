@@ -363,7 +363,7 @@ pub fn report_json(findings: &[Finding]) -> JsonReport<'_> {
             },
             detail: &f.detail,
             fix: match (f.state, f.fix) {
-                (State::Failing | State::Declined, Some(_)) => Some(FIX_COMMAND),
+                (State::Failing, Some(_)) => Some(FIX_COMMAND),
                 _ => None,
             },
         })
@@ -468,7 +468,7 @@ mod tests {
                         "title": "Notifications",
                         "state": "declined",
                         "detail": "turned off in jiyu init",
-                        "fix": "jiyu doctor --fix",
+                        "fix": null,
                     },
                     {
                         "title": "Standard ports",
