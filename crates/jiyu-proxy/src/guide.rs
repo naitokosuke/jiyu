@@ -26,11 +26,44 @@ pub const EVENTS_PATH: &str = "/__jiyu/events";
 /// browser keep the connection open.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
+const PROBE_EVERY: Duration = Duration::from_millis(500);
+
+const PROBE_WITHIN: Duration = Duration::from_millis(400);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Situation {
     Stopped,
     NotAnswering,
+    AnsweredBadly,
     Unassigned,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub after: Option<u64>,
+    pub probe: bool,
+}
+
+impl Waiting {
+    pub fn from_query(query: Option<&str>) -> Self {
+        let mut waiting = Waiting::default();
+        for pair in query.unwrap_or_default().split('&') {
+            match pair.split_once('=') {
+                Some(("after", n)) => waiting.after = n.parse().ok(),
+                Some(("probe", "1")) => waiting.probe = true,
+                _ => {}
+            }
+        }
+        waiting
+    }
+
+    fn query(self) -> String {
+        match (self.after, self.probe) {
+            (None, _) => String::new(),
+            (Some(n), false) => format!("?after={n}"),
+            (Some(n), true) => format!("?after={n}&probe=1"),
+        }
+    }
 }
 
 /// Whether the request is a page navigation, the only kind that gets the
@@ -50,7 +83,18 @@ pub fn is_cross_site(headers: &HeaderMap) -> bool {
         .is_some_and(|site| site == "cross-site")
 }
 
-pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Body> {
+pub fn page(host: &str, situation: Situation, running: &[String], version: u64) -> Response<Body> {
+    let waiting = match situation {
+        Situation::Stopped | Situation::Unassigned => Waiting::default(),
+        Situation::NotAnswering => Waiting {
+            after: Some(version),
+            probe: true,
+        },
+        Situation::AnsweredBadly => Waiting {
+            after: Some(version),
+            probe: false,
+        },
+    };
     let (status, title, detail) = match situation {
         Situation::Stopped => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -61,6 +105,11 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
             StatusCode::SERVICE_UNAVAILABLE,
             "The dev server is not answering",
             "It may be restarting. This page reloads by itself when it answers.",
+        ),
+        Situation::AnsweredBadly => (
+            StatusCode::BAD_GATEWAY,
+            "The dev server's answer could not be read",
+            "It answered with something that is not HTTP, or closed the connection before answering. This page reloads by itself when the dev server restarts.",
         ),
         Situation::Unassigned => (
             StatusCode::NOT_FOUND,
@@ -74,7 +123,7 @@ pub fn page(host: &str, situation: Situation, running: &[String]) -> Response<Bo
         .replace("{host}", &escape(host))
         .replace("{detail}", detail)
         .replace("{list}", &list_of(running))
-        .replace("{events}", EVENTS_PATH);
+        .replace("{events}", &format!("{EVENTS_PATH}{}", waiting.query()));
 
     let mut res = Response::new(full(html));
     *res.status_mut() = status;
@@ -175,14 +224,7 @@ fn list_of(running: &[String]) -> String {
 /// The page shown instead of a dev server's host check rejection: which
 /// setting turned the name away, and the change that lets it through.
 pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
-    let html = REJECTED_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{framework}", rejection.framework)
-        .replace("{host}", &escape(host))
-        .replace("{file}", &escape(rejection.file))
-        .replace("{tld}", &escape(host.rsplit('.').next().unwrap_or_default()))
-        .replace("{diff}", &escape(&rejection.diff_for(host)));
-    let mut res = Response::new(full(html));
+    let mut res = Response::new(full(rejected_html(host, rejection)));
     *res.status_mut() = StatusCode::FORBIDDEN;
     let headers = res.headers_mut();
     headers.insert(
@@ -198,12 +240,14 @@ pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Bod
     res
 }
 
-pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
+pub fn events(routes: SharedRoutes, host: String, waiting: Waiting) -> Response<Body> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(4);
     tokio::spawn(async move {
         let mut changes = routes.subscribe();
+        let mut keep_alive = tokio::time::interval_at(tokio::time::Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
+        let mut probe = tokio::time::interval(PROBE_EVERY);
         loop {
-            if routes.load().running(&host).is_some() {
+            if ready(&routes, &host, waiting).await {
                 let _ = tx
                     .send(Ok(Frame::data(Bytes::from_static(b"event: ready\ndata: \n\n"))))
                     .await;
@@ -211,9 +255,10 @@ pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
             }
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
-                () = tokio::time::sleep(KEEP_ALIVE) => {
+                _ = probe.tick(), if waiting.probe => {}
+                _ = keep_alive.tick() => {
                     if tx.send(Ok(Frame::data(Bytes::from_static(b": waiting\n\n")))).await.is_err() {
-                        return; // The page went away.
+                        return;
                     }
                 }
                 () = tx.closed() => return,
@@ -228,6 +273,22 @@ pub fn events(routes: SharedRoutes, host: String) -> Response<Body> {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
+}
+
+async fn ready(routes: &SharedRoutes, host: &str, waiting: Waiting) -> bool {
+    let Some((upstream, _)) = routes.load().running(host) else {
+        return false;
+    };
+    match waiting.after {
+        None => true,
+        Some(after) if routes.version() > after => true,
+        Some(_) => {
+            waiting.probe
+                && tokio::time::timeout(PROBE_WITHIN, tokio::net::TcpStream::connect(upstream.addr))
+                    .await
+                    .is_ok_and(|connected| connected.is_ok())
+        }
+    }
 }
 
 pub fn text(status: StatusCode, body: &str) -> Response<Body> {
@@ -323,6 +384,16 @@ const CHOOSE_TEMPLATE: &str = r#"<!doctype html>
 </html>
 "#;
 
+fn rejected_html(host: &str, rejection: crate::compat::Rejection) -> String {
+    REJECTED_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{framework}", rejection.framework)
+        .replace("{host}", &escape(host))
+        .replace("{file}", &escape(rejection.file))
+        .replace("{entry}", &escape(&rejection.entry_for(host)))
+        .replace("{diff}", &escape(&rejection.diff_for(host)))
+}
+
 const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -336,7 +407,7 @@ const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <h1>{framework} turned this name away</h1>
 <p class="host">{host}</p>
 <p>{framework} checks the Host header against a list of allowed names, and this project's list does not include jiyu's names.
-Add <code>.{tld}</code> to it in <code>{file}</code>, then reload:</p>
+Add <code>{entry}</code> to it in <code>{file}</code>, then reload:</p>
 <pre>{diff}</pre>
 <p class="none">jiyu does not edit your project; this is the change to make.</p>
 </main>
@@ -377,6 +448,43 @@ mod tests {
     }
 
     #[test]
+    fn the_events_query_says_what_the_page_waits_for() {
+        assert_eq!(Waiting::from_query(None), Waiting::default());
+        assert_eq!(
+            Waiting::from_query(Some("after=7&probe=1")),
+            Waiting {
+                after: Some(7),
+                probe: true
+            }
+        );
+        assert_eq!(
+            Waiting::from_query(Some("after=7")),
+            Waiting {
+                after: Some(7),
+                probe: false
+            }
+        );
+        assert_eq!(
+            Waiting::from_query(Some("after=x&probe=0&other")),
+            Waiting::default()
+        );
+        for waiting in [
+            Waiting::default(),
+            Waiting {
+                after: Some(3),
+                probe: false,
+            },
+            Waiting {
+                after: Some(3),
+                probe: true,
+            },
+        ] {
+            let query = waiting.query();
+            assert_eq!(Waiting::from_query(query.strip_prefix('?')), waiting, "{query}");
+        }
+    }
+
+    #[test]
     fn only_page_navigations_get_the_page() {
         assert!(is_navigation(&headers(&[("sec-fetch-mode", "navigate")])));
         assert!(!is_navigation(&headers(&[("sec-fetch-mode", "cors")])));
@@ -393,7 +501,12 @@ mod tests {
 
     #[test]
     fn host_names_are_escaped() {
-        let res = page("<x>.localhost", Situation::Unassigned, &["a\"b.localhost".into()]);
+        let res = page(
+            "<x>.localhost",
+            Situation::Unassigned,
+            &["a\"b.localhost".into()],
+            0,
+        );
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(res.headers()["x-frame-options"], "DENY");
         assert!(
@@ -402,5 +515,28 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+    }
+
+    #[test]
+    fn the_rejection_page_names_the_entry_its_diff_adds() {
+        for rejection in jiyu_core::compat::KNOWN {
+            for host in ["main.shop.localhost", "main.shop.test"] {
+                let html = rejected_html(host, rejection);
+                let entry = escape(&rejection.entry_for(host));
+                assert!(
+                    html.contains(&format!("Add <code>{entry}</code> to it")),
+                    "{} for {host}: {html}",
+                    rejection.framework
+                );
+                assert!(
+                    escape(&rejection.diff_for(host)).contains(&entry),
+                    "{} for {host}",
+                    rejection.framework
+                );
+            }
+        }
+        let rails = jiyu_core::compat::by_framework("Rails").unwrap();
+        let html = rejected_html("main.shop.localhost", rails);
+        assert!(!html.contains("Add <code>.localhost</code>"), "{html}");
     }
 }
