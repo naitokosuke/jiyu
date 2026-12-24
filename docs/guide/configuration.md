@@ -219,7 +219,7 @@ Vite や Storybook のように、どれもプロセス名が `node` になる�
 デバッガのポートは HTTP と WebSocket を話すため、応答確認を通ってしまいます。
 そのままでは、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるためです。
 
-登録したコマンドが自分の下で起動したプロセスの、OS が選んだポート (49152 から 65535) も、記述しなくても対象外です。
+登録したコマンドが自分の下で起動したプロセスの、OS が選んだポート (macOS では 49152 から 65535、Linux では 32768 から 60999) も、記述しなくても対象外です。
 `wrangler dev` が `workerd` とつなぐのに使うポートがこれに当たり、URL は Wrangler が示す 8787 の一つになります。
 `jiyu ls --all` には、`` a port the OS picked for a process `wrangler dev` started below it `` のように出ます。
 そのポートを開きたい場合は、[結び付け](commands.md#jiyu-register-port-json)で URL を得てください。

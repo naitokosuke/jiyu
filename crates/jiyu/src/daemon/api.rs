@@ -471,9 +471,10 @@ pub fn note_changed_configs(
             continue;
         };
         let listed = match config.standing(approvals) {
+            _ if !config.asks_approval => continue,
             crate::approval::Standing::Changed => &mut servers.reapprove,
-            crate::approval::Standing::Unapproved if config.asks_approval => &mut servers.unapproved,
-            _ => continue,
+            crate::approval::Standing::Unapproved => &mut servers.unapproved,
+            crate::approval::Standing::Approved => continue,
         };
         listed.push(jiyu_api::Reapprove {
             root: root.to_owned(),
@@ -825,6 +826,36 @@ mod tests {
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
         std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+    }
+
+    #[test]
+    fn a_changed_file_that_sets_nothing_needing_approval_is_not_listed_for_re_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let config = root.join("jiyu.toml");
+        let mut approvals = crate::approval::Approvals::default();
+        let reapprove = |servers: &mut Servers, approvals: &crate::approval::Approvals| {
+            let configs =
+                super::super::projects::Configs::read([root.clone()], approvals, crate::approval::read);
+            note_changed_configs(servers, &configs, approvals);
+            servers.reapprove.clone()
+        };
+
+        std::fs::write(&config, "[cors]\nallow = [\"api\"]\n").unwrap();
+        approvals.approve(crate::approval::read(&root).unwrap().project, 0);
+        assert!(reapprove(&mut running(Some(&root), None), &approvals).is_empty());
+
+        std::fs::write(&config, "[cors]\nallow = [\"api\", \"auth\"]\n").unwrap();
+        assert_eq!(
+            reapprove(&mut running(Some(&root), None), &approvals),
+            [jiyu_api::Reapprove {
+                root: root.display().to_string(),
+                file: config.display().to_string(),
+            }]
+        );
+
+        std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+        assert!(reapprove(&mut running(Some(&root), None), &approvals).is_empty());
     }
 
     #[test]

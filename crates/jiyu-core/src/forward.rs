@@ -57,8 +57,8 @@ fn longest<'a>(
 ) -> Option<(&'a str, &'a str)> {
     forwards
         .into_iter()
+        .filter(|(prefix, _)| prefix.starts_with('/'))
         .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
         .filter(|(prefix, _)| under(path, prefix))
         .max_by_key(|(prefix, _)| prefix.len())
 }
@@ -90,8 +90,7 @@ mod verification {
     use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
 
     fn candidate(path: &[u8], prefix: &str) -> bool {
-        let prefix = trimmed(prefix.as_bytes());
-        (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
+        prefix.starts_with('/') && covers(path, trimmed(prefix.as_bytes()))
     }
 
     fn longest_candidate(forwards: &[(&str, &str)], path: &[u8]) -> Option<usize> {
@@ -218,6 +217,20 @@ mod tests {
             sent(&kept, "/api").as_deref(),
             Some("https://dev-api.example.com/api")
         );
+    }
+
+    #[test]
+    fn an_empty_prefix_covers_nothing_and_a_slash_covers_everything() {
+        let empty = forwards(&[("", "https://dev-api.example.com")]);
+        for asked in ["/", "/cart", "/api/cart?x=1"] {
+            assert_eq!(sent(&empty, asked), None, "{asked}");
+        }
+        let slash = forwards(&[("/", "https://dev-api.example.com")]);
+        assert_eq!(
+            sent(&slash, "/cart?x=1").as_deref(),
+            Some("https://dev-api.example.com/cart?x=1")
+        );
+        assert_eq!(sent(&slash, "/").as_deref(), Some("https://dev-api.example.com/"));
     }
 
     #[test]
