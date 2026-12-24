@@ -276,6 +276,14 @@ pub fn shells_in_use(home: &Path) -> Vec<Shell> {
         .collect()
 }
 
+pub fn not_sourced(missing: &[&str]) -> String {
+    let verb = if missing.len() == 1 { "does" } else { "do" };
+    format!(
+        "{} {verb} not source jiyu's hook, so SSR there does not trust jiyu's CA",
+        missing.join(", ")
+    )
+}
+
 pub fn is_installed(home: &Path, shell: Shell) -> bool {
     read(&startup_file(home, shell)).is_ok_and(|bytes| bytes.is_some_and(|b| holds_marker(&b)))
 }
@@ -427,6 +435,18 @@ pub enum Installed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_verb_agrees_with_how_many_shells_lack_the_hook() {
+        assert_eq!(
+            super::not_sourced(&["bash"]),
+            "bash does not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
+        assert_eq!(
+            super::not_sourced(&["bash", "fish"]),
+            "bash, fish do not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
+    }
+
     use std::process::Command;
 
     use super::*;
