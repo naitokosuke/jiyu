@@ -1,9 +1,15 @@
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tracing::field::{Field, Visit};
 
+pub(crate) fn callsites_first_hit_on_other_threads_ask_every_subscriber() {
+    static SECOND_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
+    SECOND_DISPATCH.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+}
+
 pub(crate) fn lines_about(what: &str, run: impl FnOnce()) -> usize {
+    callsites_first_hit_on_other_threads_ask_every_subscriber();
     let lines = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Collector(lines.clone()), run);
     let lines = lines.lock().unwrap();
