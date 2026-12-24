@@ -373,11 +373,9 @@ fn interpreter_of(path: &Path) -> Option<String> {
         .ok()?;
     let line = start.strip_prefix(b"#!")?;
     let line = line.split(|&b| b == b'\n').next()?;
-    let interpreter = String::from_utf8_lossy(line)
-        .split_whitespace()
-        .next()?
-        .to_owned();
-    (!Path::new(&interpreter).exists()).then_some(interpreter)
+    let line = String::from_utf8_lossy(line);
+    let interpreter = line.split([' ', '\t']).find(|word| !word.is_empty())?;
+    (!Path::new(interpreter).exists()).then(|| interpreter.escape_debug().to_string())
 }
 
 /// 起動への非介在 states this as a closed list, so it is assembled in one
@@ -578,6 +576,23 @@ mod tests {
         );
         assert!(said.contains("no such command"), "{said}");
     }
+
+    #[test]
+    fn a_script_with_crlf_line_endings_names_the_stray_carriage_return() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("dev");
+        fs::write(&script, "#!/bin/sh\r\necho 1\r\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = std::process::Command::new(&script).status().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+        let said = format!("{:#}", not_run(script.to_str().unwrap(), err));
+        assert!(said.contains("/bin/sh\\r,"), "{said}");
+        assert!(!said.contains("no such command"), "{said}");
+    }
+
     fn record(worktree: Option<&str>, dir: &str) -> Record {
         let name = Origin::Plain { dir: "x".into() }.base_name();
         Record {
