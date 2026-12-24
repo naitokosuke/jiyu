@@ -113,6 +113,17 @@ pub fn note_handover() {
     }
 }
 
+pub fn withdraw_handover() {
+    let Some(path) = path() else { return };
+    if let Err(err) = withdraw_handover_at(&path) {
+        tracing::warn!(
+            %err,
+            file = %path.display(),
+            "could not withdraw the handover; the next crash counts as a planned start"
+        );
+    }
+}
+
 fn record_at(path: &Path) -> Option<Crashing> {
     let mut record: Record = read_json_or_default(path);
     record.starts.push(Start {
@@ -133,8 +144,16 @@ fn record_at(path: &Path) -> Option<Crashing> {
 }
 
 fn mark_handover_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, true)
+}
+
+fn withdraw_handover_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, false)
+}
+
+fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
     let mut record: Record = read_json_or_default(path);
-    record.handover = true;
+    record.handover = handover;
     write_json(path, &record)
 }
 
@@ -145,6 +164,9 @@ fn mark_handover_at(path: &Path) -> std::io::Result<()> {
 /// the middle of a crash loop does not make the crashes on either side of
 /// it any less of a loop.
 fn crashing(starts: &[Start]) -> Option<Crashing> {
+    if starts.last()?.planned {
+        return None;
+    }
     let crashes: Vec<u64> = starts
         .iter()
         .filter(|start| !start.planned)
@@ -249,6 +271,29 @@ mod tests {
     }
 
     #[test]
+    fn crashes_from_before_a_handover_do_not_stop_the_daemon_it_starts() {
+        let hours_ago = [
+            crash(0),
+            crash(80_000),
+            crash(80_005),
+            crash(80_010),
+            handover(86_400),
+        ];
+        assert_eq!(
+            crashing(&hours_ago),
+            None,
+            "the upgraded daemon is the start being judged, and it did not crash"
+        );
+
+        let just_now = [crash(1_000), crash(1_005), crash(1_010), handover(1_015)];
+        assert_eq!(
+            crashing(&just_now),
+            None,
+            "a handover is a start someone asked for, whatever came before it"
+        );
+    }
+
+    #[test]
     fn a_clock_that_went_backwards_is_not_evidence() {
         assert_eq!(crashing(&[crash(1_000), crash(1_010), crash(900)]), None);
     }
@@ -279,6 +324,24 @@ mod tests {
         let record: Record = read_json_or_default(&path);
         assert!(!record.handover);
         assert!(record.starts.iter().all(|start| start.planned));
+    }
+
+    #[test]
+    fn a_withdrawn_handover_leaves_the_next_start_counted_as_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starts.json");
+
+        mark_handover_at(&path).unwrap();
+        withdraw_handover_at(&path).unwrap();
+        for _ in 1..IN_A_ROW {
+            assert_eq!(record_at(&path), None);
+        }
+        assert!(
+            record_at(&path).is_some(),
+            "the handover that never happened is not spent by a crash"
+        );
+        let record: Record = read_json_or_default(&path);
+        assert!(record.starts.iter().all(|start| !start.planned));
     }
 
     #[test]
