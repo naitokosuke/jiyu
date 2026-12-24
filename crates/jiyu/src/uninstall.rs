@@ -99,7 +99,7 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
     }
     if found.at_login {
         if loaded && let Some(err) = self::failed(service::bootout(), service::is_loaded) {
-            println!("! Stopping the launchd job failed: {err}");
+            println!("! Stopping the {} job failed: {err}", service::MANAGER);
         }
         // The one-shot job that loads the agent again for the daemon
         // (`crate::daemon::retake`) has run and exited, and launchd holds it
