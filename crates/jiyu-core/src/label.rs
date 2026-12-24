@@ -65,7 +65,12 @@ fn count_label_bytes(bytes: &[u8]) -> Option<usize> {
 
 pub fn with_suffix(label: &str, n: u32) -> String {
     let mut out = [0u8; MAX_LABEL_LEN];
-    let len = with_suffix_into(label.as_bytes(), n, &mut out);
+    let mut len = with_suffix_into(label.as_bytes(), n, &mut out);
+    if out[..len] == *label.as_bytes() {
+        let mut digits = [0u8; 10];
+        let shorter = len.saturating_sub(2 + decimal(n, &mut digits).len());
+        len = with_suffix_into(&label.as_bytes()[..shorter], n, &mut out);
+    }
     ascii_string(&out[..len])
 }
 
@@ -340,6 +345,26 @@ mod tests {
         let suffixed = with_suffix(&long, 12);
         assert_eq!(suffixed.len(), 63);
         assert!(suffixed.ends_with("a-12"));
+    }
+
+    #[test]
+    fn a_suffix_never_gives_back_the_label_it_was_given() {
+        let at_63 = format!("{}-2", "a".repeat(61));
+        assert_eq!(with_suffix(&at_63, 2), format!("{}-2", "a".repeat(60)));
+        let at_62 = format!("{}-2", "a".repeat(60));
+        assert_eq!(with_suffix(&at_62, 2), format!("{}-2", "a".repeat(59)));
+        let ten = format!("{}-10", "a".repeat(60));
+        assert_eq!(with_suffix(&ten, 10), format!("{}-10", "a".repeat(59)));
+        let cut_at_hyphen = format!("{}-b-2", "a".repeat(59));
+        assert_eq!(with_suffix(&cut_at_hyphen, 2), format!("{}-2", "a".repeat(59)));
+        assert_eq!(with_suffix(&at_63, 3), format!("{}-3", "a".repeat(61)));
+
+        for base in [&at_63, &at_62, &ten, &cut_at_hyphen] {
+            let names: std::collections::BTreeSet<String> = std::iter::once(base.clone())
+                .chain((2..=20).map(|n| with_suffix(base, n)))
+                .collect();
+            assert_eq!(names.len(), 20, "{base}");
+        }
     }
 
     #[test]
