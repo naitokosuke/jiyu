@@ -17,24 +17,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# `--test-workspace` is what makes the answer mean anything: without it
-# cargo-mutants runs only the mutated crate's own tests, so a function
-# `jiyu-core` exposes and `crates/jiyu` exercises reads as unchecked when
-# it is checked. It costs a run of the whole suite per mutant — 21 minutes
-# against 4 on the pull request that measured both — so the weekly run
-# pays for it on every mutant. A pull request asks jiyu-core's own tests
-# first and pays for the whole suite only on the mutants they did not
-# catch (`--iterate`), which failed a third of pull requests on code the
-# suite checks while they were the whole answer (#304). `--timeout` goes
-# with it: the one cargo-mutants sets from its own baseline is too short
-# for that suite.
 jobs:
   mutants:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # A mutant costs a run of the whole workspace's tests: the 695 of
-    # 2026-11-16 did not fit in three hours (#313).
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7.0.1
@@ -57,14 +44,6 @@ jobs:
         if: steps.changed.outputs.skip != 'true'
         with:
           tool: cargo-mutants
-      # cargo-mutants exits 2 when a mutant was missed and 3 when one timed
-      # out; only those go on to the whole suite, and any other failure is
-      # the job's. Against the whole suite, a timeout is a catch, not a
-      # miss: the tests never pass with that mutant (trim_hyphens's `-=`
-      # made `/=` loops forever; docs/tech-notes/verification-tools-2026-09.md),
-      # and 120 s is a hundred times the suite's own time. cargo-mutants
-      # still exits 3 for it, and does so even when other mutants were
-      # missed, so the misses are read from mutants.out instead (#313).
       - name: Mutants in the diff
         if: github.event_name == 'pull_request'
         run: |
