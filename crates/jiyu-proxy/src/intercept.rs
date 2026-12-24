@@ -526,6 +526,7 @@ mod tests {
                     format!("d{n}.example.com"),
                     jiyu_pki::ca::Leaf {
                         key: first.clone(),
+                        not_before,
                         not_after,
                     },
                 );
