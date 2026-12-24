@@ -47,6 +47,6 @@ SSR のサーバー側から自分の URL を呼んでも、証明書の検証�
 
 ## 動作環境
 
-jiyu が URL を割り当てるのは、macOS と、systemd の利用者のサービスがある Linux です。
+jiyu が URL を割り当てるのは、macOS 26 以降と、systemd の利用者のサービスがある Linux です。
 Linux の経路は実機ではまだ確かめておらず、信頼ストアへの登録、名前解決の補助設定、通知は Linux では使えません ([導入と撤去](getting-started.md#動く環境))。
 Windows と WSL2 には対応していません。
