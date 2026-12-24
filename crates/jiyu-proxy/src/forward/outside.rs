@@ -61,7 +61,9 @@ fn client(config: std::sync::Arc<rustls::ClientConfig>) -> OutsideClient {
         .https_or_http()
         .enable_http1()
         .wrap_connector(connector);
-    Client::builder(TokioExecutor::new()).build(connector)
+    Client::builder(TokioExecutor::new())
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+        .build(connector)
 }
 
 /// Where a request goes, as far as the forwards say.
@@ -78,11 +80,22 @@ impl Proxy {
         let url = match self.approved.load().forward(host, path_and_query(uri)) {
             None => return Way::DevServer,
             Some(Forward::To(url)) => url,
-            Some(Forward::NotAUrl(upstream)) => return Way::Answer(not_a_url(host, upstream)),
+            Some(Forward::NotAUrl(upstream)) => {
+                return Way::Answer(not_a_url(host, &without_userinfo(upstream)));
+            }
         };
         let Ok(uri) = Uri::try_from(url.as_str()) else {
-            return Way::Answer(not_a_url(host, jiyu_core::forward::origin(&url)));
+            return Way::Answer(not_a_url(
+                host,
+                &without_userinfo(jiyu_core::forward::origin(&url)),
+            ));
         };
+        if uri
+            .authority()
+            .is_some_and(|authority| authority.as_str().contains('@'))
+        {
+            return Way::Answer(credentials_in_url(host, &named(&uri)));
+        }
         match self.outside.client().await {
             Ok(client) => Way::Outside(uri, client),
             Err(err) => {
@@ -107,6 +120,27 @@ fn not_a_url(host: &str, upstream: &str) -> Response<Body> {
     )
 }
 
+fn credentials_in_url(host: &str, upstream: &str) -> Response<Body> {
+    tracing::info!(%host, upstream, "the approved project config forwards this path to a URL with credentials in it");
+    text(
+        StatusCode::BAD_GATEWAY,
+        &format!(
+            "The approved project config forwards this path to {upstream} with a user name or password written into the URL, which jiyu does not send.\n"
+        ),
+    )
+}
+
+fn without_userinfo(url: &str) -> String {
+    let start = url.find("://").map_or(0, |at| at + 3);
+    let end = url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |at| start + at);
+    match url[start..end].rfind('@') {
+        Some(at) => format!("{}{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_owned(),
+    }
+}
+
 /// The upstream is told who it is, as a dev server's proxy tells it with
 /// `changeOrigin`. The `X-Forwarded-*` jiyu adds for a dev server are not
 /// sent: a deployed server can read `X-Forwarded-For: 127.0.0.1` as a
@@ -125,7 +159,7 @@ pub(super) fn address(headers: &mut HeaderMap, uri: &Uri) {
 /// What the log and the answer name the upstream by: no path, which can be
 /// as private as a query.
 pub(super) fn named(uri: &Uri) -> String {
-    jiyu_core::forward::origin(&uri.to_string()).to_owned()
+    without_userinfo(jiyu_core::forward::origin(&uri.to_string()))
 }
 
 pub(super) fn not_reached(host: &str, uri: &Uri, err: &hyper_util::client::legacy::Error) -> Response<Body> {
@@ -143,4 +177,36 @@ pub(super) fn not_reached(host: &str, uri: &Uri, err: &hyper_util::client::legac
             "jiyu could not reach {upstream}, which the approved project config forwards this path to: {reason}\n"
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn userinfo_is_left_out_of_what_names_an_upstream() {
+        for (url, shown) in [
+            ("https://user:secret@api.example.com", "https://api.example.com"),
+            (
+                "https://user:secret@api.example.com/v1?key=1",
+                "https://api.example.com/v1?key=1",
+            ),
+            (
+                "https://a@b:c@api.example.com:8443/x",
+                "https://api.example.com:8443/x",
+            ),
+            ("user:secret@api.example.com/v1", "api.example.com/v1"),
+            ("https://api.example.com/@me", "https://api.example.com/@me"),
+            ("https://api.example.com?to=a@b", "https://api.example.com?to=a@b"),
+            ("dev-api.example.com", "dev-api.example.com"),
+        ] {
+            assert_eq!(without_userinfo(url), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_upstream_with_credentials_is_named_without_them() {
+        let uri = Uri::try_from("https://user:secret@api.example.com/v1/cart").unwrap();
+        assert_eq!(named(&uri), "https://api.example.com");
+    }
 }
