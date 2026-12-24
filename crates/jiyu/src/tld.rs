@@ -10,9 +10,6 @@ use std::path::Path;
 
 pub use jiyu_core::tld::Tld;
 
-/// A config file that cannot be read asks for no TLD, so it means the one
-/// in effect rather than the default; `jiyu doctor` names the error on its
-/// `Config` line (#836).
 pub fn configured() -> Tld {
     let Ok(dir) = crate::config::dir() else {
         return Tld::default();
