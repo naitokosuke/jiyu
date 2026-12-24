@@ -614,8 +614,8 @@ fn a_readme_command_is_checked_against_clap() {
 fn the_readme_installs_jiyu_before_it_runs_jiyu_init() {
     let readme = read(README);
     let install = readme
-        .find("install.sh | sh")
-        .expect("README.md shows the install script");
+        .find("cargo install --locked --path crates/jiyu")
+        .expect("README.md shows how to build jiyu from source");
     let init = readme.find("jiyu init").expect("README.md names `jiyu init`");
     assert!(
         install < init,
