@@ -245,14 +245,7 @@ fn list_of(running: &[String]) -> String {
 /// The page shown instead of a dev server's host check rejection: which
 /// setting turned the name away, and the change that lets it through.
 pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
-    let html = REJECTED_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{framework}", rejection.framework)
-        .replace("{host}", &escape(host))
-        .replace("{file}", &escape(rejection.file))
-        .replace("{tld}", &escape(host.rsplit('.').next().unwrap_or_default()))
-        .replace("{diff}", &escape(&rejection.diff_for(host)));
-    let mut res = Response::new(full(html));
+    let mut res = Response::new(full(rejected_html(host, rejection)));
     *res.status_mut() = StatusCode::FORBIDDEN;
     let headers = res.headers_mut();
     headers.insert(
@@ -412,6 +405,16 @@ const CHOOSE_TEMPLATE: &str = r#"<!doctype html>
 </html>
 "#;
 
+fn rejected_html(host: &str, rejection: crate::compat::Rejection) -> String {
+    REJECTED_TEMPLATE
+        .replace("{style}", STYLE)
+        .replace("{framework}", rejection.framework)
+        .replace("{host}", &escape(host))
+        .replace("{file}", &escape(rejection.file))
+        .replace("{entry}", &escape(&rejection.entry_for(host)))
+        .replace("{diff}", &escape(&rejection.diff_for(host)))
+}
+
 const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -425,7 +428,7 @@ const REJECTED_TEMPLATE: &str = r#"<!doctype html>
 <h1>{framework} turned this name away</h1>
 <p class="host">{host}</p>
 <p>{framework} checks the Host header against a list of allowed names, and this project's list does not include jiyu's names.
-Add <code>.{tld}</code> to it in <code>{file}</code>, then reload:</p>
+Add <code>{entry}</code> to it in <code>{file}</code>, then reload:</p>
 <pre>{diff}</pre>
 <p class="none">jiyu does not edit your project; this is the change to make.</p>
 </main>
@@ -535,5 +538,28 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+    }
+
+    #[test]
+    fn the_rejection_page_names_the_entry_its_diff_adds() {
+        for rejection in jiyu_core::compat::KNOWN {
+            for host in ["main.shop.localhost", "main.shop.test"] {
+                let html = rejected_html(host, rejection);
+                let entry = escape(&rejection.entry_for(host));
+                assert!(
+                    html.contains(&format!("Add <code>{entry}</code> to it")),
+                    "{} for {host}: {html}",
+                    rejection.framework
+                );
+                assert!(
+                    escape(&rejection.diff_for(host)).contains(&entry),
+                    "{} for {host}",
+                    rejection.framework
+                );
+            }
+        }
+        let rails = jiyu_core::compat::by_framework("Rails").unwrap();
+        let html = rejected_html("main.shop.localhost", rails);
+        assert!(!html.contains("Add <code>.localhost</code>"), "{html}");
     }
 }

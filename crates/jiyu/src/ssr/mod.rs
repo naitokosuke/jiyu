@@ -155,6 +155,41 @@ impl Files {
         changes
     }
 
+    pub fn outside_a_repo_said(&self, read: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        let root = self.root.to_string_lossy();
+        let mut trusting = Vec::new();
+        let mut kept = Vec::new();
+        for name in ADDING {
+            let runtimes = list(runtimes_of(name));
+            let (trust, them) = if runtimes_of(name).len() == 1 {
+                ("trusts", "it")
+            } else {
+                ("trust", "them")
+            };
+            match read(name).filter(|had| !had.is_empty()) {
+                Some(theirs) if theirs != root => kept.push(format!(
+                    "{name} already points at {theirs}, and jiyu leaves it as it is, so {runtimes} \
+                     {trust} that file's CAs and not jiyu's root; adding {root} to that file makes \
+                     {them} trust jiyu too."
+                )),
+                _ => trusting.extend_from_slice(runtimes_of(name)),
+            }
+        }
+        let follow = if trusting.is_empty() {
+            "Start a dev server in this directory once, and Python, Ruby and curl trust jiyu from \
+             then on."
+                .to_owned()
+        } else {
+            format!(
+                "{} already {} jiyu here. Start a dev server in this directory once, and \
+                 Python, Ruby and curl follow from then on.",
+                list(&trusting),
+                if trusting.len() == 1 { "trusts" } else { "trust" }
+            )
+        };
+        std::iter::once(follow).chain(kept).collect()
+    }
+
     /// It is not concatenated: after the registration the OS hands it back
     /// too, and it was in the bundle twice (#187).
     pub fn write_bundle(&self) -> anyhow::Result<()> {
@@ -187,6 +222,22 @@ impl Files {
             write_atomically(&self.hook(shell), &hook::script(self, shell))?;
         }
         Ok(())
+    }
+}
+
+fn runtimes_of(name: &str) -> &'static [&'static str] {
+    match name {
+        "NODE_EXTRA_CA_CERTS" => &["Node", "Bun"],
+        "DENO_CERT" => &["Deno"],
+        _ => &[],
+    }
+}
+
+fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
     }
 }
 
@@ -487,6 +538,74 @@ mod tests {
                 device: None,
             },
         }
+    }
+
+    #[test]
+    fn every_variable_jiyu_adds_names_the_runtimes_it_feeds() {
+        for name in ADDING {
+            assert!(!runtimes_of(name).is_empty(), "{name} names no runtime");
+        }
+    }
+
+    #[test]
+    fn outside_a_repo_only_the_runtimes_whose_variable_points_at_jiyu_are_said_to_trust_it() {
+        let files = Files::new(Path::new("/d"));
+        let root = files.root.to_string_lossy().into_owned();
+
+        let unset = files.outside_a_repo_said(|_| None);
+        assert_eq!(unset.len(), 1, "{unset:?}");
+        assert!(
+            unset[0].starts_with("Node, Bun and Deno already trust jiyu here."),
+            "{unset:?}"
+        );
+
+        let jiyus = files.outside_a_repo_said(|name| {
+            Some(if name == "DENO_CERT" {
+                root.clone()
+            } else {
+                String::new()
+            })
+        });
+        assert_eq!(
+            jiyus, unset,
+            "an empty value is set by jiyu, and jiyu's own root is already jiyu's"
+        );
+
+        let company = files.outside_a_repo_said(|name| {
+            (name == "NODE_EXTRA_CA_CERTS").then(|| "/etc/company/ca.pem".to_owned())
+        });
+        assert!(
+            company[0].starts_with("Deno already trusts jiyu here."),
+            "{company:?}"
+        );
+        assert_eq!(company.len(), 2, "{company:?}");
+        assert!(
+            company[1].contains("NODE_EXTRA_CA_CERTS already points at /etc/company/ca.pem"),
+            "{company:?}"
+        );
+        assert!(
+            company[1].contains("Node and Bun trust that file's CAs and not jiyu's root"),
+            "{company:?}"
+        );
+        assert!(
+            company[1].contains(&format!("adding {root} to that file")),
+            "{company:?}"
+        );
+
+        let neither = files.outside_a_repo_said(|_| Some("/etc/company/ca.pem".to_owned()));
+        assert!(
+            !neither.iter().any(|line| line.contains("jiyu here")),
+            "{neither:?}"
+        );
+        assert!(
+            neither[0].starts_with("Start a dev server in this directory once"),
+            "{neither:?}"
+        );
+        assert!(
+            neither[2].contains("so Deno trusts that file's CAs"),
+            "{neither:?}"
+        );
+        assert_eq!(neither.len(), 3, "{neither:?}");
     }
 
     #[test]
