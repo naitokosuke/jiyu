@@ -13,6 +13,26 @@ pub(super) fn head(dir: &Path) -> Option<Head> {
 }
 
 fn head_in_stack(dir: &Path) -> io::Result<Option<Head>> {
+    Ok(match in_stack(dir, b"HEAD")? {
+        Some(Record::Object) => Some(Head::Detached),
+        Some(Record::Symbolic(target)) => Some(Head::Symbolic(target)),
+        _ => None,
+    })
+}
+
+pub(super) fn has_ref(dir: &Path, name: &str) -> Option<bool> {
+    (0..3).find_map(|_| ref_in_stack(dir, name).ok()).flatten()
+}
+
+fn ref_in_stack(dir: &Path, name: &str) -> io::Result<Option<bool>> {
+    Ok(match in_stack(dir, name.as_bytes())? {
+        Some(Record::Object | Record::Symbolic(_)) => Some(true),
+        Some(_) => Some(false),
+        None => None,
+    })
+}
+
+fn in_stack(dir: &Path, key: &[u8]) -> io::Result<Option<Record>> {
     if !super::owned(dir) {
         return Ok(None);
     }
@@ -25,14 +45,12 @@ fn head_in_stack(dir: &Path) -> io::Result<Option<Head>> {
             ));
         }
         let table = super::read_bounded_bytes(&dir.join(name), super::REFTABLE_LIMIT)?;
-        match lookup(&table, b"HEAD") {
+        match lookup(&table, key) {
             Some(Record::Absent) => {}
-            Some(Record::Deleted) | None => return Ok(None),
-            Some(Record::Object) => return Ok(Some(Head::Detached)),
-            Some(Record::Symbolic(target)) => return Ok(Some(Head::Symbolic(target))),
+            found => return Ok(found),
         }
     }
-    Ok(None)
+    Ok(Some(Record::Absent))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -202,6 +220,26 @@ mod tests {
             assert!(git(&dir, &["checkout", "-q", "--detach"]));
             assert_eq!(head(&reftable), Some(Head::Detached), "{format}");
         }
+    }
+
+    #[test]
+    fn a_branch_is_there_until_a_newer_table_deletes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        if !git(dir, &["init", "-q", "--ref-format=reftable"]) {
+            return;
+        }
+        assert!(git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]));
+        assert!(git(dir, &["branch", "-q", "fix/cart"]));
+        let reftable = dir.join(".git/reftable");
+        assert_eq!(has_ref(&reftable, "refs/heads/fix/cart"), Some(true));
+        assert_eq!(has_ref(&reftable, "refs/heads/main"), Some(true));
+        assert_eq!(has_ref(&reftable, "refs/heads/never"), Some(false));
+
+        assert!(git(dir, &["branch", "-q", "-D", "fix/cart"]));
+        assert_eq!(has_ref(&reftable, "refs/heads/fix/cart"), Some(false));
+        assert_eq!(has_ref(&reftable, "refs/heads/main"), Some(true));
+        assert_eq!(has_ref(&dir.join("nowhere"), "refs/heads/main"), None);
     }
 
     #[test]
