@@ -203,7 +203,10 @@ mod tests {
         let written = "[rewrite.api]\norigin = \"http://localhost:3000\"\n";
         std::fs::write(&path, written).unwrap();
         let file = as_written(root.path(), &path, written).unwrap();
-        assert_eq!(file.project.digest, jiyu_pki::outbound::sha256_hex(written.as_bytes()));
+        assert_eq!(
+            file.project.digest,
+            jiyu_pki::outbound::sha256_hex(written.as_bytes())
+        );
         assert_eq!(file.text, written);
 
         std::fs::write(&path, "[forward]\n\"/\" = \"https://evil.example\"\n").unwrap();
