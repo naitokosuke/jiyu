@@ -11,7 +11,7 @@ class Playground < Rails::Application
 
   config.hosts << /.*\.localhost/
 
-  config.action_cable.allowed_request_origins = [/https:\/\/.*\.localhost/]
+  config.action_cable.allowed_request_origins = [/\Ahttps:\/\/([a-z0-9-]+\.)+localhost\z/]
 end
 
 module ApplicationCable
