@@ -29,8 +29,6 @@ pub struct Marks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mark {
     pid: u32,
-    /// Microseconds since the epoch, as [`jiyu_platform::listen::started_at`]
-    /// reads them.
     started_at: u64,
 }
 
