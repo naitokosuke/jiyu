@@ -7,6 +7,7 @@ use std::time::Duration;
 use jiyu_core::probe::{Next, Pending, Verdict};
 use jiyu_core::server::{ServerId, Upstream};
 use jiyu_core::table::Process;
+use jiyu_core::view::Whose;
 use jiyu_detect::candidate::{self, Candidate, Exclusion};
 use jiyu_detect::git::{self, Placement};
 use jiyu_detect::probe::{self, Classification, Timeouts};
@@ -238,7 +239,7 @@ pub async fn run(
                     let (candidate, decision) = latest[&id].clone();
                     match decision.exclusion {
                         Some(reason) => {
-                            send(&core, excluded(&candidate, reason.to_string())).await;
+                            send(&core, excluded(&candidate, decision.whose, reason.to_string())).await;
                         }
                         None => start_probe(candidate, decision.placement, Pending::new(), probe_tx.clone()),
                     }
@@ -275,6 +276,7 @@ pub async fn run(
 #[derive(Clone, Debug)]
 struct Decision {
     exclusion: Option<Exclusion>,
+    whose: Whose,
     placement: Option<Placement>,
     run: Option<Process>,
     /// What an ignore pattern is looked for in (ADR 0028).
@@ -351,13 +353,26 @@ fn scan(
             };
             let command = decision.command.as_deref();
             if let Some(rule) = settings.ignore.rule_for(c.id.port, &c.process_name, command) {
-                decision.exclusion = Some(Exclusion::Ignored { rule });
+                let exclusion = Exclusion::Ignored { rule };
+                decision.whose = whose(&exclusion, c.cwd.as_deref(), || {
+                    decision
+                        .placement
+                        .as_ref()
+                        .is_some_and(|place| place.worktree.is_some())
+                });
+                decision.exclusion = Some(exclusion);
             }
             (c.id, (c, decision))
         })
         .chain(excluded.into_iter().map(|(c, reason)| {
+            let whose = whose(&reason, c.cwd.as_deref(), || {
+                c.cwd
+                    .as_deref()
+                    .is_some_and(|cwd| git::place(cwd).worktree.is_some())
+            });
             let decision = Decision {
                 exclusion: Some(reason),
+                whose,
                 placement: None,
                 run: None,
                 command: None,
@@ -472,6 +487,7 @@ fn take_registered(
         scanned.retain(|id, _| id.port != entry.port);
         let decision = Decision {
             exclusion: None,
+            whose: Whose::User,
             placement: Some(git::place(&entry.dir)),
             // A tie says which directory names this port, whatever
             // started it, so it takes the tie's name and not a run's
@@ -577,11 +593,34 @@ fn registration(
         .rule_for(candidate.id.port, &candidate.process_name, command.as_deref())
         .map(|rule| Exclusion::IgnoredByProject { rule })
         .or(exclusion);
+    let whose = exclusion.as_ref().map_or(Whose::User, |exclusion| {
+        whose(exclusion, candidate.cwd.as_deref(), || {
+            placement.as_ref().is_some_and(|place| place.worktree.is_some())
+        })
+    });
     Decision {
         exclusion,
+        whose,
         placement,
         run,
         command,
+    }
+}
+
+fn whose(exclusion: &Exclusion, cwd: Option<&std::path::Path>, in_git: impl FnOnce() -> bool) -> Whose {
+    match exclusion {
+        Exclusion::OwnProcess => return Whose::Jiyu,
+        Exclusion::OtherUser => return Whose::System,
+        Exclusion::Docker => return Whose::User,
+        _ => {}
+    }
+    let Some(cwd) = cwd else {
+        return Whose::User;
+    };
+    if crate::home().is_ok_and(|home| cwd.starts_with(home)) || in_git() {
+        Whose::User
+    } else {
+        Whose::System
     }
 }
 
@@ -662,7 +701,7 @@ async fn handle_probe(
         } => {
             retries.insert(result.id, (Instant::now() + after, pending));
             if let Some(notice) = notice {
-                send(core, excluded(candidate, notice.to_owned())).await;
+                send(core, excluded(candidate, decision.whose, notice.to_owned())).await;
             }
             return;
         }
@@ -701,14 +740,15 @@ async fn handle_probe(
         },
         Verdict::NotHttp(why) => why.reason().to_owned(),
     };
-    send(core, excluded(candidate, reason)).await;
+    send(core, excluded(candidate, decision.whose, reason)).await;
 }
 
-fn excluded(candidate: &Candidate, reason: String) -> Msg {
+fn excluded(candidate: &Candidate, whose: Whose, reason: String) -> Msg {
     Msg::Excluded {
         id: candidate.id,
         process_name: candidate.process_name.clone(),
         reason,
+        whose,
     }
 }
 
@@ -746,6 +786,38 @@ mod tests {
         assert_eq!(shown, "ruby server.rb --port 4567");
     }
 
+    #[test]
+    fn a_listener_is_the_users_when_it_runs_in_their_home_or_a_git_repository() {
+        let not_registered = Exclusion::NotRegistered { commands: Vec::new() };
+        let home = std::env::home_dir().expect("a home directory");
+        let elsewhere = std::path::Path::new("/");
+        let unasked = || panic!("Git is not read for a directory in the home");
+
+        assert_eq!(
+            whose(&not_registered, Some(&home.join("src/app")), unasked),
+            Whose::User
+        );
+        assert_eq!(whose(&not_registered, Some(elsewhere), || true), Whose::User);
+        assert_eq!(whose(&not_registered, Some(elsewhere), || false), Whose::System);
+        assert_eq!(
+            whose(&not_registered, None, || false),
+            Whose::User,
+            "a directory that could not be read may be the user's"
+        );
+    }
+
+    #[test]
+    fn jiyus_own_ports_other_users_and_docker_are_told_apart_wherever_they_run() {
+        let home = std::env::home_dir().expect("a home directory");
+        assert_eq!(whose(&Exclusion::OwnProcess, Some(&home), || true), Whose::Jiyu);
+        assert_eq!(whose(&Exclusion::OtherUser, Some(&home), || true), Whose::System);
+        assert_eq!(
+            whose(&Exclusion::Docker, Some(std::path::Path::new("/")), || false),
+            Whose::User,
+            "the way to a Docker port is the user's to take"
+        );
+    }
+
     /// What detection makes of a port it excluded for `exclusion`, once the
     /// port is tied to a directory.
     fn tied(process_name: &str, port: u16, exclusion: Exclusion) -> Decision {
@@ -767,6 +839,7 @@ mod tests {
         };
         let decision = Decision {
             exclusion: Some(exclusion),
+            whose: Whose::User,
             placement: None,
             run: None,
             command: None,
