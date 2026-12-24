@@ -539,8 +539,6 @@ mod tests {
         }
     }
 
-    /// The process does not listen, so no daemon on this machine takes it
-    /// for a dev server (#233).
     #[test]
     fn only_a_variable_named_exactly_like_the_marker_is_the_marker() {
         assert!(is_the_run_marker(b"JIYU_RUN=1"));
