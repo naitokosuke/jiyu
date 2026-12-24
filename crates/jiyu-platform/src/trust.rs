@@ -884,6 +884,36 @@ mod tests {
     }
 
     #[test]
+    fn the_user_and_admin_trust_settings_are_both_read() {
+        let user = (
+            true,
+            "Number of trusted certs = 1\nCert 0: Bj\u{f6}rk Root\n   Number of trust settings : 1\n",
+            "",
+        );
+        assert_eq!(
+            trust_setting_names(&[user, ADMIN]),
+            Some(vec!["Bj\u{f6}rk Root", "jiyu Local Root CA"])
+        );
+    }
+
+    #[test]
+    fn no_trust_settings_is_recognised_on_stdout_too() {
+        let on_stdout = (false, NO_SETTINGS.2, "");
+        assert_eq!(
+            trust_setting_names(&[on_stdout, ADMIN]),
+            Some(vec!["jiyu Local Root CA"])
+        );
+    }
+
+    #[test]
+    fn a_subject_padded_with_spaces_still_matches_its_trust_setting() {
+        let padded = include_str!("../testdata/padded.pem");
+        let names = ["jiyu Local Root CA"];
+        assert_eq!(subject_holds(padded, &names), Some(true));
+        assert!(named_in(padded, &names));
+    }
+
+    #[test]
     fn a_dump_that_cannot_be_parsed_puts_every_root_to_the_os() {
         let renamed = (
             true,
