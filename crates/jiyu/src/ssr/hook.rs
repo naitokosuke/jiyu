@@ -29,13 +29,6 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// So `_jiyu_ca_stale` runs at each prompt and does the least that can
 /// notice: it looks at the three variables, and only when one of them still
 /// names the bundle does it ask the filesystem whether the bundle is there.
-///
-/// appended, once — the guard is a match on the entry, `*` or the bare
-/// TLD, as in `jiyu run` (ADR 0026), so a shell that inherited it from its
-/// parent and then changed directory does not grow the list a second time,
-/// and a list that already lets jiyu's names past is left as it is. Nothing has to undo it when jiyu goes away: an
-/// entry for a TLD nothing answers costs a name lookup nobody makes,
-/// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root, shell);
     let bundle = quote(&files.bundle, shell);
