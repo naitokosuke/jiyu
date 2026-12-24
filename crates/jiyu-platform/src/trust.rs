@@ -207,13 +207,17 @@ pub fn system_certificates() -> std::io::Result<String> {
     ];
     if cfg!(target_os = "macos") {
         let dumped = dumped_trust_settings();
-        let configured = configured_names(&dumped);
+        let dumps: Vec<(bool, &str, &str)> = dumped
+            .iter()
+            .map(|(success, stdout, stderr)| (*success, stdout.as_str(), stderr.as_str()))
+            .collect();
+        let configured = trust_setting_names(&dumps);
         let system = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?;
         let search_list = find_certificates(&[])?;
         let roots: Vec<&str> = certificates(&system).collect();
         let others: Vec<&str> = certificates(&search_list).collect();
         let mut anchors = Anchors::default();
-        for root in kept(&roots, &others, &configured, trusted_as_tls_root) {
+        for root in kept(&roots, &others, configured.as_deref(), trusted_as_tls_root) {
             anchors.add(root);
         }
         for candidate in others {
@@ -255,19 +259,53 @@ fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn dumped_trust_settings() -> String {
+fn dumped_trust_settings() -> Vec<(bool, String, String)> {
     [&[][..], &["-d"][..]]
         .into_iter()
-        .filter_map(|domain| {
+        .map(|domain| {
             Command::new("/usr/bin/security")
                 .arg("dump-trust-settings")
                 .args(domain)
                 .output()
-                .ok()
+                .map_or_else(
+                    |_| (false, String::new(), String::new()),
+                    |output| {
+                        (
+                            output.status.success(),
+                            String::from_utf8_lossy(&output.stdout).into_owned(),
+                            String::from_utf8_lossy(&output.stderr).into_owned(),
+                        )
+                    },
+                )
         })
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
+}
+
+fn trust_setting_names<'a>(dumps: &[(bool, &'a str, &'a str)]) -> Option<Vec<&'a str>> {
+    let mut names = Vec::new();
+    for &(success, stdout, stderr) in dumps {
+        let count = stdout.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("Number of trusted certs =")?
+                .trim()
+                .parse::<usize>()
+                .ok()
+        });
+        match count {
+            Some(count) if success => {
+                let found = configured_names(stdout);
+                if found.len() != count {
+                    return None;
+                }
+                names.extend(found);
+            }
+            None if [stdout, stderr]
+                .iter()
+                .any(|text| text.contains("No Trust Settings were found")) => {}
+            _ => return None,
+        }
+    }
+    Some(names)
 }
 
 fn configured_names(dumped: &str) -> Vec<&str> {
@@ -283,9 +321,12 @@ fn configured_names(dumped: &str) -> Vec<&str> {
 fn kept<'a>(
     roots: &[&'a str],
     others: &[&str],
-    names: &[&str],
+    names: Option<&[&str]>,
     trusted: impl Fn(&str) -> bool,
 ) -> Vec<&'a str> {
+    let Some(names) = names else {
+        return roots.iter().copied().filter(|root| trusted(root)).collect();
+    };
     let unmatched = names.iter().any(|name| {
         !roots
             .iter()
@@ -750,10 +791,13 @@ mod tests {
             asked.borrow_mut().push(root.to_owned());
             false
         };
-        assert_eq!(kept(&[ours, longer], &[], &names, refuse), [longer]);
+        assert_eq!(kept(&[ours, longer], &[], Some(&names[..]), refuse), [longer]);
         assert_eq!(*asked.borrow(), [ours]);
-        assert_eq!(kept(&[ours, longer], &[], &names, |_| true), [ours, longer]);
-        assert_eq!(kept(&[ours, longer], &[], &[], |_| false), [ours, longer]);
+        assert_eq!(
+            kept(&[ours, longer], &[], Some(&names[..]), |_| true),
+            [ours, longer]
+        );
+        assert_eq!(kept(&[ours, longer], &[], Some(&[]), |_| false), [ours, longer]);
     }
 
     #[test]
@@ -762,16 +806,95 @@ mod tests {
         let inside = include_str!("../testdata/inside.pem");
         let longer = include_str!("../testdata/longer.pem");
         let names = ["jiyu Local Root CA", "Bj\u{f6}rk Root"];
-        assert!(kept(&[ours, longer], &[], &names, |_| false).is_empty());
+        assert!(kept(&[ours, longer], &[], Some(&names[..]), |_| false).is_empty());
         assert_eq!(
-            kept(&[ours, longer], &[], &names, |root| root == longer),
+            kept(&[ours, longer], &[], Some(&names[..]), |root| root == longer),
             [longer]
         );
-        assert!(kept(&[ONE, longer], &[], &["jiyu Local Root CA"], |_| false).is_empty());
+        assert!(kept(&[ONE, longer], &[], Some(&["jiyu Local Root CA"]), |_| false).is_empty());
         assert_eq!(
-            kept(&[longer], &[ours, inside], &configured_names(DUMPED), |_| false),
+            kept(
+                &[longer],
+                &[ours, inside],
+                Some(configured_names(DUMPED).as_slice()),
+                |_| false
+            ),
             [longer]
         );
+    }
+
+    const NO_SETTINGS: (bool, &str, &str) = (
+        false,
+        "",
+        "SecTrustSettingsCopyCertificates: No Trust Settings were found.\n",
+    );
+
+    const ADMIN: (bool, &str, &str) = (
+        true,
+        "Number of trusted certs = 1\nCert 0: jiyu Local Root CA\n   Number of trust settings : 1\n",
+        "",
+    );
+
+    fn asked_with_unknown_settings() -> Vec<String> {
+        let ours = include_str!("../testdata/ours.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let refuse = |root: &str| {
+            asked.borrow_mut().push(root.to_owned());
+            false
+        };
+        assert!(kept(&[ours, longer], &[], None, refuse).is_empty());
+        assert_eq!(kept(&[ours, longer], &[], None, |root| root == longer), [longer]);
+        asked.into_inner()
+    }
+
+    #[test]
+    fn a_failed_dump_puts_every_root_to_the_os() {
+        let failed = (
+            false,
+            "",
+            "SecTrustSettingsCopyCertificates: An error occurred.\n",
+        );
+        assert_eq!(trust_setting_names(&[failed, NO_SETTINGS]), None);
+        assert_eq!(trust_setting_names(&[NO_SETTINGS, (false, "", "")]), None);
+        assert_eq!(trust_setting_names(&[(false, ADMIN.1, ""), NO_SETTINGS]), None);
+        assert_eq!(
+            asked_with_unknown_settings(),
+            [
+                include_str!("../testdata/ours.pem"),
+                include_str!("../testdata/longer.pem")
+            ]
+        );
+    }
+
+    #[test]
+    fn no_trust_settings_keeps_every_root_without_asking() {
+        let ours = include_str!("../testdata/ours.pem");
+        let longer = include_str!("../testdata/longer.pem");
+        assert_eq!(trust_setting_names(&[NO_SETTINGS, NO_SETTINGS]), Some(vec![]));
+        assert_eq!(
+            trust_setting_names(&[NO_SETTINGS, ADMIN]),
+            Some(vec!["jiyu Local Root CA"])
+        );
+        let names = trust_setting_names(&[NO_SETTINGS, NO_SETTINGS]);
+        assert_eq!(
+            kept(&[ours, longer], &[], names.as_deref(), |_| panic!("asked")),
+            [ours, longer]
+        );
+    }
+
+    #[test]
+    fn a_dump_that_cannot_be_parsed_puts_every_root_to_the_os() {
+        let renamed = (
+            true,
+            "Number of trusted certs = 1\nCertificate 0 = jiyu Local Root CA\n",
+            "",
+        );
+        let reworded = (true, "Trusted certificates: 1\nCert 0: jiyu Local Root CA\n", "");
+        assert_eq!(trust_setting_names(&[NO_SETTINGS, renamed]), None);
+        assert_eq!(trust_setting_names(&[NO_SETTINGS, reworded]), None);
+        assert_eq!(trust_setting_names(&[NO_SETTINGS, (true, "", "")]), None);
+        assert_eq!(asked_with_unknown_settings().len(), 2);
     }
 
     #[test]
@@ -782,8 +905,8 @@ mod tests {
         assert_eq!(subject_holds(bmp, &names), None);
         assert!(named_in(bmp, &names));
         assert!(!named_in(bmp, &[]));
-        assert!(kept(&[bmp], &[ours], &names, |_| false).is_empty());
-        assert_eq!(kept(&[bmp], &[ours], &[], |_| false), [bmp]);
+        assert!(kept(&[bmp], &[ours], Some(&names[..]), |_| false).is_empty());
+        assert_eq!(kept(&[bmp], &[ours], Some(&[]), |_| false), [bmp]);
     }
 
     #[test]
