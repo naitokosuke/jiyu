@@ -233,7 +233,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     }
 
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
-        let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
+        let mut records = once_each(records.into_iter().collect());
         let excess = records.len().saturating_sub(N);
         if excess > 0 {
             // Stopped before running, the least recently used first: the
@@ -540,6 +540,27 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             })
         })
     }
+}
+
+fn once_each<P: Ord, B: Base, C>(records: Vec<Record<P, B, C>>) -> Vec<Record<P, B, C>> {
+    let mut latest_first: Vec<usize> = (0..records.len()).collect();
+    latest_first.sort_by_key(|&i| std::cmp::Reverse((records[i].entry.running, records[i].entry.last_used)));
+    let mut keys = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let mut kept = vec![false; records.len()];
+    for i in latest_first {
+        let record = &records[i];
+        if !keys.contains(&record.key) && !names.contains(&record.entry.name) {
+            keys.insert(&record.key);
+            names.insert(&record.entry.name);
+            kept[i] = true;
+        }
+    }
+    records
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(record, kept)| kept.then_some(record))
+        .collect()
 }
 
 /// The port a row is for, when it has one.
@@ -1177,8 +1198,14 @@ mod tests {
             key: key("b", "/src/shop", 0),
             ..twice[0].clone()
         });
-        let shared: Table = Table::from_records(twice);
+        let mut shared: Table = Table::new();
+        for (row, record) in shared.rows.iter_mut().zip(twice.clone()) {
+            *row = Some(record);
+        }
         assert!(!shared.invariant());
+        let read_back: Table = Table::from_records(twice);
+        assert!(read_back.invariant());
+        assert_eq!(read_back.len(), 1);
 
         let process = Process {
             pid: 7,
