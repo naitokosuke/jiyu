@@ -84,6 +84,19 @@ fn move_aside(path: &Path) -> io::Result<PathBuf> {
                 return Ok(aside);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Unsupported
+                        | io::ErrorKind::CrossesDevices
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if !aside.try_exists()? {
+                    fs::rename(path, &aside)?;
+                    return Ok(aside);
+                }
+            }
             Err(err) => return Err(err),
         }
     }
