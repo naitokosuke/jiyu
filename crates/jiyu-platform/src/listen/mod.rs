@@ -617,18 +617,22 @@ mod tests {
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"go\n").unwrap();
         let mut processes = Processes::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !processes
-            .lineage(child.id())
-            .commands
-            .first()
-            .is_some_and(|command| command.iter().any(|word| word.ends_with("sleep")))
-            && std::time::Instant::now() < deadline
-        {
+        let execed = loop {
+            let execed = processes
+                .lineage(child.id())
+                .commands
+                .first()
+                .is_some_and(|command| command.iter().any(|word| word.ends_with("sleep")));
+            if execed || std::time::Instant::now() > deadline {
+                break execed;
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(started_at(child.id()), Some(before), "exec keeps the start time");
+        };
+        let after = started_at(child.id());
         child.kill().unwrap();
         child.wait().unwrap();
+        assert!(execed, "the child was read after its exec");
+        assert_eq!(after, Some(before), "exec keeps the start time");
         assert_eq!(started_at(child.id()), None, "a process that is gone has none");
     }
 
