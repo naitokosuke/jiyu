@@ -26,6 +26,7 @@ use crate::table::{Key, Process, Record};
 use crate::tld::Tld;
 use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
+    Whose,
 };
 
 #[derive(Debug)]
@@ -46,6 +47,7 @@ pub enum Msg {
         id: ServerId,
         process_name: String,
         reason: String,
+        whose: Whose,
     },
     Reclaim {
         keys: Vec<Key>,
@@ -91,7 +93,7 @@ pub struct Announcement {
 #[derive(Clone)]
 pub struct State {
     registry: Registry,
-    excluded: BTreeMap<ServerId, (String, String)>,
+    excluded: BTreeMap<ServerId, (String, String, Whose)>,
     /// The detector reports a server once, when it appears (ADR 0007), so
     /// the core keeps what it was told: the ports coming back have to name
     /// these servers without the user restarting anything they are running
@@ -152,7 +154,10 @@ impl State {
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
-        if self.approvals.apply(project.clone(), rewritten_from, now) {
+        if self
+            .approvals
+            .apply(project.clone(), rewritten_from.map(str::to_owned), now)
+        {
             tracing::info!(root = %project.root.display(), "approved the project config");
         }
         self.approvals.standing(project)
@@ -207,7 +212,7 @@ impl State {
                 };
                 if let Some(notice) = self.health.report(item, check) {
                     tracing::warn!(
-                        ?item,
+                        item = item.title(),
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
@@ -266,10 +271,11 @@ impl State {
                 id,
                 process_name,
                 reason,
+                whose,
             } => {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
                 self.withheld.remove(&id);
-                self.excluded.insert(id, (process_name, reason));
+                self.excluded.insert(id, (process_name, reason, whose));
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
@@ -432,15 +438,17 @@ impl State {
             port: id.port,
             process_name: server.process_name.clone(),
             reason: NO_STANDARD_PORTS.to_owned(),
+            whose: Whose::User,
         });
         let excluded = self
             .excluded
             .iter()
-            .map(|(id, (process_name, reason))| ExcludedServer {
+            .map(|(id, (process_name, reason, whose))| ExcludedServer {
                 pid: id.pid,
                 port: id.port,
                 process_name: process_name.clone(),
                 reason: reason.clone(),
+                whose: *whose,
             })
             .chain(withheld)
             .collect();
@@ -797,6 +805,7 @@ mod tests {
             id: ServerId { pid: 9, port: 5432 },
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            whose: Whose::System,
         };
         assert!(!state.step(excluded, 2).persist);
 
@@ -818,6 +827,7 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+        assert_eq!(view.excluded[0].whose, Whose::System);
     }
 
     #[test]
@@ -1304,6 +1314,7 @@ mod properties {
                 id: ServerId { pid, port },
                 process_name: "node".into(),
                 reason: "the test said so".into(),
+                whose: Whose::User,
             },
             Op::Reclaim { nth } => Msg::Reclaim {
                 keys: state
