@@ -5,6 +5,7 @@
 採用
 
 縮退時の配送の部分は、「改定」で置き換えました。
+Linux の経路の部分は、[ADR 0049](0049-linux-standard-ports.md) で置き換えました。
 
 ## 改定
 
@@ -94,6 +95,7 @@ macOS では次のとおりとします。
 
 Linux では、system 側の systemd socket unit を第一候補、setcap を第二候補とします。
 いずれも、設置時に一度だけ root を必要とします。
+この部分は [ADR 0049](0049-linux-standard-ports.md) で置き換え、jiyu が持つ自分の複製に setcap で capability を付ける経路を採りました。
 
 どの経路も成り立たない場合 (利用者が断った、ほかのプロセスが使っている、など) は、非特権のポート (HTTP 8480、HTTPS 8443) で待ち受けます。
 この縮退の間も、jiyu が割り当てて渡す URL は、ポート番号の無い `https://<name>.localhost` のままとします。
@@ -157,6 +159,7 @@ macOS ではワイルドカード bind の経路が認可なしに成り立ち�
 LaunchDaemon の経路では、`jiyu uninstall` で取り除くときにも管理者の認可が必要です。
 
 Linux で setcap を選んだ場合は、バイナリを更新するたびに再付与が必要です。
+[ADR 0049](0049-linux-standard-ports.md) は、付与する先を jiyu が持つ複製とし、再付与を利用者のコマンドの直後に限りました。
 
 ## 参照
 
