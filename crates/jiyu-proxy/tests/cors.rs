@@ -387,3 +387,47 @@ async fn an_allowance_is_only_for_a_page_jiyu_serves() {
     let (_, headers) = exchange(fixture.addr, elsewhere).await;
     assert_eq!(header(&headers, "access-control-allow-origin"), None);
 }
+
+#[tokio::test]
+async fn a_referer_only_rewrite_does_not_turn_a_refusal_into_an_allowance() {
+    let fixture = fixture().await;
+    fixture.proxy.set_approved(ApprovedByHost::new(
+        [(
+            API.to_owned(),
+            Approved {
+                rewrites: [(
+                    "api".to_owned(),
+                    Rewrite {
+                        referer: Some("http://localhost:3000/".to_owned()),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Approved::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ));
+    let req = from_page(Method::GET, API, "/fixed")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    let (_, headers) = exchange(fixture.addr, req).await;
+    assert_eq!(
+        header(&headers, "x-seen-origin"),
+        Some(PAGE),
+        "the Origin was not changed"
+    );
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some("http://localhost:3000"),
+        "the API refused the page's own origin, and jiyu changed nothing it would put back"
+    );
+    assert_eq!(
+        fixture.proxy.cors().now().len(),
+        1,
+        "and the refusal is diagnosed"
+    );
+}
