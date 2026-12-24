@@ -39,6 +39,8 @@ const NODE_OPTIONS_WITH_A_VALUE: &[&str] = &[
     "--conditions",
 ];
 
+const BUN_OPTIONS_WITH_A_VALUE: &[&str] = &["-r", "--preload", "--require", "--import"];
+
 const PYTHON_OPTIONS_WITH_A_VALUE: &[&str] = &["-W", "-X"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +185,7 @@ fn after_runtime_options<'a>(runtime: &str, words: &'a [String]) -> &'a [String]
 fn takes_a_value(runtime: &str, option: &str) -> bool {
     let with_a_value = match runtime {
         "node" => NODE_OPTIONS_WITH_A_VALUE,
+        "bun" => BUN_OPTIONS_WITH_A_VALUE,
         "python" => PYTHON_OPTIONS_WITH_A_VALUE,
         _ => &[],
     };
@@ -339,6 +342,16 @@ mod tests {
             presets().find(&[argv("python3 -X dev -W ignore -m http.server 8000")]),
             Some("python -m http.server")
         );
+        assert_eq!(
+            presets().find(&[argv("bun -r ./preload.ts /src/app/node_modules/.bin/next dev")]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv(
+                "/opt/bun --preload a.ts --require b.ts --import c.ts /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
     }
 
     #[test]
@@ -354,9 +367,10 @@ mod tests {
             Some("manage.py runserver")
         );
         assert_eq!(
-            presets().find(&[argv("bun -r /src/app/node_modules/.bin/next dev")]),
-            Some("next dev"),
-            "-r takes a value for node, not for bun"
+            presets().find(&[argv(
+                "bun --hot --preload=./a.ts /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
         );
         assert_eq!(
             presets().find(&[argv("python3 -r manage.py runserver")]),

@@ -56,6 +56,20 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+#[derive(Debug)]
+pub struct NotWritten {
+    pub path: PathBuf,
+    pub reason: Reason,
+}
+
+impl std::fmt::Display for NotWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "jiyu did not write {}: {}", self.path.display(), self.reason)
+    }
+}
+
+impl std::error::Error for NotWritten {}
+
 pub fn path(root: &Path) -> Option<PathBuf> {
     NAMES
         .iter()
@@ -96,8 +110,14 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Reason> {
     Ok(bytes)
 }
 
-pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
-    replace(path, bytes).map_err(|reason| Refused {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), NotWritten> {
+    if bytes.len() as u64 > LIMIT {
+        return Err(NotWritten {
+            path: path.to_owned(),
+            reason: Reason::TooLarge,
+        });
+    }
+    replace(path, bytes).map_err(|reason| NotWritten {
         path: path.to_owned(),
         reason,
     })
@@ -247,6 +267,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn writing_more_than_the_limit_is_refused_and_keeps_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "[services]\n").unwrap();
+        let too_much = "#".repeat(usize::try_from(LIMIT).unwrap() + 1);
+        let refused = write(&path, too_much.as_bytes()).unwrap_err();
+        assert!(matches!(refused.reason, Reason::TooLarge));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[services]\n");
+
+        let at_the_limit = "#".repeat(usize::try_from(LIMIT).unwrap());
+        write(&path, at_the_limit.as_bytes()).unwrap();
+        assert!(read(root.path()).is_ok(), "what is written can be read back");
+    }
+
+    #[test]
     fn writing_never_follows_a_symlink() {
         let root = tempfile::tempdir().unwrap();
         let home = outside_secret();
@@ -267,6 +302,19 @@ pub(crate) mod tests {
         std::fs::write(&path, "a much longer old content\n").unwrap();
         write(&path, b"new\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn a_failed_write_says_it_did_not_write() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::create_dir(&path).unwrap();
+        let said = write(&path, b"new\n").unwrap_err().to_string();
+        assert!(
+            said.starts_with(&format!("jiyu did not write {}: ", path.display())),
+            "{said}"
+        );
+        assert!(!said.contains("does not read"), "{said}");
     }
 
     #[test]
