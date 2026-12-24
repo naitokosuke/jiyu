@@ -353,6 +353,34 @@ mod tests {
     }
 
     #[test]
+    fn a_root_that_constrains_only_addresses_vouches_for_any_name() {
+        let dir = in_dir(&certificate(ROOT_NAME, true, loopback()));
+        let scope = scope(dir.path()).expect("the root is read");
+        assert_eq!(scope.tlds(), None);
+        assert!(scope.said().starts_with("any name"), "{}", scope.said());
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("any name"), "{err}");
+    }
+
+    #[test]
+    fn a_certificate_that_says_outright_it_is_not_a_ca_is_refused() {
+        let mut params = CertificateParams::default();
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, ROOT_NAME);
+        name.push(DnType::OrganizationName, ORGANIZATION);
+        params.distinguished_name = name;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: dns(&["localhost"]),
+            excluded_subtrees: Vec::new(),
+        });
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let dir = in_dir(params.self_signed(&key).unwrap().der());
+        let err = trustable(dir.path(), &["localhost"]).unwrap_err().to_string();
+        assert!(err.contains("not a CA"), "{err}");
+    }
+
+    #[test]
     fn a_root_by_another_name_is_refused() {
         for name in [
             "Someone Else's Root",

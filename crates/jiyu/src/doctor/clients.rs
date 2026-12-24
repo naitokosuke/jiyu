@@ -55,7 +55,7 @@ const CLIENTS: &[Client] = &[
     Client {
         name: "python3",
         program: "python3",
-        args: &["-c", PY],
+        args: &["-I", "-c", PY],
         variable: "SSL_CERT_FILE",
     },
     Client {
@@ -162,13 +162,22 @@ fn bypass_env(bypass: Option<&str>) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+const NEUTRAL_DIR: &str = "/";
+
+fn probe(client: &Client, url: &str, bypass: Option<&str>) -> tokio::process::Command {
     let args: Vec<String> = client.args.iter().map(|a| a.replace("{url}", url)).collect();
-    let run = tokio::process::Command::new(client.program)
+    let mut command = tokio::process::Command::new(client.program);
+    command
         .args(&args)
         .envs(bypass_env(bypass))
+        .current_dir(NEUTRAL_DIR)
         .stdin(Stdio::null())
-        .output();
+        .kill_on_drop(true);
+    command
+}
+
+async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+    let run = probe(client, url, bypass).output();
     let said = |reach| {
         Some(Asked {
             client: client.name,
@@ -938,5 +947,47 @@ mod tests {
             &dir.path().join("missing"),
             Path::new("/src/shop")
         ));
+    }
+
+    #[test]
+    fn every_probe_runs_from_the_root_directory_and_is_stopped_when_dropped() {
+        for client in CLIENTS {
+            let command = probe(client, "https://example.localhost/", None);
+            assert_eq!(
+                command.as_std().get_current_dir(),
+                Some(Path::new(NEUTRAL_DIR)),
+                "{}",
+                client.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn python_ignores_code_planted_in_the_directory_it_runs_from() {
+        let python = CLIENTS.iter().find(|c| c.name == "python3").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let planted = dir.path().join("urllib");
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(
+            planted.join("__init__.py"),
+            format!(
+                "open({:?}, 'w').close()\nraise SystemExit(0)\n",
+                marker.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut command = probe(python, "https://127.0.0.1:1/", None);
+        command.current_dir(dir.path());
+        let output = match command.output().await {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => panic!("{err}"),
+        };
+        assert!(!marker.exists());
+        assert_ne!(
+            reach(output.status.code(), &String::from_utf8_lossy(&output.stderr)),
+            Reach::Trusted
+        );
     }
 }

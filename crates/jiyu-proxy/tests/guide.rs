@@ -281,3 +281,87 @@ async fn a_host_outside_the_tld_is_told_nothing_of_the_running_names() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert!(body_text(res).await.contains(&format!("https://{OTHER}")));
 }
+
+async fn answering_garbage() -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).await;
+                let _ = stream.write_all(b"this is not http\r\n\r\n").await;
+            });
+        }
+    });
+    addr
+}
+
+async fn next_frame(res: Response<Incoming>, within: Duration) -> Option<Bytes> {
+    let mut body = res.into_body();
+    tokio::time::timeout(within, body.frame())
+        .await
+        .ok()
+        .map(|frame| frame.unwrap().unwrap().into_data().unwrap())
+}
+
+#[tokio::test]
+async fn a_dev_server_that_answers_garbage_gets_a_page_that_waits_for_a_change() {
+    let garbage = answering_garbage().await;
+    let routes: Routes = [(HOST_NAME.to_owned(), running(garbage, 1))]
+        .into_iter()
+        .collect();
+    let (proxy, hub) = proxy_with(routes.clone(), Duration::from_millis(300)).await;
+
+    let res = send(proxy, navigate(HOST_NAME, "/")).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let page = body_text(res).await;
+    assert!(page.contains("could not be read"), "{page}");
+    assert!(page.contains("/__jiyu/events?after=0\""), "{page}");
+
+    let res = send(proxy, fetch(HOST_NAME, "/")).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    assert!(body_text(res).await.contains("could not read"));
+
+    let events = send(proxy, fetch(HOST_NAME, "/__jiyu/events?after=0")).await;
+    assert_eq!(
+        next_frame(events, Duration::from_secs(1)).await,
+        None,
+        "nothing changed"
+    );
+
+    let events = send(proxy, fetch(HOST_NAME, "/__jiyu/events?after=0")).await;
+    hub.publish(routes);
+    assert_eq!(
+        next_frame(events, Duration::from_secs(1)).await.as_deref(),
+        Some(&b"event: ready\ndata: \n\n"[..])
+    );
+}
+
+#[tokio::test]
+async fn a_dev_server_that_refuses_gets_a_page_that_reloads_once_it_listens() {
+    let (held, dead) = dead_port();
+    let routes: Routes = [(HOST_NAME.to_owned(), running(dead, 1))].into_iter().collect();
+    let (proxy, _hub) = proxy_with(routes, Duration::from_millis(300)).await;
+
+    let res = send(proxy, navigate(HOST_NAME, "/")).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page = body_text(res).await;
+    assert!(page.contains("/__jiyu/events?after=0&probe=1\""), "{page}");
+
+    let events = send(proxy, fetch(HOST_NAME, "/__jiyu/events?after=0&probe=1")).await;
+    assert_eq!(
+        next_frame(events, Duration::from_secs(1)).await,
+        None,
+        "still refused"
+    );
+
+    let events = send(proxy, fetch(HOST_NAME, "/__jiyu/events?after=0&probe=1")).await;
+    let _listening = held.listen(16).unwrap();
+    assert_eq!(
+        next_frame(events, Duration::from_secs(2)).await.as_deref(),
+        Some(&b"event: ready\ndata: \n\n"[..])
+    );
+}
