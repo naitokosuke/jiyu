@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
-struct AssignmentsFile {
+struct AssignmentsFile<R = Record> {
     version: u32,
-    records: Vec<Record>,
+    records: Vec<R>,
 }
 
 /// Version 1, where a server's place in its directory was the order it was
@@ -29,7 +29,7 @@ mod v1 {
 
     #[derive(Deserialize)]
     pub(super) struct File {
-        pub records: Vec<Row>,
+        pub records: Vec<serde_json::Value>,
     }
 
     #[derive(Deserialize)]
@@ -113,15 +113,19 @@ impl Store {
             && file.get("version").and_then(serde_json::Value::as_u64) == Some(1)
             && let Ok(old) = serde_json::from_value::<v1::File>(file)
         {
-            let records: Vec<Record> = old.records.into_iter().map(Record::from).collect();
+            let records: Vec<Record> = known_entries::<v1::Row>(&self.path, old.records)
+                .map(Record::from)
+                .collect();
             tracing::info!(
                 names = records.len(),
                 "read the assignments written by an older jiyu"
             );
             return Ok(Table::from_records(records));
         }
-        match serde_json::from_slice::<AssignmentsFile>(&bytes) {
-            Ok(file) if file.version == SCHEMA_VERSION => Ok(Table::from_records(file.records)),
+        match serde_json::from_slice::<AssignmentsFile<serde_json::Value>>(&bytes) {
+            Ok(file) if file.version == SCHEMA_VERSION => {
+                Ok(Table::from_records(known_entries(&self.path, file.records)))
+            }
             outcome => {
                 let aside = move_aside(&self.path)
                     .with_context(|| format!("moving the unreadable {} aside", self.path.display()))?;
@@ -357,6 +361,77 @@ mod tests {
         let said = err.to_string();
         assert!(said.starts_with("writing "), "{said}");
         assert!(said.contains("jiyu/assignments.json"), "{said}");
+    }
+
+    #[test]
+    fn a_row_with_a_name_that_is_not_a_label_is_dropped_and_the_others_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":2,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":[],"running":false,"last_used":7}},
+               {"key":{"worktree":"/src/cart","branch":"fix","dir":"/src/cart","slot":{"port":8933}},
+                "entry":{"base":["fix","cart"],"name":["fix--cart","shop"],"running":false,"last_used":8}},
+               {"key":{"worktree":"/src/blog","branch":"main","dir":"/src/blog","slot":{"port":8934}},
+                "entry":{"base":["main","blog"],"name":["main","blog"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
+        assert_eq!(hosts, ["main.blog.localhost"]);
+        assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    #[test]
+    fn a_row_an_older_jiyu_wrote_with_a_name_that_is_not_a_label_is_dropped_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":1,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","ordinal":0},
+                "entry":{"base":["main","shop"],"name":["Main","shop"],"running":false,"last_used":7}},
+               {"key":{"worktree":"/src/blog","branch":"main","dir":"/src/blog","ordinal":0},
+                "entry":{"base":["main","blog"],"name":["main","blog"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
+        assert_eq!(hosts, ["main.blog.localhost"]);
+        assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    #[test]
+    fn a_file_repeating_a_name_reads_back_as_one_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":2,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":7}},
+               {"key":{"worktree":"/work/shop","branch":"main","dir":"/work/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        assert!(table.invariant());
+        let dirs: Vec<_> = table.iter().map(|(key, _)| key.place.dir.clone()).collect();
+        assert_eq!(dirs, [std::path::PathBuf::from("/work/shop")]);
     }
 
     #[test]
