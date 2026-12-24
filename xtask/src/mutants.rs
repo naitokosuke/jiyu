@@ -1,12 +1,6 @@
-//! `cargo xtask mutants`: the pull request's mutation testing, run here
-//! before pushing (`.github/workflows/mutants.yml`, "Mutants in the
-//! diff").
-
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-/// Where the pull request will be merged. Read from the remote's copy, as
-/// the job reads `origin/<base>`, so fetch first for an up-to-date answer.
 const BASE: &str = "origin/main";
 
 pub(crate) fn run(cargo: &str) -> ExitCode {
@@ -15,9 +9,6 @@ pub(crate) fn run(cargo: &str) -> ExitCode {
 
 fn mutate(cargo: &str, git_command: &dyn Fn() -> Command, out: &Path) -> ExitCode {
     let git = |args: &[&str]| git(git_command, args);
-    // From where the branch left the base to the working tree, edits not
-    // yet committed included: cargo-mutants refuses a diff that does not
-    // match the files it finds, and this is run before the commit too.
     let Some(fork) = git(&["merge-base", BASE, "HEAD"]) else {
         return ExitCode::FAILURE;
     };
@@ -25,8 +16,6 @@ fn mutate(cargo: &str, git_command: &dyn Fn() -> Command, out: &Path) -> ExitCod
     let Some(diff) = git(&["diff", &fork]) else {
         return ExitCode::FAILURE;
     };
-    // The workflow runs only for these paths, and its mutants are
-    // jiyu-core's, so a diff without them has nothing to test.
     let touches = String::from_utf8_lossy(&diff)
         .lines()
         .filter_map(|line| line.strip_prefix("+++ b/"))
@@ -52,8 +41,6 @@ fn mutate(cargo: &str, git_command: &dyn Fn() -> Command, out: &Path) -> ExitCod
         &output,
     ];
 
-    // First jiyu-core's own tests; the whole suite only for what they did
-    // not catch, with the job's timeout. Exit 2 is a miss and 3 a timeout.
     eprintln!("==> mutants: cargo {}", base.join(" "));
     match status(cargo, &base) {
         Some(0) => return done(),
@@ -71,8 +58,6 @@ fn mutate(cargo: &str, git_command: &dyn Fn() -> Command, out: &Path) -> ExitCod
     .concat();
     eprintln!("==> mutants: cargo {}", again.join(" "));
     match status(cargo, &again) {
-        // Against the whole suite a timeout is a catch: the tests never
-        // pass with that mutant. What was missed is read from the file.
         Some(0 | 2 | 3) => {}
         Some(code) => {
             eprintln!("✗ mutants failed (exit {code})");

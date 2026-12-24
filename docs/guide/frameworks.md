@@ -21,7 +21,7 @@ jiyu はプロジェクトのファイルを書き換えないため、差分を
 
 判別できるのは、次の拒否です。
 
-* Vite の `server.allowedHosts` (`vite.config.ts` など)
+* Vite 6.0.9 以降の `server.allowedHosts` (`vite.config.ts` など)
 * webpack-dev-server の `allowedHosts` (`webpack.config.js`)
 * Rails の `config.hosts` (`config/environments/development.rb`)
 * Django の `ALLOWED_HOSTS` (`settings.py`)
