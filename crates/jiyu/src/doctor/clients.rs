@@ -55,7 +55,7 @@ const CLIENTS: &[Client] = &[
     Client {
         name: "python3",
         program: "python3",
-        args: &["-c", PY],
+        args: &["-I", "-c", PY],
         variable: "SSL_CERT_FILE",
     },
     Client {
@@ -86,12 +86,40 @@ pub struct Surroundings {
     pub variables_set: Vec<&'static str>,
     pub browsers: bool,
     pub ca_root: PathBuf,
+    pub store: Store,
     /// The proxy this environment would send jiyu's names to, if any
     /// (`crate::ssr::proxy::in_the_way`). Read, never reached: the clients
     /// asked above had jiyu's TLD in their bypass list, so this says what a
     /// client started outside jiyu would do, not what one did.
     pub proxy: Option<Proxy>,
     pub tld: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Store {
+    Keychain,
+    Nss { chromium: PathBuf },
+}
+
+impl Store {
+    pub fn here(home: &Path) -> Self {
+        if jiyu_platform::trust::is_supported() {
+            Self::Keychain
+        } else {
+            Self::Nss {
+                chromium: chromium_nssdb(home),
+            }
+        }
+    }
+}
+
+fn chromium_nssdb(home: &Path) -> PathBuf {
+    let older = home.join(".pki/nssdb");
+    if older.is_dir() {
+        older
+    } else {
+        home.join(".local/share/pki/nssdb")
+    }
 }
 
 pub fn names() -> String {
@@ -134,13 +162,22 @@ fn bypass_env(bypass: Option<&str>) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+const NEUTRAL_DIR: &str = "/";
+
+fn probe(client: &Client, url: &str, bypass: Option<&str>) -> tokio::process::Command {
     let args: Vec<String> = client.args.iter().map(|a| a.replace("{url}", url)).collect();
-    let run = tokio::process::Command::new(client.program)
+    let mut command = tokio::process::Command::new(client.program);
+    command
         .args(&args)
         .envs(bypass_env(bypass))
+        .current_dir(NEUTRAL_DIR)
         .stdin(Stdio::null())
-        .output();
+        .kill_on_drop(true);
+    command
+}
+
+async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+    let run = probe(client, url, bypass).output();
     let said = |reach| {
         Some(Asked {
             client: client.name,
@@ -299,7 +336,7 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         }
     }
     if s.browsers {
-        lines.push(browsers_line(&s.ca_root));
+        lines.push(browsers_line(&s.ca_root, &s.store));
     }
 
     let (state, head) = if !untrusted.is_empty() || proxy {
@@ -404,11 +441,15 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
         ));
     }
     if !s.trusted {
-        lines.push(
-            "the System keychain does not trust jiyu's root either, which is the `Trust` line \
-             above"
+        lines.push(match s.store {
+            Store::Keychain => "the System keychain does not trust jiyu's root either, which is \
+                                the `Trust` line above"
                 .to_owned(),
-        );
+            Store::Nss { .. } => "this OS has no trust store jiyu can register with, so only \
+                                  these variables make the clients trust jiyu's root, which is \
+                                  the `Trust` line above"
+                .to_owned(),
+        });
     }
     lines
 }
@@ -469,14 +510,23 @@ fn asked_past_the_proxy_line(tld: &str) -> String {
 /// one, so `jiyu doctor` would stop being a thing to run casually. Firefox
 /// is the half that matters: it keeps an NSS database inside a profile jiyu
 /// does not own, so even `--fix` could only print this.
-fn browsers_line(ca_root: &Path) -> String {
-    format!(
-        "Playwright's browsers are installed and not asked, because starting one costs seconds: \
-         Chromium takes the System keychain, so the `Trust` line answers for it, and Firefox \
-         keeps its own NSS database — `certutil -A -n jiyu -t C,, -d sql:<profile> -i {}` puts \
-         jiyu's root in one",
-        ca_root.display()
-    )
+fn browsers_line(ca_root: &Path, store: &Store) -> String {
+    let root = ca_root.display();
+    match store {
+        Store::Keychain => format!(
+            "Playwright's browsers are installed and not asked, because starting one costs seconds: \
+             Chromium takes the System keychain, so the `Trust` line answers for it, and Firefox \
+             keeps its own NSS database — `certutil -A -n jiyu -t C,, -d sql:<profile> -i {root}` \
+             puts jiyu's root in one"
+        ),
+        Store::Nss { chromium } => format!(
+            "Playwright's browsers are installed and not asked, because starting one costs seconds: \
+             Chromium and Firefox each keep their own NSS database here — \
+             `certutil -A -n jiyu -t C,, -d sql:{} -i {root}` puts jiyu's root in Chromium's, \
+             and the same with `-d sql:<profile>` in a Firefox profile",
+            chromium.display()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +548,7 @@ mod tests {
             variables_set: Vec::new(),
             browsers: false,
             ca_root: PathBuf::from("/d/ca/root.pem"),
+            store: Store::Keychain,
             proxy: None,
             tld: "localhost",
         }
@@ -806,6 +857,71 @@ mod tests {
     }
 
     #[test]
+    fn without_a_trust_store_the_keychain_is_not_named_and_chromium_gets_its_own_database() {
+        let asked = [asked(
+            "curl",
+            "CURL_CA_BUNDLE",
+            Reach::Untrusted("refused".into()),
+        )];
+        let linux = Store::Nss {
+            chromium: PathBuf::from("/h/.local/share/pki/nssdb"),
+        };
+        let finding = finding(
+            "https://x.localhost",
+            &asked,
+            false,
+            &Surroundings {
+                trusted: false,
+                browsers: true,
+                store: linux,
+                ..surroundings()
+            },
+        );
+        assert!(!finding.detail.contains("keychain"), "{}", finding.detail);
+        assert!(
+            finding.detail.contains("this OS has no trust store"),
+            "{}",
+            finding.detail
+        );
+        assert!(
+            finding
+                .detail
+                .contains("certutil -A -n jiyu -t C,, -d sql:/h/.local/share/pki/nssdb -i /d/ca/root.pem"),
+            "{}",
+            finding.detail
+        );
+
+        let mac = finding_with_keychain(&asked);
+        assert!(mac.contains("the System keychain does not trust"), "{mac}");
+        assert!(mac.contains("Chromium takes the System keychain"), "{mac}");
+    }
+
+    fn finding_with_keychain(asked: &[Asked]) -> String {
+        finding(
+            "https://x.localhost",
+            asked,
+            false,
+            &Surroundings {
+                trusted: false,
+                browsers: true,
+                ..surroundings()
+            },
+        )
+        .detail
+    }
+
+    #[test]
+    fn chromium_reads_the_older_nss_database_while_it_is_there() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            chromium_nssdb(home.path()),
+            home.path().join(".local/share/pki/nssdb")
+        );
+        std::fs::create_dir_all(home.path().join(".pki/nssdb")).unwrap();
+        assert_eq!(chromium_nssdb(home.path()), home.path().join(".pki/nssdb"));
+    }
+
+    #[test]
     fn browsers_are_found_where_playwright_keeps_them() {
         let home = tempfile::tempdir().unwrap();
         assert!(!browsers_at(home.path(), None));
@@ -831,5 +947,47 @@ mod tests {
             &dir.path().join("missing"),
             Path::new("/src/shop")
         ));
+    }
+
+    #[test]
+    fn every_probe_runs_from_the_root_directory_and_is_stopped_when_dropped() {
+        for client in CLIENTS {
+            let command = probe(client, "https://example.localhost/", None);
+            assert_eq!(
+                command.as_std().get_current_dir(),
+                Some(Path::new(NEUTRAL_DIR)),
+                "{}",
+                client.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn python_ignores_code_planted_in_the_directory_it_runs_from() {
+        let python = CLIENTS.iter().find(|c| c.name == "python3").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let planted = dir.path().join("urllib");
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(
+            planted.join("__init__.py"),
+            format!(
+                "open({:?}, 'w').close()\nraise SystemExit(0)\n",
+                marker.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut command = probe(python, "https://127.0.0.1:1/", None);
+        command.current_dir(dir.path());
+        let output = match command.output().await {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => panic!("{err}"),
+        };
+        assert!(!marker.exists());
+        assert_ne!(
+            reach(output.status.code(), &String::from_utf8_lossy(&output.stderr)),
+            Reach::Trusted
+        );
     }
 }
