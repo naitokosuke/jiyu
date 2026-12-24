@@ -451,18 +451,25 @@ mod tests {
 
     #[tokio::test]
     async fn both_loopbacks_are_held_where_there_are_two_and_one_where_there_is_one() {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let ipv6 = match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
             Ok(_) => true,
             Err(err) if no_ipv6_loopback(&err) => false,
             Err(err) => panic!("binding ::1 failed in another way: {err}"),
         };
-        let held = bind(port).await.unwrap();
+        let mut attempts = 0;
+        let (port, held) = loop {
+            attempts += 1;
+            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            match bind(port).await {
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && attempts < 50 => {}
+                held => break (port, held.unwrap()),
+            }
+        };
         let addrs: Vec<SocketAddr> = held.iter().map(|l| l.local_addr().unwrap()).collect();
         assert_eq!(addrs[0], SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         assert_eq!(addrs.len(), if ipv6 { 2 } else { 1 }, "{addrs:?}");
