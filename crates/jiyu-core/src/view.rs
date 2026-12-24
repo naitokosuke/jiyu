@@ -252,4 +252,42 @@ pub struct ExcludedServer {
     pub port: u16,
     pub process_name: String,
     pub reason: String,
+    #[serde(default)]
+    pub whose: Whose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Whose {
+    #[default]
+    User,
+    Jiyu,
+    System,
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn place(worktree: Option<String>, dir: String) -> Place {
+        Place {
+            worktree,
+            repo: None,
+            branch: None,
+            dir,
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn root_is_the_worktree_or_else_the_dir() {
+        let worktree = if kani::any() {
+            Some(String::from("w"))
+        } else {
+            None
+        };
+        let dir = String::from("d");
+        let p = place(worktree.clone(), dir.clone());
+        assert_eq!(p.root(), worktree.as_deref().unwrap_or(&dir));
+    }
 }

@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -18,12 +19,14 @@ use jiyu_core::rewrite::{Rewrite, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_core::unified::{Route as UnifiedRoute, UnifiedOrigin};
 use jiyu_pki::{Authority, ca};
+use jiyu_proxy::owner::OwnerCheck;
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Intercept, Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 
 const PAGE: &str = "main.shop.localhost";
@@ -67,6 +70,14 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                     let mut res = Response::new(Full::new(Bytes::from(body)));
                     res.headers_mut()
                         .insert(ACCESS_CONTROL_ALLOW_ORIGIN, API_ALLOWS.parse().unwrap());
+                    if req.uri().path() == "/many" {
+                        for i in 0..1500 {
+                            res.headers_mut().append(
+                                "link",
+                                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+                            );
+                        }
+                    }
                     Ok::<_, Infallible>(res)
                 });
                 let _ = http1::Builder::new()
@@ -128,6 +139,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
             is_target: Box::new(move |host| intercepted && host == "localhost"),
             ca_dir: dir.path().to_owned(),
             upstream_roots: Arc::new(move || Ok(pem.clone())),
+            is_own_client: Arc::new(|_, _| true),
         },
     ));
     Setup {
@@ -413,4 +425,115 @@ async fn a_declared_domain_is_left_to_a_tunnel_while_the_browsers_ca_cannot_be_r
             format!("origin=https://{PAGE}\nreferer=https://{PAGE}/cart\n")
         );
     }
+}
+
+#[tokio::test]
+async fn an_answer_with_as_many_headers_as_node_sends_is_carried_from_a_declared_domain() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get("/many")
+        .header("host", "localhost")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
+        .await
+        .expect("the declared domain answered")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
+}
+
+async fn intercept_checking(is_own_client: OwnerCheck) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(jiyu_proxy::serve_intercept(
+        listener,
+        Arc::new(Proxy::new(shared(Routes::default()))),
+        Intercept {
+            is_target: Box::new(|_| false),
+            ca_dir: std::env::temp_dir(),
+            upstream_roots: Arc::new(|| Ok(String::new())),
+            is_own_client,
+        },
+    ));
+    addr
+}
+
+async fn upstream_telling_dials() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (dialled, dials) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let _ = dialled.send(());
+            drop(stream);
+        }
+    });
+    (addr, dials)
+}
+
+async fn ask_for_tunnel(stream: &mut TcpStream, target: SocketAddr) {
+    let _ = stream
+        .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+        .await;
+}
+
+#[tokio::test]
+async fn a_client_of_another_user_is_closed_unread_and_nothing_is_dialled() {
+    let (upstream, mut dials) = upstream_telling_dials().await;
+    let intercept = intercept_checking(Arc::new(|_, _| false)).await;
+
+    let mut stream = TcpStream::connect(intercept).await.unwrap();
+    ask_for_tunnel(&mut stream, upstream).await;
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
+        .await
+        .expect("the connection is closed");
+
+    assert!(
+        read.is_err() || answer.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&answer)
+    );
+    assert!(dials.try_recv().is_err(), "an upstream was dialled");
+}
+
+#[tokio::test]
+async fn each_client_is_checked_by_its_own_address_and_a_client_of_this_user_gets_its_tunnel() {
+    let (upstream, mut dials) = upstream_telling_dials().await;
+    let seen: Arc<Mutex<Vec<(SocketAddr, SocketAddr)>>> = Arc::default();
+    let recorder = seen.clone();
+    let intercept = intercept_checking(Arc::new(move |local, peer| {
+        recorder.lock().unwrap().push((local, peer));
+        true
+    }))
+    .await;
+
+    let mut stream = TcpStream::connect(intercept).await.unwrap();
+    let client = stream.local_addr().unwrap();
+    ask_for_tunnel(&mut stream, upstream).await;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+    }
+
+    assert!(
+        head.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    assert_eq!(*seen.lock().unwrap(), [(intercept, client)]);
+    tokio::time::timeout(Duration::from_secs(5), dials.recv())
+        .await
+        .expect("the upstream is dialled")
+        .unwrap();
 }

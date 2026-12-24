@@ -1,9 +1,9 @@
 use std::fmt::Write;
 
-use jiyu_api::{RunningServer, Servers};
+use jiyu_api::{ExcludedServer, RunningServer, Servers, Whose};
 use jiyu_core::health::Reach;
 
-use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, unreachable};
+use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, title_of, unreachable};
 use crate::watch::Picks;
 
 pub fn ls(servers: &Servers, all: bool) -> String {
@@ -62,7 +62,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
     let problems: Vec<_> = servers.health.iter().filter(|h| !h.ok && !h.declined).collect();
     for problem in &problems {
         let cause = problem.cause.as_deref().unwrap_or("not working");
-        let _ = write!(out, "! {}: {cause}", problem.item);
+        let _ = write!(out, "! {}: {cause}", title_of(&problem.item));
         if let Some(fix) = &problem.fix {
             let _ = write!(out, "  → run `{fix}`");
         }
@@ -177,6 +177,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
         let rows: Vec<Row> = servers
             .excluded
             .iter()
+            .filter(|server| server.whose == Whose::User)
             .map(|server| {
                 let mut row = Row::new([
                     format!("port {}", server.port),
@@ -188,8 +189,33 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
             })
             .collect();
         out.push_str(&table(&rows));
+        if let Some(line) = not_shown(&servers.excluded) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     out
+}
+
+fn not_shown(excluded: &[ExcludedServer]) -> Option<String> {
+    let count = |whose| excluded.iter().filter(|server| server.whose == whose).count();
+    let (own, system) = (count(Whose::Jiyu), count(Whose::System));
+    let parts: Vec<String> = [
+        (own, format!("{own} of jiyu's own")),
+        (system, format!("{system} outside your home and Git repositories")),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, part)| part)
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "+{} not shown: {}  → `jiyu ls --json` lists them",
+        own + system,
+        parts.join(", ")
+    ))
 }
 
 fn more_processes(server: &RunningServer) -> Option<String> {
@@ -217,7 +243,7 @@ fn branch_now(now: &jiyu_api::BranchNow) -> String {
 
 #[cfg(test)]
 mod tests {
-    use jiyu_api::{ExcludedServer, StoppedName};
+    use jiyu_api::StoppedName;
     use jiyu_core::health::Item;
 
     use super::*;
@@ -271,7 +297,7 @@ mod tests {
         }];
         let out = ls(&servers, false);
         assert!(
-            out.starts_with("! local network: macOS has not let jiyu use the local network"),
+            out.starts_with("! Local network: macOS has not let jiyu use the local network"),
             "{out}"
         );
         assert!(!out.contains("Shared on"), "{out}");
@@ -409,12 +435,34 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: "listening on the port held for the unified origin of `shop`".into(),
+                whose: Whose::User,
             }],
             ..Servers::default()
         };
         let out = ls(&servers, false);
         assert!(out.contains("node (pid 77)"), "{out}");
         assert!(out.contains("server.host"), "the way out is on the line: {out}");
+    }
+
+    #[test]
+    fn ls_and_watch_call_each_part_what_jiyu_doctor_calls_it() {
+        for item in Item::ALL {
+            let servers = Servers {
+                health: vec![broken(item, false)],
+                ..monorepo()
+            };
+            let head = format!("! {}: ", item.title());
+            assert!(ls(&servers, false).starts_with(&head), "{}", item.title());
+            let problem = crate::watch::event_line(&jiyu_api::Event::Problem {
+                item: item.name().to_owned(),
+                cause: "broken".into(),
+            });
+            assert!(problem.starts_with(&head), "{problem}");
+            let recovered = crate::watch::event_line(&jiyu_api::Event::Recovered {
+                item: item.name().to_owned(),
+            });
+            assert_eq!(recovered, format!("✓ {} works again", item.title()));
+        }
     }
 
     #[test]
@@ -432,8 +480,9 @@ mod tests {
             ..monorepo()
         };
         let out = ls(&servers, false);
-        assert!(out.starts_with("! trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
-        assert!(!out.contains("start at login"));
+        assert!(out.starts_with("! Trust: trust is broken  → run `jiyu trust`\n\nhttps://"));
+        assert!(!out.contains("! Daemon:"), "{out}");
+        assert!(!out.contains("start at login is broken"), "{out}");
     }
 
     #[test]
@@ -498,6 +547,7 @@ mod tests {
             port: 5432,
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            whose: Whose::User,
         });
 
         let short = ls(&servers, false);
@@ -524,16 +574,18 @@ mod tests {
         }];
         servers.excluded = vec![
             ExcludedServer {
-                pid: 717,
-                port: 49152,
-                process_name: "rapportd".into(),
-                reason: "not started by a registered command (ran: rapportd)".into(),
+                pid: 8519,
+                port: 3001,
+                process_name: "node".into(),
+                reason: "not started by a dev command (ran: node server.js)".into(),
+                whose: Whose::User,
             },
             ExcludedServer {
                 pid: 9,
                 port: 5432,
                 process_name: "postgres".into(),
                 reason: "known non-HTTP service (postgres)".into(),
+                whose: Whose::User,
             },
         ];
         assert_eq!(
@@ -546,9 +598,69 @@ mod tests {
              https://old.shop.localhost  shop  main\n\
              \n\
              Not assigned:\n\
-             port 49152  pid 717  rapportd  not started by a registered command (ran: rapportd)\n\
-             port 5432   pid 9    postgres  known non-HTTP service (postgres)\n"
+             port 3001  pid 8519  node      not started by a dev command (ran: node server.js)\n\
+             port 5432  pid 9     postgres  known non-HTTP service (postgres)\n"
         );
+    }
+
+    fn excluded(pid: u32, port: u16, process_name: &str, reason: &str, whose: Whose) -> ExcludedServer {
+        ExcludedServer {
+            pid,
+            port,
+            process_name: process_name.into(),
+            reason: reason.into(),
+            whose,
+        }
+    }
+
+    #[test]
+    fn ls_all_folds_jiyus_own_listeners_and_system_services_into_one_line() {
+        let mut servers = monorepo();
+        servers.excluded = vec![
+            excluded(
+                717,
+                49152,
+                "rapportd",
+                "not started by a dev command",
+                Whose::System,
+            ),
+            excluded(
+                737,
+                5000,
+                "ControlCenter",
+                "not started by a dev command",
+                Whose::System,
+            ),
+            excluded(1014, 443, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(1014, 8481, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(1014, 80, "jiyu", "the jiyu daemon itself", Whose::Jiyu),
+            excluded(4242, 3001, "node", "not started by a dev command", Whose::User),
+        ];
+
+        let out = ls(&servers, true);
+        let section = out.split_once("Not assigned:\n").expect("the section is there").1;
+        assert_eq!(
+            section,
+            "port 3001  pid 4242  node  not started by a dev command\n\
+             +5 not shown: 3 of jiyu's own, 2 outside your home and Git repositories  \
+             → `jiyu ls --json` lists them\n"
+        );
+    }
+
+    #[test]
+    fn ls_all_says_what_it_left_out_when_nothing_else_is_unassigned() {
+        let mut servers = monorepo();
+        servers.excluded = vec![excluded(1014, 443, "jiyu", "the jiyu daemon itself", Whose::Jiyu)];
+        assert!(
+            ls(&servers, true)
+                .ends_with("\nNot assigned:\n+1 not shown: 1 of jiyu's own  → `jiyu ls --json` lists them\n")
+        );
+
+        servers.excluded = vec![excluded(9, 5000, "ControlCenter", "x", Whose::System)];
+        assert!(ls(&servers, true).ends_with(
+            "\nNot assigned:\n+1 not shown: 1 outside your home and Git repositories  \
+             → `jiyu ls --json` lists them\n"
+        ));
     }
 
     #[test]
