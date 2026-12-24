@@ -7,8 +7,6 @@ pub struct Runtime {
     pub name: &'static str,
     pub version: String,
     pub problem: Option<String>,
-    /// Whether it trusts jiyu's CA through the OS trust store rather than
-    /// through the variables.
     pub trust_store: bool,
 }
 
