@@ -149,4 +149,55 @@ mod tests {
         assert!(load_choices_from(&path).declined.is_empty());
         assert!(load_history_from(&path).is_empty());
     }
+
+    #[test]
+    fn a_choices_file_that_is_missing_empty_or_of_the_wrong_shape_reads_as_nothing_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("choices.json");
+        assert!(load_choices_from(&path).declined.is_empty(), "missing");
+        for text in [
+            "",
+            "{}",
+            r#"{"declined":"trust"}"#,
+            r#"{"declined":{"trust":true}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(load_choices_from(&path).declined.is_empty(), "{text:?}");
+        }
+
+        fs::write(
+            &path,
+            r#"{"declined":["trust",3,null,"trust",{"x":1},"autostart"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_choices_from(&path).declined,
+            BTreeSet::from([Item::Trust, Item::Autostart]),
+            "what is not a name is skipped, and a name given twice is kept once"
+        );
+    }
+
+    #[test]
+    fn a_history_entry_of_the_wrong_shape_is_skipped_and_a_list_reads_as_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("health.json");
+        fs::write(
+            &path,
+            r#"{"trust":"ok","network":{"was_ok":true,"notified":false},"autostart":[true]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_history_from(&path),
+            BTreeMap::from([(
+                Item::Network,
+                History {
+                    was_ok: true,
+                    notified: false
+                }
+            )])
+        );
+
+        fs::write(&path, r#"[{"was_ok":true,"notified":false}]"#).unwrap();
+        assert!(load_history_from(&path).is_empty());
+    }
 }
