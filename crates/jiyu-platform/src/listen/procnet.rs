@@ -136,6 +136,7 @@ mod tests {
    2: 0100007F:C351 0100007F:2121 01 00000000:00000000 00:00000000 00000000  1001        0 4343 1 0000000000000000 20 4 30 10 -1
    3: 0100007F:C352 0100007F:2121 06 00000000:00000000 03:00000F9F 00000000     0        0 0 3 0000000000000000
    4: 0100007F:2121 0100007F:C350 01 00000000:00000000 00:00000000 00000000  2000        0 4444 1 0000000000000000 20 4 30 10 -1
+   5: 0000000000000000FFFF00000100007F:C354 0000000000000000FFFF00000100007F:2121 01 00000000:00000000 00:00000000 00000000  1002        0 4545 1 0000000000000000 20 4 30 10 -1
 ";
 
     #[test]
@@ -148,6 +149,11 @@ mod tests {
             uid_of_connection(TABLE, local, client(50001)),
             Some(1001),
             "another user's client reads as that user"
+        );
+        assert_eq!(
+            uid_of_connection(TABLE, local, client(50004)),
+            Some(1002),
+            "a dual-stack client listed under its IPv4-mapped address reads as that IPv4 client"
         );
         assert_eq!(
             uid_of_connection(TABLE, local, client(50002)),
