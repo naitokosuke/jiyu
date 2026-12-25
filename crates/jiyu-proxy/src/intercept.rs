@@ -415,10 +415,7 @@ impl State {
             Err(_) => return Err("it did not answer".to_owned()),
         };
         let name = ServerName::try_from(host.to_owned()).map_err(|err| err.to_string())?;
-        let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, TlsConnector::from(config).connect(name, tcp))
-            .await
-            .map_err(|_| "its TLS handshake did not finish".to_owned())?
-            .map_err(|err| err.to_string())?;
+        let tls = shake_hands(config, name, tcp).await?;
         let (sender, conn) = hyper::client::conn::http1::Builder::new()
             .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
             .handshake(TokioIo::new(tls))
@@ -431,6 +428,17 @@ impl State {
         });
         Ok(sender)
     }
+}
+
+async fn shake_hands(
+    config: Arc<ClientConfig>,
+    name: ServerName<'static>,
+    tcp: TcpStream,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, TlsConnector::from(config).connect(name, tcp))
+        .await
+        .map_err(|_| "its TLS handshake did not finish".to_owned())?
+        .map_err(|err| err.to_string())
 }
 
 /// The host and port of a `CONNECT`, with an IPv6 literal unbracketed.
@@ -649,6 +657,30 @@ mod tests {
         let pem = cert.cert.pem();
         let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
         assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_real_domain_that_takes_the_connection_and_never_answers_the_handshake_is_given_up_on() {
+        let pem = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .unwrap()
+            .cert
+            .pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = TcpStream::connect(silent.local_addr().unwrap()).await.unwrap();
+
+        let started = tokio::time::Instant::now();
+        let shaken = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT * 2,
+            shake_hands(config, ServerName::try_from("localhost").unwrap(), tcp),
+        )
+        .await
+        .expect("a handshake nobody answers is given up on, not waited for forever");
+        let Err(err) = shaken else {
+            panic!("a handshake nobody answers opened a connection");
+        };
+        assert_eq!(err, "its TLS handshake did not finish");
+        assert!(started.elapsed() >= HANDSHAKE_TIMEOUT);
     }
 }
 
