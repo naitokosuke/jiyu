@@ -3,7 +3,7 @@ use std::fmt::Write;
 use jiyu_api::{Place, Servers};
 use jiyu_core::health::{Item, Reach};
 
-use crate::setup::escaped;
+use crate::setup::printable;
 
 /// Whoever else is listening on a held number. macOS lets a later
 /// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
@@ -118,10 +118,10 @@ pub(crate) fn title_of(item: &str) -> &str {
 pub(crate) fn place_cells(place: &Place) -> [String; 2] {
     match (&place.worktree, &place.branch) {
         (Some(_), branch) => [
-            place.repo.as_deref().map_or_else(|| "-".to_owned(), escaped),
-            branch.as_deref().map_or_else(|| "(detached)".to_owned(), escaped),
+            printable(place.repo.as_deref().unwrap_or("-")),
+            printable(branch.as_deref().unwrap_or("(detached)")),
         ],
-        (None, _) => [escaped(&place.dir), String::new()],
+        (None, _) => [printable(&place.dir), String::new()],
     }
 }
 
