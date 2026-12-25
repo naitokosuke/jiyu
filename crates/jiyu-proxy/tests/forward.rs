@@ -542,6 +542,69 @@ async fn upgraded_connections_are_relayed_both_ways() {
 }
 
 #[tokio::test]
+async fn a_switching_protocols_answer_reaches_the_browser_without_hop_by_hop_headers() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let req = get("/upgrade")
+        .header(CONNECTION, "upgrade")
+        .header(UPGRADE, "websocket")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, req).await;
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(res.headers()[CONNECTION], "upgrade");
+    assert_eq!(res.headers()[UPGRADE], "echo");
+    assert_eq!(
+        res.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    assert!(res.headers().get("x-dev-hop").is_none());
+    assert!(res.headers().get("keep-alive").is_none());
+
+    let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    io.write_all(b"hot update").await.unwrap();
+    let mut buf = [0u8; 10];
+    io.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"hot update");
+}
+
+#[tokio::test]
+async fn an_h2c_upgrade_is_not_passed_to_the_dev_server() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let req = get("/seen")
+        .header(CONNECTION, "Upgrade, HTTP2-Settings")
+        .header(UPGRADE, "h2c")
+        .header("http2-settings", "AAMAAABkAARAAAAAAAIAAAAA")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["x-seen"], "upgrade= connection= http2-settings=");
+}
+
+#[tokio::test]
+async fn a_websocket_upgrade_still_reaches_the_dev_server() {
+    let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
+    let req = get("/seen")
+        .header(CONNECTION, "Upgrade")
+        .header(UPGRADE, "websocket")
+        .header("http2-settings", "AAMAAABkAARAAAAAAAIAAAAA")
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, req).await;
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(
+        res.headers()["x-seen"],
+        "upgrade=websocket connection=upgrade http2-settings="
+    );
+
+    let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    io.write_all(b"hot update").await.unwrap();
+    let mut buf = [0u8; 10];
+    io.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"hot update");
+}
+
+#[tokio::test]
 async fn a_rejection_sent_chunked_is_recognised_too() {
     let proxy = proxy_to(http(dev_server("127.0.0.1:0").await)).await;
     let page = send(
