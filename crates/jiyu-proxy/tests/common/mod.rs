@@ -94,6 +94,12 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             .get(name)
             .map_or_default(|v| v.to_str().unwrap().to_owned())
     };
+    let seen = format!(
+        "upgrade={} connection={} http2-settings={}",
+        header("upgrade"),
+        header("connection"),
+        header("http2-settings")
+    );
     match req.uri().path() {
         "/echo" => {
             let body = format!(
@@ -148,7 +154,12 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::NOT_FOUND;
             Ok(res)
         }
-        "/upgrade" | "/cable" => {
+        "/seen" if header("upgrade").is_empty() => {
+            let mut res = Response::new(Empty::new().boxed());
+            res.headers_mut().insert("x-seen", seen.parse().unwrap());
+            Ok(res)
+        }
+        "/upgrade" | "/cable" | "/seen" => {
             let on_upgrade = hyper::upgrade::on(&mut req);
             tokio::spawn(async move {
                 let mut io = TokioIo::new(on_upgrade.await.unwrap());
@@ -165,6 +176,7 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
             res.headers_mut().insert(CONNECTION, "upgrade".parse().unwrap());
             res.headers_mut().insert(UPGRADE, "echo".parse().unwrap());
+            res.headers_mut().insert("x-seen", seen.parse().unwrap());
             Ok(res)
         }
         "/vite-blocked" => {
