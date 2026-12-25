@@ -95,7 +95,7 @@ impl Proxy {
         let text = |name: &str| header_text(&parts.headers, name);
         let (sent_origin, sent_referer) = (text(header::ORIGIN.as_str()), text(header::REFERER.as_str()));
         if !unified::from_a_page_jiyu_serves(sent_origin, sent_referer, text("sec-fetch-site"), |from| {
-            self.serves(from)
+            self.serves_for(from, host)
         }) {
             return None;
         }
