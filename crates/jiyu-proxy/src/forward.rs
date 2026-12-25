@@ -31,8 +31,8 @@ use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::limits::{
-    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Limits, Preface, Slots, accept, http1_builder,
-    http2_builder,
+    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Idle, Limits, Preface, Slots, accept, http1_builder,
+    http2_builder, until_idle,
 };
 use crate::routes::{Route, SharedRoutes};
 
@@ -52,6 +52,7 @@ const HOP_BY_HOP: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
+    "http2-settings",
 ];
 
 /// How long to wait for a dev server to accept a connection. On loopback a
@@ -909,12 +910,19 @@ async fn serve_connection(
 ) {
     let peer = conn.peer;
     let limits = proxy.limits;
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
     let served = if h2 {
-        http2_builder(&limits)
-            .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
-            .await
+        let idle = Idle::new();
+        let tracker = idle.clone();
+        let service = service_fn(move |req| {
+            let busy = tracker.busy();
+            let answer = handle(proxy.clone(), req, conn.clone());
+            async move { answer.await.map(|res| busy.until_answered(res)) }
+        });
+        let connection =
+            http2_builder(&limits).serve_connection(TokioIo::new(Preface::within(io, &limits)), service);
+        until_idle(connection, &idle, limits.header_read).await
     } else {
+        let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
         http1_builder(&limits)
             .serve_connection(TokioIo::new(io), service)
             .with_upgrades()
@@ -1608,8 +1616,29 @@ fn hops(headers: &HeaderMap) -> u32 {
 }
 
 pub(crate) fn wants_upgrade(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::UPGRADE)
+    upgrade_protocols(headers).is_some()
         && connection_tokens(headers).any(|t| t.eq_ignore_ascii_case("upgrade"))
+}
+
+fn upgrade_protocols(headers: &HeaderMap) -> Option<HeaderValue> {
+    let kept: Vec<&str> = headers
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|t| {
+            !t.is_empty()
+                && !t
+                    .split('/')
+                    .next()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("h2c"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&kept.join(", ")).ok()
 }
 
 fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
@@ -1625,14 +1654,14 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
         .collect();
-    let upgrade = headers.get(header::UPGRADE).cloned();
+    let upgrade = keep_upgrade.then(|| upgrade_protocols(headers)).flatten();
     for name in named {
         headers.remove(name);
     }
     for name in HOP_BY_HOP {
         headers.remove(*name);
     }
-    if keep_upgrade && let Some(upgrade) = upgrade {
+    if let Some(upgrade) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, upgrade);
     }
@@ -1752,6 +1781,7 @@ pub(crate) fn splice(
         },
         closed,
     ));
+    strip_hop_by_hop(res.headers_mut(), true);
     let (parts, _) = res.into_parts();
     Response::from_parts(parts, empty())
 }

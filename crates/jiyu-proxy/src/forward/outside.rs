@@ -151,6 +151,7 @@ impl Proxy {
             Some(Forward::NotAUrl(upstream)) => {
                 return Way::Answer(not_a_url(host, &without_userinfo(upstream)));
             }
+            Some(Forward::Climbs) => return Way::Answer(climbs(host)),
         };
         let Ok(uri) = Uri::try_from(url.as_str()) else {
             return Way::Answer(not_a_url(
@@ -185,6 +186,14 @@ fn not_a_url(host: &str, upstream: &str) -> Response<Body> {
         &format!(
             "The approved project config forwards this path to `{upstream}`, which is not an http or https URL.\n"
         ),
+    )
+}
+
+fn climbs(host: &str) -> Response<Body> {
+    tracing::info!(%host, "a forwarded path names a segment above the upstream's path");
+    text(
+        StatusCode::BAD_REQUEST,
+        "The path has a `.` or `..` segment, which jiyu does not forward.\n",
     )
 }
 
