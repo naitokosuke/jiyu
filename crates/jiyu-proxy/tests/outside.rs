@@ -405,6 +405,28 @@ async fn an_http_upstream_is_reached_when_the_os_cas_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_forwarded_path_that_would_climb_above_the_upstream_s_path_is_refused() {
+    let tls = tls();
+    let (api, asked) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}/v1", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    for path in ["/api/../admin", "/api/%2e%2e/admin", "/api/..%2fadmin"] {
+        let get = to(PAGE, Method::GET, path).body(Empty::new()).unwrap();
+        let (status, _, body) = send(proxy, get).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing reached the upstream");
+
+    let get = to(PAGE, Method::GET, "/api/.well-known/a..b")
+        .body(Empty::new())
+        .unwrap();
+    let (status, _, body) = send(proxy, get).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("path=/v1/.well-known/a..b"), "{body}");
+}
+
+#[tokio::test]
 async fn a_forward_to_what_is_not_a_url_says_so() {
     let (proxy, _) = proxy(&[PAGE], "dev-api.example.com", BTreeMap::new(), &tls()).await;
     let get = to(PAGE, Method::GET, "/api/cart").body(Empty::new()).unwrap();
