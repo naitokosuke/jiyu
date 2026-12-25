@@ -550,14 +550,26 @@ mod tests {
         assert!(said.starts_with("running ./dev: "), "{said}");
     }
 
-    #[test]
-    fn a_script_whose_interpreter_is_missing_is_not_called_missing() {
+    fn script(dir: &Path, contents: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("dev");
-        fs::write(&script, "#!/nonexistent/interp -w\nputs 1\n").unwrap();
+        let source = dir.join("dev.txt");
+        fs::write(&source, contents).unwrap();
+        let script = dir.join("dev");
+        let copied = std::process::Command::new("cp")
+            .arg(&source)
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "cp {} {}", source.display(), script.display());
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[test]
+    fn a_script_whose_interpreter_is_missing_is_not_called_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = script(tmp.path(), "#!/nonexistent/interp -w\nputs 1\n");
         let err = std::process::Command::new(&script).status().unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 
@@ -579,12 +591,8 @@ mod tests {
 
     #[test]
     fn a_script_with_crlf_line_endings_names_the_stray_carriage_return() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("dev");
-        fs::write(&script, "#!/bin/sh\r\necho 1\r\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = script(tmp.path(), "#!/bin/sh\r\necho 1\r\n");
         let err = std::process::Command::new(&script).status().unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 
