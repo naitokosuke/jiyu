@@ -3,6 +3,8 @@ use std::fmt::Write;
 use jiyu_api::{Place, Servers};
 use jiyu_core::health::{Item, Reach};
 
+use crate::setup::escaped;
+
 /// Whoever else is listening on a held number. macOS lets a later
 /// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
 /// by default, so `vite --host` believes it has the port while every
@@ -116,10 +118,10 @@ pub(crate) fn title_of(item: &str) -> &str {
 pub(crate) fn place_cells(place: &Place) -> [String; 2] {
     match (&place.worktree, &place.branch) {
         (Some(_), branch) => [
-            place.repo.as_deref().unwrap_or("-").to_owned(),
-            branch.as_deref().unwrap_or("(detached)").to_owned(),
+            place.repo.as_deref().map_or_else(|| "-".to_owned(), escaped),
+            branch.as_deref().map_or_else(|| "(detached)".to_owned(), escaped),
         ],
-        (None, _) => [place.dir.clone(), String::new()],
+        (None, _) => [escaped(&place.dir), String::new()],
     }
 }
 
