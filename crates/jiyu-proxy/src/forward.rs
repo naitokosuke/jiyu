@@ -1781,6 +1781,7 @@ pub(crate) fn splice(
         },
         closed,
     ));
+    strip_hop_by_hop(res.headers_mut(), true);
     let (parts, _) = res.into_parts();
     Response::from_parts(parts, empty())
 }
