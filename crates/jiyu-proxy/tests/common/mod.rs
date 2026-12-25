@@ -174,9 +174,17 @@ async fn dev_route(mut req: Request<Incoming>) -> Result<Response<TestBody>, Inf
             });
             let mut res = Response::new(Empty::new().boxed());
             *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-            res.headers_mut().insert(CONNECTION, "upgrade".parse().unwrap());
+            res.headers_mut()
+                .insert(CONNECTION, "upgrade, x-dev-hop".parse().unwrap());
             res.headers_mut().insert(UPGRADE, "echo".parse().unwrap());
             res.headers_mut().insert("x-seen", seen.parse().unwrap());
+            res.headers_mut().insert("x-dev-hop", "1".parse().unwrap());
+            res.headers_mut()
+                .insert("keep-alive", "timeout=5".parse().unwrap());
+            res.headers_mut().insert(
+                "sec-websocket-accept",
+                "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".parse().unwrap(),
+            );
             Ok(res)
         }
         "/vite-blocked" => {
