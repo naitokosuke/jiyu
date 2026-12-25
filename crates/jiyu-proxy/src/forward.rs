@@ -358,6 +358,13 @@ impl Proxy {
             .is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
+    pub(crate) fn serves_for(&self, page: &str, host: &str) -> bool {
+        let project_of = jiyu_core::rewrite::project_of;
+        self.serves(page)
+            && decide::origin_host(page)
+                .is_some_and(|page| project_of(&page).is_some() && project_of(&page) == project_of(host))
+    }
+
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
         let mut suspects = self
             .suspects
@@ -1044,7 +1051,7 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            if !proxy.serves(provenance) {
+            if !proxy.serves_for(provenance, host) {
                 return None;
             }
             // The user's own settings first: they are what the user wrote
