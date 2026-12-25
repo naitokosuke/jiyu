@@ -31,8 +31,8 @@ use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::limits::{
-    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Limits, Preface, Slots, accept, http1_builder,
-    http2_builder,
+    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Idle, Limits, Preface, Slots, accept, http1_builder,
+    http2_builder, until_idle,
 };
 use crate::routes::{Route, SharedRoutes};
 
@@ -910,12 +910,19 @@ async fn serve_connection(
 ) {
     let peer = conn.peer;
     let limits = proxy.limits;
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
     let served = if h2 {
-        http2_builder(&limits)
-            .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
-            .await
+        let idle = Idle::new();
+        let tracker = idle.clone();
+        let service = service_fn(move |req| {
+            let busy = tracker.busy();
+            let answer = handle(proxy.clone(), req, conn.clone());
+            async move { answer.await.map(|res| busy.until_answered(res)) }
+        });
+        let connection =
+            http2_builder(&limits).serve_connection(TokioIo::new(Preface::within(io, &limits)), service);
+        until_idle(connection, &idle, limits.header_read).await
     } else {
+        let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
         http1_builder(&limits)
             .serve_connection(TokioIo::new(io), service)
             .with_upgrades()
