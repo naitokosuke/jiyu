@@ -359,6 +359,13 @@ impl Proxy {
             .is_some_and(|host| self.routes.load().get(&host).is_some())
     }
 
+    pub(crate) fn serves_for(&self, page: &str, host: &str) -> bool {
+        let project_of = jiyu_core::rewrite::project_of;
+        self.serves(page)
+            && decide::origin_host(page)
+                .is_some_and(|page| project_of(&page).is_some() && project_of(&page) == project_of(host))
+    }
+
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
         let mut suspects = self
             .suspects
@@ -1045,7 +1052,7 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            if !proxy.serves(provenance) {
+            if !proxy.serves_for(provenance, host) {
                 return None;
             }
             // The user's own settings first: they are what the user wrote
@@ -1687,12 +1694,28 @@ const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-ssl",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-original-forwarded-for",
+    "x-remote-addr",
+    "x-originating-ip",
+    "x-proxyuser-ip",
+    "x-forwarded-user",
+    "x-forwarded-client-cert",
 ];
+
+fn claims_client_identity(name: &HeaderName) -> bool {
+    let name = name.as_str().replace(['_', '.'], "-");
+    CLIENT_FORWARDING.contains(&name.as_str())
+}
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     if !peer.ip().to_canonical().is_loopback() {
-        for name in CLIENT_FORWARDING {
-            headers.remove(*name);
+        let claimed: Vec<HeaderName> = headers
+            .keys()
+            .filter(|name| claims_client_identity(name))
+            .cloned()
+            .collect();
+        for name in claimed {
+            headers.remove(name);
         }
     }
     let mut chain: Vec<&str> = headers
@@ -2110,6 +2133,46 @@ mod tests {
     }
 
     #[test]
+    fn a_lan_peer_cannot_slip_identity_headers_past_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "X_Forwarded_For",
+            "X.Forwarded.For",
+            "X-Forwarded_For",
+            "X_Real_IP",
+            "True.Client.IP",
+            "X-Original-Forwarded-For",
+            "X-Remote-Addr",
+            "X-Originating-IP",
+            "X-ProxyUser-IP",
+            "X-Forwarded-User",
+            "X-Forwarded-Client-Cert",
+            "X_Forwarded_Client_Cert",
+        ] {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("127.0.0.1"),
+            );
+        }
+        headers.insert("accept", HeaderValue::from_static("text/html"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_identity_headers_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x_real_ip", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("x-originating-ip", HeaderValue::from_static("10.0.0.9"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([127, 0, 0, 1], 50000)));
+        assert_eq!(header_text(&headers, "x_real_ip"), Some("10.0.0.9"));
+        assert_eq!(header_text(&headers, "x-originating-ip"), Some("10.0.0.9"));
+    }
+
+    #[test]
     fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
         let mut headers = sent_by_client();
         let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
@@ -2131,7 +2194,7 @@ mod tests {
                 header_text(&headers, "x-forwarded-prefix"),
                 Some("//evil.example")
             );
-            assert_eq!(headers.len(), CLIENT_FORWARDING.len());
+            assert_eq!(headers.keys_len(), sent_by_client().keys_len());
         }
     }
 

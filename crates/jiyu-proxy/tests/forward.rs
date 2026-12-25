@@ -62,13 +62,16 @@ fn get(path: &str) -> hyper::http::request::Builder {
     Request::get(path).header(HOST, format!("{HOST_NAME}:8480"))
 }
 
+const OTHER_PROJECT: &str = "main.blog.localhost";
+
 async fn proxy_pinning_the_origin(upstream: Upstream) -> SocketAddr {
     pinning(upstream, "http://localhost:1111", false).await
 }
 
 async fn pinning(upstream: Upstream, origin: &str, log: bool) -> SocketAddr {
-    let routes: Routes = [(HOST_NAME.to_owned(), Route::Running { upstream, pid: 1 })]
+    let routes: Routes = [HOST_NAME, OTHER_PROJECT]
         .into_iter()
+        .map(|host| (host.to_owned(), Route::Running { upstream, pid: 1 }))
         .collect();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -145,6 +148,23 @@ async fn a_page_on_another_site_gets_no_help_reaching_the_dev_api() {
         body_text(res).await,
         "origin=https://evil.example.com referer=",
         "the upstream saw the origin that really asked"
+    );
+}
+
+#[tokio::test]
+async fn a_page_of_another_project_gets_no_help_reaching_the_dev_api() {
+    let proxy = proxy_pinning_the_origin(http(dev_server("127.0.0.1:0").await).unwrap()).await;
+    let request = get("/api")
+        .header("origin", format!("https://{OTHER_PROJECT}"))
+        .header("referer", format!("https://{OTHER_PROJECT}/"))
+        .body(Empty::new())
+        .unwrap();
+    let res = send(proxy, request).await;
+
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(
+        body_text(res).await,
+        format!("origin=https://{OTHER_PROJECT} referer=https://{OTHER_PROJECT}/")
     );
 }
 
