@@ -285,6 +285,13 @@ mod tests {
             .expect("the connect gives up on its own, well before the test's deadline");
         let err = answer.expect_err("nothing answered the handshake");
         assert!(err.is_connect(), "{err:?}");
+        let source = std::error::Error::source(&err)
+            .expect("a connect that gave up says why")
+            .to_string();
+        assert!(
+            source.contains("connecting to the upstream did not finish within"),
+            "{source}"
+        );
         assert!(started.elapsed() >= limit, "{:?}", started.elapsed());
         drop(listener);
     }
