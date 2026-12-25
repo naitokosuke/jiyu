@@ -63,7 +63,12 @@ impl Cause {
                 service::MANAGER,
             ),
             Self::NeverInstalled => NOT_SET_UP.to_owned(),
-            Self::Declined => DECLINED.to_owned(),
+            Self::Declined => format!(
+                "You turned down starting jiyu at login in `jiyu init`, so nothing starts the daemon, \
+                 and without {} jiyu has no ports 80 and 443 to give out URLs on. \
+                 `jiyu doctor --fix` turns it on.",
+                service::MANAGER,
+            ),
             Self::NotLoaded => format!(
                 "The daemon is registered to start at login and {manager} is not holding the job, \
                  so nothing starts it. `jiyu doctor --fix` hands it to {manager} again.",
@@ -128,10 +133,6 @@ fn cause(crashing: Option<Crashing>, installed: Installed, loaded: impl FnOnce()
 pub const NOT_SET_UP: &str =
     "jiyu is not set up on this machine yet. Run `jiyu init`; it asks before each step.";
 
-pub const DECLINED: &str = "You turned down starting jiyu at login in `jiyu init`, so nothing starts the daemon, \
-                            and without launchd jiyu has no ports 80 and 443 to give out URLs on. \
-                            `jiyu doctor --fix` turns it on.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Installed {
     Yes,
@@ -176,6 +177,7 @@ mod tests {
     fn the_service_manager_this_os_has_is_the_one_named() {
         for cause in [
             Cause::CrashLoop(crashing()),
+            Cause::Declined,
             Cause::NotLoaded,
             Cause::LoadedAndSilent,
         ] {
