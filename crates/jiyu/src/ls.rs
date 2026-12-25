@@ -4,7 +4,7 @@ use jiyu_api::{ExcludedServer, RunningServer, Servers, Whose};
 use jiyu_core::health::Reach;
 
 use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, title_of, unreachable};
-use crate::setup::escaped;
+use crate::setup::printable;
 use crate::watch::Picks;
 
 pub fn ls(servers: &Servers, all: bool) -> String {
@@ -20,21 +20,21 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
         .iter()
         .filter_map(|reserved| {
             let port = reserved.port;
-            let project = escaped(&reserved.project);
+            let project = printable(&reserved.project);
             match &reserved.standing {
                 jiyu_api::Standing::Held => coresident(servers, port).map(|other| {
                     format!(
                         "port {port} is held for `{project}`, and {} (pid {}) is listening on it \
                          too, so that server has no URL and nothing reaches it  \
                          → stop it listening on every interface (Vite: `server.host`, `--host`)",
-                        escaped(&other.process_name),
+                        printable(&other.process_name),
                         other.pid
                     )
                 }),
                 jiyu_api::Standing::Taken { by: Some(holder) } => Some(format!(
                     "port {port} for `{project}` is held by {} (pid {}), not by jiyu  \
                      → run `jiyu port --take {port}` to take it",
-                    escaped(&holder.process_name),
+                    printable(&holder.process_name),
                     holder.pid
                 )),
                 jiyu_api::Standing::Taken { by: None } => Some(format!(
@@ -55,7 +55,7 @@ fn reserved_trouble(servers: &Servers) -> Vec<String> {
                     } else {
                         "declared it first"
                     },
-                    shown = escaped(to),
+                    shown = printable(to),
                 )),
             }
         })
@@ -85,8 +85,8 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
             out,
             "! {} changed since it was approved, so what it sets that needs approval is off  \
              → run `jiyu setup` in {}",
-            escaped(&project.file),
-            escaped(&project.root)
+            printable(&project.file),
+            printable(&project.root)
         );
     }
     for project in &servers.unapproved {
@@ -94,8 +94,8 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
             out,
             "! {} sets what needs approval, so it is off until you approve it  \
              → run `jiyu setup` in {}",
-            escaped(&project.file),
-            escaped(&project.root)
+            printable(&project.file),
+            printable(&project.root)
         );
     }
     if !problems.is_empty()
@@ -189,7 +189,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
                 let mut row = Row::new([
                     format!("port {}", server.port),
                     format!("pid {}", server.pid),
-                    escaped(&server.process_name),
+                    printable(&server.process_name),
                 ]);
                 row.notes.push(server.reason.clone());
                 row
@@ -243,7 +243,7 @@ fn first_label(url: &str) -> &str {
 
 fn branch_now(now: &jiyu_api::BranchNow) -> String {
     match now {
-        jiyu_api::BranchNow::Branch { name } => format!("(now on {})", escaped(name)),
+        jiyu_api::BranchNow::Branch { name } => format!("(now on {})", printable(name)),
         jiyu_api::BranchNow::Detached => "(now detached)".to_owned(),
     }
 }
@@ -831,5 +831,34 @@ mod tests {
         assert!(!out.contains('\u{1b}'), "{out:?}");
         assert!(!out.contains('\r'), "{out:?}");
         assert!(out.contains("x\\u{1b}[2J\\u{d}y"), "{out:?}");
+    }
+
+    #[test]
+    fn names_in_any_script_are_printed_as_they_are() {
+        let mut servers = monorepo();
+        servers.running[0].place.repo = Some("ショップ".into());
+        servers.running[0].place.branch = Some("機能/検索".into());
+        servers.running[1].place.worktree = None;
+        servers.running[1].place.dir = "/src/café".into();
+        servers.excluded = vec![excluded(9, 3001, "サーバー", "x", Whose::User)];
+        let out = ls(&servers, true);
+        for name in ["ショップ", "機能/検索", "/src/café", "サーバー"] {
+            assert!(out.contains(name), "{name} in {out}");
+        }
+        assert!(!out.contains("\\u{"), "{out}");
+    }
+
+    #[test]
+    fn characters_that_change_how_a_name_looks_stay_escaped() {
+        let mut servers = monorepo();
+        servers.running[0].place.repo = Some("shop\u{202e}abc".into());
+        servers.running[0].place.branch = Some("main\u{200b}\u{2028}\u{85}".into());
+        let out = ls(&servers, true);
+        assert!(out.contains("shop\\u{202e}abc"), "{out:?}");
+        assert!(out.contains("main\\u{200b}\\u{2028}\\u{85}"), "{out:?}");
+        assert!(
+            !out.contains(['\u{202e}', '\u{200b}', '\u{2028}', '\u{85}']),
+            "{out:?}"
+        );
     }
 }

@@ -168,18 +168,33 @@ fn sentence(kind: Kind) -> &'static str {
     }
 }
 
-pub(crate) fn escaped(text: &str) -> String {
+fn escaped(text: &str) -> String {
+    escaped_where(text, |c| !matches!(c, ' '..='~'))
+}
+
+pub(crate) fn printable(text: &str) -> String {
+    escaped_where(text, |c| c.is_control() || disguises(c) || hidden(c))
+}
+
+fn escaped_where(text: &str, escapes: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let _ = write!(out, "{}", c.escape_unicode());
-            }
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if escapes(c) {
+            let _ = write!(out, "{}", c.escape_unicode());
+        } else {
+            out.push(c);
         }
     }
     out
+}
+
+fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}' | '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn disguises(c: char) -> bool {
@@ -303,6 +318,15 @@ mod tests {
         assert_eq!(escaped("x\u{200b}y\rz"), "x\\u{200b}y\\u{d}z");
         assert!(disguises('\u{200b}') && disguises('\u{feff}') && disguises('\u{202a}'));
         assert!(!disguises('é') && !disguises('あ'));
+    }
+
+    #[test]
+    fn printable_keeps_every_script_and_escapes_what_changes_the_display() {
+        assert_eq!(printable("ショップ/café \\"), "ショップ/café \\\\");
+        assert_eq!(
+            printable("a\u{1b}b\u{7f}c\u{85}d\u{202e}e\u{200b}f\u{ad}g\u{2028}h\u{e0041}"),
+            "a\\u{1b}b\\u{7f}c\\u{85}d\\u{202e}e\\u{200b}f\\u{ad}g\\u{2028}h\\u{e0041}"
+        );
     }
 
     #[test]
