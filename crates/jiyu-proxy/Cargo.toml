@@ -15,7 +15,7 @@ arc-swap.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1", "http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "aws-lc-rs", "tls12"] }
-hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "server-graceful", "tokio"] }
 libc.workspace = true
 rustls.workspace = true
 thiserror.workspace = true

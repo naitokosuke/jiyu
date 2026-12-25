@@ -59,7 +59,28 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                 let Ok(tls) = acceptor.accept(stream).await else {
                     return;
                 };
-                let service = service_fn(|req: Request<Incoming>| async move {
+                let service = service_fn(|mut req: Request<Incoming>| async move {
+                    if req.uri().path() == "/switch" {
+                        let on_upgrade = hyper::upgrade::on(&mut req);
+                        tokio::spawn(async move {
+                            let mut io = TokioIo::new(on_upgrade.await.unwrap());
+                            let mut buf = [0u8; 64];
+                            let n = io.read(&mut buf).await.unwrap_or(0);
+                            io.write_all(&buf[..n]).await.unwrap();
+                        });
+                        let mut res = Response::new(Full::new(Bytes::new()));
+                        *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                        let headers = res.headers_mut();
+                        headers.insert("connection", "upgrade, x-api-hop".parse().unwrap());
+                        headers.insert("upgrade", "websocket".parse().unwrap());
+                        headers.insert("x-api-hop", "1".parse().unwrap());
+                        headers.insert("keep-alive", "timeout=5".parse().unwrap());
+                        headers.insert(
+                            "sec-websocket-accept",
+                            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".parse().unwrap(),
+                        );
+                        return Ok::<_, Infallible>(res);
+                    }
                     let shown = |name| {
                         req.headers()
                             .get(name)
@@ -82,6 +103,7 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), service)
+                    .with_upgrades()
                     .await;
             });
         }
@@ -222,6 +244,40 @@ async fn a_websocket_the_domain_does_not_switch_to_gets_its_ordinary_answer() {
     let res = sender.send_request(handshake).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(text(res).await, "origin=(none)\nreferer=(none)\n");
+}
+
+#[tokio::test]
+async fn a_switching_protocols_answer_reaches_the_browser_without_hop_by_hop_headers() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+
+    let handshake = Request::get("/switch")
+        .header("host", "localhost")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(handshake).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(res.headers()["connection"], "upgrade");
+    assert_eq!(res.headers()["upgrade"], "websocket");
+    assert_eq!(
+        res.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    assert!(res.headers().get("x-api-hop").is_none());
+    assert!(res.headers().get("keep-alive").is_none());
+
+    let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    io.write_all(b"frame").await.unwrap();
+    let mut buf = [0u8; 5];
+    io.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"frame");
 }
 
 #[tokio::test]
