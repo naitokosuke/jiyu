@@ -31,8 +31,8 @@ use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::limits::{
-    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Limits, Preface, Slots, accept, http1_builder,
-    http2_builder,
+    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Idle, Limits, Preface, Slots, accept, http1_builder,
+    http2_builder, until_idle,
 };
 use crate::routes::{Route, SharedRoutes};
 
@@ -52,6 +52,7 @@ const HOP_BY_HOP: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
+    "http2-settings",
 ];
 
 /// How long to wait for a dev server to accept a connection. On loopback a
@@ -909,12 +910,19 @@ async fn serve_connection(
 ) {
     let peer = conn.peer;
     let limits = proxy.limits;
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
     let served = if h2 {
-        http2_builder(&limits)
-            .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
-            .await
+        let idle = Idle::new();
+        let tracker = idle.clone();
+        let service = service_fn(move |req| {
+            let busy = tracker.busy();
+            let answer = handle(proxy.clone(), req, conn.clone());
+            async move { answer.await.map(|res| busy.until_answered(res)) }
+        });
+        let connection =
+            http2_builder(&limits).serve_connection(TokioIo::new(Preface::within(io, &limits)), service);
+        until_idle(connection, &idle, limits.header_read).await
     } else {
+        let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
         http1_builder(&limits)
             .serve_connection(TokioIo::new(io), service)
             .with_upgrades()
@@ -1608,8 +1616,29 @@ fn hops(headers: &HeaderMap) -> u32 {
 }
 
 pub(crate) fn wants_upgrade(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::UPGRADE)
+    upgrade_protocols(headers).is_some()
         && connection_tokens(headers).any(|t| t.eq_ignore_ascii_case("upgrade"))
+}
+
+fn upgrade_protocols(headers: &HeaderMap) -> Option<HeaderValue> {
+    let kept: Vec<&str> = headers
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|t| {
+            !t.is_empty()
+                && !t
+                    .split('/')
+                    .next()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("h2c"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&kept.join(", ")).ok()
 }
 
 fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
@@ -1625,14 +1654,14 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
         .collect();
-    let upgrade = headers.get(header::UPGRADE).cloned();
+    let upgrade = keep_upgrade.then(|| upgrade_protocols(headers)).flatten();
     for name in named {
         headers.remove(name);
     }
     for name in HOP_BY_HOP {
         headers.remove(*name);
     }
-    if keep_upgrade && let Some(upgrade) = upgrade {
+    if let Some(upgrade) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, upgrade);
     }
@@ -1672,12 +1701,28 @@ const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-ssl",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-original-forwarded-for",
+    "x-remote-addr",
+    "x-originating-ip",
+    "x-proxyuser-ip",
+    "x-forwarded-user",
+    "x-forwarded-client-cert",
 ];
+
+fn claims_client_identity(name: &HeaderName) -> bool {
+    let name = name.as_str().replace(['_', '.'], "-");
+    CLIENT_FORWARDING.contains(&name.as_str())
+}
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     if !peer.ip().to_canonical().is_loopback() {
-        for name in CLIENT_FORWARDING {
-            headers.remove(*name);
+        let claimed: Vec<HeaderName> = headers
+            .keys()
+            .filter(|name| claims_client_identity(name))
+            .cloned()
+            .collect();
+        for name in claimed {
+            headers.remove(name);
         }
     }
     let mut chain: Vec<&str> = headers
@@ -2095,6 +2140,46 @@ mod tests {
     }
 
     #[test]
+    fn a_lan_peer_cannot_slip_identity_headers_past_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "X_Forwarded_For",
+            "X.Forwarded.For",
+            "X-Forwarded_For",
+            "X_Real_IP",
+            "True.Client.IP",
+            "X-Original-Forwarded-For",
+            "X-Remote-Addr",
+            "X-Originating-IP",
+            "X-ProxyUser-IP",
+            "X-Forwarded-User",
+            "X-Forwarded-Client-Cert",
+            "X_Forwarded_Client_Cert",
+        ] {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("127.0.0.1"),
+            );
+        }
+        headers.insert("accept", HeaderValue::from_static("text/html"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_identity_headers_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x_real_ip", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("x-originating-ip", HeaderValue::from_static("10.0.0.9"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([127, 0, 0, 1], 50000)));
+        assert_eq!(header_text(&headers, "x_real_ip"), Some("10.0.0.9"));
+        assert_eq!(header_text(&headers, "x-originating-ip"), Some("10.0.0.9"));
+    }
+
+    #[test]
     fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
         let mut headers = sent_by_client();
         let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
@@ -2116,7 +2201,7 @@ mod tests {
                 header_text(&headers, "x-forwarded-prefix"),
                 Some("//evil.example")
             );
-            assert_eq!(headers.len(), CLIENT_FORWARDING.len());
+            assert_eq!(headers.keys_len(), sent_by_client().keys_len());
         }
     }
 
