@@ -28,7 +28,7 @@ jobs:
         with:
           rustflags: ""
           cache: false
-      - uses: taiki-e/install-action@v2.91.4
+      - uses: taiki-e/install-action@v2.91.7
         with:
           tool: cargo-deny
       - run: cargo deny --log-level error check
