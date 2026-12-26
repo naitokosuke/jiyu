@@ -22,6 +22,7 @@ pub enum Reason {
     OtherOrigin,
     Wildcard,
     NoCredentials,
+    SeveralOrigins,
 }
 
 impl Reason {
@@ -39,6 +40,9 @@ impl Reason {
             }
             Reason::NoCredentials => format!(
                 "the answer allows {origin} but not with cookies (no `Access-Control-Allow-Credentials: true`)"
+            ),
+            Reason::SeveralOrigins => format!(
+                "the answer names {origin} among several origins, and the browser accepts only a header that names exactly one"
             ),
         }
     }
@@ -82,6 +86,9 @@ pub fn diagnose(exchange: &Exchange) -> Verdict {
             } else {
                 Verdict::Allowed
             }
+        }
+        Some(list) if list.split(',').any(|origin| origin.trim() == exchange.origin) => {
+            refused(Reason::SeveralOrigins)
         }
         Some(_) => refused(Reason::OtherOrigin),
     }
@@ -277,6 +284,17 @@ mod tests {
             )
         );
         assert_eq!(diagnose(&cross(Some("null"))), refused(Reason::OtherOrigin, &[]));
+    }
+
+    #[test]
+    fn a_list_that_names_the_page_is_refused_for_naming_several() {
+        assert_eq!(
+            diagnose(&cross(Some("https://main.shop.localhost, http://localhost:3000"))),
+            refused(Reason::SeveralOrigins, &["http://localhost:3000"])
+        );
+        let said = Reason::SeveralOrigins.explain(PAGE, 200);
+        assert!(said.contains(PAGE), "{said}");
+        assert!(said.contains("exactly one"), "{said}");
     }
 
     #[test]
