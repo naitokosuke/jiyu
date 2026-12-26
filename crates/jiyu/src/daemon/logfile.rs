@@ -46,7 +46,7 @@ pub fn tail(path: &Path, lines: usize) -> std::io::Result<(Vec<String>, u64)> {
     loop {
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
+        if read == 0 || !line.ends_with(b"\n") {
             break;
         }
         at += read as u64;
@@ -135,6 +135,20 @@ fn text(line: &[u8]) -> String {
 mod tests {
     use super::*;
     use tokio_stream::StreamExt;
+
+    #[test]
+    fn a_line_still_being_written_is_left_for_when_it_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        std::fs::write(&path, "one\ntw").unwrap();
+        let (shown, at) = tail(&path, 2).unwrap();
+        assert_eq!(shown, ["one"]);
+        assert_eq!(at, 4);
+
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"o\n").unwrap();
+        assert_eq!(lines_from(&path, at).unwrap(), (vec!["two".to_owned()], 8));
+    }
 
     #[test]
     fn the_tail_is_the_last_lines_and_where_the_file_ends() {

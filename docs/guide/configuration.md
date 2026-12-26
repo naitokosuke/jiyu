@@ -186,6 +186,7 @@ jiyu は、上流が返した `Access-Control-Allow-Origin` を、ブラウザ�
 `Origin` も `Referer` も持たない要求 (curl やサーバー間の通信) と、WebSocket の昇格は、そのまま通します。
 
 差し替えが働くのは、jiyu 自身が配っている名前のページからの要求に限ります。
+そのページも、要求先と同じプロジェクトの名前であることを求めます。
 `*.localhost` はどのサイトからでも到達でき、証明書も信頼されています。
 外部のページからの要求にまで API が期待するオリジンを名乗ると、その応答を相手に読ませてしまいます。
 どこから来た要求かは、`Origin` があれば `Origin` で、無ければ `Referer` で判断します。
@@ -219,7 +220,7 @@ Vite や Storybook のように、どれもプロセス名が `node` になる�
 デバッガのポートは HTTP と WebSocket を話すため、応答確認を通ってしまいます。
 そのままでは、`--inspect` を付けて起動した開発サーバーが二つの URL を持つことになるためです。
 
-登録したコマンドが自分の下で起動したプロセスの、OS が選んだポート (49152 から 65535) も、記述しなくても対象外です。
+登録したコマンドが自分の下で起動したプロセスの、OS が選んだポート (macOS では 49152 から 65535、Linux では 32768 から 60999) も、記述しなくても対象外です。
 `wrangler dev` が `workerd` とつなぐのに使うポートがこれに当たり、URL は Wrangler が示す 8787 の一つになります。
 `jiyu ls --all` には、`` a port the OS picked for a process `wrangler dev` started below it `` のように出ます。
 そのポートを開きたい場合は、[結び付け](commands.md#jiyu-register-port-json)で URL を得てください。

@@ -56,21 +56,30 @@ impl Cause {
             // is what tells a crash loop from a machine that was asleep, and
             // the log because the panic that explains it is only there (#80).
             Self::CrashLoop(crashing) => format!(
-                "The daemon started {} times in {} and launchd has stopped restarting it; \
+                "The daemon started {} times in {} and {} has stopped restarting it; \
                  `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.",
                 crashing.starts,
                 starts::seconds(crashing.within),
+                service::MANAGER,
             ),
             Self::NeverInstalled => NOT_SET_UP.to_owned(),
-            Self::Declined => DECLINED.to_owned(),
-            Self::NotLoaded => "The daemon is registered to start at login and launchd is not \
-                                holding the job, so nothing starts it. `jiyu doctor --fix` hands \
-                                it to launchd again."
-                .to_owned(),
-            Self::LoadedAndSilent => "launchd holds the daemon's job and nothing answers on the \
-                                      socket, so the daemon is either starting now or has just \
-                                      stopped. `jiyu doctor --fix` puts one back if it stays silent."
-                .to_owned(),
+            Self::Declined => format!(
+                "You turned down starting jiyu at login in `jiyu init`, so nothing starts the daemon, \
+                 and without {} jiyu has no ports 80 and 443 to give out URLs on. \
+                 `jiyu doctor --fix` turns it on.",
+                service::MANAGER,
+            ),
+            Self::NotLoaded => format!(
+                "The daemon is registered to start at login and {manager} is not holding the job, \
+                 so nothing starts it. `jiyu doctor --fix` hands it to {manager} again.",
+                manager = service::MANAGER,
+            ),
+            Self::LoadedAndSilent => format!(
+                "{} holds the daemon's job and nothing answers on the socket, so the daemon is \
+                 either starting now or has just stopped. `jiyu doctor --fix` puts one back if it \
+                 stays silent.",
+                service::MANAGER,
+            ),
         }
     }
 }
@@ -124,10 +133,6 @@ fn cause(crashing: Option<Crashing>, installed: Installed, loaded: impl FnOnce()
 pub const NOT_SET_UP: &str =
     "jiyu is not set up on this machine yet. Run `jiyu init`; it asks before each step.";
 
-pub const DECLINED: &str = "You turned down starting jiyu at login in `jiyu init`, so nothing starts the daemon, \
-                            and without launchd jiyu has no ports 80 and 443 to give out URLs on. \
-                            `jiyu doctor --fix` turns it on.";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Installed {
     Yes,
@@ -166,6 +171,28 @@ mod tests {
             cause(None, Installed::Yes, || false),
             cause(None, Installed::Yes, || true),
         ]
+    }
+
+    #[test]
+    fn the_service_manager_this_os_has_is_the_one_named() {
+        for cause in [
+            Cause::CrashLoop(crashing()),
+            Cause::Declined,
+            Cause::NotLoaded,
+            Cause::LoadedAndSilent,
+        ] {
+            let said = cause.say();
+            assert!(said.contains(service::MANAGER), "{said}");
+            assert_eq!(said.contains("launchd"), !cfg!(target_os = "linux"), "{said}");
+        }
+        assert_eq!(
+            service::MANAGER,
+            if cfg!(target_os = "linux") {
+                "systemd"
+            } else {
+                "launchd"
+            }
+        );
     }
 
     #[test]

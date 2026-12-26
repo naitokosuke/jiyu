@@ -97,12 +97,20 @@ pub fn forget() -> io::Result<Result<(), String>> {
 
 pub fn is_active() -> bool {
     Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", UNIT])
+        .args(["--user", "show", "--property=ActiveState", "--value", UNIT])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && holds_the_daemon(String::from_utf8_lossy(&out.stdout).trim())
+        })
+}
+
+fn holds_the_daemon(active_state: &str) -> bool {
+    matches!(
+        active_state,
+        "active" | "activating" | "reloading" | "refreshing" | "deactivating"
+    )
 }
 
 fn systemctl(args: &[&str]) -> io::Result<Result<(), String>> {
@@ -300,6 +308,20 @@ fn grant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unit_waiting_out_restart_sec_still_holds_the_daemon() {
+        assert!(holds_the_daemon("active"));
+        assert!(
+            holds_the_daemon("activating"),
+            "activating (auto-restart): systemd starts it again after RestartSec"
+        );
+        assert!(holds_the_daemon("reloading"));
+        assert!(holds_the_daemon("deactivating"));
+        assert!(!holds_the_daemon("inactive"));
+        assert!(!holds_the_daemon("failed"));
+        assert!(!holds_the_daemon(""));
+    }
 
     fn unit() -> Unit {
         Unit {

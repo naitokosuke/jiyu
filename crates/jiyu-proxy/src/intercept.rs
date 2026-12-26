@@ -44,6 +44,7 @@ use crate::owner::OwnerCheck;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEAF_LIMIT: usize = 256;
+const CA_RECHECK: Duration = Duration::from_secs(3);
 
 /// The CAs a server outside this machine is checked against, in PEM.
 pub type Roots = Arc<dyn Fn() -> io::Result<String> + Send + Sync>;
@@ -53,8 +54,6 @@ pub struct Intercept {
     /// every `CONNECT` so that a config changed or approved since counts
     /// from the next connection on.
     pub is_target: Box<dyn Fn(&str) -> bool + Send + Sync>,
-    /// The browser's CA, which `jiyu browser` makes; read when the first
-    /// target is asked for.
     pub ca_dir: PathBuf,
     /// The CAs the real domains are checked against, in PEM; read when
     /// the first target is asked for.
@@ -74,6 +73,7 @@ struct State {
 struct Leaves {
     authority: Authority,
     issued: HashMap<String, jiyu_pki::ca::Leaf>,
+    checked: Instant,
 }
 
 type Upstream = tokio::sync::Mutex<Option<SendRequest<Body>>>;
@@ -181,23 +181,47 @@ impl State {
     /// domain to a plain tunnel: the browser still works, without the
     /// interception, and the log says why once.
     fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
+        self.leaf_for_at(host, Instant::now())
+    }
+
+    fn leaf_for_at(&self, host: &str, now: Instant) -> Option<Arc<CertifiedKey>> {
         let mut leaves = self
             .leaves
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if leaves.is_none() {
+        let due = leaves
+            .as_ref()
+            .is_none_or(|leaves| now.saturating_duration_since(leaves.checked) >= CA_RECHECK);
+        if due {
             match Authority::load(&self.parts.ca_dir) {
-                Ok(authority) => {
-                    *leaves = Some(Leaves {
-                        authority,
-                        issued: HashMap::new(),
-                    });
-                }
-                Err(err) => {
-                    if !self.unreadable_ca_said.swap(true, Ordering::Relaxed) {
-                        tracing::warn!(%err, %host, "the browser's CA cannot be read, so nothing is intercepted; `jiyu browser` makes it");
+                Ok(authority) => match leaves.as_mut() {
+                    Some(kept)
+                        if kept.authority.root() == authority.root()
+                            && kept.authority.intermediate() == authority.intermediate() =>
+                    {
+                        kept.checked = now;
                     }
-                    return None;
+                    kept => {
+                        if kept.is_some() {
+                            tracing::info!(
+                                "the browser's CA was made again, so intercepted domains now get certificates under the new one"
+                            );
+                        }
+                        *leaves = Some(Leaves {
+                            authority,
+                            issued: HashMap::new(),
+                            checked: now,
+                        });
+                    }
+                },
+                Err(err) => {
+                    let Some(kept) = leaves.as_mut() else {
+                        if !self.unreadable_ca_said.swap(true, Ordering::Relaxed) {
+                            tracing::warn!(%err, %host, "the browser's CA cannot be read, so nothing is intercepted; `jiyu browser` makes it");
+                        }
+                        return None;
+                    };
+                    kept.checked = now;
                 }
             }
         }
@@ -360,8 +384,7 @@ impl State {
         let Some(presented) = presented else {
             return false;
         };
-        self.proxy.present(host, headers, presented);
-        true
+        self.proxy.present(host, headers, presented)
     }
 
     async fn send(
@@ -392,10 +415,7 @@ impl State {
             Err(_) => return Err("it did not answer".to_owned()),
         };
         let name = ServerName::try_from(host.to_owned()).map_err(|err| err.to_string())?;
-        let tls = TlsConnector::from(config)
-            .connect(name, tcp)
-            .await
-            .map_err(|err| err.to_string())?;
+        let tls = shake_hands(config, name, tcp).await?;
         let (sender, conn) = hyper::client::conn::http1::Builder::new()
             .max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
             .handshake(TokioIo::new(tls))
@@ -408,6 +428,17 @@ impl State {
         });
         Ok(sender)
     }
+}
+
+async fn shake_hands(
+    config: Arc<ClientConfig>,
+    name: ServerName<'static>,
+    tcp: TcpStream,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, TlsConnector::from(config).connect(name, tcp))
+        .await
+        .map_err(|_| "its TLS handshake did not finish".to_owned())?
+        .map_err(|err| err.to_string())
 }
 
 /// The host and port of a `CONNECT`, with an IPv6 literal unbracketed.
@@ -502,6 +533,53 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_ca_made_again_is_followed_and_one_that_cannot_be_read_keeps_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("browser-ca");
+        jiyu_pki::ca::generate_browser(&ca).unwrap();
+        let state = state(&ca);
+        let start = Instant::now();
+        let issued_under = |leaf: &Arc<CertifiedKey>| leaf.cert[1].clone();
+
+        let first = state
+            .leaf_for_at("api.example.com", start)
+            .expect("a certificate");
+        let old = Authority::load(&ca).unwrap().intermediate().clone();
+        assert_eq!(issued_under(&first), old);
+
+        std::fs::remove_dir_all(&ca).unwrap();
+        jiyu_pki::ca::generate_browser(&ca).unwrap();
+        let new = Authority::load(&ca).unwrap().intermediate().clone();
+        assert_ne!(new, old);
+
+        let soon = state
+            .leaf_for_at("api.example.com", start)
+            .expect("a certificate");
+        assert!(
+            Arc::ptr_eq(&first, &soon),
+            "the CA is looked at again only now and then"
+        );
+
+        let said = crate::logged::lines_about("the browser's CA was made again", || {
+            let later = state
+                .leaf_for_at("api.example.com", start + CA_RECHECK)
+                .expect("a certificate");
+            assert_eq!(
+                issued_under(&later),
+                new,
+                "the leaf is issued again under the new CA"
+            );
+        });
+        assert_eq!(said, 1);
+
+        std::fs::remove_dir_all(&ca).unwrap();
+        let kept = state
+            .leaf_for_at("auth.example.com", start + CA_RECHECK * 2)
+            .expect("the CA already loaded keeps being used");
+        assert_eq!(issued_under(&kept), new);
+    }
+
+    #[test]
     fn past_the_limit_the_kept_certificates_are_dropped_and_each_domain_still_gets_one() {
         let dir = tempfile::tempdir().unwrap();
         jiyu_pki::ca::generate_browser(dir.path()).unwrap();
@@ -579,6 +657,30 @@ mod tests {
         let pem = cert.cert.pem();
         let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
         assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_real_domain_that_takes_the_connection_and_never_answers_the_handshake_is_given_up_on() {
+        let pem = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .unwrap()
+            .cert
+            .pem();
+        let config = client_config(Arc::new(move || Ok(pem.clone()))).await.unwrap();
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = TcpStream::connect(silent.local_addr().unwrap()).await.unwrap();
+
+        let started = tokio::time::Instant::now();
+        let shaken = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT * 2,
+            shake_hands(config, ServerName::try_from("localhost").unwrap(), tcp),
+        )
+        .await
+        .expect("a handshake nobody answers is given up on, not waited for forever");
+        let Err(err) = shaken else {
+            panic!("a handshake nobody answers opened a connection");
+        };
+        assert_eq!(err, "its TLS handshake did not finish");
+        assert!(started.elapsed() >= HANDSHAKE_TIMEOUT);
     }
 }
 

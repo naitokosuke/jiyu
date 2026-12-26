@@ -3,6 +3,8 @@ use std::fmt::Write;
 use jiyu_api::{Place, Servers};
 use jiyu_core::health::{Item, Reach};
 
+use crate::setup::printable;
+
 /// Whoever else is listening on a held number. macOS lets a later
 /// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
 /// by default, so `vite --host` believes it has the port while every
@@ -10,6 +12,13 @@ use jiyu_core::health::{Item, Reach};
 /// server anything is wrong, which is why jiyu has to.
 pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedServer> {
     servers.excluded.iter().find(|server| server.port == port)
+}
+
+pub fn held_for(servers: &Servers, port: u16, project: &str) -> bool {
+    servers
+        .reserved
+        .iter()
+        .any(|row| row.port == port && row.project == project && row.standing == jiyu_api::Standing::Held)
 }
 
 /// The URLs are shared only while the row for it is not failing; a failing
@@ -109,10 +118,10 @@ pub(crate) fn title_of(item: &str) -> &str {
 pub(crate) fn place_cells(place: &Place) -> [String; 2] {
     match (&place.worktree, &place.branch) {
         (Some(_), branch) => [
-            place.repo.as_deref().unwrap_or("-").to_owned(),
-            branch.as_deref().unwrap_or("(detached)").to_owned(),
+            printable(place.repo.as_deref().unwrap_or("-")),
+            printable(branch.as_deref().unwrap_or("(detached)")),
         ],
-        (None, _) => [place.dir.clone(), String::new()],
+        (None, _) => [printable(&place.dir), String::new()],
     }
 }
 

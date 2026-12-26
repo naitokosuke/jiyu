@@ -31,8 +31,8 @@ use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
 use crate::limits::{
-    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Limits, Preface, Slots, accept, http1_builder,
-    http2_builder,
+    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Idle, Limits, Preface, Slots, accept, http1_builder,
+    http2_builder, until_idle,
 };
 use crate::routes::{Route, SharedRoutes};
 
@@ -52,6 +52,7 @@ const HOP_BY_HOP: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
+    "http2-settings",
 ];
 
 /// How long to wait for a dev server to accept a connection. On loopback a
@@ -120,6 +121,7 @@ pub struct Proxy {
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
+    local_addresses: arc_swap::ArcSwapOption<Vec<std::net::IpAddr>>,
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
@@ -183,6 +185,7 @@ impl Proxy {
             announced: Mutex::new(HashSet::new()),
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            local_addresses: arc_swap::ArcSwapOption::empty(),
             outside: outside::Outside::default(),
             tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
@@ -199,6 +202,17 @@ impl Proxy {
 
     fn answers_for(&self, host: &str) -> bool {
         self.tld.covers(host) || is_loopback(host)
+    }
+
+    pub fn answer_only_on(&self, addresses: Vec<std::net::IpAddr>) {
+        self.local_addresses.store(Some(Arc::new(addresses)));
+    }
+
+    fn answers_on(&self, local: std::io::Result<SocketAddr>) -> bool {
+        match &*self.local_addresses.load() {
+            None => true,
+            Some(addresses) => local.is_ok_and(|local| addresses.contains(&local.ip())),
+        }
     }
 
     pub fn close_connections(&self) {
@@ -343,6 +357,13 @@ impl Proxy {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         decide::page_host(origin, |port| plain_pages.contains(&port))
             .is_some_and(|host| self.routes.load().get(&host).is_some())
+    }
+
+    pub(crate) fn serves_for(&self, page: &str, host: &str) -> bool {
+        let project_of = jiyu_core::rewrite::project_of;
+        self.serves(page)
+            && decide::origin_host(page)
+                .is_some_and(|page| project_of(&page).is_some() && project_of(&page) == project_of(host))
     }
 
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
@@ -632,16 +653,26 @@ impl Drop for PlainPages {
 /// 307 keeps the method and is not cached, so nothing lingers in the
 /// browser if jiyu is removed and something else takes port 80.
 pub async fn serve_redirect(listener: TcpListener) {
-    answer_each(listener, Limits::default(), watch::channel(false).1, |req| {
-        std::future::ready(redirect_to_https(&req))
-    })
+    answer_each(
+        listener,
+        Limits::default(),
+        watch::channel(false).1,
+        |_| true,
+        |req| std::future::ready(redirect_to_https(&req)),
+    )
     .await;
 }
 
 pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
-    answer_each(listener, proxy.limits, proxy.closed(), |req| {
-        std::future::ready(redirect_to_https(&req))
-    })
+    let limits = proxy.limits;
+    let closed = proxy.closed();
+    answer_each(
+        listener,
+        limits,
+        closed,
+        move |local| proxy.answers_on(local),
+        |req| std::future::ready(redirect_to_https(&req)),
+    )
     .await;
 }
 
@@ -653,11 +684,17 @@ pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
     let closed = proxy.closed();
-    answer_each(listener, limits, closed, move |req| {
-        let proxy = proxy.clone();
-        let project = project.clone();
-        async move { answer_reserved(req, &proxy, port, &project).await }
-    })
+    answer_each(
+        listener,
+        limits,
+        closed,
+        |_| true,
+        move |req| {
+            let proxy = proxy.clone();
+            let project = project.clone();
+            async move { answer_reserved(req, &proxy, port, &project).await }
+        },
+    )
     .await;
 }
 
@@ -710,8 +747,13 @@ async fn posted_form(req: Request<Incoming>) -> Option<String> {
     String::from_utf8(collected.to_bytes().to_vec()).ok()
 }
 
-async fn answer_each<F, A>(listener: TcpListener, limits: Limits, closed: watch::Receiver<bool>, answer: F)
-where
+async fn answer_each<F, A>(
+    listener: TcpListener,
+    limits: Limits,
+    closed: watch::Receiver<bool>,
+    admits: impl Fn(std::io::Result<SocketAddr>) -> bool,
+    answer: F,
+) where
     F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
     A: Future<Output = Response<Body>> + Send + 'static,
 {
@@ -719,6 +761,10 @@ where
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !admits(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let answer = answer.clone();
         let closed = closed.clone();
         tokio::spawn(until_closed(
@@ -807,6 +853,10 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !proxy.answers_on(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         let closed = proxy.closed();
@@ -860,12 +910,19 @@ async fn serve_connection(
 ) {
     let peer = conn.peer;
     let limits = proxy.limits;
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
     let served = if h2 {
-        http2_builder(&limits)
-            .serve_connection(TokioIo::new(Preface::within(io, &limits)), service)
-            .await
+        let idle = Idle::new();
+        let tracker = idle.clone();
+        let service = service_fn(move |req| {
+            let busy = tracker.busy();
+            let answer = handle(proxy.clone(), req, conn.clone());
+            async move { answer.await.map(|res| busy.until_answered(res)) }
+        });
+        let connection =
+            http2_builder(&limits).serve_connection(TokioIo::new(Preface::within(io, &limits)), service);
+        until_idle(connection, &idle, limits.header_read).await
     } else {
+        let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
         http1_builder(&limits)
             .serve_connection(TokioIo::new(io), service)
             .with_upgrades()
@@ -1002,7 +1059,7 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            if !proxy.serves(provenance) {
+            if !proxy.serves_for(provenance, host) {
                 return None;
             }
             // The user's own settings first: they are what the user wrote
@@ -1020,6 +1077,7 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     let converted = proxy.convert_request(host, &mut parts);
+    let mut origin_presented = false;
     if converted.is_none()
         && let Some(rewrite) = &rewrite
     {
@@ -1029,7 +1087,7 @@ async fn forward(
             header_text(&parts.headers, header::REFERER),
         );
         if let Some(presented) = presented {
-            proxy.present(host, &mut parts.headers, presented);
+            origin_presented = proxy.present(host, &mut parts.headers, presented);
         }
     }
     let mut template = Template::new(parts, authority, upgrade, &conn, hops);
@@ -1155,7 +1213,7 @@ async fn forward(
     }
     if let Some(converted) = &converted {
         converted.answer(res.headers_mut());
-    } else if (rewrite.is_some() || allow_cors.is_some())
+    } else if (origin_presented || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -1418,7 +1476,7 @@ fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
 }
 
 impl Proxy {
-    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) {
+    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) -> bool {
         let record = presented.apply(|which, value| {
             let name = match which {
                 decide::Header::Origin => header::ORIGIN,
@@ -1429,6 +1487,7 @@ impl Proxy {
             }
         });
         self.note_rewrite(host, &record);
+        record.origin.presented().is_some()
     }
 
     fn note_rewrite(&self, host: &str, record: &decide::Record) {
@@ -1508,9 +1567,22 @@ impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
-            decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
-            decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
-            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
+            decide::Outcome::Kept(sent) => write!(f, "{} (kept)", Unqueried(sent)),
+            decide::Outcome::Changed { sent, presented } => {
+                write!(f, "{} -> {}", Unqueried(sent), Unqueried(presented))
+            }
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {}", Unqueried(presented)),
+        }
+    }
+}
+
+struct Unqueried<'a>(&'a str);
+
+impl std::fmt::Display for Unqueried<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('?') {
+            Some((before, _)) => write!(f, "{before}?…"),
+            None => f.write_str(self.0),
         }
     }
 }
@@ -1544,8 +1616,29 @@ fn hops(headers: &HeaderMap) -> u32 {
 }
 
 pub(crate) fn wants_upgrade(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::UPGRADE)
+    upgrade_protocols(headers).is_some()
         && connection_tokens(headers).any(|t| t.eq_ignore_ascii_case("upgrade"))
+}
+
+fn upgrade_protocols(headers: &HeaderMap) -> Option<HeaderValue> {
+    let kept: Vec<&str> = headers
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|t| {
+            !t.is_empty()
+                && !t
+                    .split('/')
+                    .next()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("h2c"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&kept.join(", ")).ok()
 }
 
 fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
@@ -1561,14 +1654,14 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
         .collect();
-    let upgrade = headers.get(header::UPGRADE).cloned();
+    let upgrade = keep_upgrade.then(|| upgrade_protocols(headers)).flatten();
     for name in named {
         headers.remove(name);
     }
     for name in HOP_BY_HOP {
         headers.remove(*name);
     }
-    if keep_upgrade && let Some(upgrade) = upgrade {
+    if let Some(upgrade) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, upgrade);
     }
@@ -1608,12 +1701,28 @@ const CLIENT_FORWARDING: &[&str] = &[
     "x-forwarded-ssl",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-original-forwarded-for",
+    "x-remote-addr",
+    "x-originating-ip",
+    "x-proxyuser-ip",
+    "x-forwarded-user",
+    "x-forwarded-client-cert",
 ];
+
+fn claims_client_identity(name: &HeaderName) -> bool {
+    let name = name.as_str().replace(['_', '.'], "-");
+    CLIENT_FORWARDING.contains(&name.as_str())
+}
 
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
     if !peer.ip().to_canonical().is_loopback() {
-        for name in CLIENT_FORWARDING {
-            headers.remove(*name);
+        let claimed: Vec<HeaderName> = headers
+            .keys()
+            .filter(|name| claims_client_identity(name))
+            .cloned()
+            .collect();
+        for name in claimed {
+            headers.remove(name);
         }
     }
     let mut chain: Vec<&str> = headers
@@ -1672,6 +1781,7 @@ pub(crate) fn splice(
         },
         closed,
     ));
+    strip_hop_by_hop(res.headers_mut(), true);
     let (parts, _) = res.into_parts();
     Response::from_parts(parts, empty())
 }
@@ -2031,6 +2141,46 @@ mod tests {
     }
 
     #[test]
+    fn a_lan_peer_cannot_slip_identity_headers_past_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "X_Forwarded_For",
+            "X.Forwarded.For",
+            "X-Forwarded_For",
+            "X_Real_IP",
+            "True.Client.IP",
+            "X-Original-Forwarded-For",
+            "X-Remote-Addr",
+            "X-Originating-IP",
+            "X-ProxyUser-IP",
+            "X-Forwarded-User",
+            "X-Forwarded-Client-Cert",
+            "X_Forwarded_Client_Cert",
+        ] {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("127.0.0.1"),
+            );
+        }
+        headers.insert("accept", HeaderValue::from_static("text/html"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_identity_headers_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x_real_ip", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("x-originating-ip", HeaderValue::from_static("10.0.0.9"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([127, 0, 0, 1], 50000)));
+        assert_eq!(header_text(&headers, "x_real_ip"), Some("10.0.0.9"));
+        assert_eq!(header_text(&headers, "x-originating-ip"), Some("10.0.0.9"));
+    }
+
+    #[test]
     fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
         let mut headers = sent_by_client();
         let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
@@ -2052,7 +2202,7 @@ mod tests {
                 header_text(&headers, "x-forwarded-prefix"),
                 Some("//evil.example")
             );
-            assert_eq!(headers.len(), CLIENT_FORWARDING.len());
+            assert_eq!(headers.keys_len(), sent_by_client().keys_len());
         }
     }
 
@@ -2138,6 +2288,22 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_rewrite_log_leaves_a_referers_query_out() {
+        let proxy = Proxy::new(crate::routes::shared(crate::Routes::default()));
+        let presented = jiyu_core::unified::present(
+            "http://localhost:3000",
+            None,
+            Some("https://main.shop.localhost/callback?code=SECRET&state=S"),
+        )
+        .unwrap();
+        let leaked = crate::logged::lines_about("SECRET", || {
+            let mut headers = HeaderMap::new();
+            proxy.present("main.shop.localhost", &mut headers, presented);
+        });
+        assert_eq!(leaked, 0, "a login's code stays out of daemon.log");
     }
 
     #[tokio::test(start_paused = true)]

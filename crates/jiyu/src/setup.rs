@@ -61,6 +61,12 @@ enum Unapprovable {
 impl std::fmt::Display for Unapprovable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Refused(refused) if matches!(refused.reason, crate::projectfile::Reason::Io(_)) => {
+                write!(
+                    f,
+                    "Not approved: {refused}. Fix that, then run `jiyu setup` again."
+                )
+            }
             Self::Refused(refused) => write!(
                 f,
                 "Not approved: {refused}. Make it a regular file of at most {} KiB in the worktree, then run `jiyu setup` again.",
@@ -163,17 +169,32 @@ fn sentence(kind: Kind) -> &'static str {
 }
 
 fn escaped(text: &str) -> String {
+    escaped_where(text, |c| !matches!(c, ' '..='~'))
+}
+
+pub(crate) fn printable(text: &str) -> String {
+    escaped_where(text, |c| c.is_control() || disguises(c) || hidden(c))
+}
+
+fn escaped_where(text: &str, escapes: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let _ = write!(out, "{}", c.escape_unicode());
-            }
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if escapes(c) {
+            let _ = write!(out, "{}", c.escape_unicode());
+        } else {
+            out.push(c);
         }
     }
     out
+}
+
+fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}' | '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 fn disguises(c: char) -> bool {
@@ -300,6 +321,15 @@ mod tests {
     }
 
     #[test]
+    fn printable_keeps_every_script_and_escapes_what_changes_the_display() {
+        assert_eq!(printable("ショップ/café \\"), "ショップ/café \\\\");
+        assert_eq!(
+            printable("a\u{1b}b\u{7f}c\u{85}d\u{202e}e\u{200b}f\u{ad}g\u{2028}h\u{e0041}"),
+            "a\\u{1b}b\\u{7f}c\\u{85}d\\u{202e}e\\u{200b}f\\u{ad}g\\u{2028}h\\u{e0041}"
+        );
+    }
+
+    #[test]
     fn values_in_the_summary_are_escaped_too() {
         let out = shown_unapproved("intercept = [\"evil\u{202e}moc.example\"]\n");
         assert!(out.contains("      evil\\u{202e}moc.example\n"), "{out}");
@@ -376,6 +406,22 @@ mod tests {
             assert!(out.starts_with("Not approved: jiyu does not read "), "{out}");
             assert!(out.contains(why), "{out}");
             assert!(!out.contains("hunter2"), "{out}");
+            assert!(out.contains("regular file of at most"), "{out}");
         }
+    }
+
+    #[test]
+    fn a_file_that_fails_to_read_is_not_told_to_become_a_regular_file() {
+        let out = Unapprovable::Refused(Refused {
+            path: "/src/shop/jiyu.toml".into(),
+            reason: crate::projectfile::Reason::Io(std::io::ErrorKind::PermissionDenied.into()),
+        })
+        .to_string();
+        assert!(
+            out.starts_with("Not approved: jiyu does not read /src/shop/jiyu.toml: "),
+            "{out}"
+        );
+        assert!(out.ends_with("Fix that, then run `jiyu setup` again."), "{out}");
+        assert!(!out.contains("regular file"), "{out}");
     }
 }

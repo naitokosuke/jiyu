@@ -397,3 +397,66 @@ async fn a_tls_connection_that_sends_nothing_is_closed_and_lets_the_next_one_in(
         assert_eq!(answered.ok(), Some(StatusCode::OK), "{case}");
     }
 }
+
+async fn h2_get(
+    tls: TlsStream<TcpStream>,
+    path: &str,
+) -> (
+    hyper::client::conn::http2::SendRequest<Empty<Bytes>>,
+    tokio::task::JoinHandle<()>,
+    Response<Incoming>,
+) {
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
+    let conn = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::get(format!("https://{HOST_NAME}{path}"))
+        .version(Version::HTTP_2)
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(req).await.unwrap();
+    (sender, conn, res)
+}
+
+#[tokio::test]
+async fn an_http2_connection_with_no_open_stream_gives_its_slot_back() {
+    let limits = Limits {
+        connections: 1,
+        header_read: Duration::from_millis(300),
+    };
+    let setup = https_proxy_limited(dev_server("127.0.0.1:0").await, limits).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (_sender, first, res) = h2_get(tls, "/echo").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    body_text(res).await;
+
+    let next = async {
+        let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+        let (_sender, _conn, res) = h2_get(tls, "/echo").await;
+        res.status()
+    };
+    let (closed, answered) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(5), first),
+        tokio::time::timeout(Duration::from_secs(5), next),
+    );
+    assert!(
+        closed.is_ok(),
+        "an idle connection that answers PINGs was left open"
+    );
+    assert_eq!(answered.ok(), Some(StatusCode::OK));
+}
+
+#[tokio::test]
+async fn an_http2_stream_in_progress_is_not_cut_for_idleness() {
+    let limits = Limits {
+        connections: 1,
+        header_read: Duration::from_millis(200),
+    };
+    let setup = https_proxy_limited(dev_server("127.0.0.1:0").await, limits).await;
+    let tls = connect(&setup, HOST_NAME, b"h2").await.unwrap();
+    let (_sender, _conn, res) = h2_get(tls, "/stream").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_text(res).await, "data: first\n\ndata: second\n\n");
+}

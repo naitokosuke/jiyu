@@ -19,6 +19,7 @@ pub enum Forward<'a> {
     /// The upstream as the config writes it, which is not an `http` or
     /// `https` URL with a host and nothing after its path.
     NotAUrl(&'a str),
+    Climbs,
 }
 
 /// The longest prefix covering the path wins, so `/api/auth` can go
@@ -36,7 +37,43 @@ pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) 
     let Some(base) = base(upstream) else {
         return Some(Forward::NotAUrl(upstream));
     };
-    Some(Forward::To(sent(base, &path[prefix.len()..], query)))
+    let rest = &path[prefix.len()..];
+    if climbs(rest) {
+        return Some(Forward::Climbs);
+    }
+    Some(Forward::To(sent(base, rest, query)))
+}
+
+fn climbs(rest: &str) -> bool {
+    decoded(rest.as_bytes())
+        .split(|&byte| byte == b'/' || byte == b'\\')
+        .map(|segment| segment.split(|&byte| byte == b';').next().unwrap_or(segment))
+        .any(|name| name == b"." || name == b"..")
+}
+
+fn decoded(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = match (byte, tail) {
+            (b'%', [high, low, ..]) => hex(*high).zip(hex(*low)),
+            _ => None,
+        };
+        if let Some((high, low)) = escaped {
+            out.push(16 * high + low);
+            rest = &tail[2..];
+        } else {
+            out.push(byte);
+            rest = tail;
+        }
+    }
+    out
+}
+
+fn hex(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|value| u8::try_from(value).ok())
 }
 
 fn sent(base: &str, rest: &str, query: Option<&str>) -> String {
@@ -57,8 +94,8 @@ fn longest<'a>(
 ) -> Option<(&'a str, &'a str)> {
     forwards
         .into_iter()
+        .filter(|(prefix, _)| prefix.starts_with('/'))
         .map(|(prefix, upstream)| (prefix.trim_end_matches('/'), upstream))
-        .filter(|(prefix, _)| prefix.is_empty() || prefix.starts_with('/'))
         .filter(|(prefix, _)| under(path, prefix))
         .max_by_key(|(prefix, _)| prefix.len())
 }
@@ -90,8 +127,7 @@ mod verification {
     use crate::unified::verification::{PATH, PREFIX, any_text, covers, trimmed};
 
     fn candidate(path: &[u8], prefix: &str) -> bool {
-        let prefix = trimmed(prefix.as_bytes());
-        (prefix.is_empty() || prefix[0] == b'/') && covers(path, prefix)
+        prefix.starts_with('/') && covers(path, trimmed(prefix.as_bytes()))
     }
 
     fn longest_candidate(forwards: &[(&str, &str)], path: &[u8]) -> Option<usize> {
@@ -183,6 +219,7 @@ mod tests {
         match target(forwards, asked)? {
             Forward::To(url) => Some(url),
             Forward::NotAUrl(upstream) => panic!("{upstream} is not a URL"),
+            Forward::Climbs => panic!("{asked} climbs"),
         }
     }
 
@@ -218,6 +255,20 @@ mod tests {
             sent(&kept, "/api").as_deref(),
             Some("https://dev-api.example.com/api")
         );
+    }
+
+    #[test]
+    fn an_empty_prefix_covers_nothing_and_a_slash_covers_everything() {
+        let empty = forwards(&[("", "https://dev-api.example.com")]);
+        for asked in ["/", "/cart", "/api/cart?x=1"] {
+            assert_eq!(sent(&empty, asked), None, "{asked}");
+        }
+        let slash = forwards(&[("/", "https://dev-api.example.com")]);
+        assert_eq!(
+            sent(&slash, "/cart?x=1").as_deref(),
+            Some("https://dev-api.example.com/cart?x=1")
+        );
+        assert_eq!(sent(&slash, "/").as_deref(), Some("https://dev-api.example.com/"));
     }
 
     #[test]
@@ -269,6 +320,57 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_would_climb_above_the_upstream_s_path_is_not_sent() {
+        let api = forwards(&[("/api", "https://dev-api.example.com/v1")]);
+        for asked in [
+            "/api/..",
+            "/api/../admin",
+            "/api/cart/../../admin?x=1",
+            "/api/./cart",
+            "/api/%2e%2e/admin",
+            "/api/%2E%2e/admin",
+            "/api/.%2e/admin",
+            "/api/%2e./admin",
+            "/api/%2e",
+            "/api/..%2fadmin",
+            "/api/..%2Fadmin",
+            "/api/..%5cadmin",
+            "/api/..\\admin",
+            "/api/cart\\..\\..\\admin",
+            "/api/..;/admin",
+            "/api/%2e%2e%3bx/admin",
+        ] {
+            assert_eq!(target(&api, asked), Some(Forward::Climbs), "{asked}");
+        }
+        let slash = forwards(&[("/", "https://dev-api.example.com/v1")]);
+        assert_eq!(target(&slash, "/../admin"), Some(Forward::Climbs));
+    }
+
+    #[test]
+    fn names_with_dots_in_them_are_sent() {
+        let api = forwards(&[("/api", "https://dev-api.example.com")]);
+        for rest in [
+            "/a..b",
+            "/...",
+            "/.well-known/openid-configuration",
+            "/v1.2/cart.json",
+            "/..a",
+            "/a..",
+            "/%2e%2e%2e",
+            "/a%2fb",
+            "/files/a%2F..b",
+            "/cart?next=/../admin",
+        ] {
+            assert_eq!(
+                sent(&api, &format!("/api{rest}")),
+                Some(format!("https://dev-api.example.com{rest}")),
+                "{rest}"
+            );
+        }
+        assert_eq!(sent(&api, "/x/../api/cart"), None);
+    }
+
+    #[test]
     fn the_log_names_the_upstream_without_its_path() {
         assert_eq!(
             origin("https://dev-api.example.com/v1/cart?key=1"),
@@ -293,7 +395,7 @@ mod tests {
     }
 
     fn segment() -> impl Strategy<Value = String> {
-        "[a-z0-9_.-]{1,8}"
+        "[a-z0-9_.-]{1,8}".prop_filter("a name", |name| name != "." && name != "..")
     }
 
     fn path() -> impl Strategy<Value = String> {

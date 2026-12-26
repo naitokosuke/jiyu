@@ -107,6 +107,8 @@ impl Refusals {
     }
 
     fn judged(&self, host: &str, asked: &Asked, status: StatusCode, answer: &HeaderMap, intercepted: bool) {
+        let allow_origin = joined(answer, &header::ACCESS_CONTROL_ALLOW_ORIGIN);
+        let allow_credentials = joined(answer, &header::ACCESS_CONTROL_ALLOW_CREDENTIALS);
         let exchange = Exchange {
             host,
             origin: &asked.origin,
@@ -114,8 +116,8 @@ impl Refusals {
             preflight: asked.preflight.is_some(),
             credentials: asked.credentials,
             status: status.as_u16(),
-            allow_origin: header_text(answer, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-            allow_credentials: header_text(answer, header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
+            allow_origin: allow_origin.as_deref(),
+            allow_credentials: allow_credentials.as_deref(),
         };
         let Some(project) = jiyu_core::rewrite::project_of(&asked.page_host) else {
             return;
@@ -171,9 +173,84 @@ impl Refusals {
     }
 }
 
+fn joined(headers: &HeaderMap, name: &header::HeaderName) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PAGE: &str = "https://main.shop.localhost";
+    const API: &str = "api.main.shop.localhost";
+
+    fn asked(cookie: bool) -> Asked {
+        let mut req = hyper::Request::get(format!("https://{API}/v1/cart"))
+            .header(header::ORIGIN, PAGE)
+            .header("sec-fetch-mode", "cors");
+        if cookie {
+            req = req.header(header::COOKIE, "sid=1");
+        }
+        let req = req.body(()).unwrap();
+        Asked::of(&req, &HeaderValue::from_static(PAGE), |_| true).unwrap()
+    }
+
+    fn answer(pairs: &[(header::HeaderName, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(name.clone(), HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn a_header_sent_twice_is_read_as_the_browser_reads_it() {
+        let refusals = Refusals::default();
+        refusals.judge(
+            API,
+            &asked(false),
+            StatusCode::OK,
+            &answer(&[
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE),
+            ]),
+        );
+        assert_eq!(
+            refusals.now().len(),
+            1,
+            "two Allow-Origin lines name no single origin"
+        );
+
+        let refusals = Refusals::default();
+        refusals.judge(
+            API,
+            &asked(true),
+            StatusCode::OK,
+            &answer(&[
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE),
+                (header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"),
+                (header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"),
+            ]),
+        );
+        assert_eq!(refusals.now().len(), 1, "\"true, true\" is not \"true\"");
+
+        let refusals = Refusals::default();
+        refusals.judge(
+            API,
+            &asked(true),
+            StatusCode::OK,
+            &answer(&[
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE),
+                (header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"),
+            ]),
+        );
+        assert!(refusals.now().is_empty(), "one of each is allowed");
+    }
 
     fn refusal(project: &str) -> Refusal {
         Refusal {
