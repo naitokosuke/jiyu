@@ -2,6 +2,7 @@ use std::fmt::Write;
 
 use jiyu_api::{Place, Servers};
 use jiyu_core::health::{Item, Reach};
+use unicode_width::UnicodeWidthStr;
 
 use crate::setup::printable;
 
@@ -143,7 +144,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
     let mut widths: Vec<usize> = Vec::new();
     for row in rows {
         for (column, cell) in row.cells.iter().enumerate() {
-            let width = cell.chars().count();
+            let width = cell.width();
             match widths.get_mut(column) {
                 Some(widest) => *widest = (*widest).max(width),
                 None => widths.push(width),
@@ -158,7 +159,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
                 line.push_str("  ");
             }
             line.push_str(cell);
-            let pad = widths[column].saturating_sub(cell.chars().count());
+            let pad = widths[column].saturating_sub(cell.width());
             line.extend(std::iter::repeat_n(' ', pad));
         }
         for note in &row.notes {
@@ -236,6 +237,22 @@ mod tests {
     use super::fixtures::{broken, monorepo, running};
     use super::*;
     use crate::ls::ls;
+
+    #[test]
+    fn a_table_lines_up_by_the_columns_a_terminal_gives_each_name() {
+        let row =
+            |repo: &str, branch: &str| Row::new([repo.to_owned(), branch.to_owned(), "port 1".to_owned()]);
+        assert_eq!(
+            table(&[
+                row("お店", "main"),
+                row("shop", "修正-カート"),
+                row("cafe\u{301}", "ｶｰﾄ"),
+            ]),
+            "お店  main         port 1\n\
+             shop  修正-カート  port 1\n\
+             cafe\u{301}  ｶｰﾄ          port 1\n"
+        );
+    }
 
     #[test]
     fn ls_says_the_address_changed() {
