@@ -146,8 +146,9 @@ fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<Stri
         return None;
     }
     let previous = previous?;
+    let lines = if shown == 1 { "line" } else { "lines" };
     Some(format!(
-        "That is the whole current log: {shown} lines, not the {asked} asked for.\n\
+        "That is the whole current log: {shown} {lines}, not the {asked} asked for.\n\
          Older lines are in {previous}, until the next rotation replaces it."
     ))
 }
@@ -166,6 +167,12 @@ pub(crate) mod tests {
             .expect("the rotated log holds the rest");
         assert!(note.contains("3 lines, not the 200 asked for"));
         assert!(note.contains("daemon.log.1"));
+    }
+
+    #[test]
+    fn a_log_of_one_line_says_one_line() {
+        let note = older_note(1, 200, Some("daemon.log.1")).expect("the rotated log holds the rest");
+        assert!(note.contains("1 line, not the 200 asked for"), "{note}");
     }
 
     #[test]

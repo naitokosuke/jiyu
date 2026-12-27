@@ -55,6 +55,8 @@ impl Name {
 
 pub const MAX_LABELS: usize = 4;
 
+pub const WORKTREE_LABELS: usize = 2;
+
 pub fn is_within(host: &str, tld: &str) -> bool {
     let Some(rest) = host.strip_suffix(tld).and_then(|rest| rest.strip_suffix('.')) else {
         return false;

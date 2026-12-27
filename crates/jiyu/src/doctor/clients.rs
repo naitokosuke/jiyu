@@ -641,6 +641,92 @@ mod tests {
     }
 
     #[test]
+    fn what_a_client_said_is_cut_to_one_short_line() {
+        let long = format!("Error: {}\n    at <anonymous>\n\n", "x".repeat(300));
+        let Reach::Unasked(said) = reach(Some(1), &long) else {
+            panic!("an unrecognised answer is not a trust answer");
+        };
+        assert_eq!(said, "at <anonymous>", "the last line that says anything");
+        let Reach::Untrusted(said) = reach(
+            Some(1),
+            &format!("{} unable to get local issuer certificate", "y".repeat(200)),
+        ) else {
+            panic!("the refusal is recognised");
+        };
+        assert_eq!(said.chars().count(), 120);
+        assert_eq!(reach(None, ""), Reach::Unasked("said nothing".to_owned()));
+        assert_eq!(
+            reach(Some(1), "\n  \n"),
+            Reach::Unasked("said nothing".to_owned())
+        );
+    }
+
+    #[test]
+    fn clients_that_read_one_variable_share_one_sentence_about_it() {
+        let refused = || Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned());
+        let asked = [
+            asked("node", "NODE_EXTRA_CA_CERTS", refused()),
+            asked("bun", "NODE_EXTRA_CA_CERTS", refused()),
+        ];
+        let finding = finding("https://x.localhost", &asked, false, &surroundings());
+        let detail = &finding.detail;
+        assert!(
+            detail.starts_with("node, bun cannot open https://x.localhost\n"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("\nNODE_EXTRA_CA_CERTS is what reaches node, bun (ADR 0009)"),
+            "{detail}"
+        );
+        assert_eq!(detail.matches("NODE_EXTRA_CA_CERTS").count(), 1, "{detail}");
+    }
+
+    #[test]
+    fn a_root_the_keychain_does_not_trust_either_points_at_the_trust_line() {
+        let refused = [asked(
+            "node",
+            "NODE_EXTRA_CA_CERTS",
+            Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned()),
+        )];
+        let untrusted = Surroundings {
+            trusted: false,
+            ..surroundings()
+        };
+        let detail = finding("https://x.localhost", &refused, false, &untrusted).detail;
+        assert!(detail.contains("System keychain does not trust"), "{detail}");
+        let answered = [asked("node", "NODE_EXTRA_CA_CERTS", Reach::Trusted)];
+        let detail = finding("https://x.localhost", &answered, false, &untrusted).detail;
+        assert!(!detail.contains("keychain"), "{detail}");
+    }
+
+    #[test]
+    fn a_client_that_could_not_be_asked_is_listed_after_the_ones_that_answered() {
+        let asked = [
+            asked(
+                "node",
+                "NODE_EXTRA_CA_CERTS",
+                Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned()),
+            ),
+            asked("curl", "CURL_CA_BUNDLE", Reach::Trusted),
+            asked(
+                "deno",
+                "DENO_CERT",
+                Reach::Unasked("no answer in 3 seconds".to_owned()),
+            ),
+        ];
+        let finding = finding("https://x.localhost", &asked, false, &surroundings());
+        assert_eq!(finding.state, State::Failing);
+        let lines: Vec<&str> = finding.detail.lines().collect();
+        assert_eq!(lines[0], "node cannot open https://x.localhost");
+        assert_eq!(lines[1], "node: UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+        assert!(lines[lines.len() - 2].starts_with("curl "));
+        assert_eq!(
+            lines[lines.len() - 1],
+            "could not ask deno: no answer in 3 seconds"
+        );
+    }
+
+    #[test]
     fn the_clients_jiyu_starts_are_told_both_spellings_of_the_bypass_list() {
         assert_eq!(
             bypass_env(Some(".corp,.localhost")),
@@ -1107,5 +1193,15 @@ mod tests {
             reach(output.status.code(), &String::from_utf8_lossy(&output.stderr)),
             Reach::Trusted
         );
+    }
+
+    #[test]
+    fn a_sibling_that_shares_a_prefix_is_not_inside_and_a_blank_line_names_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = dir.path().join("repos");
+        std::fs::write(&repos, "  \n/src/shop\n").unwrap();
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src/shop-2")));
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src")));
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/elsewhere")));
     }
 }

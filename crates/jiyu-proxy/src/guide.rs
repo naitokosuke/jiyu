@@ -117,13 +117,17 @@ pub fn page(host: &str, situation: Situation, running: &[String], version: u64) 
             "Start a dev server in the worktree this name belongs to, and this page reloads by itself.",
         ),
     };
-    let html = TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{title}", title)
-        .replace("{host}", &escape(host))
-        .replace("{detail}", detail)
-        .replace("{list}", &list_of(running))
-        .replace("{events}", &format!("{EVENTS_PATH}{}", waiting.query()));
+    let html = fill(
+        TEMPLATE,
+        &[
+            ("{style}", STYLE),
+            ("{title}", title),
+            ("{host}", &escape(host)),
+            ("{detail}", detail),
+            ("{list}", &list_of(running)),
+            ("{events}", &format!("{EVENTS_PATH}{}", waiting.query())),
+        ],
+    );
 
     let mut res = Response::new(full(html));
     *res.status_mut() = status;
@@ -150,11 +154,15 @@ pub fn page(host: &str, situation: Situation, running: &[String], version: u64) 
 /// `200`, not an error: the user opened a URL an API's allow-list told
 /// them to, and reached what jiyu meant them to reach.
 pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<Body> {
-    let html = RESERVED_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{port}", &port.to_string())
-        .replace("{project}", &escape(project))
-        .replace("{list}", &list_of(running));
+    let html = fill(
+        RESERVED_TEMPLATE,
+        &[
+            ("{style}", STYLE),
+            ("{port}", &port.to_string()),
+            ("{project}", &escape(project)),
+            ("{list}", &list_of(running)),
+        ],
+    );
     let mut res = Response::new(full(html));
     let headers = res.headers_mut();
     headers.insert(
@@ -198,10 +206,14 @@ pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, Str
         });
         format!("<ul>{items}</ul>")
     };
-    let html = CHOOSE_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{port}", &port.to_string())
-        .replace("{list}", &list);
+    let html = fill(
+        CHOOSE_TEMPLATE,
+        &[
+            ("{style}", STYLE),
+            ("{port}", &port.to_string()),
+            ("{list}", &list),
+        ],
+    );
     let mut res = Response::new(full(html));
     let headers = res.headers_mut();
     headers.insert(
@@ -322,6 +334,27 @@ pub fn text(status: StatusCode, body: &str) -> Response<Body> {
     res
 }
 
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some((placeholder, value)) = values
+            .iter()
+            .find(|(placeholder, _)| rest.starts_with(placeholder))
+        {
+            out.push_str(value);
+            rest = &rest[placeholder.len()..];
+        } else {
+            out.push('{');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -406,13 +439,17 @@ const CHOOSE_TEMPLATE: &str = r#"<!doctype html>
 "#;
 
 fn rejected_html(host: &str, rejection: crate::compat::Rejection) -> String {
-    REJECTED_TEMPLATE
-        .replace("{style}", STYLE)
-        .replace("{framework}", rejection.framework)
-        .replace("{host}", &escape(host))
-        .replace("{file}", &escape(rejection.file))
-        .replace("{entry}", &escape(&rejection.entry_for(host)))
-        .replace("{diff}", &escape(&rejection.diff_for(host)))
+    fill(
+        REJECTED_TEMPLATE,
+        &[
+            ("{style}", STYLE),
+            ("{framework}", rejection.framework),
+            ("{host}", &escape(host)),
+            ("{file}", &escape(rejection.file)),
+            ("{entry}", &escape(&rejection.entry_for(host))),
+            ("{diff}", &escape(&rejection.diff_for(host))),
+        ],
+    )
 }
 
 const REJECTED_TEMPLATE: &str = r#"<!doctype html>
@@ -522,8 +559,32 @@ mod tests {
         assert!(!is_navigation(&headers(&[("accept", "application/json")])));
     }
 
-    #[test]
-    fn host_names_are_escaped() {
+    async fn html(res: Response<Body>) -> String {
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_name_that_spells_a_placeholder_is_shown_as_it_was_asked_for() {
+        let running = ["web.main.shop.localhost".to_owned()];
+        for host in ["{list}.localhost", "{detail}.localhost", "{events}.localhost"] {
+            let page = html(page(host, Situation::Unassigned, &running, 0)).await;
+            assert!(
+                page.contains(&format!("<p class=\"host\">{host}</p>")),
+                "{host}: {page}"
+            );
+        }
+
+        let page = html(reserved_port(3000, "{list}", &running)).await;
+        assert!(page.contains("<code>{list}</code>"), "{page}");
+
+        let vite = crate::compat::detect(403, b"server.allowedHosts").expect("Vite's rejection");
+        let page = html(rejected("{diff}.localhost", vite)).await;
+        assert!(page.contains("<p class=\"host\">{diff}.localhost</p>"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn host_names_are_escaped() {
         let res = page(
             "<x>.localhost",
             Situation::Unassigned,
@@ -538,6 +599,13 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+        let page = html(res).await;
+        assert!(
+            page.contains("<p class=\"host\">&lt;x&gt;.localhost</p>"),
+            "{page}"
+        );
+        assert!(page.contains("href=\"https://a&quot;b.localhost/\""), "{page}");
+        assert!(!page.contains("<x>"), "{page}");
     }
 
     #[test]
