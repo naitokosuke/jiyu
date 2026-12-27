@@ -90,8 +90,7 @@ impl<P: PartialEq + Clone, D: PartialEq> ApprovalsOf<P, D> {
         self.approvals.retain(|a| a.project.root != project.root);
         self.approvals.push(ApprovalOf { project, at: now });
         if self.approvals.len() > LIMIT
-            && let Some(oldest) = self
-                .approvals
+            && let Some(oldest) = self.approvals[..self.approvals.len() - 1]
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, a)| a.at)
@@ -235,6 +234,18 @@ mod tests {
         assert!(!approvals.approves(&project("/src/0", None, "a")));
         assert!(approvals.approves(&project("/src/1", None, "a")));
         assert!(approvals.approves(&project(&format!("/src/{LIMIT}"), None, "a")));
+    }
+
+    #[test]
+    fn past_the_limit_the_approval_just_made_stays_though_the_clock_went_back() {
+        let mut approvals = Approvals::default();
+        for i in 0..LIMIT {
+            approvals.approve(project(&format!("/src/{i}"), None, "a"), 100);
+        }
+        approvals.approve(project("/src/new", None, "a"), 50);
+        assert_eq!(approvals.approvals.len(), LIMIT);
+        assert!(approvals.approves(&project("/src/new", None, "a")));
+        assert!(!approvals.approves(&project("/src/0", None, "a")));
     }
 
     #[derive(Clone, Debug)]
