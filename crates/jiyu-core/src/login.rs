@@ -35,7 +35,7 @@ impl Logins {
 
     pub fn started(&mut self, state: String, origin: &str, now: Instant) {
         self.forget_old(now);
-        self.started.retain(|s| s.state != state);
+        self.started.retain(|s| s.state != state || s.origin != origin);
         if self.started.len() >= LIMIT {
             self.started.remove(0);
         }
@@ -71,11 +71,23 @@ impl Logins {
         let state = query
             .and_then(|query| param(query, "state"))
             .or_else(|| form.and_then(|form| param(form, "state")));
-        if let Some(state) = state
-            && let Some(at) = self.started.iter().position(|s| s.state == state)
-        {
-            let started = self.started.remove(at);
-            return Delivery::To(format!("{}{path_and_query}", started.origin));
+        if let Some(state) = state {
+            let (named, rest): (Vec<Started>, Vec<Started>) = std::mem::take(&mut self.started)
+                .into_iter()
+                .partition(|s| s.state == state);
+            self.started = rest;
+            match named.as_slice() {
+                [] => {}
+                [only] => return Delivery::To(format!("{}{path_and_query}", only.origin)),
+                several => {
+                    return Delivery::Choose(
+                        several
+                            .iter()
+                            .map(|s| format!("{}{path_and_query}", s.origin))
+                            .collect(),
+                    );
+                }
+            }
         }
         if !callbacks
             .iter()
@@ -286,6 +298,27 @@ mod tests {
     }
 
     #[test]
+    fn a_state_two_worktrees_both_started_with_is_not_guessed_between() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.started("fixed".into(), MAIN, now);
+        logins.started("fixed".into(), FIX, now);
+
+        assert_eq!(
+            logins.deliver("/callback?code=1&state=fixed", &callbacks(), &candidates(), now),
+            Delivery::Choose(vec![
+                format!("{MAIN}/callback?code=1&state=fixed"),
+                format!("{FIX}/callback?code=1&state=fixed"),
+            ])
+        );
+        assert_eq!(
+            logins.deliver("/other?state=fixed", &callbacks(), &candidates(), now),
+            Delivery::Guide,
+            "the state is used once, for both"
+        );
+    }
+
+    #[test]
     fn a_form_body_is_read_as_its_decoded_fields_in_order() {
         assert_eq!(
             form_fields("code=a%2Fb&state=s+1&&flag&id_token="),
@@ -297,6 +330,19 @@ mod tests {
             ]
         );
         assert!(form_fields("").is_empty());
+    }
+
+    #[test]
+    fn a_worktree_starting_again_with_its_own_state_keeps_it_as_its_own() {
+        let now = Instant::now();
+        let mut logins = Logins::default();
+        logins.started("fixed".into(), MAIN, now);
+        logins.started("fixed".into(), MAIN, now);
+
+        assert_eq!(
+            logins.deliver("/callback?state=fixed", &callbacks(), &candidates(), now),
+            Delivery::To(format!("{MAIN}/callback?state=fixed"))
+        );
     }
 
     #[test]
@@ -517,17 +563,25 @@ mod tests {
         ) {
             let now = Instant::now();
             let mut logins = Logins::default();
-            let mut latest = HashMap::new();
+            let mut starters: HashMap<&String, Vec<usize>> = HashMap::new();
             for (n, state) in states.iter().enumerate() {
                 let location = authorize(state);
                 prop_assert_eq!(login_started(&location, UNIFIED), Some(state.clone()));
                 logins.started(state.clone(), &format!("https://w{n}.shop.localhost"), now);
-                latest.insert(state, n);
+                starters.entry(state).or_default().push(n);
             }
-            for (state, n) in latest {
+            for (state, ns) in starters {
+                let urls: Vec<String> = ns
+                    .iter()
+                    .map(|n| format!("https://w{n}.shop.localhost/callback?state={state}"))
+                    .collect();
+                let expected = match urls.as_slice() {
+                    [only] => Delivery::To(only.clone()),
+                    _ => Delivery::Choose(urls),
+                };
                 prop_assert_eq!(
                     logins.deliver(&format!("/callback?state={state}"), &[], &[], now),
-                    Delivery::To(format!("https://w{n}.shop.localhost/callback?state={state}"))
+                    expected
                 );
             }
         }

@@ -38,7 +38,8 @@ fn pipe_into(program: &str, args: &[&str], text: &str) -> io::Result<()> {
     let status = crate::feed(
         Command::new(program).args(args).stderr(Stdio::null()),
         text.as_bytes(),
-    )?;
+    )
+    .map_err(|err| io::Error::new(err.kind(), format!("running {program}: {err}")))?;
     if status.success() {
         Ok(())
     } else {
@@ -201,5 +202,44 @@ mod linux_tests {
         assert_eq!(commands[0].get_program(), "xdg-open");
         let args: Vec<_> = commands[0].get_args().collect();
         assert_eq!(args, ["https://main.shop.localhost"]);
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn a_clipboard_command_that_cannot_be_started_is_named_in_the_error() {
+        let missing = "/nonexistent/jiyu-clipboard";
+        let err = pipe_into(missing, &[], "https://main.shop.localhost").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            err.to_string().starts_with(&format!("running {missing}: ")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_opener_that_cannot_be_started_is_named_in_the_error() {
+        let missing = "/nonexistent/jiyu-opener";
+        let err = run(Command::new(missing)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            err.to_string().starts_with(&format!("running {missing}: ")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_text_reaches_the_clipboard_command_on_its_standard_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("clipboard");
+        let script = format!("cat > '{}'", out.display());
+        pipe_into("/bin/sh", &["-c", &script], "https://main.shop.localhost").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "https://main.shop.localhost"
+        );
     }
 }

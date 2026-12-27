@@ -238,8 +238,17 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         if excess > 0 {
             // Stopped before running, the least recently used first: the
             // order in which rows are given up. The rest keep their order.
-            records.sort_by_key(|record| (record.entry.running, record.entry.last_used));
-            records.drain(..excess);
+            let mut order: Vec<usize> = (0..records.len()).collect();
+            order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
+            let mut given_up = vec![false; records.len()];
+            for &i in &order[..excess] {
+                given_up[i] = true;
+            }
+            records = records
+                .into_iter()
+                .zip(given_up)
+                .filter_map(|(record, gone)| (!gone).then_some(record))
+                .collect();
         }
         let mut table = Self::new();
         for (slot, record) in table.rows.iter_mut().zip(records) {
@@ -1186,6 +1195,26 @@ mod tests {
         );
         assert!(two.get(&key("b", "/src/shop", 0)).is_none());
         assert!(two.invariant());
+    }
+
+    #[test]
+    fn loading_past_the_capacity_keeps_the_order_of_the_rows_it_keeps() {
+        let mut full: Table = Table::new();
+        for (branch, now) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            full.assign(key(branch, "/src/shop", 0), &base(branch, None), None, now)
+                .unwrap();
+        }
+        full.stop(&key("b", "/src/shop", 0), 9);
+        full.stop(&key("c", "/src/shop", 0), 5);
+        full.stop(&key("d", "/src/shop", 0), 7);
+
+        let three: Table<Place, Name, String, 3> = Table::from_records(full.records());
+        let branches: Vec<_> = three
+            .records()
+            .into_iter()
+            .map(|record| record.key.place.branch.unwrap())
+            .collect();
+        assert_eq!(branches, ["a", "b", "d"]);
     }
 
     #[test]

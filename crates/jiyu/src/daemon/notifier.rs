@@ -192,6 +192,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_an_allowed_permission_makes_the_notifications_row_work() {
+        use jiyu_core::health::Check;
+
+        assert_eq!(check(Ok(Permission::Allowed)), Check::Ok);
+        let cause = |permission| match check(permission) {
+            Check::Failing { cause } => cause,
+            other => panic!("not a failure: {other:?}"),
+        };
+        assert_eq!(
+            cause(Ok(Permission::Denied)),
+            "notifications from jiyu are turned off in System Settings"
+        );
+        assert_eq!(
+            cause(Ok(Permission::NotDetermined)),
+            "jiyu has not asked to show notifications yet"
+        );
+        assert_eq!(
+            cause(Err(std::io::Error::other("osascript exited with 1"))),
+            "checking the notification permission failed: osascript exited with 1"
+        );
+    }
+
     fn refusal(api: &str, host: &str) -> CorsRefusal {
         CorsRefusal {
             project: "shop".into(),
