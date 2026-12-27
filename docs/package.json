@@ -2,7 +2,7 @@
   "name": "jiyu-docs",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.30.1",
   "devDependencies": {
     "@ox-content/theme-paper": "3.16.4",
     "@ox-content/vite-plugin": "^3.10.2",
