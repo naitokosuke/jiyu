@@ -414,6 +414,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_status_line_split_across_writes_is_still_http() {
+        let addr = serve(|mut s| async move {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HT").await;
+            let _ = s.flush().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = s.write_all(b"TP/1.1 400 Bad Request\r\n\r\n").await;
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Http));
+    }
+
+    #[tokio::test]
+    async fn a_few_bytes_and_a_close_are_an_answer_that_is_not_http() {
+        let addr = serve(|mut s| async move {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"OK").await;
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
+    }
+
+    #[tokio::test]
+    async fn a_few_bytes_and_then_nothing_are_an_answer_that_is_not_http() {
+        let addr = serve(|mut s| async move {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HTTP").await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
+    }
+
+    #[test]
+    fn only_a_reply_says_what_a_port_speaks() {
+        assert_eq!(
+            Classification::Web(Scheme::Https).answer(),
+            Learned::Http(Scheme::Https)
+        );
+        assert_eq!(
+            Classification::SpeaksFirst.answer(),
+            Learned::NotHttp(NotHttp::SpeaksFirst)
+        );
+        assert_eq!(
+            Classification::NotHttp.answer(),
+            Learned::NotHttp(NotHttp::Answered)
+        );
+        for nothing in [
+            Classification::Unresponsive,
+            Classification::Closed,
+            Classification::Refused,
+        ] {
+            assert_eq!(nothing.answer(), Learned::Unknown, "{nothing:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn server_that_closes_before_it_is_asked_anything() {
         let addr = serve(|s| async move { drop(s) }).await;
         assert_eq!(classify(addr, FAST).await, Classification::Closed);

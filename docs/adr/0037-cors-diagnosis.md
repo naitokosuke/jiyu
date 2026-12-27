@@ -35,7 +35,8 @@ jiyu を通る要求のうち、CORS が関わるのは次の二つです。
 `Sec-Fetch-Mode` が `cors` 以外の要求は、ブラウザが判定しないため見ません。
 プリフライト (`Access-Control-Request-Method` 付きの `OPTIONS`) の応答が `2xx` でなければ、拒否とします。
 `Access-Control-Allow-Origin` がなければ、どの Origin も許していないとして拒否とします。
-値がページの Origin と異なれば、別の Origin を許しているとして拒否とします。
+値がカンマで並べた複数の Origin で、その中にページの Origin があれば、ヘッダーは Origin を一つしか名乗れないとして拒否とします。
+それ以外で値がページの Origin と異なれば、別の Origin を許しているとして拒否とします。
 `*` は、要求に `Cookie` があるときだけ拒否とします。
 ページの Origin と一致していても、要求に `Cookie` があり、`Access-Control-Allow-Credentials: true` がなければ拒否とします。
 
@@ -49,6 +50,8 @@ API 側が許可する Origin の候補は、`Access-Control-Allow-Origin` が�
 API は、要求先の先頭のラベルで表します。
 これは、ページの名前と要求先の名前に共通する末尾のラベルを除いたものです。
 `main.shop.localhost` から `api.main.shop.localhost` への要求も、`fix-cart.shop.localhost` から `api.fix-cart.shop.localhost` への要求も、プロジェクト `shop` の API `api` です。
+共通する末尾が TLD、リポジトリ、ブランチの三つに満たない要求先は、ページと別の Worktree の名前なので、その名前全体を API とします。
+`main.shop.localhost` から、ブランチ `api` の Worktree のルート `api.shop.localhost` への要求の API は、`api` ではなく `api.shop.localhost` です。
 同じ名前への要求は、パスの最初の区切り (`/api` など) を API とします。
 プロジェクトは、ページの名前の TLD の一つ手前のラベルとします。
 
