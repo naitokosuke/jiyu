@@ -189,8 +189,8 @@ importers:
   .:
     devDependencies:
       '@ox-content/theme-paper':
-        specifier: 3.10.2
-        version: 3.10.2(@ox-content/vite-plugin@3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 3.16.4
+        version: 3.16.4(@ox-content/vite-plugin@3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
       '@ox-content/vite-plugin':
         specifier: ^3.10.2
         version: 3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -1287,8 +1287,8 @@ packages:
   '@ox-content/napi@3.10.2':
     resolution: {integrity: sha512-RmnwnYLP6lScj+VYGv/899jIifrc4wOvNxm6CsCGY/WE2+U4x/gB4AWcqA0ZQHho9ko6SkmYOXJ4BwLlFF6WkA==}
 
-  '@ox-content/theme-paper@3.10.2':
-    resolution: {integrity: sha512-8JshVg7nROHdoUAY2WytaadYy2FfM5sJclM4ftuxIEWQ5I7e/D02AzirwN08oBpnHkXz+Nb4zS/uBuRgNSqMyQ==}
+  '@ox-content/theme-paper@3.16.4':
+    resolution: {integrity: sha512-JyhTQ++KMhEj/ZKk80XZIijB10OZwslv37fftW3WLV+TqVnj0lT1XkufREkAo9OVoa0LLaUFu2MONXBrrbb21Q==}
     peerDependencies:
       '@ox-content/vite-plugin': '>=3.0.0-alpha.1'
     peerDependenciesMeta:
@@ -5016,7 +5016,7 @@ snapshots:
       '@ox-content/binding-linux-x64-musl': 3.10.2
       '@ox-content/binding-win32-x64-msvc': 3.10.2
 
-  '@ox-content/theme-paper@3.10.2(@ox-content/vite-plugin@3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))':
+  '@ox-content/theme-paper@3.16.4(@ox-content/vite-plugin@3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))':
     optionalDependencies:
       '@ox-content/vite-plugin': 3.10.2(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
