@@ -6,11 +6,6 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::setup::printable;
 
-/// Whoever else is listening on a held number. macOS lets a later
-/// `SO_REUSEADDR` bind sit beside the reservation, and Node sets that flag
-/// by default, so `vite --host` believes it has the port while every
-/// loopback connection still lands on jiyu (ADR 0008). Nothing tells that
-/// server anything is wrong, which is why jiyu has to.
 pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedServer> {
     servers.excluded.iter().find(|server| server.port == port)
 }
@@ -22,8 +17,6 @@ pub fn held_for(servers: &Servers, port: u16, project: &str) -> bool {
         .any(|row| row.port == port && row.project == project && row.standing == jiyu_api::Standing::Held)
 }
 
-/// The URLs are shared only while the row for it is not failing; a failing
-/// one is at the head of the list with its cause instead.
 pub fn sharing(servers: &Servers) -> Option<&jiyu_api::Network> {
     let failing = servers
         .health_of(Item::Network)
@@ -60,15 +53,6 @@ pub struct Unreachable {
     pub at_the_head: bool,
 }
 
-/// The question is asked of the degradation table, and each row answers
-/// for itself ([`Item::reach_when_broken`]). It used to be asked of a list
-/// of item names kept here, holding one name; `name resolution` joined the
-/// table two days before the list was found to be a list, and until then
-/// `jiyu ls` printed every URL of a machine that resolved none of them and
-/// `jiyu url` handed an agent one and exited 0 (#193).
-///
-/// The browsers that resolve names themselves do it for `.localhost` only,
-/// so under another TLD (ADR 0032) the names they would reach are none.
 pub fn unreachable(servers: &Servers) -> Option<Unreachable> {
     let browsers_resolve = servers
         .running
@@ -290,11 +274,7 @@ mod tests {
             };
             let blocked = unreachable(&servers);
             match item.reach_when_broken() {
-                // `jiyu url` prints the URL and exits 0, which is what
-                // 「一つの機能の縮退がほかの機能の稼働を妨げない」 asks.
                 Reach::Everyone => assert_eq!(blocked, None, "{}", item.name()),
-                // `jiyu url` prints this and fails instead: what reads it
-                // is an agent, and an agent is none of the three browsers.
                 reach => {
                     let blocked = blocked.unwrap_or_else(|| {
                         panic!(

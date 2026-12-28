@@ -1,5 +1,3 @@
-//! The guide page, its reload signal, and waiting for a dev server to restart.
-
 mod common;
 
 use std::net::SocketAddr;
@@ -96,7 +94,6 @@ async fn a_stopped_name_shows_the_guide_page_with_running_urls() {
     assert!(html.contains(&format!("https://{OTHER}")));
     assert!(html.contains("/__jiyu/events"));
 
-    // Scripts and fetches get a short status, not HTML.
     let res = send(proxy, fetch(HOST_NAME, "/api")).await;
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(
@@ -125,7 +122,6 @@ async fn a_request_during_a_restart_waits_for_the_new_server() {
     let (proxy, hub) = proxy_with(routes, Duration::from_secs(3)).await;
 
     let request = tokio::spawn(async move { send(proxy, navigate(HOST_NAME, "/echo")).await });
-    // Detection reports the restarted server, with a new process, a little later.
     tokio::time::sleep(Duration::from_millis(400)).await;
     let dev = dev_server("127.0.0.1:0").await;
     hub.publish([(HOST_NAME.to_owned(), running(dev, 2))].into_iter().collect());
@@ -135,6 +131,36 @@ async fn a_request_during_a_restart_waits_for_the_new_server() {
     assert!(body_text(res).await.starts_with(&format!("host={HOST_NAME} ")));
 }
 
+async fn order(proxy: SocketAddr) -> Response<Incoming> {
+    let stream = TcpStream::connect(proxy).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::post("/echo")
+        .header(HOST, HOST_NAME)
+        .header("sec-fetch-mode", "cors")
+        .body(Full::new(Bytes::from_static(b"order=1")))
+        .unwrap();
+    sender.send_request(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_request_with_a_body_waits_while_the_server_is_known_to_be_down_and_is_sent_once() {
+    let (_held, dead) = dead_port();
+    let routes: Routes = [(HOST_NAME.to_owned(), running(dead, 1))].into_iter().collect();
+    let (proxy, hub) = proxy_with(routes, Duration::from_secs(3)).await;
+    let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
+    assert_eq!(order(proxy).await.status(), StatusCode::BAD_GATEWAY);
+
+    let request = tokio::spawn(order(proxy));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    hub.publish([(HOST_NAME.to_owned(), running(dev, 2))].into_iter().collect());
+
+    assert_eq!(request.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn a_request_with_a_body_is_not_sent_again_to_a_restarted_server() {
     let (_held, dead) = dead_port();
@@ -142,19 +168,7 @@ async fn a_request_with_a_body_is_not_sent_again_to_a_restarted_server() {
     let (proxy, hub) = proxy_with(routes, Duration::from_secs(3)).await;
     let (dev, accepted) = dev_server_counting("127.0.0.1:0").await;
 
-    let request = tokio::spawn(async move {
-        let stream = TcpStream::connect(proxy).await.unwrap();
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let req = Request::post("/echo")
-            .header(HOST, HOST_NAME)
-            .header("sec-fetch-mode", "cors")
-            .body(Full::new(Bytes::from_static(b"order=1")))
-            .unwrap();
-        sender.send_request(req).await.unwrap()
-    });
+    let request = tokio::spawn(order(proxy));
     tokio::time::sleep(Duration::from_millis(400)).await;
     hub.publish([(HOST_NAME.to_owned(), running(dev, 2))].into_iter().collect());
 
@@ -215,8 +229,6 @@ const KEPT: usize = 500;
 const RUNNING: usize = 50;
 
 fn kept_with(host: &str, route: Route) -> Routes {
-    // Nothing in this test reaches the other names, so where they point is
-    // only what makes them running names rather than stopped ones.
     let elsewhere: SocketAddr = "127.0.0.1:9".parse().unwrap();
     (0..KEPT - RUNNING)
         .map(|i| (format!("stopped-{i}.shop.localhost"), Route::Stopped))

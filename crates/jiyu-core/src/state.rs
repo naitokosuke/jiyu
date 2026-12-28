@@ -1,17 +1,3 @@
-//! The core: the only owner of the daemon's state (docs/design/README.md).
-//!
-//! It handles one message at a time, so decisions that look at the whole
-//! table (numbered suffixes, reclaiming) never race. One step is a function
-//! of the state and the message: it touches nothing outside itself and
-//! returns what it decided as values ([`Effects`]), which the loop around
-//! it — `jiyu::daemon::state`, the only part that holds a channel, a clock
-//! or the OS — carries out.
-//!
-//! The one question the step asks of the world is whether a process is
-//! still the one wearing its pid, and it receives the answer as
-//! [`State::new`]'s `alive`, the way the name table receives a place's
-//! existence.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -33,11 +19,7 @@ use crate::view::{
 pub enum Msg {
     Up {
         id: ServerId,
-        /// Boxed because it is far the largest thing said to the core, and
-        /// every message in the channel is as big as the largest.
         seen: Box<Seen>,
-        /// False for servers already running when the daemon started; their
-        /// URLs are listed, not announced (ADR 0018).
         announce: bool,
     },
     Down {
@@ -94,10 +76,6 @@ pub struct Announcement {
 pub struct State {
     registry: Registry,
     excluded: BTreeMap<ServerId, (String, String, Whose)>,
-    /// The detector reports a server once, when it appears (ADR 0007), so
-    /// the core keeps what it was told: the ports coming back have to name
-    /// these servers without the user restarting anything they are running
-    /// (requirements: 使用ポート).
     withheld: BTreeMap<ServerId, Seen>,
     health: Health,
     ports: Ports,
@@ -169,28 +147,33 @@ impl State {
         command: String,
         placement: Placement,
         now: u64,
-    ) -> (Option<crate::view::Reserved>, Effects) {
+    ) -> (Result<crate::view::Reserved, crate::view::NotReserved>, Effects) {
         let tld = self.tld;
         let mut effects = Effects::default();
+        if !self.assigns_urls() {
+            tracing::warn!(
+                pid = mark.pid,
+                "held no URL for a run that is starting: jiyu does not have ports 80 and 443"
+            );
+            return (Err(crate::view::NotReserved::NoStandardPorts), effects);
+        }
         self.sweep_reserved(None);
         let reserved = match self.registry.reserve(mark, command, placement, now) {
             Ok(reserved) => reserved,
             Err(full) => {
                 tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
-                return (None, effects);
+                return (Err(crate::view::NotReserved::TableFull), effects);
             }
         };
         let url = url(tld, &reserved.name);
         tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
-        // Neither the held row nor a swept one is on disk, so the
-        // file changes only where making room took a kept name.
         effects.persist = !reserved.reclaimed.is_empty();
         announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
         let answer = crate::view::Reserved {
             host: reserved.name.host(tld.as_str()),
             url,
         };
-        (Some(answer), effects)
+        (Ok(answer), effects)
     }
 
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
@@ -246,9 +229,6 @@ impl State {
                 self.excluded.remove(&id);
                 self.withheld.remove(&id);
                 match self.registry.down(id, now) {
-                    // Another process of the same server still holds the
-                    // port, so the URL never stopped answering and saying
-                    // it stopped would be false (#130).
                     Some(stopped) if !stopped.last => {
                         tracing::debug!(
                             url = %url(tld, &stopped.running.name),
@@ -315,9 +295,6 @@ impl State {
         let assigned = up.assigned;
         let tld = self.tld;
         let url = url(tld, &assigned.name);
-        // (#130). Whether the row is saved is the registry's to say: the
-        // table moved for a process it had not recorded, and did not for
-        // one reported twice (#219).
         if up.joined {
             tracing::debug!(%url, pid = id.pid, port = id.port, "another process of this server is listening too");
             return up.changed;
@@ -342,20 +319,10 @@ impl State {
         up.changed
     }
 
-    /// Without ports 80 and 443 it would not: the URL carries no port
-    /// number, and nothing delivers it to the port the proxy fell back to
-    /// (ADR 0006). Handing one out anyway, opening it in a browser and
-    /// raising a notification for it is worse than saying jiyu has no URL
-    /// to give (requirements: 既知の制約とリスク). The degradation table is
-    /// where the answer already lives, so the core reads it there rather
-    /// than being told the same thing twice.
     fn assigns_urls(&self) -> bool {
         self.health.is_ok(Item::StandardPorts) != Some(false)
     }
 
-    /// None of them is announced: they were all running before jiyu could
-    /// name them, which is the case ADR 0018 lists rather than announces,
-    /// and a browser tab for each at once is not what the user asked for.
     fn assign_withheld(&mut self, now: u64, effects: &mut Effects) -> bool {
         self.sweep_reserved(None);
         let mut saved = false;
@@ -481,15 +448,9 @@ impl State {
             stopped,
             excluded,
             health,
-            // Settled once at the daemon's start, outside the core, and
-            // put on the answer where it is written (`jiyu::daemon::api`).
             reserved: Vec::new(),
-            // Read off the project files when the list is asked for, as the
-            // checked-out branch is (`jiyu::daemon::api`).
             reapprove: Vec::new(),
             unapproved: Vec::new(),
-            // Kept by the part that shares the names, which owns the
-            // sockets and the announcements (`jiyu::daemon::network`).
             network: None,
         }
     }
@@ -525,8 +486,6 @@ fn url_of(tld: Tld, record: &Record) -> String {
     url(tld, &record.entry.name)
 }
 
-/// Why the names were taken back, for the log. tracing takes only a
-/// literal message, so the caller picks one rather than passing text.
 #[derive(Clone, Copy)]
 enum Reclaimed {
     OverTheLimit,
@@ -550,8 +509,6 @@ fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mu
     }
 }
 
-/// Git the repository is read back from its last label, which is the
-/// normalized repository name.
 fn place(key: &Key, origin: Option<&Origin>, base: &Name) -> Place {
     let repo = match origin {
         Some(Origin::Git { repo, .. }) => Some(repo.clone()),
@@ -845,7 +802,7 @@ mod tests {
             unreachable!("up_on builds an Up")
         };
         let (reserved, effects) = state.reserve(mark, command.to_owned(), seen.placement, now);
-        let Some(reserved) = reserved else {
+        let Ok(reserved) = reserved else {
             panic!("the core answered with a name: {effects:?}");
         };
         (reserved, effects)
@@ -1009,8 +966,6 @@ mod tests {
         assert_eq!(server.pids, [8519, 8623], "--json carries both");
         assert_eq!(server.port, 8100);
 
-        // A reload replaces the worker. Nothing stopped, nothing is
-        // announced again, and the pid on the line does not move.
         let worker_gone = state.step(
             Msg::Down {
                 id: ServerId {
@@ -1113,8 +1068,6 @@ mod tests {
                     scheme: Scheme::Http,
                 },
                 process_name: "node".into(),
-                // Every test process here starts at its own microsecond, as
-                // two real processes do.
                 process: Some(Process {
                     pid,
                     started_at: u64::from(pid),
@@ -1154,8 +1107,6 @@ mod tests {
         assert_eq!(view.excluded.len(), 1);
         assert_eq!(view.excluded[0].pid, 2);
         assert_eq!(view.excluded[0].reason, NO_STANDARD_PORTS);
-        // The name given before the ports went missing is the user's and
-        // stays in the table (ADR 0017).
         assert_eq!(view.stopped.len(), 1);
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
     }
@@ -1173,8 +1124,6 @@ mod tests {
         assert_eq!(view.running.len(), 1);
         assert_eq!(view.running[0].url, "https://main.shop.localhost");
         assert!(view.excluded.is_empty());
-        // The server was running before jiyu could name it, so its URL is
-        // listed rather than opened in a browser (ADR 0018).
         assert!(back.announcements.is_empty(), "{:?}", back.announcements);
     }
 
@@ -1233,9 +1182,28 @@ mod tests {
             placement("held"),
             u64::from(over) + 1,
         );
-        assert_eq!(answer, None, "{effects:?}");
+        assert_eq!(answer, Err(crate::view::NotReserved::TableFull), "{effects:?}");
         assert!(!effects.persist, "{effects:?}");
         assert!(state.routes().get("held.shop.localhost").is_none());
+    }
+
+    #[test]
+    fn a_run_is_held_no_url_while_jiyu_does_not_have_the_standard_ports() {
+        let mut state = state();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        state.step(standard_ports(health_failing("443 is taken")), 1);
+        let (answer, effects) = state.reserve(mark, "pnpm dev".into(), placement("main"), 2);
+        assert_eq!(answer, Err(crate::view::NotReserved::NoStandardPorts));
+        assert!(!effects.persist, "{effects:?}");
+        let view = state.view();
+        assert!(view.running.is_empty() && view.stopped.is_empty(), "{view:?}");
+
+        state.step(standard_ports(Check::Ok), 3);
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 4);
+        assert_eq!(held.url, "https://main.shop.localhost");
     }
 
     #[test]
@@ -1264,8 +1232,6 @@ mod tests {
         state.step(up_on(1, 3001, "main"), 2);
         assert!(state.view().running.is_empty(), "held back");
 
-        // Trust was never reported as broken, and it recovering is not the
-        // ports coming back.
         let effects = state.step(
             Msg::Health {
                 item: Item::Trust,
@@ -1386,9 +1352,6 @@ mod tests {
     #[test]
     fn turning_a_part_down_and_taking_it_back_shows_at_once() {
         let mut state = state();
-        // It worked once, so breaking makes it a part that was lost — the
-        // kind that is announced. Turning it down makes it the user's
-        // choice instead, and taking the choice back makes it lost again.
         state.step(
             Msg::Health {
                 item: Item::Notifications,

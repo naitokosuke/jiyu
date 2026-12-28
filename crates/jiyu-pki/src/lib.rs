@@ -1,5 +1,3 @@
-//! CA generation and leaf certificate issuance.
-
 pub mod ca;
 pub mod loopback;
 pub mod outbound;

@@ -1,15 +1,3 @@
-//! Taking ports 80 and 443 back once whatever held them lets go
-//! (requirements: 使用ポート).
-//!
-//! Asking stops this daemon, which is why the module reads as it does.
-//! launchd binds a job's sockets once, while it loads the job, so a daemon
-//! that started without them cannot gain them without the job being handed
-//! to launchd again — and that means booting it out first. A wildcard bind
-//! would avoid the restart but opens the port to the network and raises a
-//! firewall dialog with nobody at the keyboard, which 権限境界 rules out
-//! (ADR 0006). The bootout would kill the daemon mid-command, so it asks
-//! launchd for a one-shot job, `jiyu daemon reload`, that outlives it.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,19 +10,12 @@ use super::upgrade::Handover;
 
 const EVERY: Duration = Duration::from_secs(10);
 
-/// Twenty to thirty seconds of quiet, so that jiyu does not take the port
-/// of a server on 443 in the moment between its two lives.
 const SETTLED: u32 = 3;
 
-/// Bounds the failing case, where launchd refused the sockets after all.
-/// Each attempt costs a restart, so they are spread well beyond the window
-/// [`super::starts`] watches.
 const COOLDOWN: u64 = 15 * 60;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// A daemon launchd did not start has no job to load again and no launchd
-/// to start a successor, so it would stop itself for nothing.
 pub fn wanted(started_at_login: bool, has_standard_ports: bool, others_hold_the_ports: bool) -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
         && started_at_login
@@ -81,8 +62,6 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
                 return;
             }
         }
-        // Written down before it failed, so reading it again is what holds
-        // the next round off.
         asked_at = crate::doctor::ports::asked_at();
         rounds = Rounds::default();
     }
@@ -99,16 +78,11 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     service::write_plist(plist, &job.plist()).with_context(|| format!("writing {}", plist.display()))?;
-    // launchd still holds a reloader from an earlier attempt, and would
-    // refuse a second job under the same label.
     if service::reload_is_loaded()
         && let Err(err) = service::bootout_reload()?
     {
         tracing::warn!(%err, label = service::RELOAD_LABEL, "launchd would not let go of the last reloader");
     }
-    // This start is one jiyu asked for, so it is not held against the
-    // daemon that takes over. Left to the last moment, because a note
-    // nothing spends is one the next crash spends instead.
     starts::note_planned_exit();
     let refused = match service::bootstrap(plist) {
         Ok(Ok(())) => return Ok(()),
@@ -130,10 +104,6 @@ fn standard_addrs() -> [SocketAddr; 4] {
     ]
 }
 
-/// Connecting is the only question this machine answers truthfully: a bind
-/// on 443 fails with `EACCES` whether or not anything holds it, and listing
-/// the listeners shows only this user's own processes, so a port held by
-/// another user would read as free (see `crate::doctor::ports`).
 pub(super) async fn nothing_listens(addrs: &[SocketAddr]) -> bool {
     for addr in addrs {
         match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
@@ -186,9 +156,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_is_held_while_something_listens_on_it_and_free_after() {
-        // The second half races the machine: a port this test lets go of
-        // belongs to whoever asks for one next, so an attempt that finds
-        // something listening there is spent rather than failed.
         for _ in 0..ATTEMPTS {
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .await

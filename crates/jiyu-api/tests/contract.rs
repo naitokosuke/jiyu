@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use jiyu_api::{
     AddressChange, Approve, BranchNow, ChoiceChange, CorsReason, CorsRefusal, Event, ExcludedServer,
-    HealthStatus, Holder, HostCheck, Log, Network, Place, PortChange, Reapprove, Reserve, Reserved,
-    ReservedPort, RunningServer, Servers, Standing, Status, StoppedName, Take, Taking, TiedPort,
+    HealthStatus, Holder, HostCheck, Log, Network, NotReserved, Place, PortChange, Reapprove, Reserve,
+    Reserved, ReservedPort, RunningServer, Servers, Standing, Status, StoppedName, Take, Taking, TiedPort,
     UpgradeRefused, Usage, Whose,
 };
 use jiyu_core::approval::{Approval, Approvals, Project, Standing as Approved};
@@ -562,6 +562,8 @@ fn reserving_a_name_is_pinned() {
         },
         &json!({"url": "https://main.shop.localhost", "host": "main.shop.localhost"}),
     );
+    pinned(&NotReserved::NoStandardPorts, &json!("no_standard_ports"));
+    pinned(&NotReserved::TableFull, &json!("table_full"));
 }
 
 fn project() -> Project {

@@ -64,8 +64,6 @@ pub(super) fn wider_scope(ca_dir: &std::path::Path, tld: crate::tld::Tld) -> Opt
     ))
 }
 
-/// No fix to offer: registering is what the setting asks jiyu not to do
-/// (ADR 0029).
 pub(super) fn turned_off_trust_finding() -> Finding {
     Finding {
         title: Item::Trust.title(),
@@ -90,7 +88,6 @@ mod tests {
         assert!(finding.detail.contains("Keychain Access"), "{}", finding.detail);
         assert_eq!(finding.fix, Some(Fix::Trust));
 
-        // A root the OS trusts has nothing to hand over.
         let ok = trust_finding(true, None, None, true, root, State::Ok);
         assert_eq!(ok.detail, "the System keychain trusts jiyu's root CA");
         assert_eq!(ok.fix, None);
@@ -98,8 +95,6 @@ mod tests {
 
     #[test]
     fn a_trust_the_user_turned_down_is_shown_without_the_steps_to_undo_it() {
-        // `jiyu init` and `jiyu untrust` both end here, so the line names
-        // neither (requirements: 縮退と修復).
         let root = std::path::Path::new("/data/ca/root.pem");
         let finding = trust_finding(false, None, None, true, root, State::Declined);
         assert!(finding.detail.contains("warn"), "{}", finding.detail);

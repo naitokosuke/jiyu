@@ -1,8 +1,3 @@
-//! A path the approved project config sends to another upstream in place
-//! of the dev server, with the unified origin and the rewrites applied to
-//! it as to what a dev server forwards (ADR 0041). The upstream is a local
-//! HTTPS server with a certificate from a CA of the test's own.
-
 mod common;
 
 use std::collections::{BTreeMap, HashMap};
@@ -35,9 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 const UNIFIED: &str = "http://localhost:3000";
 const PAGE: &str = "main.shop.localhost";
 
-/// A test CA, and a certificate from it for `127.0.0.1`.
 struct Tls {
-    /// The CA, in PEM, as the OS's CAs are handed to the proxy.
     ca: String,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -68,8 +61,6 @@ fn tls() -> Tls {
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// A deployed dev API over HTTPS whose allow-list names one origin. It
-/// answers with what it was shown, and counts the requests that reached it.
 async fn api(tls: &Tls) -> (SocketAddr, Arc<AtomicUsize>) {
     let config =
         rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
@@ -145,8 +136,6 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
     res
 }
 
-/// `hosts` all run on one dev server, and each is approved to send `/api`
-/// to `upstream`, whose certificate is checked against `trusted`'s CA.
 async fn proxy(
     hosts: &[&str],
     upstream: &str,
@@ -247,6 +236,24 @@ async fn a_forwarded_path_reaches_the_upstream_below_the_prefix_and_the_rest_rea
         1,
         "the app's own paths stay with the dev server"
     );
+}
+
+#[tokio::test]
+async fn how_long_to_keep_a_page_is_asked_of_the_dev_server_and_left_to_the_upstream() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    for (path, asked) in [("/", true), ("/api/page", false)] {
+        let navigate = to(PAGE, Method::GET, path)
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap();
+        let (status, headers, body) = send(proxy, navigate).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers.contains_key("cache-control"), asked, "{path}");
+    }
 }
 
 #[tokio::test]

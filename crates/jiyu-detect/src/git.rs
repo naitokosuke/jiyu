@@ -1,6 +1,3 @@
-//! Reading where a dev server runs from its working directory: the worktree,
-//! the branch, and the repository name (ADR 0017).
-
 mod reftable;
 
 use std::fs;
@@ -51,10 +48,6 @@ fn device_under(path: &Path) -> Option<u64> {
     path.ancestors().skip(1).find_map(device_of)
 }
 
-/// Directory names that say how files are served rather than which project
-/// they belong to. A server named after one of these says nothing about
-/// which application it is, and a monorepo holding two of them gets
-/// `public`, `public-2` (#147).
 const SERVING_DIRS: &[&str] = &["public", "dist", "build", "www"];
 
 pub fn in_serving_dir(place: &Placement) -> bool {
@@ -62,10 +55,6 @@ pub fn in_serving_dir(place: &Placement) -> bool {
         && SERVING_DIRS.contains(&file_name(&place.dir).as_str())
 }
 
-/// `vp run dev`). The name being one that describes serving is what says
-/// there is nothing to lose by climbing — but on its own it would rename
-/// `apps/www`, which is a package like any other, and whose server is
-/// started there.
 pub fn skip_serving_dir(place: &mut Placement, command_dir: &Path) {
     let command_dir = canonical(command_dir);
     if !place.dir.starts_with(&command_dir) {
@@ -77,10 +66,6 @@ pub fn skip_serving_dir(place: &mut Placement, command_dir: &Path) {
         let Some(parent) = dir.parent() else { break };
         dir = parent;
     }
-    // The climb counts only when it went all the way. A directory on the
-    // way up that names no serving is one the user could have started the
-    // server in, and the server belongs to it: `apps/www` under a monorepo
-    // whose one command runs at the root stops at `apps`, and keeps `www`.
     if dir == place.dir || !top(dir) {
         return;
     }
@@ -121,8 +106,6 @@ fn worktree_of(dir: &Path) -> Option<Found> {
     })
 }
 
-/// A bare repository has no worktree, and the directories inside it hold no
-/// `.git` of their own, so a process running there gets a plain placement.
 fn worktree_root(dir: &Path) -> Option<PathBuf> {
     worktree_root_for(dir, jiyu_platform::current_uid())
 }
@@ -223,10 +206,6 @@ fn uses_reftable(common: &Path) -> bool {
     .is_some_and(|storage| storage.eq_ignore_ascii_case("reftable"))
 }
 
-/// The config is read as the plain INI it almost always is. A repository
-/// that keeps the remote somewhere else — behind an `include` directive, or
-/// in a conditional include — reads as having no remote, and the repository
-/// is named after its directory instead.
 fn origin_url(common: &Path) -> Option<String> {
     config_value(
         common,
@@ -240,9 +219,6 @@ fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) 
     let mut in_section = false;
     for line in config.lines() {
         let line = line.trim();
-        if line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             in_section = wanted(section.trim());
             continue;
@@ -286,17 +262,6 @@ fn main_worktree_name(common_dir: &Path) -> String {
     name.strip_suffix(".git").map(str::to_owned).unwrap_or(name)
 }
 
-/// A directory that is not there was either deleted or unmounted with the
-/// file system it was on. The row remembers which file system that was
-/// (`Entry::device`); the nearest ancestor that does exist says which one
-/// is there now, and a different number means the mount is what went. An
-/// unplugged external drive, a network volume that dropped and a
-/// container's bind mount that is not there right now all read as out of
-/// reach, and their rows are left alone until they come back.
-///
-/// This only looks at directories and ref files and does not open the
-/// repository, because it runs for every kept name. It answers `Gone` only
-/// when the deletion is certain; anything it cannot read counts as present.
 pub fn presence(key: &Key, entry: &Entry) -> Presence {
     let place = &key.place;
     presence_of(
@@ -328,11 +293,6 @@ fn presence_of(worktree: Option<&Path>, branch: Option<&str>, dir: &Path, device
     }
 }
 
-/// What a directory that is not there is: deleted, or on a file system
-/// that is not mounted. `recorded` is the file system it was on when the
-/// name was assigned, and `now` the one its nearest existing ancestor is
-/// on. Without either, deleted, which is what a row from before the file
-/// system was recorded has always been taken to mean.
 pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
     match (recorded, now) {
         (Some(recorded), Some(now)) if recorded != now => Presence::Unreachable,
@@ -340,16 +300,12 @@ pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
     }
 }
 
-/// What every worktree of one repository shares, and a second clone does
-/// not: the Git directory the refs live in (ADR 0031).
 pub fn repository(worktree: &Path) -> Option<PathBuf> {
     common_git_dir(worktree).map(|common| canonical(&common))
 }
 
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_dir(worktree)?;
-    // A linked worktree's own directory holds a `commondir` file pointing
-    // back at the shared one, which is where the refs live.
     let Ok(common) = read_bounded(&git_dir.join("commondir"), POINTER_LIMIT) else {
         return Some(git_dir);
     };
@@ -483,9 +439,6 @@ mod tests {
         skip_serving_dir(&mut own, &package);
         assert_eq!(host(&own), "www.main.shop.localhost");
 
-        // And by one command at the root, which is the case ADR 0017 keeps
-        // a name per package for: the climb stops at the package, because
-        // the root is not its parent.
         let mut from_root = place(&package);
         skip_serving_dir(&mut from_root, &root);
         assert_eq!(host(&from_root), "www.main.shop.localhost");
@@ -986,6 +939,52 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(read_bounded(&link, POINTER_LIMIT).is_err(), "a symlink");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_longer_than_it_says_is_still_read_up_to_the_limit() {
+        let grows = Path::new("/proc/self/status");
+        assert_eq!(fs::metadata(grows).unwrap().len(), 0);
+        let err = read_bounded(grows, 16).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn git_files_as_large_as_real_repositories_have_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path().join("common");
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        let worktree = tmp.path().join("linked");
+        fs::create_dir(&worktree).unwrap();
+        let trailing = "\n".repeat(2000);
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}{trailing}", common.display()),
+        )
+        .unwrap();
+        assert!(git_dir(&worktree).is_some(), "a pointer of 2 KiB");
+
+        let sections = "[branch \"b\"]\n\tremote = origin\n".repeat(4000);
+        fs::write(
+            common.join("config"),
+            format!("{sections}[remote \"origin\"]\n\turl = git@github.com:acme/shop.git\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            origin_url(&common).as_deref(),
+            Some("git@github.com:acme/shop.git"),
+            "a config of 100 KiB"
+        );
+
+        let refs = "0123456789012345678901234567890123456789 refs/heads/old\n".repeat(40_000);
+        fs::write(
+            common.join("packed-refs"),
+            format!("{refs}0123456789012345678901234567890123456789 refs/heads/main\n"),
+        )
+        .unwrap();
+        assert!(!branch_is_gone(&common, "main"), "packed refs of 2 MiB");
+        assert!(branch_is_gone(&common, "fix/cart"));
     }
 
     #[test]

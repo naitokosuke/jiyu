@@ -1,9 +1,3 @@
-//! The command line, as clap parses it.
-//!
-//! In the library rather than in `main.rs` so that `tests/docs.rs` can ask
-//! clap for the commands and hold the requirements and the guide to them
-//! (docs/design/README.md, 文書とコードの一致).
-
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]

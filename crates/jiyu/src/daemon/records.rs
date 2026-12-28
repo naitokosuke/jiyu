@@ -1,6 +1,3 @@
-//! Keeping what the core publishes on disk, and reclaiming names whose
-//! worktree is gone.
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -13,14 +10,8 @@ use super::state;
 use super::tasks::Stop;
 use crate::store::Store;
 
-/// How often kept names are checked for deleted worktrees, branches, and
-/// directories. Each round asks Git about every stopped name, and a worktree
-/// is deleted rarely; a URL kept a few minutes too long costs nothing, while
-/// asking every 30 seconds showed up in the daemon's idle processor time.
 const RECLAIM_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Writes the table whenever the core publishes new records. The watch
-/// channel keeps only the latest records, so a burst of changes is written once.
 pub async fn save_on_change(store: Store, records: watch::Receiver<Vec<Record>>, stop: Stop) {
     save_each(
         records,
@@ -32,10 +23,6 @@ pub async fn save_on_change(store: Store, records: watch::Receiver<Vec<Record>>,
     .await;
 }
 
-/// Keeps the ports tied by hand on disk (ADR 0024).
-///
-/// The core owns them, so this is the only writer: two `jiyu register`
-/// commands at once each ask the core, and the core answers one at a time.
 pub async fn save_ports_on_change(
     ports: watch::Receiver<std::sync::Arc<crate::registered::Ports>>,
     stop: Stop,
@@ -87,8 +74,6 @@ pub async fn save_history_on_change(history: watch::Receiver<BTreeMap<Item, Hist
     .await;
 }
 
-/// Keeps the list of repositories with a URL, which the shell hook reads to
-/// decide where the replacing CA variables apply (ADR 0009).
 pub async fn write_repos_on_change(
     files: crate::ssr::Files,
     mut records: watch::Receiver<Vec<Record>>,
@@ -138,12 +123,6 @@ async fn save_each<T, E>(
     }
 }
 
-/// Periodically finds kept names whose worktree, branch, or directory was
-/// deleted, and asks the core to reclaim them.
-///
-/// A place that is only out of reach — a drive unplugged, a volume that
-/// dropped — is not deleted, and its names stay until it comes back
-/// (ADR 0017, `jiyu_core::registry::Presence`).
 pub async fn reclaim_deleted(core: mpsc::Sender<state::Incoming>, records: watch::Receiver<Vec<Record>>) {
     let mut tick = tokio::time::interval(RECLAIM_INTERVAL);
     loop {

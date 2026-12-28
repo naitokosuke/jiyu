@@ -1,16 +1,3 @@
-//! The degradation table: which parts of jiyu are not working, why, and how
-//! to fix them (docs/design/README.md, requirements: 縮退と修復).
-//!
-//! `jiyu ls`, `jiyu doctor`, and desktop notifications all read this one
-//! table, so they never disagree about what is wrong. What they show
-//! follows from the kind of each row:
-//!
-//! - A part the user turned down in `jiyu init` is shown as their choice,
-//!   never notified, and never pushed to be fixed.
-//! - A part that used to work and stopped (trust lost after an OS update,
-//!   for example) is notified once, when it is first seen.
-//! - Anything else that fails is shown with the command that fixes it.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -25,11 +12,7 @@ pub enum Item {
     Notifications,
     ShellHook,
     NameResolution,
-    /// Sharing the URLs on the local network (ADR 0012), while the setting
-    /// asks for it.
     Network,
-    /// The port the browser `jiyu browser` starts sends its HTTPS to
-    /// (ADR 0039, ADR 0042).
     Interception,
 }
 
@@ -53,8 +36,6 @@ impl Item {
             | Item::Notifications
             | Item::ShellHook
             | Item::NameResolution => "jiyu doctor --fix",
-            // Freeing the port means stopping another program, which
-            // `--fix` does not do; `jiyu doctor` names that program.
             Item::Interception | Item::Network => "jiyu doctor",
         }
     }
@@ -91,8 +72,6 @@ impl Item {
 
     pub fn reach_when_broken(self) -> Reach {
         match self {
-            // The shared names are an addition: the URLs on this machine
-            // reach what they reached before.
             Item::Trust
             | Item::Autostart
             | Item::Notifications
@@ -108,8 +87,6 @@ impl Item {
         match self {
             Item::Trust => Watch::Every(Duration::from_hours(1)),
             Item::StandardPorts => Watch::OnEvent,
-            // As often as the intercepted domains are read again (ADR
-            // 0039), so that a freed port counts as soon as an approval.
             Item::Network | Item::Interception => Watch::Every(Duration::from_secs(3)),
             Item::Autostart | Item::Notifications | Item::ShellHook | Item::NameResolution => {
                 Watch::Every(Duration::from_secs(60))
@@ -136,34 +113,17 @@ impl Watch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reach {
     Everyone,
-    /// Only the browsers that resolve `*.localhost` for themselves —
-    /// Chrome since 2015, Firefox since 84, and Edge. Safari has no such
-    /// table and asks the OS, and so do curl, an SSR runtime, and
-    /// whatever an agent makes its requests with (ADR 0003).
     OwnResolverBrowsers,
-    /// Nothing at all: the URL jiyu promises carries no port number, and
-    /// on the fallback ports nothing carries such a URL to the proxy
-    /// (ADR 0006).
     Nobody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
     Ok,
-    Failing {
-        cause: String,
-    },
-    /// Not working because a setting asks for it: shown as the user's
-    /// choice for as long as the setting says so, and recorded nowhere, so
-    /// that the next check without it is an ordinary failure.
-    TurnedOff {
-        cause: String,
-    },
+    Failing { cause: String },
+    TurnedOff { cause: String },
 }
 
-/// The interception port held by another program (ADR 0042). It costs the
-/// user something only while an approved project config declares a domain
-/// to intercept; until one does, it is what the configs chose.
 pub fn interception_held(cause: String, declared: bool) -> Check {
     if declared {
         Check::Failing { cause }
@@ -199,6 +159,7 @@ pub struct Health {
     history: BTreeMap<Item, History>,
     current: BTreeMap<Item, Status>,
     declined: BTreeSet<Item>,
+    turned_off: BTreeSet<Item>,
 }
 
 impl Health {
@@ -207,6 +168,7 @@ impl Health {
             history,
             current: BTreeMap::new(),
             declined,
+            turned_off: BTreeSet::new(),
         }
     }
 
@@ -218,8 +180,6 @@ impl Health {
         &self.declined
     }
 
-    /// A part turned down is shown as their choice and no longer announced,
-    /// so this must take effect while jiyu runs, not at the next start.
     pub fn set_declined(&mut self, items: &[Item], declined: bool) {
         for item in items {
             if declined {
@@ -229,18 +189,18 @@ impl Health {
             }
             let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
-                // The same three lines [`Health::report`] would reach at
-                // the item's next check, so that the row says now what it
-                // would say then.
-                status.redecline(was_ok, declined);
+                status.redecline(was_ok, declined, self.turned_off.contains(item));
             }
         }
     }
 
-    /// Records a check. Returns a notice when the item has just been found
-    /// broken after working, and has not been announced yet.
     pub fn report(&mut self, item: Item, check: Check) -> Option<Notice> {
         let declined = self.declined.contains(&item);
+        if matches!(check, Check::TurnedOff { .. }) {
+            self.turned_off.insert(item);
+        } else {
+            self.turned_off.remove(&item);
+        }
         let history = self.history.entry(item).or_default();
         let (status, notice) = Self::transition(item, history, declined, check);
         self.current.insert(item, status);
@@ -294,8 +254,6 @@ impl Health {
                 )
             }
             Check::TurnedOff { cause } => {
-                // What the setting kept out never worked meanwhile, so
-                // taking the setting away does not announce it as lost.
                 *history = History::default();
                 (
                     Status {
@@ -320,8 +278,6 @@ impl Health {
         self.current.values().cloned().collect()
     }
 
-    /// Failing items to put at the top of `jiyu ls`: everything failing
-    /// except what the user chose to turn down.
     pub fn problems(&self) -> Vec<Status> {
         self.current
             .values()
@@ -332,7 +288,8 @@ impl Health {
 }
 
 impl Status {
-    fn redecline(&mut self, was_ok: bool, declined: bool) {
+    fn redecline(&mut self, was_ok: bool, declined: bool, turned_off: bool) {
+        let declined = declined || turned_off;
         self.declined = declined;
         self.lost = was_ok && !declined && !self.ok;
         self.fix = (!declined && !self.ok).then(|| self.item.fix().to_owned());
@@ -413,16 +370,32 @@ mod tests {
         assert!(health.problems().is_empty());
         let status = &health.statuses()[0];
         assert!(status.declined && !status.ok && status.fix.is_none());
-        // Nothing of it is kept: the user's recorded choices are untouched.
         assert!(health.declined().is_empty());
 
-        // The setting gone, an untrusted root is an ordinary failure with
-        // its fix, and not a part that stopped working.
         assert_eq!(health.report(Item::Trust, failing("not trusted")), None);
         let problems = health.problems();
         assert_eq!(problems.len(), 1);
         assert!(!problems[0].lost);
         assert_eq!(problems[0].fix.as_deref(), Some("jiyu trust"));
+    }
+
+    #[test]
+    fn taking_back_a_decline_leaves_a_turned_off_part_reading_as_turned_off() {
+        let mut health = Health::default();
+        let off = || Check::TurnedOff {
+            cause: "nothing to intercept".into(),
+        };
+        health.report(Item::Interception, off());
+        let turned_off = health.statuses();
+        health.set_declined(&[Item::Interception], true);
+        health.set_declined(&[Item::Interception], false);
+        assert_eq!(health.statuses(), turned_off);
+
+        health.report(Item::Interception, failing("the port is taken"));
+        health.set_declined(&[Item::Interception], true);
+        assert!(health.problems().is_empty());
+        health.set_declined(&[Item::Interception], false);
+        assert_eq!(health.problems().len(), 1);
     }
 
     #[test]
@@ -479,8 +452,6 @@ mod tests {
 
     #[test]
     fn only_the_ports_and_the_names_take_the_urls_away() {
-        // 「一つの機能の縮退がほかの機能の稼働を妨げない」: the URL works,
-        // and what is broken is felt elsewhere.
         for item in [
             Item::Trust,
             Item::Autostart,
@@ -491,10 +462,7 @@ mod tests {
         ] {
             assert_eq!(item.reach_when_broken(), Reach::Everyone, "{}", item.name());
         }
-        // ADR 0006: a URL without a port number reaches nothing at all.
         assert_eq!(Item::StandardPorts.reach_when_broken(), Reach::Nobody);
-        // ADR 0003: Chrome, Firefox and Edge resolve these names
-        // themselves, and nothing else does.
         assert_eq!(
             Item::NameResolution.reach_when_broken(),
             Reach::OwnResolverBrowsers
@@ -639,19 +607,13 @@ mod verification {
     fn declining_says_now_what_the_next_check_would_say() {
         let item = any_item();
         let mut history = any_history();
-        let failing: bool = kani::any();
-        let check = || {
-            if failing {
-                Check::Failing { cause: String::new() }
-            } else {
-                Check::Ok
-            }
-        };
-        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check());
+        let check = any_check();
+        let turned_off = matches!(check, Check::TurnedOff { .. });
+        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check.clone());
         let declined: bool = kani::any();
 
-        now.redecline(history.was_ok, declined);
-        let (then, _) = Health::transition(item, &mut history.clone(), declined, check());
+        now.redecline(history.was_ok, declined, turned_off);
+        let (then, _) = Health::transition(item, &mut history.clone(), declined, check);
 
         assert_eq!(now.declined, then.declined);
         assert_eq!(now.ok, then.ok);

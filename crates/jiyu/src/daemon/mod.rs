@@ -1,24 +1,3 @@
-//! The resident daemon: it owns the state, and every other part reports to
-//! it or reads from it (docs/design/README.md).
-//!
-//! [`run`] starts the parts and then serves the control API until the
-//! daemon is asked to stop. Each part lives in its own module:
-//!
-//! - [`detector`] finds dev servers and says what they are
-//! - [`dns`] answers for jiyu's TLD where the resolver does not
-//! - [`state`] is the core, the only owner of the state
-//! - [`announce`] and [`notifier`] tell the user about new URLs
-//! - [`health`] repeats the checks behind the degradation table
-//! - [`records`] keeps what the core publishes on disk
-//! - [`rotate`] keeps the daemon's own log from growing without bound
-//! - [`starts`] notices a daemon that cannot stay up and stops starting it
-//! - [`upgrade`] replaces the daemon when the binary behind it changes
-//! - [`retake`] takes the standard ports back once they are free again
-//! - [`network`] shares the URLs on the local network when asked to
-//! - [`projects`] hands the proxy what approved project configs set
-//! - [`listeners`] takes the ports, [`api`] serves the control API
-//! - [`logfile`] reads the daemon's own log back for the control API
-
 use std::sync::Arc;
 
 use jiyu_core::health::{Check, Health, Item};
@@ -49,18 +28,14 @@ pub mod upgrade;
 
 pub use api::{Api, ControlServer, Own};
 
-/// Returns zero immediately when this daemon is the third in a minute:
-/// launchd restarts only after a failed exit, so returning zero is how a
-/// daemon that cannot stay up asks not to be started again ([`starts`]).
 pub async fn run() -> anyhow::Result<u8> {
+    let told_to_stop = api::shutdown_signal();
     api::mark_start();
     let path = jiyu_platform::paths::control_socket()?;
     let bound = match ControlServer::bind(&path).await {
         Err(err) if err.is::<api::AlreadyRunning>() => return Err(err),
         bound => bound,
     };
-    // Before the store, the config, and every watcher, so that a daemon
-    // which panics in one of them has still recorded that it ran.
     if let Some(crashing) = starts::record() {
         tracing::error!(
             starts = crashing.starts,
@@ -77,15 +52,9 @@ pub async fn run() -> anyhow::Result<u8> {
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
-    // The processes the table records were seen by the daemon before this
-    // one. The ones still listening are how their dev servers are recognised
-    // rather than named again (#135); the ones that ended while no daemon
-    // was watching are nothing to this one, so they go.
     table.forget_ended(state::alive);
     let choices = crate::choices::Choices::load()?;
     let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
-    // Read once: every name, certificate and DNS answer of this daemon
-    // ends in it, and another one comes with a restart (ADR 0032).
     let tld = crate::tld::in_effect_now(config.borrow().tld);
     tracing::info!(%tld, "assigning names under this TLD");
     let (
@@ -145,8 +114,6 @@ pub async fn run() -> anyhow::Result<u8> {
         "reclaiming deleted worktrees",
         records::reclaim_deleted(tx.clone(), records),
     );
-    // launchd opens the log and appends to it, and nothing there ever
-    // shortens it, so the daemon is the only part that can.
     tasks.spawn(
         "rotating the log",
         rotate::watch(crate::logs::path()?, config.clone()),
@@ -333,7 +300,7 @@ pub async fn run() -> anyhow::Result<u8> {
                 cors: Some(proxy.cors()),
             },
         },
-        stop(handover.clone()),
+        stop(told_to_stop, handover.clone()),
     );
     let (served, failed) = tokio::select! {
         served = serving => (served, None),
@@ -361,12 +328,9 @@ pub async fn run() -> anyhow::Result<u8> {
     Ok(jiyu_platform::service::HANDOVER_EXIT)
 }
 
-/// Resolves when the daemon should stop serving: on SIGINT or SIGTERM, and
-/// on a handover to a new binary, which ends the daemon the same way and
-/// differs only in the status it then exits with.
-async fn stop(handover: upgrade::Handover) {
+async fn stop(told_to_stop: impl Future<Output = ()>, handover: upgrade::Handover) {
     tokio::select! {
-        () = api::shutdown_signal() => {}
+        () = told_to_stop => {}
         () = handover.asked() => {}
     }
 }
@@ -395,8 +359,6 @@ fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
     jiyu_proxy::DevConnections::within(open_files)
 }
 
-/// Notifications need the daemon to run as jiyu.app (ADR 0019); without it,
-/// the degradation table says so.
 async fn start_notifications(
     core: &mpsc::Sender<state::Incoming>,
     tasks: &mut tasks::Tasks,
@@ -473,9 +435,6 @@ async fn serve_http(
     }
 }
 
-/// Without a CA, HTTPS is unavailable but detection, the HTTP proxy, and
-/// the control API keep running. False then, and there is no CA to check
-/// the trust of.
 fn serve_https(
     routes: &jiyu_proxy::SharedRoutes,
     proxy: &Arc<jiyu_proxy::Proxy>,
@@ -497,8 +456,6 @@ fn serve_https(
             return false;
         }
     };
-    // Made again at every start, so the bundle follows the OS's CAs and the
-    // hooks follow this version of jiyu (ADR 0009).
     tokio::task::spawn_blocking(move || {
         if let Err(err) = ssr.write_hooks() {
             tracing::error!(err = format!("{err:#}"), "writing the shell hooks failed");
@@ -517,28 +474,7 @@ fn serve_https(
     true
 }
 
-/// Keeps the certificates the daemon presents in step with the CA on disk.
-///
-/// The CA can be replaced while the daemon runs: `jiyu trust --renew` makes
-/// a new one and takes the old root out of the System keychain. The daemon
-/// finds that out by looking, as it does with the settings
-/// ([`follow_rewrites`]), rather than by being told. Looking covers a CA
-/// replaced by any means, not only by that one command, and it leaves the
-/// command with no authority over the daemon — nothing has to reach in and
-/// restart it, so no connection is dropped that nobody asked to lose.
-///
-/// The CA is compared by what it contains rather than by when its files
-/// were written, since a CA restored from a backup or copied between
-/// machines carries whatever timestamps it was given. Only a CA that loads
-/// is adopted, so the moment inside `jiyu trust --renew` when the old files
-/// are deleted and the new ones are not yet written passes by without
-/// anything being swapped in; the next look, a few seconds later, finds the
-/// finished CA.
 async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, tld: crate::tld::Tld) {
-    // Longer than the settings watcher's tick, because this reads and parses
-    // three files rather than taking one `stat`, and nothing is waiting on
-    // it more urgently: the deadline is the first handshake after a renew,
-    // and the two sudo prompts that renew asks for take longer than this.
     const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
     let mut warned = false;
     loop {
@@ -560,10 +496,6 @@ async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, t
                     );
                 }
             }
-            // Expected for a moment while a new CA is being written. A CA
-            // that stays unreadable is the trust check's to report, and it
-            // is better to keep issuing from the CA already loaded than to
-            // stop presenting certificates at all.
             Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
         }
     }
@@ -592,8 +524,6 @@ fn follow_ca_once(
     })
 }
 
-/// Keeps the proxy's rewrites, and what it writes about the requests it
-/// carries, in step with the settings file.
 async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, mut config: crate::config::Watched) {
     let mut current = proxy_settings(&config.borrow_and_update());
     while config.changed().await.is_ok() {

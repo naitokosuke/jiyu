@@ -1,10 +1,3 @@
-//! `jiyu browser`: starts a Chromium-family browser on a profile of jiyu's
-//! own, the one place external API domains are intercepted (ADR 0013,
-//! ADR 0039).
-//!
-//! Everything that makes the interception work is on the browser's command
-//! line: the profile, the proxy, and the key of the CA it accepts. Nothing
-//! is added to the OS's or the everyday browser's trust stores.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -18,15 +11,12 @@ use jiyu_platform::browser::{Browsers, CHROMIUM};
 
 use crate::tld::Tld;
 
-/// Next to the unprivileged HTTP port (8480). Fixed, so that a browser left
-/// open finds the daemon again after it restarts.
 pub const PORT: u16 = 8481;
 
 pub fn proxy_addr() -> String {
     format!("127.0.0.1:{PORT}")
 }
 
-/// In the data directory, so `jiyu uninstall` takes it with the rest.
 pub fn profile_dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("browser"))
 }
@@ -79,8 +69,6 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// Said when this project declares domains that stay untouched until it is
-/// approved, which is the one surprise left once the browser is open.
 async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
@@ -102,7 +90,6 @@ pub struct Launch {
     pub url: Option<String>,
 }
 
-/// What was started, said for the user, or why nothing was.
 pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String> {
     let Some(browser) = browsers.find() else {
         return Err(format!(
@@ -125,16 +112,11 @@ pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String>
     ))
 }
 
-/// Made here, without privileges, the first time it is needed; the daemon
-/// reads it at the first domain it intercepts.
 fn pin(dir: &Path) -> anyhow::Result<String> {
     jiyu_pki::ca::generate_browser(dir)?;
     Ok(jiyu_pki::Authority::load(dir)?.pin())
 }
 
-/// Chromium accepts the pinned key only together with a profile directory
-/// of its own, so the trust ends where the profile does. Only HTTPS goes to
-/// jiyu, and jiyu's own names never do.
 pub fn arguments(launch: &Launch, pin: &str) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", launch.profile.display()),

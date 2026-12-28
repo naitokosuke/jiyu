@@ -1,13 +1,3 @@
-//! Rules the core relies on without stating them, each written down as a
-//! test (docs/design/README.md, 検証の方針).
-//!
-//! The ones that hold are properties over generated input. The ones that do
-//! not are `counterexample_*` tests: each asserts what the code does today
-//! on its counterexample, says what fixing it means, and fails once it is
-//! fixed, which is the moment to turn it into the property it names. They
-//! are not `#[ignore]`d, because `cargo xtask measure` runs every ignored
-//! test as a measurement.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -21,9 +11,6 @@ use jiyu_core::tld::Tld;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
-/// Anything a branch, a repository or a directory may be called: any text,
-/// and long runs of the characters a label keeps, so that the 63-byte cut
-/// is reached.
 fn raw() -> impl Strategy<Value = String> {
     prop_oneof![
         any::<String>(),
@@ -32,13 +19,7 @@ fn raw() -> impl Strategy<Value = String> {
     ]
 }
 
-// ---------------------------------------------------------------------------
-// Labels and names (label.rs, name.rs)
-
 proptest! {
-    /// `label.rs`'s proofs cover inputs of up to 8 bytes and the cut; this
-    /// covers any text. Normalizing twice is normalizing once, which is what
-    /// lets a label read back from a file be compared with one built now.
     #[test]
     fn normalize_makes_a_label_and_leaves_a_label_as_it_is(raw in raw()) {
         let once = label::normalize(&raw);
@@ -46,9 +27,6 @@ proptest! {
         prop_assert_eq!(label::normalize(&once), once);
     }
 
-    /// The suffix is what keeps two rows' names apart (`Table::unique`), so
-    /// a suffixed label is a label, ends in its own suffix, and two suffixes
-    /// on one label never make one label.
     #[test]
     fn a_suffixed_label_is_a_label_and_two_suffixes_are_two_labels(
         raw in raw(),
@@ -65,9 +43,6 @@ proptest! {
         }
     }
 
-    /// Whatever a worktree is called, its URL is a host name: every label is
-    /// a label, and the host under the longest TLD jiyu allows fits the 253
-    /// bytes DNS allows.
     #[test]
     fn every_name_is_a_host_name(
         repo in raw(),
@@ -83,7 +58,6 @@ proptest! {
     }
 }
 
-/// A label of exactly 63 bytes that already ends in `-2`.
 fn full_label_ending_in_2() -> Name {
     let dir = format!("{}-2", "a".repeat(MAX_LABEL_LEN - 2));
     let name = Origin::Plain { dir }.base_name();
@@ -115,9 +89,6 @@ fn a_table_names_every_server_of_one_base_while_it_has_room() {
     assert_ne!(first, second);
     assert!(table.invariant());
 }
-
-// ---------------------------------------------------------------------------
-// The table read back from a file (table.rs)
 
 fn record(dir: &str, name: &Name) -> Record {
     Record {
@@ -217,9 +188,6 @@ fn a_name_read_from_a_file_is_what_the_gates_let_through() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The registry above the table (registry.rs)
-
 fn placement(dir: &str) -> Placement {
     Placement {
         worktree: None,
@@ -266,21 +234,16 @@ const COMMANDS: [&str; 2] = ["pnpm dev", "pnpm dev:api"];
 
 #[derive(Clone, Debug)]
 enum Op {
-    /// A `jiyu run` starts: each one is a process of its own, so each
-    /// reserves under a mark no run before it had.
     Reserve {
         command: usize,
         dir: usize,
     },
-    /// A server listens, under the `n`th run started so far (counted back
-    /// from the latest) or under none.
     Up {
         run: Option<u8>,
         dir: usize,
         port: usize,
     },
     Down(usize),
-    /// The runs whose bit is clear have ended.
     Sweep(u8),
     Reclaim(usize),
 }
@@ -303,11 +266,6 @@ fn mark(n: u8) -> Process {
     process(u32::from(n) + 1)
 }
 
-/// What the registry keeps true between messages, beyond the table's own
-/// invariant: the row of every running server is in the table and says it
-/// is running, which is what keeps `make_room` from taking it; and the row
-/// of every promise is in the table, which `reserve` (`expect("a row this
-/// command used is in the table")`) and the URL told to the run rely on.
 fn registry_holds(registry: &Registry, ops: &[Op]) -> Result<(), TestCaseError> {
     prop_assert!(registry.table().invariant(), "after {:?}", ops);
     for (id, running) in registry.running() {
@@ -413,9 +371,6 @@ fn a_full_table_keeps_the_row_promised_to_a_run() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Forwards (forward.rs)
-
 fn prefix() -> impl Strategy<Value = String> {
     prop_oneof![
         Just("/".to_owned()),
@@ -437,11 +392,6 @@ fn request_target() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    /// `forward.rs`'s properties ask with paths that start with `/` under
-    /// one prefix. Whatever the request target is, and whichever of several
-    /// prefixes covers it, a request is only ever sent to the origin of the
-    /// upstream the config names: the path after the prefix cannot move it
-    /// to another host.
     #[test]
     fn a_forward_never_leaves_the_upstreams_origin(
         forwards in proptest::collection::btree_map(

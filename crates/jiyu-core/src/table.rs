@@ -1,13 +1,3 @@
-//! The table of assigned names, kept across restarts (ADR 0017).
-//!
-//! The table is generic over the place a row is for (`P`), the base its
-//! name is built from (`B`) and the command a row remembers (`C`), and it
-//! keeps its rows in an array of a fixed size (`N`). It reads none of them:
-//! all it asks is whether two places, two bases or two names are the same.
-//! The daemon fills it with paths and labels; the proofs at the end of this
-//! file fill it with small integers and explore every table there is
-//! (docs/design/README.md, 名前表).
-
 use std::array;
 use std::fmt;
 use std::path::PathBuf;
@@ -18,19 +8,12 @@ use crate::name::Name;
 
 pub const DEFAULT_LIMIT: usize = 500;
 
-/// Most processes one row records as listening for its name: a reloader
-/// and the workers it forked. Past this, a process is not recorded, and a
-/// daemon starting again will not know it — it takes a row of its own, as
-/// any process nobody recorded does.
 #[cfg(not(kani))]
 pub const HOLDERS: usize = 8;
 
 #[cfg(kani)]
 pub const HOLDERS: usize = 2;
 
-/// Two different bases can make one name — `release-2` with no suffix and
-/// `release` with the suffix `2` — which is why the table asks for the
-/// name and compares names, rather than comparing bases and suffixes.
 pub trait Base: Clone + Ord {
     type Host: Clone + Ord + fmt::Debug;
 
@@ -64,28 +47,15 @@ pub struct Key<P = Place> {
     pub slot: Slot,
 }
 
-/// It replaces the order in which servers were first seen, which decided
-/// nothing about which server was which: two servers in one directory
-/// swapped URLs whenever they came up in the other order, silently handing
-/// one server's cookies to the other (ADR 0017).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     Port(u16),
     Nth(u32),
-    /// A name held for the process `jiyu run` is about to become, before
-    /// anything listens: the run's mark stands in for the port it does not
-    /// have yet (ADR 0025). The row moves to its port when that server
-    /// turns up ([`Table::rekey`]).
     Run(Process),
 }
 
-/// A pid on its own comes round again, so a pid on its own would hand a
-/// name to whatever process wears it next. The start time is what makes
-/// the pair name one process and no other for as long as the machine is
-/// up, and it survives `exec`; it is the same pair `jiyu run` keys the
-/// marks it leaves outside a process on (ADR 0025).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Process {
@@ -134,8 +104,6 @@ impl Holders {
     }
 
     fn each_once(&self) -> bool {
-        // Over the array itself, so that the proofs do not have to model
-        // a heap allocation of a symbolic size.
         self.0
             .iter()
             .enumerate()
@@ -233,25 +201,20 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     }
 
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
-        let mut records = once_each(records.into_iter().collect());
+        let records = once_each(records.into_iter().collect());
         let excess = records.len().saturating_sub(N);
-        if excess > 0 {
-            // Stopped before running, the least recently used first: the
-            // order in which rows are given up. The rest keep their order.
-            let mut order: Vec<usize> = (0..records.len()).collect();
-            order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
-            let mut given_up = vec![false; records.len()];
-            for &i in &order[..excess] {
-                given_up[i] = true;
-            }
-            records = records
-                .into_iter()
-                .zip(given_up)
-                .filter_map(|(record, gone)| (!gone).then_some(record))
-                .collect();
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
+        let mut given_up = vec![false; records.len()];
+        for &i in &order[..excess] {
+            given_up[i] = true;
         }
+        let kept = records
+            .into_iter()
+            .zip(given_up)
+            .filter_map(|(record, gone)| (!gone).then_some(record));
         let mut table = Self::new();
-        for (slot, record) in table.rows.iter_mut().zip(records) {
+        for (slot, record) in table.rows.iter_mut().zip(kept) {
             *slot = Some(record);
         }
         table
@@ -322,14 +285,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         self.take(key, base, process, true, now, spare)
     }
 
-    /// A held name is a stopped name in every way that shows — it is in the
-    /// list, it leads to the guide page, it blocks a collision — and it is
-    /// where the URL the child was handed points until the dev server turns
-    /// up and its row moves to its port.
-    /// The name is new: a held name never takes one another row is
-    /// answering on, because there is no telling yet which of the dev
-    /// servers in a directory this run will become. The row that already
-    /// has that name keeps it, and this one gets `-2` ([`Entry::run`]).
     pub fn reserve(
         &mut self,
         key: &Key<P>,
@@ -353,9 +308,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         Ok(assigned)
     }
 
-    /// Records that the `jiyu run` for `command` is what started the server
-    /// at `key`, so that the next run of the same command in the same
-    /// directory is told the name this one answers on.
     pub fn remember_run(&mut self, key: &Key<P>, command: C) {
         if let Some(record) = self.row_mut(key) {
             record.entry.run = Some(command);
@@ -421,11 +373,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         })
     }
 
-    /// Moves the row at `from` to `to`, keeping its name.
-    ///
-    /// For a server that came back on another port: it is the same server,
-    /// in the same place, so it keeps its URL. Nothing moves onto a key
-    /// that has a row already.
     pub fn rekey(&mut self, from: &Key<P>, to: Key<P>) {
         if self.row(&to).is_some() {
             return;
@@ -448,14 +395,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// Drops every recorded process that `alive` says has ended.
-    ///
-    /// The processes in a table read from disk were recorded by a daemon
-    /// that is no longer running, and the ones that ended while it was gone
-    /// are nothing to this daemon. Keeping them would cost nothing but a few
-    /// bytes a restart — no live process can ever wear a dead one's pid and
-    /// its microsecond both — but a record of what exists should hold only
-    /// what exists.
     pub fn forget_ended(&mut self, mut alive: impl FnMut(Process) -> bool) {
         for record in self.rows.iter_mut().flatten() {
             record.entry.processes.retain(&mut alive);
@@ -474,8 +413,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         reclaimed
     }
 
-    /// The same, handing each reclaimed row to `sink` as it goes, so that
-    /// a proof can count them without a heap allocation of a symbolic size.
     fn reclaim_into(&mut self, mut gone: impl FnMut(&Key<P>) -> bool, mut sink: impl FnMut(Record<P, B, C>)) {
         for row in &mut self.rows {
             if row.as_ref().is_some_and(|record| gone(&record.key))
@@ -501,8 +438,6 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
                 .flatten()
                 .any(|record| &record.entry.name == name)
         };
-        // A row was freed before this is asked, so at most `N - 1` names
-        // are taken and one of `N` candidates is free.
         (1..)
             .take(N)
             .map(|n| base.host(n))
@@ -528,17 +463,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         }
     }
 
-    /// What every operation keeps true (ADR 0017, 不変条件): no two rows
-    /// share a key, no two rows share a name, and no row records a process
-    /// twice.
-    ///
-    /// Rows of one place do not have to share a base: a name promised to a
-    /// run follows that run to wherever its dev server listens, which may
-    /// be a directory below the one the promise was made in, and there it
-    /// sits beside rows named after that directory.
     pub fn invariant(&self) -> bool {
-        // Over the array itself, so that the proofs do not have to model
-        // a heap allocation of a symbolic size.
         self.rows.iter().enumerate().all(|(i, a)| {
             a.as_ref().is_none_or(|a| {
                 a.entry.processes.each_once()
@@ -572,13 +497,6 @@ fn once_each<P: Ord, B: Base, C>(records: Vec<Record<P, B, C>>) -> Vec<Record<P,
         .collect()
 }
 
-/// The port a row is for, when it has one.
-///
-/// One process can listen on two ports and then holds two names, so the
-/// process alone does not say which row is meant. A row from before jiyu
-/// kept the port has none, and neither has a name reserved for a run that
-/// has not listened yet; both are found by their key rather than by the
-/// process that holds them.
 fn port_of<P>(key: &Key<P>) -> Option<u16> {
     match key.slot {
         Slot::Port(port) => Some(port),
@@ -586,20 +504,12 @@ fn port_of<P>(key: &Key<P>) -> Option<u16> {
     }
 }
 
-/// Bounded proofs over the table, run by `cargo kani -p jiyu-core`
-/// (docs/design/README.md, 検証の方針). Places, bases and commands are
-/// bytes, the table has three rows, and every table that satisfies the
-/// invariant is explored with every operation. That is the induction step:
-/// the empty table satisfies it, and no operation breaks it.
 #[cfg(kani)]
 mod verification {
     use super::*;
 
     const ROWS: usize = 3;
 
-    /// A base whose names collide across suffixes, the way `release-2` and
-    /// `release` with the suffix `2` do: the name is the base plus the
-    /// suffix, so base 3 with suffix 2 is base 4 with suffix 1.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, kani::Arbitrary)]
     struct Colliding(u8);
 
@@ -644,8 +554,6 @@ mod verification {
         table
     }
 
-    /// Rows `before` had that `after` still has, keyed the same, are named
-    /// the same (ADR 0017: 行の名前は変わらない).
     fn names_kept(before: &Proved, after: &Proved) -> bool {
         before
             .iter()
@@ -669,7 +577,6 @@ mod verification {
         assert!(table.invariant());
         assert!(names_kept(&before, &table));
         match (had, outcome) {
-            // ADR 0017: 再現 — a key that had a name gets it again, not as new.
             (Some(entry), Ok(assigned)) => {
                 assert!(!assigned.first);
                 assert!(assigned.name == entry.name);
@@ -683,7 +590,6 @@ mod verification {
                         .get(&key)
                         .is_some_and(|entry| entry.name == assigned.name && entry.running)
                 );
-                // ADR 0017: 回収の条件 — only stopped rows make room.
                 assert!(assigned.reclaimed.iter().all(|record| !record.entry.running));
             }
             (None, Err(Full)) => {
@@ -709,8 +615,6 @@ mod verification {
         assert!(table.invariant());
         assert!(names_kept(&before, &table));
         if let Ok(assigned) = outcome {
-            // ADR 0017: 予約は既存の名前を奪わない. A row reclaimed to make
-            // room is no longer answering, and its name is free again.
             assert!(before.iter().all(|(other, entry)| {
                 other == &key
                     || entry.name != assigned.name
@@ -741,17 +645,11 @@ mod verification {
         }
     }
 
-    /// What stopping, releasing and forgetting have in common: rows and
-    /// names stay exactly as they were.
     fn same_rows_same_names(before: &Proved, after: &Proved) {
         assert!(after.invariant());
         assert!(names_kept(before, after));
         assert!(after.len() == before.len());
     }
-
-    // One harness per operation rather than one choosing among four: the
-    // four in one program took 7 GB to solve, which is the whole of the
-    // runner's memory, and each on its own takes a fraction of that.
 
     #[kani::proof]
     #[kani::unwind(6)]

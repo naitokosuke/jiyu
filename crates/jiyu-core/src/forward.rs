@@ -1,30 +1,14 @@
-//! Where a request goes when the approved project config sends a path of
-//! the worktree's names to another upstream, in place of the dev server
-//! (ADR 0041).
-//!
-//! The upstream URL takes the place of the prefix: `"/api" =
-//! "https://dev-api.example.com"` sends `/api/cart?x=1` to
-//! `https://dev-api.example.com/cart?x=1`, and an upstream that should see
-//! `/api` names it in its own path.
-
 use std::collections::BTreeMap;
 
 use crate::unified::under;
 
-/// What the config says for a request whose path a prefix covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Forward<'a> {
-    /// The URL the request goes to.
     To(String),
-    /// The upstream as the config writes it, which is not an `http` or
-    /// `https` URL with a host and nothing after its path.
     NotAUrl(&'a str),
     Climbs,
 }
 
-/// The longest prefix covering the path wins, so `/api/auth` can go
-/// elsewhere than the rest of `/api`. A prefix not starting with `/`
-/// covers nothing.
 pub fn target<'a>(forwards: &'a BTreeMap<String, String>, path_and_query: &str) -> Option<Forward<'a>> {
     let (path, query) = match path_and_query.split_once('?') {
         Some((path, query)) => (path, Some(query)),
@@ -100,8 +84,6 @@ fn longest<'a>(
         .max_by_key(|(prefix, _)| prefix.len())
 }
 
-/// The upstream without the slash at its end, when it is a URL a request
-/// can be sent to.
 fn base(upstream: &str) -> Option<&str> {
     let (scheme, rest) = upstream.split_once("://")?;
     let authority = rest.split('/').next().unwrap_or(rest);
@@ -111,8 +93,6 @@ fn base(upstream: &str) -> Option<&str> {
     fits.then(|| upstream.trim_end_matches('/'))
 }
 
-/// The upstream as the log names it: its scheme and authority, without the
-/// path, which may be as private as the query.
 pub fn origin(url: &str) -> &str {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url;
@@ -388,8 +368,6 @@ mod tests {
         );
         assert_eq!(origin("http://localhost:1111"), "http://localhost:1111");
         assert_eq!(origin("http://localhost:1111/"), "http://localhost:1111");
-        // `Origin: null`, and anything else a browser may send that is not
-        // a URL, is carried as it is rather than turned into an empty one.
         assert_eq!(origin("null"), "null");
         assert_eq!(origin(""), "");
     }

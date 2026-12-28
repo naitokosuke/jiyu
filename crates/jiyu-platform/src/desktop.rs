@@ -1,13 +1,6 @@
-//! Opening URLs in the user's browser.
-
 use std::io;
 use std::process::{Command, Stdio};
 
-/// Opens `url` in the default browser without bringing it to the front, so
-/// a URL arriving while the user types does not take the focus (ADR 0018).
-///
-/// macOS has `open -g` for this. Linux's `xdg-open` has no equivalent, so
-/// the browser may come forward there.
 pub fn open_in_background(url: &str) -> io::Result<()> {
     first_that_runs(background_commands(url, crate::service::started_by_service()))
 }
@@ -16,8 +9,6 @@ pub fn open(url: &str) -> io::Result<()> {
     run(foreground_command(url))
 }
 
-/// Puts `text` on the clipboard: `pbcopy` on macOS, `wl-copy` or `xclip` on
-/// Linux.
 pub fn copy(text: &str) -> io::Result<()> {
     let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("/usr/bin/pbcopy", &[])]
@@ -130,22 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn the_next_command_runs_when_one_cannot_start_or_fails() {
-        first_that_runs(vec![
-            Command::new("/nonexistent/jiyu-opener"),
-            Command::new("/usr/bin/false"),
-            Command::new("/usr/bin/true"),
-        ])
-        .unwrap();
-        let err = first_that_runs(vec![
-            Command::new("/nonexistent/jiyu-opener"),
-            Command::new("/usr/bin/false"),
-        ])
-        .unwrap_err();
-        assert!(err.to_string().starts_with("/usr/bin/false exited with"), "{err}");
-    }
-
-    #[test]
     fn opens_in_front_when_asked_to() {
         let command = foreground_command("https://main.shop.localhost");
         assert_eq!(command.get_program(), "/usr/bin/open");
@@ -208,6 +183,22 @@ mod linux_tests {
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn the_next_command_runs_when_one_cannot_start_or_fails() {
+        first_that_runs(vec![
+            Command::new("/nonexistent/jiyu-opener"),
+            Command::new("false"),
+            Command::new("true"),
+        ])
+        .unwrap();
+        let err = first_that_runs(vec![
+            Command::new("/nonexistent/jiyu-opener"),
+            Command::new("false"),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().starts_with("false exited with"), "{err}");
+    }
 
     #[test]
     fn a_clipboard_command_that_cannot_be_started_is_named_in_the_error() {

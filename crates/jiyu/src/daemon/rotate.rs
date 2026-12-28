@@ -1,20 +1,3 @@
-//! Keeping the daemon's own log from growing without bound.
-//!
-//! launchd points both `StandardOutPath` and `StandardErrorPath` at
-//! `~/.local/state/jiyu/daemon.log` (`jiyu_platform::service`), opens that
-//! file once at login, and appends to it for as long as the daemon lives.
-//! Nothing in launchd ever shortens it, and nothing else does either:
-//! `jiyu logs` only reads it and `jiyu uninstall` only removes the whole
-//! state directory. So the file is the daemon's own to keep in hand.
-//!
-//! The shape of the rotation is copy-then-truncate, not rename. launchd
-//! holds an appending descriptor to the inode rather than to the name, so
-//! renaming the file takes the descriptor with it: the daemon would go on
-//! writing into `daemon.log.1` and the fresh `daemon.log` would stay empty
-//! until the next login. Emptying the file in place is the one change that
-//! descriptor follows, because an appending write then lands at offset
-//! zero of the same path.
-
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -22,20 +5,12 @@ use std::time::Duration;
 
 use jiyu_platform::private::FILE_MODE;
 
-/// Looking only at startup would miss the case the limit exists for: a
-/// daemon that has been running since a login weeks ago is exactly the one
-/// whose log has grown. Looking costs one `stat`, and at 70 KB a day five
-/// minutes of overshoot is nothing; even a daemon writing as fast as it can
-/// passes the limit by minutes rather than by days.
 const CHECK_INTERVAL: Duration = Duration::from_mins(5);
 
 pub async fn watch(path: PathBuf, config: crate::config::Watched) {
     let mut tick = tokio::time::interval(CHECK_INTERVAL);
     loop {
         tick.tick().await;
-        // Read at every check rather than once at the start, as the rest of
-        // the daemon follows the settings file, so that a limit the user
-        // lowers takes effect without a restart.
         let limit = config.borrow().logs.max_size.bytes();
         let log = path.clone();
         match super::tasks::off_the_runtime(move || rotate_if_large(&log, limit)).await {
@@ -54,8 +29,6 @@ pub async fn watch(path: PathBuf, config: crate::config::Watched) {
 fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
     let file = match File::open(path) {
         Ok(file) => file,
-        // There is no log when the daemon was started by hand: its output
-        // is on a terminal, and there is nothing here to keep in hand.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
@@ -69,15 +42,6 @@ fn rotate_if_large(path: &Path, limit: u64) -> std::io::Result<Option<u64>> {
     Ok(Some(size))
 }
 
-/// The daemon keeps writing while this runs, and the truncate at the end
-/// drops whatever arrived after the copy read it. `current` keeps its read
-/// position between the two copies, so the second one carries over the
-/// lines written while the first was running, which is the part that takes
-/// real time. What is left is the window between that second read and the
-/// truncate: no file I/O, so a line is lost only if the daemon writes one
-/// in those microseconds. Closing that window entirely would need a lock
-/// over the file that launchd does not take, so the loss is bounded here
-/// rather than removed.
 fn rotate(path: &Path) -> std::io::Result<()> {
     let previous = crate::daemon::logfile::previous_path(path);
     let mut current = OpenOptions::new().read(true).write(true).open(path)?;
@@ -91,8 +55,6 @@ fn rotate(path: &Path) -> std::io::Result<()> {
     keep_private(&kept, &kept.metadata()?)?;
     std::io::copy(&mut current, &mut kept)?;
     std::io::copy(&mut current, &mut kept)?;
-    // What the log held is on disk before the log itself is emptied, so a
-    // power cut between the two loses neither copy.
     kept.sync_all()?;
     current.set_len(0)?;
     Ok(())
@@ -136,9 +98,6 @@ mod tests {
         rotate(&path).unwrap();
         launchd.write_all(b"after\n").unwrap();
 
-        // This is the property launchd depends on and the one a rename
-        // would break: the descriptor is bound to the inode, so the log has
-        // to stay the same inode under the same name.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
         assert_eq!(previous(&path), "before\n");
     }
@@ -176,8 +135,6 @@ mod tests {
         launchd.write_all(b"newer\n").unwrap();
         rotate(&path).unwrap();
 
-        // The second rotation replaces the previous file rather than
-        // adding a third: what jiyu keeps is the log and the one before it.
         assert_eq!(previous(&path), "newer\n");
         assert!(!dir.path().join("daemon.log.2").exists());
     }

@@ -1,11 +1,3 @@
-//! The proxy the browser `jiyu browser` starts sends its HTTPS through
-//! (ADR 0013, ADR 0039).
-//!
-//! A `CONNECT` to a domain an approved project config declares is answered
-//! with TLS under the browser's CA, and each request in it is carried to
-//! the real domain over TLS checked against the OS's CAs. Every other
-//! `CONNECT` is a tunnel jiyu does not look into.
-
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
@@ -40,23 +32,16 @@ use crate::forward::{
 use crate::limits::{Slots, accept, http1_builder};
 use crate::owner::OwnerCheck;
 
-/// An API on the internet is further away than a dev server on loopback.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEAF_LIMIT: usize = 256;
 const CA_RECHECK: Duration = Duration::from_secs(3);
 
-/// The CAs a server outside this machine is checked against, in PEM.
 pub type Roots = Arc<dyn Fn() -> io::Result<String> + Send + Sync>;
 
 pub struct Intercept {
-    /// Whether an approved project config declares the host, asked at
-    /// every `CONNECT` so that a config changed or approved since counts
-    /// from the next connection on.
     pub is_target: Box<dyn Fn(&str) -> bool + Send + Sync>,
     pub ca_dir: PathBuf,
-    /// The CAs the real domains are checked against, in PEM; read when
-    /// the first target is asked for.
     pub upstream_roots: Roots,
     pub is_own_client: OwnerCheck,
 }
@@ -177,9 +162,6 @@ impl State {
         Response::new(empty())
     }
 
-    /// `None` while the browser's CA cannot be read, which leaves the
-    /// domain to a plain tunnel: the browser still works, without the
-    /// interception, and the log says why once.
     fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         self.leaf_for_at(host, Instant::now())
     }
@@ -195,10 +177,7 @@ impl State {
         if due {
             match Authority::load(&self.parts.ca_dir) {
                 Ok(authority) => match leaves.as_mut() {
-                    Some(kept)
-                        if kept.authority.root() == authority.root()
-                            && kept.authority.intermediate() == authority.intermediate() =>
-                    {
+                    Some(kept) if kept.authority.is_the_ca_of(&authority) => {
                         kept.checked = now;
                     }
                     kept => {
@@ -246,9 +225,6 @@ impl State {
         Some(key)
     }
 
-    /// Once per domain and daemon: a request that went through interception
-    /// differs from what production sees, and the log is where that is
-    /// always to be found (requirements: 設定と可視化).
     fn announce(&self, host: &str) {
         let mut announced = self
             .announced
@@ -342,19 +318,12 @@ impl State {
         res.map(BodyExt::boxed)
     }
 
-    /// A page jiyu serves calling the API's own domain: the API is shown
-    /// the unified origin of the page's project when it takes the domain
-    /// route (ADR 0008, ADR 0035), or else the origin a rewrite pins for
-    /// this API, as it is on the route through the dev server. Whether it
-    /// changed anything.
     fn present_unified_origin(&self, host: &str, path: &str, headers: &mut HeaderMap) -> bool {
         let read = |name: HeaderName| header_text(headers, name).map(str::to_owned);
         let (origin, referer) = (read(header::ORIGIN), read(header::REFERER));
         let Some(provenance) = decide::provenance(origin.as_deref(), referer.as_deref()) else {
             return false;
         };
-        // Only for a page jiyu itself serves: another site's request to the
-        // API must not be shown the origin the API trusts.
         if !self.proxy.serves(provenance) {
             return false;
         }
@@ -441,7 +410,6 @@ async fn shake_hands(
         .map_err(|err| err.to_string())
 }
 
-/// The host and port of a `CONNECT`, with an IPv6 literal unbracketed.
 fn target_of(uri: &Uri) -> Option<(String, u16)> {
     let authority = uri.authority()?;
     let host = authority
@@ -453,8 +421,6 @@ fn target_of(uri: &Uri) -> Option<(String, u16)> {
     Some((host, authority.port_u16()?))
 }
 
-/// HTTP/1.1 only, so that each request arrives on a connection of its own
-/// domain and goes out on one.
 fn leaf_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
     server_config(
         Arc::new(rustls::sign::SingleCertAndKey::from(leaf)),
@@ -462,8 +428,6 @@ fn leaf_config(leaf: Arc<CertifiedKey>) -> Arc<ServerConfig> {
     )
 }
 
-/// Read off the runtime's threads: the OS is asked about each CA, which
-/// can take a while.
 pub async fn client_config(roots: Roots) -> Result<Arc<ClientConfig>, String> {
     let pem = tokio::task::spawn_blocking(move || roots())
         .await
@@ -577,6 +541,33 @@ mod tests {
             .leaf_for_at("auth.example.com", start + CA_RECHECK * 2)
             .expect("the CA already loaded keeps being used");
         assert_eq!(issued_under(&kept), new);
+    }
+
+    #[test]
+    fn a_ca_that_is_still_the_same_when_looked_at_again_keeps_its_certificates() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+        let start = Instant::now();
+
+        let first = state.leaf_for_at("api.example.com", start).unwrap();
+        let later = state.leaf_for_at("api.example.com", start + CA_RECHECK).unwrap();
+        assert!(Arc::ptr_eq(&first, &later));
+    }
+
+    #[test]
+    fn only_a_client_of_another_user_is_written_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        for own in [true, false] {
+            let mut state = state(dir.path());
+            state.parts.is_own_client = Arc::new(move |_, _| own);
+            let said = crate::logged::lines_about("a process of another user", || {
+                assert_eq!(runtime.block_on(state.comes_from_this_user(Ok(addr), addr)), own);
+            });
+            assert_eq!(said, usize::from(!own));
+        }
     }
 
     #[test]

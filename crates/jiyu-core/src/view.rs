@@ -1,15 +1,25 @@
-//! What the daemon shows and reports, as the core decides it.
-//!
-//! Here rather than in `jiyu-api` because the core's step produces them,
-//! and `jiyu-api` depends on `jiyu-core` (docs/design/README.md, コアの一歩).
-//! `jiyu-api` re-exports every one, so the wire format is unchanged.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reserved {
     pub url: String,
     pub host: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReserved {
+    NoStandardPorts,
+    TableFull,
+}
+
+impl std::fmt::Display for NotReserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoStandardPorts => f.write_str("jiyu does not have ports 80 and 443"),
+            Self::TableFull => crate::table::Full.fmt(f),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,8 +36,6 @@ pub struct TiedPort {
     pub dir: std::path::PathBuf,
 }
 
-/// The daemon keeps these too: a part it was told to leave alone stops
-/// being announced at once, not after the next restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceChange {
     pub items: Vec<crate::health::Item>,
@@ -72,38 +80,24 @@ pub struct Servers {
     pub excluded: Vec<ExcludedServer>,
     #[serde(default)]
     pub health: Vec<HealthStatus>,
-    /// Here rather than in `health` for the same reason as
-    /// [`RunningServer::rejected`]: a unified origin is one project's own
-    /// setting, and what is wrong with it is fixed by editing that
-    /// project's entry (ADR 0008).
     #[serde(default)]
     pub reserved: Vec<ReservedPort>,
-    /// Projects with a dev server running whose config changed since it
-    /// was approved, so what needs approval is off there (ADR 0016).
     #[serde(default)]
     pub reapprove: Vec<Reapprove>,
-    /// Projects with a dev server running whose config was never approved
-    /// and sets something approving it would turn on (ADR 0031).
     #[serde(default)]
     pub unapproved: Vec<Reapprove>,
-    /// `None` while the URLs are not shared on the local network (ADR 0012).
     #[serde(default)]
     pub network: Option<Network>,
 }
 
 impl Servers {
-    /// The health row for `item`, if the daemon reports one.
     pub fn health_of(&self, item: crate::health::Item) -> Option<&HealthStatus> {
         self.health.iter().find(|h| h.item == item.name())
     }
 }
 
-/// Where the shared names point, so that every UI can say the URLs are
-/// shared and what changed under them (requirements: 同一ネットワークへの公開).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
-    /// This machine's addresses on the local network the names are
-    /// announced with; empty while it is on none.
     pub addresses: Vec<String>,
     #[serde(default)]
     pub changed: Option<AddressChange>,
@@ -112,7 +106,6 @@ pub struct Network {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressChange {
     pub from: Vec<String>,
-    /// Seconds since the Unix epoch.
     pub at: u64,
 }
 
@@ -122,8 +115,6 @@ pub struct Reapprove {
     pub file: String,
 }
 
-/// A port a project declared its unified origin on, and what jiyu could do
-/// about it (ADR 0008; requirements: 予約ポート).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservedPort {
     pub port: u16,
@@ -134,22 +125,10 @@ pub struct ReservedPort {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Standing {
-    /// jiyu answers on it, on both loopbacks, until it stops.
     Held,
-    /// Something else was already listening. jiyu does not take it: that
-    /// would carry off the traffic of whatever is running there, which the
-    /// requirements leave to an explicit `jiyu port --take`. The holder is
-    /// `None` where it belongs to another user, whose sockets macOS says
-    /// nothing about without privilege.
-    Taken {
-        by: Option<Holder>,
-    },
-    /// Was taken, and nothing listens on it now. jiyu still does not hold
-    /// it by itself: `jiyu port --take` does.
+    Taken { by: Option<Holder> },
     Free,
-    Lost {
-        to: String,
-    },
+    Lost { to: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,8 +156,6 @@ pub struct Place {
 }
 
 impl Place {
-    /// The directory the project's files are read from: the worktree, or
-    /// the directory the server runs in outside one.
     pub fn root(&self) -> &str {
         self.worktree.as_deref().unwrap_or(&self.dir)
     }
@@ -191,8 +168,6 @@ pub enum BranchNow {
     Detached,
 }
 
-/// A host check that turned jiyu's name away, with the change that lets it
-/// through (ADR 0014).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCheck {
     pub framework: String,
@@ -200,9 +175,6 @@ pub struct HostCheck {
     pub diff: String,
 }
 
-/// A refused WebSocket handshake for jiyu's name (ADR 0014). It names no
-/// framework, unlike [`HostCheck`], because a handshake that fails has no
-/// body to recognize one from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeRefused {
     pub status: u16,
@@ -211,37 +183,18 @@ pub struct UpgradeRefused {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningServer {
     pub url: String,
-    /// The URL another name here is using, which is why `url` carries a
-    /// suffix. What is true of this URL now, not what happened to it: no
-    /// name in the table ever changes (ADR 0017, #163). Nothing once the
-    /// row holding the plain name is reclaimed.
     #[serde(default)]
     pub collides_with: Option<String>,
-    /// What the worktree has checked out now, when that is no longer the
-    /// branch in `place`. Read on request rather than polled, so every
-    /// client of the control API gets the warning and not only `jiyu ls`
-    /// (#185).
     #[serde(default)]
     pub branch_now: Option<BranchNow>,
-    /// Here rather than in `health`: that table is about parts of the
-    /// machine jiyu set up, while this is one project's own setting, fixed
-    /// by editing that project.
     #[serde(default)]
     pub rejected: Option<HostCheck>,
-    /// Beside `rejected` rather than inside it: the two are turned away by
-    /// different settings and end on different events.
     #[serde(default)]
     pub refused_upgrade: Option<UpgradeRefused>,
-    /// The URL another device on the local network opens this server at,
-    /// while the URLs are shared (ADR 0012).
     #[serde(default)]
     pub network_url: Option<String>,
     pub place: Place,
-    /// The process that has held the port longest, which for a server that
-    /// reloads by forking is the reloader rather than the worker (#130).
     pub pid: u32,
-    /// Every process listening on `port`, in numerical order. One server is
-    /// one entry however many processes hold its port.
     #[serde(default)]
     pub pids: Vec<u32>,
     pub port: u16,
@@ -249,7 +202,6 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// The name in `url`, without its scheme.
     pub fn host(&self) -> &str {
         self.url.strip_prefix("https://").unwrap_or(&self.url)
     }
@@ -263,7 +215,6 @@ pub struct StoppedName {
 }
 
 impl StoppedName {
-    /// The name in `url`, without its scheme.
     pub fn host(&self) -> &str {
         self.url.strip_prefix("https://").unwrap_or(&self.url)
     }

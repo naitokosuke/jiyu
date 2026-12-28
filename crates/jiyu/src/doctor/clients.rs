@@ -87,10 +87,6 @@ pub struct Surroundings {
     pub browsers: bool,
     pub ca_root: PathBuf,
     pub store: Store,
-    /// The proxy this environment would send jiyu's names to, if any
-    /// (`crate::ssr::proxy::in_the_way`). Read, never reached: the clients
-    /// asked above had jiyu's TLD in their bypass list, so this says what a
-    /// client started outside jiyu would do, not what one did.
     pub proxy: Option<Proxy>,
     pub tld: &'static str,
 }
@@ -199,10 +195,6 @@ async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option
     }
 }
 
-/// The default is "could not ask", not "not trusted": a client that failed
-/// for a reason jiyu does not recognise — the daemon went away mid-report,
-/// a program invoked in a way a newer release changed — must not be
-/// reported as refusing the certificate.
 fn reach(code: Option<i32>, text: &str) -> Reach {
     if code == Some(0) {
         return Reach::Trusted;
@@ -212,8 +204,6 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
         .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
         .unwrap_or("said nothing")
         .trim();
-    // 120 characters holds every message measured; Ruby's carries a
-    // backtrace-shaped tail that adds nothing to the line.
     let said: String = said.chars().take(120).collect();
     if refused.is_some() || code == Some(CURL_CERT_EXIT) {
         Reach::Untrusted(said)
@@ -222,10 +212,6 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
     }
 }
 
-/// Measured: Node 26.9.0 says `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, Bun
-/// 1.4.2 says `unable to get local issuer certificate`. The rest are the
-/// wordings OpenSSL, rustls, and curl print; anything not listed falls
-/// through to "could not ask", which is the safe side of this question.
 fn refusal(text: &str) -> Option<&str> {
     const MARKERS: [&str; 8] = [
         "unable to get local issuer certificate",
@@ -275,9 +261,6 @@ pub fn not_running(url: &str) -> Finding {
     }
 }
 
-/// The line itself, from what the clients said. `declined` is the user's
-/// own "no" to trust or to the hook in `jiyu init`, which makes a refusal
-/// a choice rather than a fault, as it does everywhere else in the report.
 pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> Finding {
     let names = |want: fn(&Reach) -> bool| {
         asked
@@ -294,9 +277,6 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
 
     if asked.is_empty() {
         let looked: Vec<&str> = CLIENTS.iter().map(|c| c.name).collect();
-        // The proxy is a fact about the machine rather than an answer from a
-        // client, so it is still worth saying where there was no client to
-        // ask (縮退と修復: a degradation is shown with its cause).
         let detail = std::iter::once(format!(
             "none of {} is on PATH, so nothing was asked",
             list(&looked)
@@ -344,8 +324,6 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
     }
 
     let (state, head) = if !untrusted.is_empty() || proxy {
-        // A proxy is nobody's choice: the user turned down trust or the
-        // hook, not the company's proxy, so `declined` does not soften it.
         let state = if declined && !proxy {
             State::Declined
         } else {
@@ -376,9 +354,6 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         title: "Clients",
         state,
         detail: std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n"),
-        // Every way out of this belongs to a line that already owns it —
-        // `Trust` holds the keychain and `SSR trust` holds the hook — so
-        // offering one here would ask the same question twice in `--fix`.
         fix: None,
     }
 }
@@ -418,13 +393,6 @@ fn agree<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 { one } else { many }
 }
 
-/// Why the clients that refused did, as far as jiyu can see from here, and
-/// the way out that edits no startup file.
-///
-/// A missing hook is the usual answer and it is not a defect to fix here:
-/// the hook is per-repository by design (ADR 0009) and putting it in a
-/// startup file is `SSR trust`'s question, asked once. What this line owes
-/// the reader is the two commands that work without it.
 fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     let (mut unset, mut outside, mut set_anyway) = (Group::new(), Group::new(), Group::new());
     for a in asked {
@@ -483,19 +451,6 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     lines
 }
 
-/// The proxy this environment names, and the ways out that edit no startup
-/// file.
-///
-/// Read from the variables, not inferred from a failure: a proxy that
-/// answers the `CONNECT` with a status fails no client in a way jiyu could
-/// recognise, and it is the case a company machine is actually in (#183).
-/// So this is said whenever a proxy is configured and jiyu's TLD is not
-/// excused from it, whatever the clients above answered.
-///
-/// jiyu itself puts `.<tld>` in the bypass list wherever it already sets
-/// the CA variables — the shell hook, `jiyu run`, `jiyu ca-env` (ADR
-/// 0026) — so a report that still says this is a shell outside all three,
-/// or one started before the jiyu that sets it.
 fn proxy_advice(s: &Surroundings) -> Vec<String> {
     let Some(proxy) = &s.proxy else {
         return Vec::new();
@@ -516,15 +471,6 @@ fn proxy_advice(s: &Surroundings) -> Vec<String> {
     ]
 }
 
-/// What jiyu did to its own child processes, said out loud, because it is
-/// the difference between what the clients answered and what the reader's
-/// own command would do.
-///
-/// Leaving it unsaid would make the answers above look like measurements of
-/// this environment, which they are not: they are measurements of an
-/// environment with one entry added, and the entry is the fix on offer two
-/// lines up. It is also the sentence that keeps 外部との通信 true — jiyu
-/// asked these clients without letting jiyu's name reach the proxy.
 fn asked_past_the_proxy_line(tld: &str) -> String {
     format!(
         "the clients here were asked with `{}` in NO_PROXY, which jiyu set for the processes it \
@@ -533,12 +479,6 @@ fn asked_past_the_proxy_line(tld: &str) -> String {
     )
 }
 
-/// What is said about the browsers rather than asked of them.
-///
-/// Starting one costs seconds where this whole report costs a fraction of
-/// one, so `jiyu doctor` would stop being a thing to run casually. Firefox
-/// is the half that matters: it keeps an NSS database inside a profile jiyu
-/// does not own, so even `--fix` could only print this.
 fn browsers_line(ca_root: &Path, store: &Store) -> String {
     let root = ca_root.display();
     match store {
@@ -610,8 +550,6 @@ mod tests {
             ),
             Reach::Untrusted(_)
         ));
-        // curl says it in the status as well as in the message, so the
-        // verdict does not hang on its wording.
         assert!(matches!(reach(Some(CURL_CERT_EXIT), ""), Reach::Untrusted(_)));
     }
 
@@ -625,12 +563,7 @@ mod tests {
             ),
             Reach::Unasked("curl: (7) Failed to connect to jiyu-doctor.localhost port 443".to_owned())
         );
-        // A daemon that went away mid-report, which is not a trust answer.
         assert!(matches!(reach(Some(1), "ECONNREFUSED\n"), Reach::Unasked(_)));
-        // The messages a proxy used to be inferred from, which jiyu no
-        // longer reads as anything: these clients are asked past the proxy,
-        // so a connection that did not happen is something else's doing and
-        // guessing at whose is what #183 was filed about.
         for said in [
             "curl: (56) CONNECT tunnel failed, response 403",
             "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>",
@@ -735,8 +668,6 @@ mod tests {
                 ("no_proxy", ".corp,.localhost".to_owned()),
             ]
         );
-        // Already excused, so there is nothing to add to the environment
-        // the clients inherit.
         assert_eq!(bypass_env(None), Vec::new());
     }
 
@@ -752,8 +683,6 @@ mod tests {
         ];
         let finding = finding("https://jiyu-doctor.localhost", &asked, false, &surroundings());
         assert_eq!(finding.state, State::Failing);
-        // `Trust` and `SSR trust` own the remedies; asking twice in `--fix`
-        // would be the same question with two answers.
         assert_eq!(finding.fix, None);
         let detail = &finding.detail;
         assert!(
@@ -876,10 +805,6 @@ mod tests {
         );
         assert!(outside.detail.contains("ADR 0009"), "{}", outside.detail);
 
-        // Set and refused anyway is a different sentence: the rule is not
-        // what is keeping this client out, so naming the rule would send
-        // the reader somewhere with nothing in it. This is the state a
-        // Nix-built machine starts in, which is how it was found.
         let set = finding(
             "https://x.localhost",
             &asked,
@@ -929,9 +854,6 @@ mod tests {
         );
         assert!(detail.contains("`.localhost` is not in NO_PROXY"), "{detail}");
         assert!(detail.contains("jiyu ca-env"), "{detail}");
-        // What the answers above are worth is said rather than implied:
-        // they were measured with the entry jiyu added, not with the list
-        // the reader's own shell has.
         assert!(
             detail.contains("asked with `.localhost` in NO_PROXY, which jiyu set"),
             "{detail}"
@@ -985,13 +907,9 @@ mod tests {
         assert!(empty.detail.contains("curl"), "{}", empty.detail);
         assert!(empty.detail.contains("node"), "{}", empty.detail);
 
-        // A proxy is read from the environment rather than from an answer,
-        // so it is knowable with nothing installed to ask — and 縮退と修復
-        // wants a cause shown wherever there is one.
         let proxied = finding("https://x.localhost", &[], false, &behind_a_proxy());
         assert_eq!(proxied.state, State::Unknown);
         assert!(proxied.detail.contains("HTTPS_PROXY"), "{}", proxied.detail);
-        // Nothing was asked, so there is nothing to say about how.
         assert!(
             !proxied.detail.contains("the clients here were asked"),
             "{}",
@@ -1011,8 +929,6 @@ mod tests {
             nothing.detail
         );
 
-        // Nothing serves the name either, and six process starts would
-        // only rediscover the first line of the report.
         let down = not_running("https://x.localhost");
         assert_eq!(down.state, State::Unknown);
         assert!(down.detail.contains("daemon is not running"), "{}", down.detail);
@@ -1132,8 +1048,6 @@ mod tests {
         std::fs::create_dir_all(home.path().join("Library/Caches/ms-playwright")).unwrap();
         assert!(browsers_at(home.path(), None));
 
-        // Playwright puts them there instead of in its caches, so a
-        // directory that is not there means they are not installed.
         let elsewhere = tempfile::tempdir().unwrap();
         assert!(browsers_at(home.path(), Some(elsewhere.path())));
         assert!(!browsers_at(home.path(), Some(&elsewhere.path().join("missing"))));

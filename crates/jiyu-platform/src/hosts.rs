@@ -1,14 +1,3 @@
-//! jiyu's lines in the hosts file: the last way to make its names resolve,
-//! on a machine where neither the OS nor the resolver file does (ADR 0003).
-//!
-//! Each line carries its own mark, so taking jiyu's lines out never needs
-//! to trust a block the user may have edited, and every other line of the
-//! file is left as it was.
-//!
-//! Writing goes through `sudo`, like the resolver file, and only from a
-//! command the user just ran (requirements: 権限境界). Reading needs
-//! nothing.
-
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -42,8 +31,6 @@ pub const PATH: &str = "/etc/hosts";
 
 pub const MARK: &str = "# added by jiyu hosts add";
 
-/// Both loopbacks, because the proxy listens on both and which one a
-/// client asks for first depends on how it asks (ADR 0003).
 const ADDRESSES: [&str; 2] = ["127.0.0.1", "::1"];
 
 const SUDO: &str = "/usr/bin/sudo";
@@ -93,7 +80,6 @@ impl HostsFile {
         }
     }
 
-    /// A hosts file the current user may write without `sudo`.
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -109,8 +95,6 @@ impl HostsFile {
         Ok(registered(&self.read()?))
     }
 
-    /// Adds the names that are not there yet. Nothing is written, and no
-    /// password asked for, when every name already is.
     pub fn add(&self, names: &BTreeSet<String>) -> Result<(), HostsError> {
         if let Some(bad) = names.iter().find(|name| !crate::resolver::is_domain(name)) {
             return Err(HostsError::NotAName(bad.clone()));
@@ -118,7 +102,6 @@ impl HostsFile {
         self.update(|text| with_names(text, names))
     }
 
-    /// Takes out every line jiyu added, and only those.
     pub fn remove(&self) -> Result<(), HostsError> {
         self.update(without_jiyus)
     }
@@ -208,8 +191,6 @@ impl HostsFile {
     }
 }
 
-/// The lines one name is written as, for showing before asking as well as
-/// for writing.
 pub fn lines(name: &str) -> String {
     let [v4, v6] = ADDRESSES;
     format!("{v4}\t{name}\t{MARK}\n{v6}\t{name}\t{MARK}\n")
@@ -306,6 +287,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_edit_names_root_only_when_it_ran_as_root() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let failed = std::process::ExitStatus::from_raw(1 << 8);
+        for as_root in [true, false] {
+            let hosts = HostsFile {
+                as_root,
+                ..HostsFile::at(PathBuf::from("/tmp/hosts"))
+            };
+            let err = hosts.replaced(failed).err().unwrap();
+            assert_eq!(matches!(err, HostsError::AsRoot(..)), as_root, "{err}");
+            assert_eq!(matches!(err, HostsError::Write(..)), !as_root, "{err}");
+        }
+    }
+
     fn file(text: &str) -> (tempfile::TempDir, HostsFile) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("hosts");
@@ -399,7 +395,6 @@ mod tests {
     fn nothing_is_written_when_there_is_nothing_to_change() {
         let (_dir, hosts) = file(THEIRS);
         std::fs::remove_file(hosts.path()).expect("removing the file");
-        // A write would create the file again; neither of these writes.
         hosts.remove().expect("removing nothing");
         hosts.add(&BTreeSet::new()).expect("adding nothing");
         assert!(!hosts.path().exists());

@@ -1,12 +1,3 @@
-//! The upstreams an approved project config sends a path of the worktree's
-//! names to, in place of the dev server (ADR 0041). Where to send a request
-//! is `jiyu_core::forward`'s to decide; this sends it.
-//!
-//! Unlike a dev server, which detection found listening on loopback, such
-//! an upstream can be anywhere, so its certificate is checked against the
-//! CAs the OS trusts, as the interception checks the real domains
-//! ([`crate::intercept`]).
-
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -33,9 +24,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CONNECT_LIMIT: Duration = intercept::CONNECT_TIMEOUT.saturating_add(HANDSHAKE_TIMEOUT);
 
-/// Made on the first forward rather than with the proxy: reading the CAs
-/// asks the OS about each one, which nothing needs until a config forwards
-/// a path. A failed read is tried again on the next forward.
 #[derive(Default)]
 pub(super) struct Outside {
     roots: Option<Roots>,
@@ -79,7 +67,6 @@ fn no_certificates() -> std::sync::Arc<rustls::ClientConfig> {
 
 fn client(config: std::sync::Arc<rustls::ClientConfig>, limit: Duration) -> OutsideClient {
     let mut config = std::sync::Arc::unwrap_or_clone(config);
-    // The connector names HTTP/1.1 itself, and refuses a config that has.
     config.alpn_protocols.clear();
     let mut connector = HttpConnector::new();
     connector.set_nodelay(true);
@@ -134,12 +121,9 @@ impl Service<Uri> for Bounded {
     }
 }
 
-/// Where a request goes, as far as the forwards say.
 pub(super) enum Way<'a> {
     DevServer,
     Outside(Uri, &'a OutsideClient),
-    /// The config forwards the path, and this is answered in place of the
-    /// request.
     Answer(Response<Body>),
 }
 
@@ -218,10 +202,6 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
-/// The upstream is told who it is, as a dev server's proxy tells it with
-/// `changeOrigin`. The `X-Forwarded-*` jiyu adds for a dev server are not
-/// sent: a deployed server can read `X-Forwarded-For: 127.0.0.1` as a
-/// request from its own machine.
 pub(super) fn address(headers: &mut HeaderMap, uri: &Uri) {
     for name in ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"] {
         headers.remove(name);
@@ -233,8 +213,6 @@ pub(super) fn address(headers: &mut HeaderMap, uri: &Uri) {
     }
 }
 
-/// What the log and the answer name the upstream by: no path, which can be
-/// as private as a query.
 pub(super) fn named(uri: &Uri) -> String {
     without_userinfo(jiyu_core::forward::origin(&uri.to_string()))
 }

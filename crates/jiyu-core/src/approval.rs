@@ -1,16 +1,7 @@
-//! Which project configs the user approved, and for which content
-//! (ADR 0016, ADR 0031).
-//!
-//! The core owns the record, so `jiyu setup` and a rewrite by jiyu's own
-//! commands are one writer's changes. Reading the file and hashing it is
-//! the daemon's and the CLI's (`jiyu::approval`).
-
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// How many projects the record keeps; past it, the one approved longest
-/// ago goes. The same bound as the URLs kept (requirements: 規模).
 pub const LIMIT: usize = 500;
 
 pub type Approvals = ApprovalsOf<PathBuf, String>;
@@ -34,19 +25,13 @@ impl<P, D> Default for ApprovalsOf<P, D> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalOf<P, D> {
     pub project: ProjectOf<P, D>,
-    /// Seconds since the epoch. Says which approval goes first past
-    /// [`LIMIT`], and which project was approved first.
     pub at: u64,
 }
 
-/// A project's config as it reads now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectOf<P, D> {
     pub root: P,
-    /// The Git directory the worktrees of one repository share; `None`
-    /// outside Git.
     pub repository: Option<P>,
-    /// SHA-256 of the file's bytes, in lowercase hex.
     pub digest: D,
 }
 
@@ -54,8 +39,6 @@ pub struct ProjectOf<P, D> {
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     Approved,
-    /// Approved once, here or in another worktree of the repository, with
-    /// other content.
     Changed,
     Unapproved,
 }
@@ -84,8 +67,6 @@ impl<P: PartialEq + Clone, D: PartialEq> ApprovalsOf<P, D> {
         self.standing(project) == Standing::Approved
     }
 
-    /// Approves the content in `project` at its root, in place of what was
-    /// approved there before.
     pub fn approve(&mut self, project: ProjectOf<P, D>, now: u64) {
         self.approvals.retain(|a| a.project.root != project.root);
         self.approvals.push(ApprovalOf { project, at: now });
@@ -100,8 +81,6 @@ impl<P: PartialEq + Clone, D: PartialEq> ApprovalsOf<P, D> {
         }
     }
 
-    /// `jiyu setup` without `rewritten_from`, and [`Approvals::rewritten`]
-    /// with it. Whether the record changed.
     pub fn apply(&mut self, project: ProjectOf<P, D>, rewritten_from: Option<D>, now: u64) -> bool {
         if let Some(before) = rewritten_from {
             return self.rewritten(before, project, now);
@@ -110,10 +89,6 @@ impl<P: PartialEq + Clone, D: PartialEq> ApprovalsOf<P, D> {
         true
     }
 
-    /// jiyu's own command replaced the content whose digest was `before`
-    /// with `project`. The new content is approved only if the old one
-    /// was: what the user chose and saved is the same assent as approving
-    /// it, and it says nothing about content they never approved.
     pub fn rewritten(&mut self, before: D, project: ProjectOf<P, D>, now: u64) -> bool {
         let was = ProjectOf {
             root: project.root.clone(),
@@ -203,7 +178,6 @@ mod tests {
         assert!(approvals.rewritten("a".into(), project("/src/shop", None, "b"), 2));
         assert!(approvals.approves(&project("/src/shop", None, "b")));
 
-        // A hand edit to "c", then a rewrite of that: "c" was never approved.
         assert!(!approvals.rewritten("c".into(), project("/src/shop", None, "d"), 3));
         assert_eq!(
             approvals.standing(&project("/src/shop", None, "d")),
@@ -288,8 +262,6 @@ mod tests {
         }
     }
 
-    /// The model's own reading of ADR 0016: the same root, or a worktree of
-    /// the same repository.
     fn mine(made: &Project, asked: &Project) -> bool {
         made.root == asked.root
             || asked
@@ -299,9 +271,6 @@ mod tests {
     }
 
     proptest! {
-        /// Against a model that keeps every approval ever made and answers
-        /// by searching all of them: the record forgets nothing that would
-        /// change an answer, below the limit.
         #[test]
         fn the_record_answers_as_every_approval_made_would(ops in proptest::collection::vec(op(), 0..40)) {
             let mut approvals = Approvals::default();

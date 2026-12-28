@@ -1,17 +1,7 @@
-//! The loop around the core, and the only part of it that touches the
-//! world (docs/design/README.md, コアの一歩).
-//!
-//! The core itself is [`jiyu_core::state`]: a step is a function of the
-//! state and the message, and it returns what it decided as values. What
-//! is here is a thin interpreter — the channel a message arrives on, the
-//! clock, the read that says whether a process still wears its pid, and
-//! the publishing of the snapshot, the view, the events and the records.
-//! Nothing here decides anything.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use jiyu_api::{Event, PortChange, Reserved, Servers, TiedPort};
+use jiyu_api::{Event, NotReserved, PortChange, Reserved, Servers, TiedPort};
 use jiyu_core::approval::{Approvals, Project, Standing};
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
@@ -22,11 +12,6 @@ use jiyu_core::table::{Process, Record};
 use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-/// A message on its way to the core, carrying the way back for an answer
-/// where one is waited for.
-///
-/// The channel is here rather than in [`Msg`] so that the core holds none:
-/// the loop unwraps this and hands the step the message alone.
 #[derive(Debug)]
 pub enum Incoming {
     Plain(Msg),
@@ -43,7 +28,7 @@ pub enum Incoming {
         mark: Process,
         command: String,
         placement: Box<Placement>,
-        reply: oneshot::Sender<Option<Reserved>>,
+        reply: oneshot::Sender<Result<Reserved, NotReserved>>,
     },
 }
 
@@ -62,8 +47,6 @@ pub struct Handles {
     pub tied_ports: watch::Receiver<Arc<Ports>>,
     pub approvals: watch::Receiver<Arc<Approvals>>,
     pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
-    /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
-    /// events and should read the view again (docs/design/README.md).
     pub events: broadcast::Sender<Event>,
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
     pub notices: mpsc::UnboundedReceiver<Notice>,
@@ -151,8 +134,6 @@ struct Publish {
     notices: mpsc::UnboundedSender<Notice>,
 }
 
-/// The loop around the step: takes a message, lets the step decide, and
-/// carries out what it decided. Nothing here decides anything.
 async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publish) {
     while let Some(incoming) = rx.recv().await {
         let now = super::starts::now();
@@ -196,7 +177,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
 
 impl Publish {
     fn after(&self, state: &State, effects: Effects, health_changed: bool) {
-        // Routing first; saving to disk must not delay it.
         self.routes.publish(state.routes());
         self.view.send_replace(Arc::new(state.view()));
         for announcement in effects.announcements {
@@ -224,10 +204,6 @@ impl Publish {
     }
 }
 
-/// Whether the process a name is being held for is still the one wearing
-/// that pid. The microsecond it started is what makes the pair name one
-/// process and no other, exactly as it does for the marks themselves
-/// (ADR 0025).
 pub(super) fn alive(process: Process) -> bool {
     jiyu_platform::listen::started_at(process.pid) == Some(process.started_at)
 }

@@ -1,28 +1,3 @@
-//! What the proxy adds to one round trip on loopback (requirements: 応答性).
-//!
-//! The number is jiyu's own overhead, so every measurement here is a
-//! difference: the same request to the same dev server, once straight and
-//! once through the proxy, taken in turn so that both meet the machine in
-//! the same state. Only the difference is judged; the straight-through
-//! timing is the machine's, not jiyu's.
-//!
-//! This lives beside the proxy's other tests rather than in
-//! `crates/jiyu/tests/scale.rs` with the detection measurements, because it
-//! needs what those tests already have: the fake dev server in
-//! `tests/common`, the certificate authority the HTTPS listener resolves
-//! leaves from, and a client that trusts it. `cargo xtask measure`
-//! runs the `#[ignore]`d tests of the whole workspace in a release build,
-//! so it runs these from here just the same.
-//!
-//! What these paths must not stop doing — one leaf certificate per name, a
-//! resumed session on the second connection, one connection to the dev
-//! server for every request — is asserted exactly in `tests/reuse.rs`.
-//! Those are counts rather than timings, so they hold on a busy machine and
-//! in either build, and they run with the ordinary tests. This file is for
-//! the part of the requirement that only a clock can answer.
-//!
-//! Ignored by default so the ordinary test run stays quick. By hand:
-//! `cargo test -p jiyu-proxy --test latency -- --ignored --nocapture`.
 #![allow(clippy::print_stdout, reason = "the timings are the point")]
 
 mod common;
@@ -82,11 +57,6 @@ async fn plain_http_through_the_proxy_stays_within_the_budget() {
         proxies.push(proxied.round_trip(echo()).await);
     }
 
-    // A proxy that opened a connection to the dev server for every request
-    // would pay for a handshake it could have kept, and most of what it
-    // added would be that rather than the forwarding. So the count is part
-    // of the measurement, and what it should say is none at all: the pool
-    // holds the connection the warm-up opened.
     println!(
         "upstream connections opened during {SAMPLES} requests: {}",
         accepted.load(Ordering::Relaxed) - opened_before
@@ -134,9 +104,6 @@ async fn a_new_https_connection_stays_within_the_budget() {
     let dev = dev_server("127.0.0.1:0").await;
     let setup = https_proxy_to(dev).await;
 
-    // Both arrivals are measured, because they are different numbers and a
-    // browser meets both: one that has been to this name before resumes the
-    // session jiyu gave it, and one arriving cold pays for a full handshake.
     for (label, client) in [("resumed", &setup.resuming), ("cold", &setup.cold)] {
         for _ in 0..CONNECT_WARMUP {
             fresh_straight(dev).await;
@@ -387,8 +354,6 @@ fn routes_to(dev: SocketAddr) -> Routes {
         addr: dev,
         scheme: Scheme::Http,
     };
-    // The name under measurement is the last of the running ones, so a
-    // lookup that walked the table would have to walk the whole of it.
     (0..KEPT - RUNNING)
         .map(|i| (format!("stopped-{i}.shop.localhost"), Route::Stopped))
         .chain((0..RUNNING - 1).map(|i| {

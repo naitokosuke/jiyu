@@ -1,6 +1,3 @@
-//! The machine's CA: a name-constrained root and intermediate (ADR 0015),
-//! and leaf certificates issued by the intermediate (ADR 0004).
-
 use std::fs::{self, File};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -21,11 +18,7 @@ use time::{Duration, OffsetDateTime};
 const ROOT_FILE: &str = "root.pem";
 const INTERMEDIATE_FILE: &str = "intermediate.pem";
 const INTERMEDIATE_KEY_FILE: &str = "intermediate.key";
-/// The intermediate's key as the Secure Enclave wrapped it (ADR 0043), in
-/// place of [`INTERMEDIATE_KEY_FILE`] on a Mac that has one.
 const INTERMEDIATE_ENCLAVE_FILE: &str = "intermediate.enclave";
-/// What the CA was made to vouch for, so that a CA made by an older jiyu —
-/// which vouched for more — can be told apart from one made by this jiyu.
 const PERMITTED_FILE: &str = "permitted";
 const LOCK_FILE: &str = "lock";
 
@@ -35,8 +28,6 @@ pub const BROWSER_ROOT_NAME: &str = "jiyu Browser Root CA";
 const NETWORK_TLD: &str = "local";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
-/// Lifetime of the root and the intermediate. The intermediate lives as long
-/// as the root, because the root's key is gone and cannot sign a new one (ADR 0015).
 const CA_LIFETIME: Duration = Duration::days(3650);
 
 pub const LEAF_LIFETIME: Duration = Duration::days(7);
@@ -53,11 +44,6 @@ pub enum CaError {
     Invalid { dir: PathBuf, reason: String },
 }
 
-/// Only the root certificate, the intermediate certificate, and the
-/// intermediate's key are written. The root's key never leaves this
-/// function, so nothing can later sign an unconstrained intermediate. The
-/// intermediate's key is made in the Secure Enclave where there is one, and
-/// what is written is then a blob only this Mac's enclave can use.
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
     unless_there(dir, || {
         make(
@@ -123,11 +109,6 @@ fn lock(dir: &Path) -> Result<File, CaError> {
     Ok(file)
 }
 
-/// The CA for the names shared on the local network (ADR 0034), made the
-/// same way as the machine's but vouching for `local` and nothing else. It
-/// never enters this machine's trust store: only the devices the user
-/// installs it on trust it, which keeps the machine's own root out of the
-/// Bonjour namespace (ADR 0015).
 pub fn generate_network(dir: &Path) -> Result<bool, CaError> {
     unless_there(dir, || make_network(dir))
 }
@@ -135,7 +116,6 @@ pub fn generate_network(dir: &Path) -> Result<bool, CaError> {
 fn make_network(dir: &Path) -> Result<(), CaError> {
     let constraints = NameConstraints {
         permitted_subtrees: vec![GeneralSubtree::DnsName(NETWORK_TLD.to_owned())],
-        // A constraint on DNS names alone leaves every IP address open.
         excluded_subtrees: vec![
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
@@ -150,10 +130,6 @@ fn make_network(dir: &Path) -> Result<(), CaError> {
     )
 }
 
-/// The CA of the external API domains intercepted in the browser `jiyu
-/// browser` starts (ADR 0013, ADR 0039). It vouches for any name, which is
-/// why no trust store ever holds it: that browser alone accepts it, by the
-/// key [`Authority::pin`] names on its command line.
 pub fn generate_browser(dir: &Path) -> Result<bool, CaError> {
     unless_there(dir, || {
         let none = NameConstraints {
@@ -199,7 +175,6 @@ fn make(
     }
     write(&dir.join(INTERMEDIATE_FILE), intermediate.pem().as_bytes())?;
     write(&dir.join(PERMITTED_FILE), permitted.as_bytes())?;
-    // Written last: its presence means the CA is complete.
     write(&dir.join(ROOT_FILE), root.pem().as_bytes())?;
     Ok(())
 }
@@ -212,20 +187,10 @@ pub fn permitted_tlds(dir: &Path) -> Option<Vec<String>> {
     crate::root::scope(dir)?.tlds().map(<[String]>::to_vec)
 }
 
-/// A CA that vouches for more is not wrong in a way that breaks anything,
-/// so it keeps working; `jiyu doctor` says it can be narrowed.
 pub fn permits_only(dir: &Path, tlds: &[&str]) -> bool {
     crate::root::trustable(dir, tlds).is_ok()
 }
 
-/// The same scope, said the way someone being asked to trust the root needs
-/// to hear it.
-///
-/// It is built from the `tlds` the constraints are built from, so that the
-/// sentence a user answers yes to cannot name a power the CA does not have.
-/// The hand-written sentence this replaces in `jiyu init` went on offering
-/// `.local` after ADR 0015 took that namespace out of the CA's reach, which
-/// is the one direction a consent prompt must never drift.
 pub fn permitted_scope(tlds: &[&str]) -> String {
     let names: Vec<String> = tlds.iter().map(|tld| format!(".{tld}")).collect();
     if names.is_empty() {
@@ -252,8 +217,6 @@ pub fn root_path(dir: &Path) -> PathBuf {
     dir.join(ROOT_FILE)
 }
 
-/// Takes the CA out of `dir`. A file already gone is not an error, so a
-/// removal cut short can be run again; the one that failed is named.
 pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
     for file in [
         ROOT_FILE,
@@ -270,9 +233,6 @@ pub fn remove(dir: &Path) -> Result<(), (&'static str, io::Error)> {
     Ok(())
 }
 
-/// The key that signs leaves. The enclave is preferred; a file is what is
-/// left where there is none: Linux, an Intel Mac without a T2 chip, or a
-/// session the enclave will not answer (ADR 0043).
 enum CaKey {
     Enclave(jiyu_platform::enclave::Key),
     File(Box<KeyPair>),
@@ -353,8 +313,6 @@ pub struct Authority {
     issuer: Issuer<'static, CaKey>,
     intermediate: CertificateDer<'static>,
     root: CertificateDer<'static>,
-    /// The intermediate's `SubjectPublicKeyInfo`, which every chain this
-    /// authority issues carries.
     spki: Vec<u8>,
 }
 
@@ -383,9 +341,6 @@ impl Authority {
         let spki = key.subject_public_key_info();
         belong_together(&issued, &root, permitted(dir).as_deref()).map_err(invalid)?;
 
-        // The issuer is rebuilt from the intermediate's fixed name and its key;
-        // the authority key identifier is derived from the key, so it matches
-        // the stored certificate.
         let no_constraints = NameConstraints {
             permitted_subtrees: Vec::new(),
             excluded_subtrees: Vec::new(),
@@ -399,8 +354,6 @@ impl Authority {
         })
     }
 
-    /// The base64 SHA-256 of the intermediate's public key, the form
-    /// Chromium's `--ignore-certificate-errors-spki-list` takes.
     pub fn pin(&self) -> String {
         use base64::Engine as _;
         let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &self.spki);
@@ -411,20 +364,18 @@ impl Authority {
         &self.root
     }
 
-    /// It says which CA this authority belongs to: two authorities loaded
-    /// from the same files hold the same bytes here, and a CA made again by
-    /// `jiyu trust --renew` holds different ones. That is how a daemon
-    /// already signing with a CA tells it from the CA now on disk, without
-    /// trusting the files' timestamps.
     pub fn intermediate(&self) -> &CertificateDer<'static> {
         &self.intermediate
+    }
+
+    pub fn is_the_ca_of(&self, other: &Self) -> bool {
+        self.root == other.root && self.intermediate == other.intermediate
     }
 
     pub fn issue(&self, host: &str) -> Result<Leaf, CaError> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec![host.to_owned()])?;
         let mut name = DistinguishedName::new();
-        // The CN is limited to 64 characters; clients match the SAN anyway.
         name.push(DnType::CommonName, host.chars().take(64).collect::<String>());
         params.distinguished_name = name;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -449,8 +400,6 @@ impl Authority {
     }
 }
 
-/// The expiry travels with the certificate because that is the only clock
-/// that decides whether a browser accepts it.
 pub struct Leaf {
     pub key: Arc<CertifiedKey>,
     pub not_before: OffsetDateTime,
@@ -458,7 +407,6 @@ pub struct Leaf {
 }
 
 impl Leaf {
-    /// Whether it can still be handed out rather than issued again.
     pub fn still_good(&self) -> bool {
         crate::resolver::still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
     }
@@ -485,14 +433,6 @@ fn ca_params(
     params
 }
 
-/// `local` was permitted here so that turning on sharing over the local
-/// network (ADR 0012) would not need a new CA. That paid for one step with
-/// the whole Bonjour namespace: every NAS, printer, and colleague's machine
-/// on whatever network the user joins. Whoever can sign with the
-/// intermediate key, which is any process of this user while it runs here,
-/// even with the key in the Secure Enclave (ADR 0043), could then be a
-/// silent man in the middle for all of them (ADR 0015). The shared names have a CA of
-/// their own instead ([`generate_network`]), which this machine never trusts.
 fn name_constraints(tlds: &[&str]) -> NameConstraints {
     let mut permitted: Vec<GeneralSubtree> = tlds
         .iter()
@@ -684,7 +624,6 @@ mod tests {
 
     use super::*;
 
-    /// Whether the intermediate's key in `dir` is held by the Secure Enclave.
     fn key_in_enclave(dir: &Path) -> bool {
         dir.join(INTERMEDIATE_ENCLAVE_FILE).is_file()
     }
@@ -1023,7 +962,6 @@ mod tests {
         )
         .self_signed(&key)
         .unwrap();
-        // A CA whose root and intermediate share a key is enough to load.
         write(
             &dir.path().join(INTERMEDIATE_KEY_FILE),
             key.serialize_pem().as_bytes(),
@@ -1168,6 +1106,43 @@ mod tests {
         fs::write(dir.path().join(INTERMEDIATE_ENCLAVE_FILE), b"stale").unwrap();
         generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap();
         assert!(!dir.path().join(INTERMEDIATE_ENCLAVE_FILE).exists());
+    }
+
+    #[test]
+    fn a_key_of_the_other_kind_that_cannot_be_taken_away_is_named_and_leaves_no_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join(INTERMEDIATE_ENCLAVE_FILE);
+        fs::create_dir(&stuck).unwrap();
+
+        let err = generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap_err();
+        assert!(
+            matches!(&err, CaError::Io { path, .. } if *path == stuck),
+            "{err}"
+        );
+        assert!(!exists(dir.path()));
+    }
+
+    #[test]
+    fn a_ca_that_differs_in_either_certificate_is_another_ca() {
+        let dir = file_key_ca(&["localhost"]);
+        let other = file_key_ca(&["localhost"]);
+        let load = || Authority::load(dir.path()).unwrap();
+        let other = Authority::load(other.path()).unwrap();
+        let resolver = crate::resolver::Resolver::new(load(), "localhost", |_| true);
+        assert!(!resolver.adopt(load()));
+
+        let another_root = Authority {
+            root: other.root.clone(),
+            ..load()
+        };
+        assert!(resolver.adopt(another_root));
+        assert!(resolver.adopt(load()));
+
+        let another_intermediate = Authority {
+            intermediate: other.intermediate.clone(),
+            ..load()
+        };
+        assert!(resolver.adopt(another_intermediate));
     }
 
     #[test]

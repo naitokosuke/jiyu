@@ -1,5 +1,3 @@
-//! The control API: a Unix domain socket only this user can read (ADR 0010).
-
 use std::convert::Infallible;
 use std::fs;
 use std::io;
@@ -30,8 +28,6 @@ use super::state::Incoming as Asked;
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// How often a comment is sent on an idle event stream, so that a client
-/// that went away is noticed rather than held forever.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 const CONNECTIONS: usize = 64;
@@ -53,20 +49,10 @@ pub struct Api {
 #[derive(Clone, Default)]
 pub struct Own {
     pub log: Option<PathBuf>,
-    /// How to explain, on request, why the daemon does not have ports 80
-    /// and 443: launchd's own words, written down when they were heard,
-    /// and whatever holds the ports now. `None` for a daemon launchd did
-    /// not start, which never asked for them.
     pub ports_explanation: Option<fn() -> String>,
-    /// The ports declared for a unified origin, and what jiyu could do
-    /// about each (ADR 0008). Settled when the daemon took them, and
-    /// changed after that only by `jiyu port --take`.
     pub reserved: super::reserve::Reservations,
-    /// The shared names, while the URLs are shared on the local network.
     pub network: Option<super::network::Published>,
     pub cors: Option<Arc<jiyu_proxy::cors::Refusals>>,
-    /// Where the browser `jiyu browser` starts sends its HTTPS, once the
-    /// daemon has the port.
     pub browser_proxy: Option<watch::Receiver<Option<String>>>,
 }
 
@@ -93,18 +79,12 @@ impl Api {
 pub struct ControlServer {
     listener: UnixListener,
     path: PathBuf,
-    /// Held until the socket is removed, so that one daemon at a time owns
-    /// the path. Asking the socket alone was three steps — connect, remove,
-    /// bind — and two daemons that both found a stale socket could both
-    /// take them: the second removed the first one's new socket, and the
-    /// first went on running where no CLI could reach it (ADR 0044).
     _lock: fs::File,
     connections: usize,
     header_read: std::time::Duration,
 }
 
 impl ControlServer {
-    /// Binding fails if another daemon is still answering on the socket.
     pub async fn bind(path: &Path) -> anyhow::Result<Self> {
         let dir = path
             .parent()
@@ -124,7 +104,6 @@ impl ControlServer {
             }
         }
 
-        // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
                 return Err(AlreadyRunning(path.to_owned()).into());
@@ -167,9 +146,6 @@ impl ControlServer {
             let Ok(slot) = slot else {
                 break;
             };
-            // Read once, from the connection itself: the socket's own
-            // permissions already keep others out, and this holds even if
-            // they are loosened.
             let peer = stream.peer_cred().ok().map(|cred| cred.uid());
             if !peer_allowed(peer, jiyu_platform::current_uid()) {
                 tracing::warn!(?peer, "refused a control connection from another user");
@@ -411,51 +387,17 @@ async fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     servers
 }
 
-/// Nothing is polled. A branch switched under a running dev server is not
-/// something jiyu can see happening — no process starts or stops, no port
-/// changes, and the server keeps serving because HMR handles the files — so
-/// the core cannot hold this and the daemon does not try to. The reading
-/// happens here instead, when someone asks for the list, which is the same
-/// one `HEAD` per running server at the same freshness the CLI got by doing
-/// it itself. What UI の分離 and 常駐時の資源 together rule out is a
-/// background poll, and answering on request is not one (#185).
-///
-/// What it costs one answer, at the size 規模 names: 2.35 ms to read all 50
-/// worktrees, against the 3.4 ms round trip the caller has already paid by
-/// the time this runs — two thirds of a cost it cannot avoid, and none new,
-/// because the CLI made these very reads on the other side of the socket
-/// until now (`scale::the_branch_of_every_worktree_costs_little_of_one_answer`).
-///
-/// So no cache. One keyed on the worktree would have to be invalidated by
-/// the branch switch, which is the one thing the daemon cannot see happening
-/// — so it would either answer with a branch the user left, or re-read the
-/// same `HEAD` to find out, and save nothing.
-///
-/// It does mean two answers a second apart can disagree, because between
-/// them the user switched. That is the point — the answer is about the
-/// worktree now, not about the URL, which has not changed and will not
-/// (ADR 0017).
-///
-/// Nothing is read for the stopped names: a URL that serves nothing cannot
-/// be trusted wrongly, and there can be ten times as many of them.
 pub fn note_branch_switches(servers: &mut Servers) {
     use jiyu_api::BranchNow;
     use jiyu_detect::git::CheckedOut;
 
     for server in &mut servers.running {
-        // Outside Git, or named after the worktree's directory because HEAD
-        // was detached when it started: there is no branch in the URL for a
-        // branch to differ from.
         let (Some(worktree), Some(named)) = (&server.place.worktree, &server.place.branch) else {
             continue;
         };
         server.branch_now = match jiyu_detect::git::checked_out(Path::new(worktree)) {
             CheckedOut::Branch(branch) if &branch != named => Some(BranchNow::Branch { name: branch }),
             CheckedOut::Detached => Some(BranchNow::Detached),
-            // The worktree still agrees with the URL, or it is gone and
-            // there is nothing to compare. A gone worktree reads as itself:
-            // the daemon reclaims its URL, and calling it a branch switch
-            // here would be saying something false in the meantime.
             CheckedOut::Branch(_) | CheckedOut::Unknown => None,
         };
     }
@@ -513,13 +455,6 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     }
 }
 
-/// Holds the name of a dev server that is about to start, for the
-/// `jiyu run` that is about to start it (#148).
-///
-/// Where the command runs is read here rather than by the core: asking Git
-/// takes milliseconds, and the core answers every other question in the
-/// daemon one at a time. The detector reads it the same way, before it says
-/// anything about a server it found.
 async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(asked) = read_json::<jiyu_api::Reserve>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
@@ -539,8 +474,15 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
         reply,
     });
     match asked.await {
-        Ok(Some(reserved)) => json(&reserved),
-        Ok(None) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        Ok(Ok(reserved)) => json(&reserved),
+        Ok(Err(why)) => {
+            let mut refused = json(&why);
+            *refused.status_mut() = match why {
+                jiyu_api::NotReserved::NoStandardPorts => StatusCode::SERVICE_UNAVAILABLE,
+                jiyu_api::NotReserved::TableFull => StatusCode::INSUFFICIENT_STORAGE,
+            };
+            refused
+        }
         Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -556,8 +498,6 @@ async fn ask<T>(
     answered.await.map_err(|_| Unavailable)
 }
 
-/// Records what the user accepted or turned down, so that the running
-/// daemon stops announcing a part they turned down.
 async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::ChoiceChange>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
@@ -572,8 +512,6 @@ async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
     empty(StatusCode::NO_CONTENT)
 }
 
-/// Reads a small JSON body. The only client is this user's own CLI, so the
-/// limit is there to bound a mistake, not an attack.
 async fn read_json<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Option<T> {
     const MOST: u64 = 64 * 1024;
     if req.body().size_hint().upper().is_none_or(|size| size > MOST) {
@@ -632,8 +570,6 @@ fn empty(status: StatusCode) -> Response<Body> {
         .expect("an empty response is well formed")
 }
 
-/// What this daemon has used since it started. The daemon reports its own,
-/// because macOS does not let one process read another's.
 fn usage() -> jiyu_api::Usage {
     let usage = jiyu_platform::usage::of_this_process();
     jiyu_api::Usage {
@@ -649,8 +585,6 @@ fn started() -> std::time::Instant {
     *STARTED.get_or_init(std::time::Instant::now)
 }
 
-/// Called at startup so that the uptime counts from then, not from the
-/// first request.
 pub fn mark_start() {
     started();
 }
@@ -686,14 +620,17 @@ impl std::fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
-pub async fn shutdown_signal() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("installing the SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).expect("installing the SIGINT handler");
+    let mut terminate = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("shutting down");
     }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]
@@ -797,8 +734,6 @@ mod tests {
             branch_now(&running(Some(&root), Some("main"))),
             Some(BranchNow::Detached)
         );
-        // The URL of a server started on a detached HEAD is named after the
-        // directory, so a branch checked out later contradicts nothing.
         assert_eq!(branch_now(&running(Some(&root), None)), None);
 
         std::fs::remove_dir_all(&root).unwrap();

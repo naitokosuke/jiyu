@@ -1,7 +1,3 @@
-//! The proxy the browser `jiyu browser` starts sends its HTTPS through
-//! (ADR 0013, ADR 0039), driven the way that browser drives it: a
-//! `CONNECT`, then TLS, then requests.
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -33,9 +29,6 @@ const PAGE: &str = "main.shop.localhost";
 const PINNED: &str = "http://localhost:3000";
 const API_ALLOWS: &str = "http://localhost:3000";
 
-/// The API on the internet, played by a server for `localhost` under a
-/// certificate of its own, the one the intercepting proxy is told to trust
-/// as the OS's CAs.
 async fn api() -> (u16, CertificateDer<'static>, String) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = cert.cert.der().clone();
@@ -174,7 +167,6 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
     }
 }
 
-/// Asks for a tunnel the way a browser does and answers what came back.
 async fn connect(setup: &Setup) -> (TcpStream, String) {
     let mut stream = TcpStream::connect(setup.intercept).await.unwrap();
     let target = format!("localhost:{}", setup.api_port);
@@ -310,7 +302,6 @@ async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinne
         format!("origin={PINNED}\nreferer=https://{PAGE}/cart\n")
     );
 
-    // Another site's page, on the same connection, is carried as it is.
     let res = get(&mut sender, "https://elsewhere.example").await;
     assert_eq!(res.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], API_ALLOWS);
     assert_eq!(
@@ -319,9 +310,6 @@ async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinne
     );
 }
 
-/// The domain route of a unified origin (ADR 0035): the page's project
-/// declares it, and the API is shown the unified origin in `Origin` and in
-/// front of the `Referer`'s path.
 #[tokio::test]
 async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
     let unified = |route| UnifiedOrigin {
@@ -360,9 +348,6 @@ async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
     }
 }
 
-/// The rules and the bookkeeping of ADR 0037, for a request jiyu carried to
-/// the API's own domain: nothing pins the origin, so the API's answer
-/// allows another one than the page's.
 #[tokio::test]
 async fn a_refusal_on_an_intercepted_domain_is_diagnosed_and_begins_once() {
     let setup = setup_with(true, |_| {}).await;
@@ -390,7 +375,6 @@ async fn a_refusal_on_an_intercepted_domain_is_diagnosed_and_begins_once() {
     assert_eq!(beginnings.try_recv().ok().as_ref(), Some(refusal));
     assert!(beginnings.try_recv().is_err(), "the pair began once");
 
-    // Another site's page is none of jiyu's business.
     let res = get(&mut sender, "https://elsewhere.example").await;
     text(res).await;
     assert_eq!(setup.proxy.cors().now().len(), 1);

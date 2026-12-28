@@ -1,5 +1,3 @@
-//! `jiyu setup`: shows a project's config and records the user's approval
-//! of it (ADR 0016, ADR 0031).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
@@ -33,8 +31,6 @@ pub async fn setup() -> anyhow::Result<ExitCode> {
     if standing == Standing::Approved {
         return Ok(ExitCode::SUCCESS);
     }
-    // Someone else's settings are what is being let in, so an agent's
-    // shell, or a script, cannot say yes for the user.
     if !std::io::stdin().is_terminal() {
         println!("Not approved: only a person at a terminal can approve it. Run `jiyu setup` there.");
         return Ok(ExitCode::FAILURE);

@@ -1,8 +1,3 @@
-//! `jiyu uninstall`: takes back what `jiyu init` put on this machine.
-//!
-//!
-//! The user's settings are kept unless they ask for them to go: they are
-//! theirs, and reinstalling with them in place is the common case.
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fs;
@@ -11,8 +6,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use jiyu_core::tld::Tld;
 use jiyu_platform::service;
-use jiyu_platform::trust;
+use jiyu_platform::{resolver, trust};
 
 use crate::init::Asker;
 use crate::{ca, client, ssr};
@@ -74,11 +70,6 @@ struct Daemon {
 async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Result<()> {
     let plist = service::definition_path(home);
     let loaded = service::is_loaded();
-    // launchd knows nothing about a daemon started by hand, so the control
-    // socket is asked too. Without this, uninstall said "nothing to remove"
-    // while jiyu kept serving (#173). A socket path this machine could
-    // never bind is one no daemon of jiyu's ever answered, and the rest of
-    // the uninstall still has things to take back.
     let socket = jiyu_platform::paths::control_socket().ok();
     let answering = match &socket {
         Some(socket) => client::status(socket).await.ok(),
@@ -101,9 +92,6 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
         if loaded && let Some(err) = self::failed(service::bootout(), service::is_loaded) {
             println!("! Stopping the {} job failed: {err}", service::MANAGER);
         }
-        // The one-shot job that loads the agent again for the daemon
-        // (`crate::daemon::retake`) has run and exited, and launchd holds it
-        // until the next login. Its plist goes with the rest of jiyu's files.
         if service::reload_is_loaded()
             && let Some(err) = self::failed(service::bootout_reload(), service::reload_is_loaded)
         {
@@ -122,7 +110,6 @@ async fn agent_step(ask: &Asker, home: &Path, failed: &mut bool) -> anyhow::Resu
     if found.at_login && (service::is_loaded() || service::reload_is_loaded()) {
         *failed = true;
     }
-    // `by_hand` is only set when the socket answered, so there is one here.
     if let Some(socket) = socket.filter(|_| found.by_hand)
         && !stop_by_hand(&socket, found.pid).await
     {
@@ -168,9 +155,6 @@ fn agent_question(found: Daemon) -> Option<String> {
     })
 }
 
-/// What saying no left behind. Saying "jiyu still starts at login" to
-/// someone who never asked for that would be an answer to a question they
-/// did not ask.
 fn agent_kept(found: Daemon) -> String {
     match (found.at_login, found.by_hand) {
         (true, true) => "- Kept. jiyu still starts at login, and the daemon you started by hand \
@@ -181,13 +165,6 @@ fn agent_kept(found: Daemon) -> String {
     }
 }
 
-/// Stops a daemon launchd cannot be asked for, by signalling the process
-/// the control socket named.
-///
-/// The daemon has no endpoint that stops it, and giving it one would let
-/// anything that reaches the socket stop jiyu. `SIGTERM` is the same way in
-/// through the same permission check the socket has: the process is this
-/// user's own.
 async fn stop_by_hand(socket: &Path, pid: Option<u32>) -> bool {
     let Some(pid) = pid else {
         println!(
@@ -220,20 +197,6 @@ async fn stopped(socket: &Path) -> bool {
     false
 }
 
-/// What to say about the shells that are already open, once jiyu's files
-/// are gone.
-///
-/// The variables that replace a runtime's default CAs point at the bundle
-/// `files_step` has just removed, and a shell only re-reads them when it
-/// changes directory — which the terminal the user typed `jiyu uninstall`
-/// in is not about to do. While one of them names a file that is not
-/// there, curl refuses *every* HTTPS request with `(77) error setting
-/// certificate verify locations`, jiyu's names or not (#173).
-///
-/// The hook now puts them back at the next prompt, so for most shells this
-/// is only the reassurance that it did. It is still said, because a shell
-/// that sourced an older hook, one started with `jiyu run`, or a long-lived
-/// process that inherited the variables gets no prompt at all.
 fn open_shells_note() -> String {
     let named = ssr::REPLACING.join(", ");
     let arguments = ssr::REPLACING.join(" ");
@@ -246,9 +209,6 @@ fn open_shells_note() -> String {
 }
 
 fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    // What the keychain holds decides, not what is left on disk: removing
-    // jiyu's files first, or saying no to this step once, must not leave a
-    // trusted certificate behind that nothing mentions again.
     let installed = match trust::installed(jiyu_pki::ca::ROOT_NAME) {
         Ok(installed) => installed,
         Err(err) => {
@@ -281,42 +241,42 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Takes away the resolver file that sends jiyu's TLD to its own DNS
-/// (requirements: `jiyu uninstall` lists 名前解決の補助設定 among what it
-/// must take back).
-///
-/// The file is under `/etc`, so removing it needs a password, and it is
-/// asked for like every other privileged step. What is there decides: a
-/// resolver file for the same domain that points somewhere else belongs to
-/// another tool, and jiyu leaves it alone.
 fn resolver_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    let tld = crate::tld::current().as_str();
-    let file = jiyu_platform::resolver::path(tld);
-    if !jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT) {
-        println!("- No resolver file of jiyu's for *.{tld}; nothing to remove.");
-        return Ok(());
+    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
+    take_resolver_files(ask, failed, ours, |tld| resolver::remove(tld.as_str()))
+}
+
+fn take_resolver_files<E: std::fmt::Display>(
+    ask: &Asker,
+    failed: &mut bool,
+    ours: impl Fn(Tld) -> bool,
+    mut remove: impl FnMut(Tld) -> Result<(), E>,
+) -> anyhow::Result<()> {
+    let found: Vec<Tld> = Tld::ALL.into_iter().filter(|tld| ours(*tld)).collect();
+    if found.is_empty() {
+        println!("- No resolver file of jiyu's; nothing to remove.");
     }
-    if !ask.yes(&format!(
-        "Remove {}, so *.{tld} stops being sent to jiyu's DNS? sudo will ask for your password.",
-        file.display()
-    ))? {
-        // Not "while its daemon runs": `agent_step` stopped it a moment
-        // ago, and the file that is kept is one that now points at nothing
-        // (#173).
-        println!(
-            "- Kept. *.{tld} is still sent to jiyu's DNS, which answers again \
-             the next time a jiyu daemon runs."
-        );
-        return Ok(());
-    }
-    match jiyu_platform::resolver::remove(tld) {
-        Ok(()) => println!("✓ Removed {}.", file.display()),
-        Err(err) => {
-            *failed = true;
+    for tld in found {
+        let file = resolver::path(tld.as_str());
+        if !ask.yes(&format!(
+            "Remove {}, so *.{tld} stops being sent to jiyu's DNS? sudo will ask for your password.",
+            file.display()
+        ))? {
             println!(
-                "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
-                file.display()
+                "- Kept. *.{tld} is still sent to jiyu's DNS, which answers again \
+                 the next time a jiyu daemon runs."
             );
+            continue;
+        }
+        match remove(tld) {
+            Ok(()) => println!("✓ Removed {}.", file.display()),
+            Err(err) => {
+                *failed = true;
+                println!(
+                    "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
+                    file.display()
+                );
+            }
         }
     }
     Ok(())
@@ -360,13 +320,6 @@ fn take_lines_out(home: &Path, shells: Vec<ssr::Shell>, failed: &mut bool) -> an
     Ok(())
 }
 
-/// Removes the directories jiyu writes to: the CA, the app bundle, the CA
-/// bundle for SSR, the log, the URLs kept for stopped servers, the
-/// approvals of project configs, and the profile and the CA of the browser
-/// `jiyu browser` starts.
-///
-/// Returns whether anything went, because the CA bundle is among it and
-/// the shells that are open are still pointing at it ([`open_shells_note`]).
 fn files_step(ask: &Asker) -> anyhow::Result<bool> {
     let dirs: Vec<std::path::PathBuf> = [
         jiyu_platform::paths::data_dir()?,
@@ -405,7 +358,6 @@ fn files_question(dirs: &[String], browser_open: bool) -> String {
     question
 }
 
-/// The settings are the user's own, so this one defaults to keeping them.
 fn settings_step(ask: &Asker) -> anyhow::Result<()> {
     let dir = crate::config::dir()?;
     if crate::config::locate(&dir).path.is_none() {
@@ -423,6 +375,26 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_resolver_file_of_jiyus_is_taken_away_whatever_the_tld_in_effect() {
+        let ask = Asker { assume_yes: true };
+        let run = |ours: &[&str], refuse: &str| {
+            let (mut failed, mut asked) = (false, Vec::new());
+            let remove = |tld: Tld| {
+                asked.push(tld.as_str());
+                if tld.as_str() == refuse { Err("no") } else { Ok(()) }
+            };
+            take_resolver_files(&ask, &mut failed, |tld| ours.contains(&tld.as_str()), remove).unwrap();
+            (asked, failed)
+        };
+        assert_eq!(run(&[], ""), (vec![], false));
+        assert_eq!(run(&["test"], ""), (vec!["test"], false));
+        assert_eq!(
+            run(&["localhost", "test", "internal"], "localhost"),
+            (vec!["localhost", "test", "internal"], true)
+        );
+    }
 
     #[test]
     fn a_startup_file_another_tool_manages_is_a_step_left_undone() {

@@ -54,8 +54,8 @@ pub struct Approve {
 
 pub use jiyu_core::view::{
     AddressChange, BranchNow, ChoiceChange, Event, ExcludedServer, HealthStatus, Holder, HostCheck, Network,
-    Place, PortChange, Reapprove, Reclaim, Reserved, ReservedPort, RunningServer, Servers, Standing,
-    StoppedName, TiedPort, UpgradeRefused, Whose,
+    NotReserved, Place, PortChange, Reapprove, Reclaim, Reserved, ReservedPort, RunningServer, Servers,
+    Standing, StoppedName, TiedPort, UpgradeRefused, Whose,
 };
 
 pub const LAGGED_EVENT: &str = "lagged";

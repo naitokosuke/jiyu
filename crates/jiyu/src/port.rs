@@ -1,9 +1,3 @@
-//! `jiyu port [--take <port>]`: the ports held for unified origins, and
-//! taking one back from the process that has it (requirements: 予約ポート).
-//!
-//! Taking a port from a process cuts off whatever is talking to it, so the
-//! process is named and the user asked first, with no as the answer when
-//! nobody is at the terminal to give one.
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
@@ -50,8 +44,6 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-/// One line per declared port, then the URLs whose origin it stands for:
-/// those are the worktrees the rewrite applies to.
 pub fn list(servers: &Servers) -> String {
     if servers.reserved.is_empty() {
         return "No project's unified origin names a port. One is held once an approved \
@@ -110,7 +102,6 @@ fn the_daemons_own(port: u16) -> String {
     )
 }
 
-/// What the user is about to cut off, said before they are asked.
 fn before_asking(servers: &Servers, port: u16, by: &Holder) -> String {
     let mut said = format!("Port {port} is used by {} (pid {}).", by.process_name, by.pid);
     if let Some(server) = servers

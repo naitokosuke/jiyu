@@ -1,5 +1,3 @@
-//! The proxy over plain HTTP against real fake dev servers.
-
 mod common;
 
 use std::net::SocketAddr;
@@ -279,9 +277,6 @@ async fn a_rewrite_says_once_that_it_is_in_effect_without_being_asked() {
         false,
     )
     .await;
-    // A page's worth of requests, differing as a page's do: one carries
-    // the origin, the rest are the sub-resources of two pages, each with
-    // its own `Referer`.
     let request = || {
         get("/api")
             .header("origin", "https://main.shop.localhost")
@@ -382,13 +377,29 @@ async fn a_request_that_did_not_work_is_written_without_being_asked_for() {
     let line = captured::line_about("/missing/page.css");
     assert!(line.contains("GET /missing/page.css -> 404 from port"), "{line}");
 
-    // And one that reached no dev server at all says so: the answer is
-    // jiyu's, and no port gave it.
     let nowhere = proxy_to(None).await;
     send(nowhere, get("/nobody/home.css").body(Empty::new()).unwrap()).await;
 
     let line = captured::line_about("/nobody/home.css");
     assert!(line.contains("GET /nobody/home.css -> 404 from jiyu"), "{line}");
+}
+
+#[tokio::test]
+async fn a_request_with_no_usable_host_is_logged_as_one() {
+    captured::start();
+    let proxy = proxy_to(None).await;
+    let without = Request::get("/without/a/host.css").body(Empty::new()).unwrap();
+    assert_eq!(send(proxy, without).await.status(), StatusCode::BAD_REQUEST);
+    let broken = Request::get("/with/a/broken/host.css")
+        .header(HOST, "main.shop.localhost:x")
+        .body(Empty::new())
+        .unwrap();
+    assert_eq!(send(proxy, broken).await.status(), StatusCode::BAD_REQUEST);
+
+    let line = captured::line_about("/without/a/host.css");
+    assert!(line.contains("host=(none)"), "{line}");
+    let line = captured::line_about("/with/a/broken/host.css");
+    assert!(line.contains("host=(invalid)"), "{line}");
 }
 
 #[tokio::test]
@@ -428,7 +439,7 @@ async fn forwards_with_the_original_host_and_forwarding_headers() {
 #[tokio::test]
 async fn reaches_a_dev_server_listening_only_on_ipv6() {
     let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
-        return; // No IPv6 loopback on this machine.
+        return;
     };
     drop(listener);
     let proxy = proxy_to(http(dev_server("[::1]:0").await)).await;
@@ -470,7 +481,6 @@ async fn stopped_dev_server_is_a_bad_gateway() {
 
 #[tokio::test]
 async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
-    // A port nothing listens on yet, so the first request is refused.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = socket.local_addr().unwrap();
@@ -479,7 +489,6 @@ async fn a_dev_server_that_reopens_where_it_was_is_reached_again() {
     let refused = send(proxy, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
 
-    // The same address, listening again — as the same process would.
     let (served, _) = dev_server_on(socket.listen(1024).unwrap());
     assert_eq!(served, addr);
 
@@ -709,7 +718,6 @@ async fn a_host_check_rejection_becomes_a_page_with_the_fix() {
     assert!(html.contains("Vite turned this name away"));
     assert!(html.contains("allowedHosts: [..., '.localhost']"));
 
-    // A script or fetch keeps the dev server's own answer.
     let fetch = send(
         proxy,
         get("/vite-blocked")
@@ -737,18 +745,13 @@ async fn a_page_that_says_nothing_of_caching_is_asked_for_again() {
             .unwrap()
     };
 
-    // Kept by heuristic, the page would be shown again after the dev
-    // server stopped, in place of the waiting page.
     let page = send(proxy, navigate("/static")).await;
     assert_eq!(cache_control(&page).as_deref(), Some("no-cache"));
-    // And a 304 stays possible.
     assert!(page.headers().contains_key("last-modified"));
 
-    // What a dev server says of caching is its own.
     let page = send(proxy, navigate("/static-cached")).await;
     assert_eq!(cache_control(&page).as_deref(), Some("max-age=60"));
 
-    // And a script or an image is left as it was answered.
     let script = send(
         proxy,
         get("/static")
@@ -771,7 +774,6 @@ async fn a_rejection_is_recognized_in_a_page_longer_than_the_cap() {
             .unwrap(),
     )
     .await;
-    // The guide page answers with its own status, as it does for Vite.
     assert_eq!(page.status(), StatusCode::FORBIDDEN);
     let html = body_text(page).await;
     assert!(html.contains("Django turned this name away"), "{html}");
@@ -809,14 +811,35 @@ async fn a_rejection_is_held_for_the_name_until_the_dev_server_takes_it() {
     );
     assert_eq!(turned.pid, 1, "the process that turned the name away");
 
-    // The user adds the line, the dev server restarts, and the next
-    // request goes through. Nothing is restarted to clear this.
     let ok = send(addr, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(ok.status(), StatusCode::OK);
     assert!(
         proxy.rejections().get(HOST_NAME).is_none(),
         "a name that gets through is no longer turned away"
     );
+}
+
+#[tokio::test]
+async fn a_rejection_answered_to_a_fetch_or_curl_is_held_and_passed_through() {
+    let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+    let fetch = |path: &str, name: &'static str, value: &'static str| {
+        send(addr, get(path).header(name, value).body(Empty::new()).unwrap())
+    };
+    for (name, value) in [("sec-fetch-mode", "cors"), ("accept", "*/*")] {
+        let answered = fetch("/vite-blocked", name, value).await;
+        assert_eq!(answered.status(), StatusCode::FORBIDDEN);
+        assert!(body_text(answered).await.starts_with("Blocked request."));
+        let turned = proxy.rejections().get(HOST_NAME).expect("the rejection is held");
+        assert_eq!((turned.rejection.framework, turned.pid), ("Vite", 1));
+
+        assert_eq!(fetch("/echo", name, value).await.status(), StatusCode::OK);
+        assert!(proxy.rejections().get(HOST_NAME).is_none());
+    }
+
+    let long = body_text(fetch("/django-blocked", "accept", "*/*").await).await;
+    assert!(!long.contains("turned this name away"));
+    let turned = proxy.rejections().get(HOST_NAME).expect("the rejection is held");
+    assert_eq!(turned.rejection.framework, "Django");
 }
 
 fn handshake(path: &str, origin: &str) -> hyper::http::request::Builder {
@@ -844,8 +867,6 @@ async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
     assert_eq!(held.status, 404);
     assert_eq!(held.pid, 1, "the process that refused");
 
-    // Pages work; every channel is dead. That is the whole of this bug, so
-    // an answer to an ordinary request must not be read as the end of it.
     let ok = send(addr, get("/echo").body(Empty::new()).unwrap()).await;
     assert_eq!(ok.status(), StatusCode::OK);
     assert!(
@@ -853,7 +874,6 @@ async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
         "a page getting through says nothing about the WebSocket"
     );
 
-    // The user adds the origin, and the next handshake switches protocols.
     let accepted = send(
         addr,
         handshake("/cable", "http://localhost:1111")
@@ -872,7 +892,6 @@ async fn a_refused_websocket_is_held_until_one_succeeds_on_the_same_name() {
 async fn only_a_refusal_of_a_page_jiyu_serves_is_held() {
     let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
 
-    // An origin jiyu does not serve: the page belongs to someone else.
     let elsewhere = send(
         addr,
         handshake("/cable", "https://example.com")
@@ -883,7 +902,6 @@ async fn only_a_refusal_of_a_page_jiyu_serves_is_held() {
     assert_eq!(elsewhere.status(), StatusCode::NOT_FOUND);
     assert!(proxy.refusals().get(HOST_NAME).is_none());
 
-    // A client that sent no origin at all, which no origin check reads.
     let bare = send(
         addr,
         get("/cable")
@@ -896,7 +914,6 @@ async fn only_a_refusal_of_a_page_jiyu_serves_is_held() {
     assert_eq!(bare.status(), StatusCode::NOT_FOUND);
     assert!(proxy.refusals().get(HOST_NAME).is_none());
 
-    // The same status, on a request that asked for no upgrade.
     let page = send(addr, get("/cable").body(Empty::new()).unwrap()).await;
     assert_eq!(page.status(), StatusCode::NOT_FOUND);
     assert!(proxy.refusals().get(HOST_NAME).is_none());

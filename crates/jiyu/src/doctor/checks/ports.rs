@@ -1,16 +1,6 @@
 use crate::doctor::{Finding, Fix, State};
 use jiyu_core::health::Item;
 
-/// The port each project's unified origin is declared on (ADR 0008;
-/// requirements: 予約ポート).
-///
-/// A held port is reported as working rather than left out: the user wrote
-/// a number in their settings and the answer to "is it mine?" is the point
-/// of the line. The two ways it can fail are the two the requirements name
-/// — somebody else has it, and two projects wanted it — and `--fix` takes
-/// on neither: taking a port from a running process is `jiyu port --take`,
-/// which the user runs after reading the pid here, and two projects naming
-/// one number is a thing only they can settle.
 pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
     servers
         .reserved
@@ -73,15 +63,6 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
         .collect()
 }
 
-/// The standard ports, and, when they are missing, what has them.
-///
-/// `why` is the second half of the line rather than a finding of its own:
-/// it is the reason this one is failing, and a user reading "jiyu is on
-/// 8480 and 8443" wants the holder in the same breath (#107).
-///
-/// The cause the daemon reports leads with what the user loses — jiyu can
-/// give out no URLs at all until the ports come back (ADR 0006, #106) — so
-/// this line carries that first and the holder after it.
 pub(super) fn ports_finding(status: jiyu_api::HealthStatus, state: State, tld: crate::tld::Tld) -> Finding {
     if status.ok {
         return Finding {
@@ -156,15 +137,11 @@ mod tests {
             states,
             [State::Ok, State::Failing, State::Failing, State::Failing]
         );
-        // The pid and the process name the requirement asks for, and the
-        // one command that takes the port, said together.
         assert!(findings[1].detail.contains("caddy (pid 812)"), "{findings:?}");
         assert!(
             findings[1].detail.contains("jiyu port --take 4000"),
             "{findings:?}"
         );
-        // Another user's: nothing of this user's listens there, so the
-        // line says that rather than naming nobody.
         assert!(findings[2].detail.contains("another user"), "{findings:?}");
         assert!(findings[3].detail.contains("`shop` has it"), "{findings:?}");
         assert!(findings[3].detail.contains(".rewrite"), "{findings:?}");
@@ -172,8 +149,6 @@ mod tests {
             findings[3].detail.contains("`[unified_origin] origin`"),
             "{findings:?}"
         );
-        // None of the three is `--fix`'s: taking a port cuts off whatever
-        // is talking to the process that has it.
         assert!(findings.iter().all(|f| f.fix.is_none()));
     }
 
@@ -242,12 +217,9 @@ mod tests {
         failing.cause = Some(cause.clone());
         let named = ports_finding(failing, State::Failing, crate::tld::Tld::LOCALHOST);
         assert_eq!(named.detail, cause);
-        // What the user loses comes first: no URL works until the ports are
-        // back (#106).
         assert!(named.detail.contains("can give out no URLs"), "{}", named.detail);
         assert_eq!(named.fix, Some(Fix::Agent));
 
-        // A row that is not failing says what it serves, whatever its cause.
         let working = ports_finding(ports(true), State::Ok, crate::tld::Tld::LOCALHOST);
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
         assert_eq!(

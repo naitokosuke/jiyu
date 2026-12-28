@@ -1,8 +1,6 @@
 use crate::doctor::{Finding, Fix, State};
 use crate::tld::Tld;
 
-/// Only while the config asks for a TLD the CA cannot vouch for: the
-/// switch waits for a new CA, and making one is `--fix`'s (ADR 0032).
 pub(super) fn tld_finding(configured: Tld, in_effect: Tld, trusts: bool) -> Option<Finding> {
     if configured == in_effect {
         return None;
@@ -41,11 +39,9 @@ mod tests {
         );
         assert!(pending.detail.contains("trusts it"), "{}", pending.detail);
 
-        // Untrusted by the user's choice: the new CA is made, not trusted.
         let untrusted = tld_finding(test, Tld::LOCALHOST, false).expect("a switch to make");
         assert!(!untrusted.detail.contains("trusts it"), "{}", untrusted.detail);
 
-        // Resolution is checked for the TLD asked for, not the one in effect.
         let finding = name_resolution_finding(test, false, false, false, None);
         assert!(finding.detail.starts_with("*.test"), "{}", finding.detail);
         assert!(!finding.detail.contains("Chrome"), "{}", finding.detail);
