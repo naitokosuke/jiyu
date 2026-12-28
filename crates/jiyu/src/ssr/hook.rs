@@ -253,12 +253,17 @@ _jiyu_ca_env
 
 pub fn startup_file(home: &Path, shell: Shell) -> PathBuf {
     match shell {
-        Shell::Zsh => std::env::var_os("ZDOTDIR")
-            .map_or_else(|| home.to_owned(), PathBuf::from)
-            .join(".zshenv"),
+        Shell::Zsh => zshenv(home, std::env::var_os("ZDOTDIR")),
         Shell::Bash => home.join(".bashrc"),
         Shell::Fish => home.join(".config/fish/conf.d/jiyu.fish"),
     }
+}
+
+fn zshenv(home: &Path, zdotdir: Option<std::ffi::OsString>) -> PathBuf {
+    zdotdir
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.to_owned(), PathBuf::from)
+        .join(".zshenv")
 }
 
 pub fn shells_in_use(home: &Path) -> Vec<Shell> {
@@ -435,6 +440,17 @@ pub enum Installed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_zdotdir_does_not_make_the_startup_file_relative() {
+        let home = Path::new("/home/ada");
+        assert_eq!(zshenv(home, None), Path::new("/home/ada/.zshenv"));
+        assert_eq!(zshenv(home, Some("".into())), Path::new("/home/ada/.zshenv"));
+        assert_eq!(
+            zshenv(home, Some("/etc/ada".into())),
+            Path::new("/etc/ada/.zshenv")
+        );
+    }
+
     #[test]
     fn the_verb_agrees_with_how_many_shells_lack_the_hook() {
         assert_eq!(
