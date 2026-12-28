@@ -177,10 +177,7 @@ impl State {
         if due {
             match Authority::load(&self.parts.ca_dir) {
                 Ok(authority) => match leaves.as_mut() {
-                    Some(kept)
-                        if kept.authority.root() == authority.root()
-                            && kept.authority.intermediate() == authority.intermediate() =>
-                    {
+                    Some(kept) if kept.authority.is_the_ca_of(&authority) => {
                         kept.checked = now;
                     }
                     kept => {
@@ -544,6 +541,33 @@ mod tests {
             .leaf_for_at("auth.example.com", start + CA_RECHECK * 2)
             .expect("the CA already loaded keeps being used");
         assert_eq!(issued_under(&kept), new);
+    }
+
+    #[test]
+    fn a_ca_that_is_still_the_same_when_looked_at_again_keeps_its_certificates() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate_browser(dir.path()).unwrap();
+        let state = state(dir.path());
+        let start = Instant::now();
+
+        let first = state.leaf_for_at("api.example.com", start).unwrap();
+        let later = state.leaf_for_at("api.example.com", start + CA_RECHECK).unwrap();
+        assert!(Arc::ptr_eq(&first, &later));
+    }
+
+    #[test]
+    fn only_a_client_of_another_user_is_written_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        for own in [true, false] {
+            let mut state = state(dir.path());
+            state.parts.is_own_client = Arc::new(move |_, _| own);
+            let said = crate::logged::lines_about("a process of another user", || {
+                assert_eq!(runtime.block_on(state.comes_from_this_user(Ok(addr), addr)), own);
+            });
+            assert_eq!(said, usize::from(!own));
+        }
     }
 
     #[test]

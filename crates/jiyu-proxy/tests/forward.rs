@@ -385,6 +385,24 @@ async fn a_request_that_did_not_work_is_written_without_being_asked_for() {
 }
 
 #[tokio::test]
+async fn a_request_with_no_usable_host_is_logged_as_one() {
+    captured::start();
+    let proxy = proxy_to(None).await;
+    let without = Request::get("/without/a/host.css").body(Empty::new()).unwrap();
+    assert_eq!(send(proxy, without).await.status(), StatusCode::BAD_REQUEST);
+    let broken = Request::get("/with/a/broken/host.css")
+        .header(HOST, "main.shop.localhost:x")
+        .body(Empty::new())
+        .unwrap();
+    assert_eq!(send(proxy, broken).await.status(), StatusCode::BAD_REQUEST);
+
+    let line = captured::line_about("/without/a/host.css");
+    assert!(line.contains("host=(none)"), "{line}");
+    let line = captured::line_about("/with/a/broken/host.css");
+    assert!(line.contains("host=(invalid)"), "{line}");
+}
+
+#[tokio::test]
 async fn no_header_body_or_query_reaches_the_request_log() {
     captured::start();
     let (proxy, handle) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;

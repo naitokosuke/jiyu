@@ -329,4 +329,111 @@ mod tests {
             Semaphore::MAX_PERMITS
         );
     }
+
+    #[test]
+    fn an_answer_that_holds_its_place_ends_and_measures_like_the_one_it_carries() {
+        use http_body_util::Full;
+        use hyper::body::Bytes;
+
+        let idle = Idle::new();
+        for (body, len) in [("", 0), ("four", 4)] {
+            let held = idle
+                .busy()
+                .until_answered(Response::new(Full::new(Bytes::from(body))))
+                .into_body();
+            assert_eq!(held.is_end_stream(), body.is_empty());
+            assert_eq!(held.size_hint().exact(), Some(len));
+        }
+    }
+
+    #[derive(Default)]
+    struct Recording {
+        vectored: bool,
+        written: Vec<u8>,
+        flushed: bool,
+        shut: bool,
+    }
+
+    impl AsyncWrite for Recording {
+        fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            self.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            self.vectored
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flushed = true;
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.shut = true;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_written_while_the_preface_is_awaited_reaches_the_connection() {
+        use tokio::io::AsyncWriteExt;
+
+        for vectored in [true, false] {
+            let io = Recording {
+                vectored,
+                ..Recording::default()
+            };
+            let mut preface = Preface::within(io, &Limits::default());
+            assert_eq!(preface.is_write_vectored(), vectored);
+            assert_eq!(preface.write(b"settings").await.unwrap(), 8);
+            assert_eq!(preface.io.written, b"settings");
+            assert!(!preface.io.flushed);
+            preface.flush().await.unwrap();
+            assert!(preface.io.flushed && !preface.io.shut);
+            preface.shutdown().await.unwrap();
+            assert!(preface.io.shut);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_preface_has_a_time_limit_and_what_follows_it_has_none() {
+        use tokio::io::AsyncWriteExt;
+
+        let limits = Limits::default();
+        let (mut client, server) = tokio::io::duplex(64);
+        let mut preface = Preface::within(server, &limits);
+        let mut room = [0; 64];
+        let mut buf = ReadBuf::new(&mut room);
+        buf.put_slice(b"read from an earlier one");
+        client.write_all(&[b'x'; HTTP2_PREFACE_LEN - 1]).await.unwrap();
+        std::future::poll_fn(|cx| Pin::new(&mut preface).poll_read(cx, &mut buf))
+            .await
+            .unwrap();
+        assert_eq!(preface.left, 1);
+
+        tokio::time::advance(limits.header_read).await;
+        let late = std::future::poll_fn(|cx| Pin::new(&mut preface).poll_read(cx, &mut buf)).await;
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        let mut whole = Preface::within(client, &limits);
+        whole.left = 0;
+        tokio::time::advance(limits.header_read).await;
+        preface.write_all(b"frame").await.unwrap();
+        let mut buf = ReadBuf::new(&mut room);
+        std::future::poll_fn(|cx| Pin::new(&mut whole).poll_read(cx, &mut buf))
+            .await
+            .unwrap();
+        assert_eq!(buf.filled(), b"frame");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_holds_a_slot_takes_several_buffers_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let held = Held {
+            stream: TcpStream::connect(listener.local_addr().unwrap()).await.unwrap(),
+            _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+        };
+        assert!(held.is_write_vectored());
+    }
 }

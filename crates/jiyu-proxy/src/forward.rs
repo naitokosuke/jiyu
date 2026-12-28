@@ -294,3 +294,20 @@ pub(crate) fn hub(host: &str, port: u16) -> (SharedRoutes, SocketAddr) {
     .collect();
     (crate::routes::shared(routes), addr)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proxy_told_its_addresses_answers_only_on_those() {
+        let proxy = Proxy::new(crate::routes::shared(crate::Routes::default()));
+        let on = |local: &str| proxy.answers_on(Ok(local.parse().unwrap()));
+        assert!(on("192.0.2.7:443"));
+
+        proxy.answer_only_on(vec!["192.0.2.7".parse().unwrap()]);
+        assert!(on("192.0.2.7:443"));
+        assert!(!on("198.51.100.7:443"));
+        assert!(!proxy.answers_on(Err(std::io::ErrorKind::NotConnected.into())));
+    }
+}

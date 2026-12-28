@@ -39,6 +39,11 @@ async fn dev_route(req: Request<Incoming>) -> Result<Response<TestBody>, Infalli
             let frames = tokio_stream::iter([Ok(first)]).chain(tokio_stream::pending());
             forbidden(StreamBody::new(frames).boxed())
         }
+        "/a-page-still-going" => {
+            let first = Frame::data(Bytes::from_static(b"<p>first</p>"));
+            let frames = tokio_stream::iter([Ok(first)]).chain(tokio_stream::pending());
+            Response::new(StreamBody::new(frames).boxed())
+        }
         "/own-403-that-stalls" => {
             let first = Frame::data(Bytes::from(vec![b'x'; 1024]));
             let rest = Later {
@@ -207,4 +212,21 @@ async fn a_page_that_stalls_is_handed_on_with_what_it_sent_and_the_rest_follows(
     let rest = body.collect().await.unwrap().to_bytes();
     assert_eq!(rest, Bytes::from_static(b"the rest"));
     assert!(proxy.rejections().get(HOST_NAME).is_none());
+}
+
+#[tokio::test]
+async fn only_a_short_refusal_waits_for_the_rest_of_the_page() {
+    let (addr, _proxy) = proxy().await;
+    let stalled = navigate(addr, "/own-403-that-stalls");
+    tokio::pin!(stalled);
+    let started = tokio::time::timeout(Duration::from_millis(100), &mut stalled).await;
+    assert!(started.is_err());
+
+    for path in ["/own-403-past-the-cap-and-still-going", "/a-page-still-going"] {
+        tokio::select! {
+            biased;
+            _ = &mut stalled => panic!("{path} was held back as long as a refusal that stalls"),
+            _ = navigate(addr, path) => {}
+        }
+    }
 }

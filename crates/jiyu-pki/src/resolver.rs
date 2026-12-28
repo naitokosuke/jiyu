@@ -120,9 +120,7 @@ impl Resolver {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.authority.intermediate() == authority.intermediate()
-            && state.authority.root() == authority.root()
-        {
+        if state.authority.is_the_ca_of(&authority) {
             return false;
         }
         state.authority = authority;

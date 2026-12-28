@@ -158,4 +158,15 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::from_secs(2));
         assert!(err.is::<Busy>());
     }
+
+    #[tokio::test]
+    async fn a_dev_server_connection_takes_several_buffers_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let stream = DevStream {
+            io: TokioIo::new(stream),
+            _taken: DevConnections::new(1).take().await,
+        };
+        assert!(stream.is_write_vectored());
+    }
 }
