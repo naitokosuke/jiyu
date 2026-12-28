@@ -239,6 +239,24 @@ async fn a_forwarded_path_reaches_the_upstream_below_the_prefix_and_the_rest_rea
 }
 
 #[tokio::test]
+async fn how_long_to_keep_a_page_is_asked_of_the_dev_server_and_left_to_the_upstream() {
+    let tls = tls();
+    let (api, _) = api(&tls).await;
+    let upstream = format!("https://127.0.0.1:{}", api.port());
+    let (proxy, _) = proxy(&[PAGE], &upstream, BTreeMap::new(), &tls).await;
+
+    for (path, asked) in [("/", true), ("/api/page", false)] {
+        let navigate = to(PAGE, Method::GET, path)
+            .header("sec-fetch-mode", "navigate")
+            .body(Empty::new())
+            .unwrap();
+        let (status, headers, body) = send(proxy, navigate).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers.contains_key("cache-control"), asked, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn the_unified_origin_is_converted_for_what_jiyu_forwards_as_for_what_a_dev_server_does() {
     let tls = tls();
     let (api, _) = api(&tls).await;

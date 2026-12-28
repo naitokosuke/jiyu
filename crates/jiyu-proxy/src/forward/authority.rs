@@ -92,6 +92,7 @@ mod tests {
             "main.shop.localhost:1@evil.example",
             "user@main.shop.localhost",
             "main.shop.localhost:x",
+            "main.shop.localhost:+443",
             "main.shop.localhost:443\"<",
             "main.shop.localhost:",
             "main.shop.localhost:65536",

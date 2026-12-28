@@ -238,6 +238,25 @@ async fn an_answer_posted_back_as_a_form_reaches_the_worktree_its_state_names_wi
 }
 
 #[tokio::test]
+async fn an_answer_as_long_as_a_real_id_token_reaches_the_worktree_its_state_names() {
+    let setup = setup().await;
+    for host in WORKTREES {
+        send(setup.proxy, host, &format!("/login?s={host}-state")).await;
+    }
+
+    let host = WORKTREES[0];
+    let res = post_back(
+        &setup,
+        "/callback",
+        "application/x-www-form-urlencoded",
+        format!("id_token={}&state={host}-state", "t".repeat(4096)).leak(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(location(&res), Some(format!("http://{host}/callback").as_str()));
+}
+
+#[tokio::test]
 async fn a_posted_answer_no_login_was_seen_for_offers_each_worktree_a_form_carrying_the_same_fields() {
     let setup = setup().await;
     for host in WORKTREES {

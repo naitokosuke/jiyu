@@ -368,6 +368,10 @@ impl Authority {
         &self.intermediate
     }
 
+    pub fn is_the_ca_of(&self, other: &Self) -> bool {
+        self.root == other.root && self.intermediate == other.intermediate
+    }
+
     pub fn issue(&self, host: &str) -> Result<Leaf, CaError> {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec![host.to_owned()])?;

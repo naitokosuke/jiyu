@@ -191,6 +191,11 @@ mod tests {
     }
 
     #[test]
+    fn a_question_names_the_page_that_asked() {
+        assert_eq!(asked(false).origin(), PAGE);
+    }
+
+    #[test]
     fn a_header_sent_twice_is_read_as_the_browser_reads_it() {
         let refusals = Refusals::default();
         refusals.judge(
