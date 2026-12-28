@@ -287,6 +287,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_edit_names_root_only_when_it_ran_as_root() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let failed = std::process::ExitStatus::from_raw(1 << 8);
+        for as_root in [true, false] {
+            let hosts = HostsFile {
+                as_root,
+                ..HostsFile::at(PathBuf::from("/tmp/hosts"))
+            };
+            let err = hosts.replaced(failed).err().unwrap();
+            assert_eq!(matches!(err, HostsError::AsRoot(..)), as_root, "{err}");
+            assert_eq!(matches!(err, HostsError::Write(..)), !as_root, "{err}");
+        }
+    }
+
     fn file(text: &str) -> (tempfile::TempDir, HostsFile) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("hosts");

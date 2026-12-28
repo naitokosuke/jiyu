@@ -393,6 +393,34 @@ mod tests {
     }
 
     #[test]
+    fn the_definition_is_kept_in_the_users_home() {
+        let home = Path::new("/home/a");
+        let path = definition_path(home);
+        assert!(path.starts_with(home), "{}", path.display());
+    }
+
+    #[test]
+    fn a_plist_whose_temporary_file_cannot_be_taken_away_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.plist");
+        let stuck = dir.path().join(format!(".a.plist.jiyu-{}", std::process::id()));
+        std::fs::create_dir(&stuck).unwrap();
+
+        let err = write_plist(&path, "<plist/>").unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert!(!path.exists());
+        assert!(stuck.is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_program_that_can_be_read_is_said_to_bind_low_ports_or_not() {
+        let program = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(binary_binds_low_ports(program.path()), Some(false));
+        assert_eq!(binary_binds_low_ports(Path::new("/nonexistent/jiyu")), None);
+    }
+
+    #[test]
     fn runs_the_daemon_at_login_and_after_a_crash() {
         let plist = agent(Ports::Loopback).plist();
         assert!(plist.contains(

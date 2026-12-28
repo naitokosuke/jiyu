@@ -364,6 +364,26 @@ fn find_command(common_name: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn where_jiyu_cannot_register_a_ca_it_says_so_and_finds_none() {
+        let unsupported = |answer| matches!(answer, Err(TrustError::Unsupported(_)));
+        assert!(!is_supported());
+        assert!(!is_trusted(Path::new("/nonexistent/root.pem")).unwrap());
+        assert!(unsupported(register(b"")));
+        assert!(unsupported(unregister("jiyu Root CA")));
+        assert_eq!(installed("jiyu Root CA").unwrap(), Vec::<String>::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_systems_cas_are_the_bundle_or_an_error_that_there_is_none() {
+        match system_certificates() {
+            Ok(pem) => assert!(pem.contains("-----BEGIN CERTIFICATE-----")),
+            Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
+        }
+    }
     use crate::args;
 
     #[test]

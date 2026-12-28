@@ -121,22 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn the_next_command_runs_when_one_cannot_start_or_fails() {
-        first_that_runs(vec![
-            Command::new("/nonexistent/jiyu-opener"),
-            Command::new("/usr/bin/false"),
-            Command::new("/usr/bin/true"),
-        ])
-        .unwrap();
-        let err = first_that_runs(vec![
-            Command::new("/nonexistent/jiyu-opener"),
-            Command::new("/usr/bin/false"),
-        ])
-        .unwrap_err();
-        assert!(err.to_string().starts_with("/usr/bin/false exited with"), "{err}");
-    }
-
-    #[test]
     fn opens_in_front_when_asked_to() {
         let command = foreground_command("https://main.shop.localhost");
         assert_eq!(command.get_program(), "/usr/bin/open");
@@ -199,6 +183,22 @@ mod linux_tests {
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn the_next_command_runs_when_one_cannot_start_or_fails() {
+        first_that_runs(vec![
+            Command::new("/nonexistent/jiyu-opener"),
+            Command::new("false"),
+            Command::new("true"),
+        ])
+        .unwrap();
+        let err = first_that_runs(vec![
+            Command::new("/nonexistent/jiyu-opener"),
+            Command::new("false"),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().starts_with("false exited with"), "{err}");
+    }
 
     #[test]
     fn a_clipboard_command_that_cannot_be_started_is_named_in_the_error() {
