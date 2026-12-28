@@ -135,6 +135,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_time_a_thread_spends_is_in_the_time_of_its_process() {
+        use std::io::Read as _;
+
+        let spent = || of_this_thread_cpu().unwrap();
+        let mut zeroes = std::fs::File::open("/dev/zero").unwrap();
+        let mut buf = vec![0; 1 << 20];
+        let before = spent();
+        while spent() < before + Duration::from_millis(100) {
+            zeroes.read_exact(&mut buf).unwrap();
+        }
+        assert!(of_this_process().cpu + Duration::from_millis(20) >= spent());
+    }
+
+    #[test]
+    fn a_time_the_os_gives_in_two_parts_is_read_whole() {
+        let value = libc::timeval {
+            tv_sec: 2,
+            tv_usec: 500_000,
+        };
+        assert_eq!(time(value), Duration::from_millis(2_500));
+    }
+
+    #[test]
     fn this_process_has_used_time_and_memory() {
         let before = of_this_process();
         let mut sum = 0u64;

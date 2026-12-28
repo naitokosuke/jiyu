@@ -159,7 +159,20 @@ fn clock_ticks_per_second() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn a_process_started_before_now_counted_from_the_boot() {
+        let started = started_at(std::process::id()).unwrap();
+        let uptime = std::fs::read_to_string("/proc/uptime").unwrap();
+        let uptime: f64 = uptime.split_whitespace().next().unwrap().parse().unwrap();
+        let since = Duration::from_secs_f64(uptime)
+            .checked_sub(Duration::from_micros(started))
+            .expect("it started after the boot and not in the future");
+        assert!(since < Duration::from_hours(1), "{since:?}");
+    }
 
     #[test]
     fn reads_listeners_from_the_tables_rows() {

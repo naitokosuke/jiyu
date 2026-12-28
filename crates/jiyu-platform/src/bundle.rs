@@ -192,6 +192,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_program_is_where_a_bundle_keeps_it_under_the_name_its_plist_gives() {
+        assert_eq!(
+            executable(Path::new("/data/jiyu.app")),
+            Path::new("/data/jiyu.app/Contents/MacOS/jiyu")
+        );
+    }
+
+    #[test]
     fn the_plist_names_the_bundle_and_hides_it_from_the_dock() {
         let plist = info_plist("0.1.0", &source_of("/opt/homebrew/bin/jiyu"));
         assert!(plist.contains("<key>CFBundleIdentifier</key><string>dev.jiyu.app</string>"));

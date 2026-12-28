@@ -172,6 +172,16 @@ mod tests {
     use super::*;
     use crate::args;
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn where_there_is_no_etc_resolver_nothing_is_written_or_removed() {
+        assert!(!is_supported());
+        assert!(!points_at("localhost", 53));
+        for answer in [install("jiyu.invalid", 53), remove("jiyu.invalid")] {
+            assert!(matches!(answer, Err(ResolverError::Unsupported)), "{answer:?}");
+        }
+    }
+
     #[test]
     fn names_one_loopback_server_and_its_port() {
         let file = contents("localhost", 8453);

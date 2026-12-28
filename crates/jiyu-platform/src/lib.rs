@@ -171,6 +171,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_this_process_makes_belongs_to_the_user_it_runs_as() {
+        use std::os::unix::fs::MetadataExt as _;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(file.path().metadata().unwrap().uid(), super::current_uid());
+    }
+
+    #[test]
     fn escaping_a_path_for_a_plist_round_trips() {
         for path in ["/opt/homebrew/bin/jiyu", "/Users/a/R&D/<x>/jiyu", "/a/&amp;/jiyu"] {
             assert_eq!(super::unescape_xml(&super::escape_xml(path)), path);
@@ -180,7 +187,10 @@ mod tests {
 
     #[test]
     fn raising_the_open_files_never_lowers_them_and_stops_at_the_hard_limit() {
+        let lower = super::open_files().unwrap().rlim_cur.min(1024) - 1;
+        super::limit_open_files(lower).unwrap();
         let before = super::open_files().unwrap();
+        assert!(before.rlim_cur < before.rlim_max);
         assert_eq!(super::raise_open_files(0).unwrap(), before.rlim_cur);
         let wanted = before.rlim_cur.saturating_add(1);
         assert_eq!(

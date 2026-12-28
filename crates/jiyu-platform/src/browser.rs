@@ -114,6 +114,23 @@ fn launch_command(app: &Path, args: &[String]) -> Command {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_browser_is_started_and_one_that_is_gone_is_an_error() {
+        let gone = Installed {
+            name: "Chromium",
+            app: PathBuf::from("/nonexistent/chromium"),
+        };
+        let err = System.launch(&gone, &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        let there = Installed {
+            name: "Chromium",
+            app: PathBuf::from("true"),
+        };
+        System.launch(&there, &[]).unwrap();
+    }
+
     #[test]
     fn chrome_is_taken_before_the_others_and_the_users_own_folder_counts() {
         let system = tempfile::tempdir().unwrap();
