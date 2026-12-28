@@ -437,6 +437,39 @@ mod tests {
     }
 
     #[test]
+    fn assignments_a_newer_jiyu_wrote_are_kept_aside_rather_than_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.save(table_with_one_name().records()).unwrap();
+        let path = dir.path().join("jiyu/assignments.json");
+        let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        newer["version"] = (SCHEMA_VERSION + 1).into();
+        let newer = newer.to_string();
+        fs::write(&path, &newer).unwrap();
+
+        assert!(store.load().unwrap().is_empty());
+        let aside = dir.path().join("jiyu/assignments.json.unreadable");
+        assert_eq!(fs::read_to_string(aside).unwrap(), newer);
+    }
+
+    #[test]
+    fn assignments_that_cannot_be_read_are_an_error_and_not_an_empty_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let path = dir.path().join("jiyu/assignments.json");
+        fs::create_dir_all(&path).unwrap();
+        let err = store.load().unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn moving_aside_what_is_not_there_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = move_aside(&dir.path().join("assignments.json")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn a_second_unreadable_file_does_not_replace_the_one_kept_aside() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);

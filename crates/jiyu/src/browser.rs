@@ -146,6 +146,14 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn names_are_joined_as_a_sentence_would() {
+        assert_eq!(or_list(&["Chrome"]), "Chrome");
+        assert_eq!(or_list(&["Chrome", "Edge"]), "Chrome, or Edge");
+        assert_eq!(or_list(&["Chrome", "Edge", "Brave"]), "Chrome, Edge, or Brave");
+        assert_eq!(or_list(&[]), "");
+    }
+
     #[derive(Default)]
     struct Fake {
         installed: Option<Installed>,

@@ -155,9 +155,12 @@ mod tests {
     #[tokio::test]
     async fn a_task_that_returns_is_noticed_unless_it_may_finish() {
         let mut tasks = Tasks::default();
-        tasks.spawn_may_finish("done", async {});
+        let (done, finished) = tokio::sync::oneshot::channel();
+        tasks.spawn_may_finish("done", async {
+            let _ = done.send(());
+        });
         tasks.spawn("returns", async {
-            tokio::task::yield_now().await;
+            finished.await.expect("the task that may finish ran");
         });
         assert_eq!(
             tasks.failed().await,
@@ -196,5 +199,17 @@ mod tests {
         });
         tasks.stop(SAVE_WITHIN).await;
         assert!(seen.try_recv().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saver_goes_on_until_it_is_told_to_stop() {
+        let mut tasks = Tasks::default();
+        tasks.spawn_saver("saves", |mut stop| async move { stop.asked().await });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), tasks.failed())
+                .await
+                .is_err(),
+            "nothing told it to stop"
+        );
     }
 }

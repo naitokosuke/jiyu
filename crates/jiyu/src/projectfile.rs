@@ -182,6 +182,30 @@ fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn a_file_at_the_limit_is_read_to_its_last_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu.toml");
+        let mut whole = vec![b'#'; usize::try_from(LIMIT).unwrap()];
+        *whole.last_mut().unwrap() = b'\n';
+        std::fs::write(&path, &whole).unwrap();
+        assert!(read_file(&path).unwrap() == whole);
+    }
+
+    #[test]
+    fn a_temporary_file_that_cannot_be_taken_away_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu.toml");
+        std::fs::write(&path, "kept").unwrap();
+        std::fs::create_dir(dir.path().join(format!(".jiyu.toml.jiyu-{}", std::process::id()))).unwrap();
+
+        let Err(Reason::Io(err)) = replace(&path, b"new") else {
+            panic!("a directory is in the way");
+        };
+        assert_ne!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+    }
+
     pub(crate) fn outside_secret() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(

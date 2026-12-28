@@ -111,6 +111,12 @@ mod tests {
         assert_eq!(rotate_if_large(&path, 1024).unwrap(), None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
         assert_eq!(previous_len(&path), None);
+
+        assert_eq!(
+            rotate_if_large(&path, 4).unwrap(),
+            Some(4),
+            "the limit itself is too much"
+        );
     }
 
     #[test]
@@ -207,5 +213,8 @@ mod tests {
         let path = dir.path().join("daemon.log");
 
         assert_eq!(rotate_if_large(&path, 1024).unwrap(), None);
+
+        std::fs::write(&path, "").unwrap();
+        assert!(rotate_if_large(&path.join("inside-a-file"), 1024).is_err());
     }
 }

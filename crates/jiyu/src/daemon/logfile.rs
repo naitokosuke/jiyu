@@ -126,6 +126,15 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_log_has_no_lines_and_one_that_cannot_be_opened_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("daemon.log");
+        assert_eq!(tail(&log, 10).unwrap(), (Vec::new(), 0));
+        std::fs::write(&log, "").unwrap();
+        assert!(tail(&log.join("inside-a-file"), 10).is_err());
+    }
+
+    #[test]
     fn the_tail_is_the_last_lines_and_where_the_file_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("daemon.log");
@@ -147,6 +156,9 @@ mod tests {
         let (lines, at) = lines_from(&path, 0).unwrap();
         assert_eq!(lines, ["one", "two"]);
         assert_eq!(at, 8);
+
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        assert_eq!(lines_from(&path, at).unwrap(), (Vec::new(), 8), "read already");
 
         std::fs::write(&path, "new\n").unwrap();
         let (lines, at) = lines_from(&path, 8).unwrap();

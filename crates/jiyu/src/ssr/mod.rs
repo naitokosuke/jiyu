@@ -766,6 +766,22 @@ mod tests {
     }
 
     #[test]
+    fn the_bundle_written_holds_the_systems_cas_and_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        fs::create_dir_all(files.root.parent().unwrap()).unwrap();
+        fs::create_dir_all(&files.dir).unwrap();
+        assert!(files.write_bundle().is_err(), "no root yet");
+
+        let root = "-----BEGIN CERTIFICATE-----\nAAAABBBB\nCCCC\n-----END CERTIFICATE-----\n";
+        fs::write(&files.root, root).unwrap();
+        files.write_bundle().unwrap();
+        assert!(files.bundle_holds_root());
+        let bundle = fs::read_to_string(&files.bundle).unwrap();
+        assert!(bundle.matches("BEGIN CERTIFICATE").count() > 1);
+    }
+
+    #[test]
     fn a_bundle_counts_as_current_only_while_it_holds_the_root() {
         let tmp = tempfile::tempdir().unwrap();
         let files = Files::new(tmp.path());

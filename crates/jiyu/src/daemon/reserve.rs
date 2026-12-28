@@ -621,6 +621,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_port_goes_to_the_first_project_and_another_port_to_whoever_asks() {
+        let declaration = |port, project: &str| Declaration {
+            port,
+            project: project.to_owned(),
+            lost_to: None,
+        };
+        let reservations = Reservations::new(
+            vec![
+                ReservedPort {
+                    port: 3000,
+                    project: "blog".into(),
+                    standing: Standing::Lost { to: "shop".into() },
+                },
+                ReservedPort {
+                    port: 3000,
+                    project: "shop".into(),
+                    standing: Standing::Held,
+                },
+            ],
+            no_proxy(),
+        )
+        .listing(failing());
+        reservations
+            .add(vec![declaration(3000, "docs"), declaration(3001, "docs")])
+            .await;
+        let rows = reservations.rows();
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[2].standing, Standing::Lost { to: "shop".into() });
+        assert!(!matches!(rows[3].standing, Standing::Lost { .. }), "{rows:?}");
+    }
+
+    #[tokio::test]
     async fn only_a_declared_port_is_taken_and_a_held_one_stays_held() {
         let reservations = Reservations::new(
             vec![

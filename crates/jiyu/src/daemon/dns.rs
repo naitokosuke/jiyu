@@ -361,7 +361,17 @@ mod tests {
 
         let mut update = query("shop.localhost", TYPE_A);
         update[2] |= 5 << 3;
-        assert_eq!(rcode(&answer(&update, "localhost").expect("a reply")), NOTIMP);
+        let reply = answer(&update, "localhost").expect("a reply");
+        assert_eq!(rcode(&reply), NOTIMP);
+        assert_eq!(flags(&reply) >> 11 & 0xF, 5, "the operation is echoed back");
+    }
+
+    #[test]
+    fn a_name_with_fewer_labels_than_the_tld_is_not_under_it() {
+        assert!(!under(&[], "localhost"));
+        assert!(!under(&[b"test"], "dev.test"));
+        assert!(under(&[b"dev", b"test"], "dev.test"));
+        assert!(!under(&[b"shop"], ""));
     }
 
     #[test]

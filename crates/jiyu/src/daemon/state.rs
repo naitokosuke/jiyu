@@ -261,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_alive_only_while_its_own_start_time_answers() {
+        let pid = std::process::id();
+        let started_at = jiyu_platform::listen::started_at(pid).expect("this process runs");
+        assert!(alive(Process { pid, started_at }));
+        let before = Process {
+            pid,
+            started_at: started_at - 1,
+        };
+        assert!(!alive(before), "another process has the pid now");
+    }
+
+    #[test]
     fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
         let mut state = state();
         state.step(up_on(1, 5173, "main"), 1);

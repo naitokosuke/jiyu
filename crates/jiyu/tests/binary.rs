@@ -600,6 +600,47 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
 }
 
 #[test]
+fn unregister_unties_the_port_of_this_directory_and_asks_which_of_several() {
+    let machine = Machine::new();
+    let elsewhere = machine.home.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let ties = |ports: &[(u16, &Path)]| {
+        let mut tied = jiyu_core::ports::Ports::default();
+        for (port, dir) in ports {
+            tied.add(*port, dir.to_path_buf());
+        }
+        std::fs::create_dir_all(machine.data()).unwrap();
+        std::fs::write(
+            machine.data().join("registered-ports.json"),
+            serde_json::to_string(&tied).unwrap(),
+        )
+        .unwrap();
+    };
+    let left = || {
+        let listed = machine.jiyu(&["register", "--json"]);
+        let listed: serde_json::Value = serde_json::from_str(&listed.stdout).expect("JSON on stdout");
+        let ports = listed["ports"].as_array().unwrap().iter();
+        ports.map(|tie| tie["port"].as_u64().unwrap()).collect::<Vec<_>>()
+    };
+
+    ties(&[(5173, &machine.shop), (6006, &elsewhere)]);
+    let ran = machine.jiyu(&["unregister"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("Port 5173 is no longer tied to"), "{ran:?}");
+    assert!(!ran.stdout.contains("6006"), "{ran:?}");
+    assert_eq!(left(), [6006]);
+
+    ties(&[(5173, &machine.shop), (5174, &machine.shop), (6006, &elsewhere)]);
+    let asked = machine.jiyu(&["unregister"]);
+    assert_eq!(asked.code, Some(1), "{asked:?}");
+    assert!(asked.stderr.contains("5173, 5174"), "{asked:?}");
+    assert_eq!(left(), [5173, 5174, 6006]);
+    let all = machine.jiyu(&["unregister", "--all"]);
+    assert_eq!(all.code, Some(0), "{all:?}");
+    assert_eq!(left(), [6006]);
+}
+
+#[test]
 fn hosts_add_without_a_daemon_writes_nothing() {
     let machine = Machine::new();
     let ran = machine.jiyu(&["hosts", "add"]);
@@ -647,6 +688,49 @@ fn doctor_json_prints_every_line_and_exits_as_the_report_does() {
             "{finding}"
         );
     }
+}
+
+#[test]
+fn doctor_says_a_ca_turned_off_in_the_config_is_not_registered() {
+    let machine = Machine::new();
+    let trust = || {
+        let ran = machine.jiyu(&["doctor", "--json"]);
+        let parsed: serde_json::Value = serde_json::from_str(&ran.stdout).expect("JSON on stdout");
+        let findings = parsed["findings"].as_array().expect("a list of findings").clone();
+        let title = jiyu_core::health::Item::Trust.title();
+        findings
+            .into_iter()
+            .find(|finding| finding["title"] == title)
+            .unwrap_or_else(|| panic!("{ran:?}"))
+    };
+    let said = trust();
+    assert_ne!(said["state"], "declined", "{said}");
+
+    let config = machine.home.join(".config/jiyu");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "trust = false\n").unwrap();
+    let said = trust();
+    assert_eq!(said["state"], "declined", "{said}");
+    assert!(
+        said["detail"].as_str().unwrap().contains("trust = false"),
+        "{said}"
+    );
+}
+
+#[test]
+fn doctor_starts_from_init_only_on_a_machine_never_set_up() {
+    let machine = Machine::new();
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(doctor.stdout.starts_with(jiyu::silence::NOT_SET_UP), "{doctor:?}");
+
+    std::fs::create_dir_all(machine.data()).unwrap();
+    std::fs::write(
+        machine.data().join("choices.json"),
+        r#"{"declined":["autostart"]}"#,
+    )
+    .unwrap();
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(!doctor.stdout.contains(jiyu::silence::NOT_SET_UP), "{doctor:?}");
 }
 
 #[cfg(target_os = "macos")]
@@ -735,6 +819,30 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     let ls = machine.jiyu_async(&["ls"]).await;
     assert_eq!(ls.code, Some(0), "{ls:?}");
     assert!(!ls.stdout.contains("https://shop.localhost"), "{ls:?}");
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_lists_several_urls_and_opens_none_without_a_terminal_to_choose_in() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.shop.join(".git")).unwrap();
+    std::fs::write(machine.shop.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let daemon = Daemon::start(&machine).await;
+    for (dir, port) in [("api", 5173), ("web", 5174)] {
+        let dir = machine.shop.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        daemon.up(&dir, port).await;
+    }
+
+    let open = machine.jiyu_async(&["open"]).await;
+    assert_eq!(open.code, Some(1), "{open:?}");
+    assert!(open.stdout.is_empty(), "{open:?}");
+    let listed = |line: &str| open.stderr.lines().any(|said| said.trim() == line);
+    assert!(listed("1. https://api.main.shop.localhost"), "{open:?}");
+    assert!(listed("2. https://web.main.shop.localhost"), "{open:?}");
+    assert!(open.stderr.contains("Run this in a terminal"), "{open:?}");
+    assert!(!open.stderr.contains("Open which?"), "{open:?}");
 
     daemon.stop().await;
 }
@@ -1127,6 +1235,36 @@ fn uninstall_without_systemctl_still_removes_the_unit_and_the_copy() {
         said.contains("systemctl"),
         "the step that could not run is said: {said}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_with_nobody_to_ask_keeps_the_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(root.path()).unwrap();
+    let (home, nobin) = (base.join("h"), base.join("nobin"));
+    std::fs::create_dir_all(&nobin).unwrap();
+    let uninstall = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_jiyu"))
+            .args(["uninstall", "--yes"])
+            .current_dir(&base)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &nobin)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let said = uninstall();
+    assert!(!said.contains("your settings"), "there are none: {said}");
+
+    let settings = home.join(".config/jiyu/config.toml");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "").unwrap();
+    let said = uninstall();
+    assert!(said.contains("Kept your settings"), "{said}");
+    assert!(settings.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

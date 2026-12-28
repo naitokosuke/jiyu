@@ -544,11 +544,12 @@ pub(crate) fn read_pick<T>(items: &[T]) -> anyhow::Result<Option<&T>> {
     use std::io::BufRead;
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
-    Ok(answer
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| items.get(n.checked_sub(1)?)))
+    Ok(picked(&answer, items))
+}
+
+fn picked<'a, T>(answer: &str, items: &'a [T]) -> Option<&'a T> {
+    let number: usize = answer.trim().parse().ok()?;
+    items.get(number.checked_sub(1)?)
 }
 
 pub async fn watch() -> anyhow::Result<ExitCode> {
@@ -677,6 +678,50 @@ mod tests {
     use jiyu_api::{Place, RunningServer, Servers};
 
     use super::*;
+
+    #[test]
+    fn an_answer_picks_by_the_number_it_was_shown_with() {
+        let items = ["first", "second"];
+        assert_eq!(picked("1\n", &items), Some(&"first"));
+        assert_eq!(picked(" 2 \n", &items), Some(&"second"));
+        for none in ["0\n", "3\n", "\n", "one\n", "-1\n"] {
+            assert_eq!(picked(none, &items), None, "{none:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_is_one_line_with_the_number_that_picks_its_url() {
+        let event = jiyu_api::Event::Assigned {
+            url: "https://main.shop.localhost".to_owned(),
+            first: false,
+        };
+        let line = watch_output(
+            &jiyu_api::Streamed::Event(event),
+            Path::new("/nonexistent/jiyu.sock"),
+            &mut watch::Picks::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(line, "[1] + https://main.shop.localhost\n");
+    }
+
+    #[test]
+    fn only_a_url_that_answers_here_is_a_success() {
+        let url = || vec!["https://main.shop.localhost".to_owned()];
+        let code = |choice| format!("{:?}", said_url(choice));
+        let is = |code: u8| format!("{:?}", ExitCode::from(code));
+        assert_eq!(code(UrlChoice::Urls(url())), is(0));
+        assert_eq!(code(UrlChoice::StoppedOnly(url())), is(URL_NOT_HERE));
+        assert_eq!(code(UrlChoice::Nothing), is(URL_NOT_HERE));
+        assert_eq!(code(UrlChoice::Ambiguous(url())), is(URL_AMBIGUOUS));
+    }
+
+    #[tokio::test]
+    async fn without_a_daemon_the_next_one_uses_the_new_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = takes_up_the_new_ca(&dir.path().join("jiyu.sock")).await;
+        assert!(said.contains("No daemon is running"), "{said}");
+    }
 
     #[test]
     fn the_url_is_printed_whether_or_not_a_browser_opened() {
