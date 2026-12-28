@@ -450,6 +450,29 @@ mod tests {
         assert_eq!(classify(addr, FAST).await, Classification::NotHttp);
     }
 
+    async fn after_the_request(reply: &'static [u8], then_close: bool) -> Answer {
+        let (mut ours, mut theirs) = tokio::io::duplex(1024);
+        let server = tokio::spawn(async move {
+            let mut request = vec![0; PROBE_REQUEST.len()];
+            theirs.read_exact(&mut request).await.unwrap();
+            theirs.write_all(reply).await.unwrap();
+            (!then_close).then_some(theirs)
+        });
+        let answer = exchange(&mut ours, FAST).await;
+        drop(server.await.unwrap());
+        answer
+    }
+
+    #[tokio::test]
+    async fn bytes_that_arrived_are_the_answer_however_the_rest_fails_to_come() {
+        for then_close in [true, false] {
+            assert_eq!(after_the_request(b"OK", then_close).await, Answer::Other);
+            assert_eq!(after_the_request(b"HTTP/1.0", then_close).await, Answer::Http);
+        }
+        assert_eq!(after_the_request(b"", true).await, Answer::Closed);
+        assert_eq!(after_the_request(b"", false).await, Answer::Silent);
+    }
+
     #[test]
     fn only_a_reply_says_what_a_port_speaks() {
         assert_eq!(

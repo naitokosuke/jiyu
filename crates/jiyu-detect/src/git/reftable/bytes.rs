@@ -1,4 +1,4 @@
-use super::{Head, Record, head, lookup};
+use super::{Head, Record, has_ref, head, lookup};
 
 enum Value<'a> {
     Deletion,
@@ -271,4 +271,49 @@ fn the_head_is_read_from_the_newest_table_that_names_it() {
     write("0x04-0x04.ref", vec![("HEAD", Value::Deletion)]);
     stack(&["0x01-0x01.ref", "0x04-0x04.ref"]);
     assert_eq!(head(dir), None);
+}
+
+#[test]
+fn a_ref_is_there_unless_the_stack_says_it_was_deleted_or_never_held_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let padded = Block {
+        padding: 2 * 1024 * 1024,
+        ..refs(vec![
+            ("HEAD", Value::Symbolic("refs/heads/main")),
+            ("refs/heads/fix", Value::Object),
+            ("refs/heads/main", Value::Object),
+        ])
+    };
+    std::fs::write(dir.join("0x01-0x01.ref"), table(&version_1(), &[padded])).unwrap();
+    std::fs::write(dir.join("tables.list"), "0x01-0x01.ref\n").unwrap();
+    assert_eq!(has_ref(dir, "HEAD"), Some(true));
+    assert_eq!(has_ref(dir, "refs/heads/fix"), Some(true));
+    assert_eq!(has_ref(dir, "refs/heads/gone"), Some(false));
+
+    let deletion = refs(vec![("refs/heads/fix", Value::Deletion)]);
+    std::fs::write(dir.join("0x02-0x02.ref"), table(&version_1(), &[deletion])).unwrap();
+    std::fs::write(dir.join("tables.list"), "0x01-0x01.ref\n0x02-0x02.ref\n").unwrap();
+    assert_eq!(has_ref(dir, "refs/heads/fix"), Some(false));
+    assert_eq!(has_ref(dir, "refs/heads/main"), Some(true));
+}
+
+#[test]
+fn a_table_is_read_only_from_inside_the_stack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reftable");
+    std::fs::create_dir_all(dir.join("below")).unwrap();
+    let held = table(&version_1(), &[refs(vec![("HEAD", Value::Object)])]);
+    for name in ["0x01-0x01.ref", ".hidden.ref", "below/0x01-0x01.ref"] {
+        std::fs::write(dir.join(name), &held).unwrap();
+    }
+    std::fs::write(tmp.path().join("beside.ref"), &held).unwrap();
+    let head_of = |name: &str| {
+        std::fs::write(dir.join("tables.list"), format!("{name}\n")).unwrap();
+        head(&dir)
+    };
+    assert_eq!(head_of("0x01-0x01.ref"), Some(Head::Detached));
+    for name in [".hidden.ref", "below/0x01-0x01.ref", "../beside.ref"] {
+        assert_eq!(head_of(name), None, "{name}");
+    }
 }
