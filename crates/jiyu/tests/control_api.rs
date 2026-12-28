@@ -230,6 +230,52 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
 }
 
 #[tokio::test]
+async fn a_run_is_told_why_no_name_was_held_for_it() {
+    use jiyu_core::health::{Check, Health, Item};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let mut health = Health::default();
+    health.report(
+        Item::StandardPorts,
+        Check::Failing {
+            cause: "443 is taken".into(),
+        },
+    );
+    let handles = jiyu::daemon::state::spawn(Registry::new(Table::new()), health);
+    let daemon = Running::start_with(
+        &path,
+        Api {
+            servers: handles.view.clone(),
+            events: handles.events.clone(),
+            ports: handles.tied_ports.clone(),
+            approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
+            core: handles.tx.clone(),
+            rejections: Arc::default(),
+            refusals: Arc::default(),
+            own: jiyu::daemon::Own::default(),
+        },
+    )
+    .await;
+
+    let asked = jiyu_api::Reserve {
+        process: jiyu_core::table::Process {
+            pid: 8100,
+            started_at: 1_789_000_000_000_000,
+        },
+        dir: dir.path().to_path_buf(),
+        command: "pnpm dev".to_owned(),
+    };
+    let refused = client::reserve(&path, &asked).await.unwrap_err();
+    assert_eq!(refused.to_string(), "jiyu does not have ports 80 and 443");
+    let servers = client::servers(&path).await.unwrap();
+    assert!(servers.running.is_empty() && servers.stopped.is_empty());
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_part_turned_down_is_told_to_the_running_daemon() {
     use jiyu_core::health::Item;
 

@@ -374,7 +374,7 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
         Action::Reserve { mark, place } => {
             let (reserved, _) = caught(|| state.reserve(MARKS[mark], COMMAND.into(), placement(place), now))?;
             world.place_of[3 + mark] = Some(place);
-            if let Some(reserved) = reserved {
+            if let Ok(reserved) = reserved {
                 world.told[mark] = Some(reserved.host);
             }
         }

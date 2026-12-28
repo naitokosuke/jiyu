@@ -169,15 +169,22 @@ impl State {
         command: String,
         placement: Placement,
         now: u64,
-    ) -> (Option<crate::view::Reserved>, Effects) {
+    ) -> (Result<crate::view::Reserved, crate::view::NotReserved>, Effects) {
         let tld = self.tld;
         let mut effects = Effects::default();
+        if !self.assigns_urls() {
+            tracing::warn!(
+                pid = mark.pid,
+                "held no URL for a run that is starting: jiyu does not have ports 80 and 443"
+            );
+            return (Err(crate::view::NotReserved::NoStandardPorts), effects);
+        }
         self.sweep_reserved(None);
         let reserved = match self.registry.reserve(mark, command, placement, now) {
             Ok(reserved) => reserved,
             Err(full) => {
                 tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
-                return (None, effects);
+                return (Err(crate::view::NotReserved::TableFull), effects);
             }
         };
         let url = url(tld, &reserved.name);
@@ -190,7 +197,7 @@ impl State {
             host: reserved.name.host(tld.as_str()),
             url,
         };
-        (Some(answer), effects)
+        (Ok(answer), effects)
     }
 
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
@@ -845,7 +852,7 @@ mod tests {
             unreachable!("up_on builds an Up")
         };
         let (reserved, effects) = state.reserve(mark, command.to_owned(), seen.placement, now);
-        let Some(reserved) = reserved else {
+        let Ok(reserved) = reserved else {
             panic!("the core answered with a name: {effects:?}");
         };
         (reserved, effects)
@@ -1233,9 +1240,28 @@ mod tests {
             placement("held"),
             u64::from(over) + 1,
         );
-        assert_eq!(answer, None, "{effects:?}");
+        assert_eq!(answer, Err(crate::view::NotReserved::TableFull), "{effects:?}");
         assert!(!effects.persist, "{effects:?}");
         assert!(state.routes().get("held.shop.localhost").is_none());
+    }
+
+    #[test]
+    fn a_run_is_held_no_url_while_jiyu_does_not_have_the_standard_ports() {
+        let mut state = state();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        state.step(standard_ports(health_failing("443 is taken")), 1);
+        let (answer, effects) = state.reserve(mark, "pnpm dev".into(), placement("main"), 2);
+        assert_eq!(answer, Err(crate::view::NotReserved::NoStandardPorts));
+        assert!(!effects.persist, "{effects:?}");
+        let view = state.view();
+        assert!(view.running.is_empty() && view.stopped.is_empty(), "{view:?}");
+
+        state.step(standard_ports(Check::Ok), 3);
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 4);
+        assert_eq!(held.url, "https://main.shop.localhost");
     }
 
     #[test]
