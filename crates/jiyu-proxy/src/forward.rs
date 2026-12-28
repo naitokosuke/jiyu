@@ -36,6 +36,7 @@ use crate::limits::{
 };
 use crate::routes::{Route, SharedRoutes};
 
+mod observed;
 mod outside;
 mod unified;
 
@@ -331,6 +332,27 @@ impl Proxy {
 
     fn mark_accepted(&self, host: &str) {
         self.rejections.forget(host);
+    }
+
+    fn judging(
+        &self,
+        host: &str,
+        status: StatusCode,
+        plain: bool,
+        pid: u32,
+    ) -> impl FnOnce(&[u8], bool) + use<> {
+        let host = host.to_owned();
+        let rejections = Arc::clone(&self.rejections);
+        let routes = self.routes.clone();
+        move |body, whole| {
+            if let Some(rejection) = compat::detect(status.as_u16(), body) {
+                tracing::info!(%host, framework = rejection.framework, "the dev server's host check turned the name away");
+                let turned = compat::Turned { rejection, pid };
+                rejections.note(&host, turned, routes.load().running_hosts());
+            } else if whole && plain && !body.is_empty() {
+                rejections.forget(&host);
+            }
+        }
     }
 
     fn mark_upgrade_refused(&self, host: &str, status: StatusCode, pid: u32) {
@@ -1221,10 +1243,14 @@ async fn forward(
     if let Some(asked) = &cors {
         proxy.cors.judge(host, asked, res.status(), res.headers());
     }
-    if navigation
-        && let Some(pid) = dev_pid
+    if let Some(pid) = dev_pid
         && might_be_rejection(&res)
     {
+        if !navigation {
+            let plain = !res.headers().contains_key(header::CONTENT_ENCODING);
+            let judge = proxy.judging(host, res.status(), plain, pid);
+            return res.map(|body| observed::Observed::new(body, compat::MAX_BODY, judge).boxed());
+        }
         let (parts, body) = res.into_parts();
         let bytes = match read_capped(body, compat::MAX_BODY, INSPECTION_PATIENCE).await {
             Ok(Read::Whole(bytes)) => bytes,

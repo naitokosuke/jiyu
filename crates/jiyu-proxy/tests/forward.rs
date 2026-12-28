@@ -819,6 +819,29 @@ async fn a_rejection_is_held_for_the_name_until_the_dev_server_takes_it() {
     );
 }
 
+#[tokio::test]
+async fn a_rejection_answered_to_a_fetch_or_curl_is_held_and_passed_through() {
+    let (addr, proxy) = proxy_and_handle(http(dev_server("127.0.0.1:0").await)).await;
+    let fetch = |path: &str, name: &'static str, value: &'static str| {
+        send(addr, get(path).header(name, value).body(Empty::new()).unwrap())
+    };
+    for (name, value) in [("sec-fetch-mode", "cors"), ("accept", "*/*")] {
+        let answered = fetch("/vite-blocked", name, value).await;
+        assert_eq!(answered.status(), StatusCode::FORBIDDEN);
+        assert!(body_text(answered).await.starts_with("Blocked request."));
+        let turned = proxy.rejections().get(HOST_NAME).expect("the rejection is held");
+        assert_eq!((turned.rejection.framework, turned.pid), ("Vite", 1));
+
+        assert_eq!(fetch("/echo", name, value).await.status(), StatusCode::OK);
+        assert!(proxy.rejections().get(HOST_NAME).is_none());
+    }
+
+    let long = body_text(fetch("/django-blocked", "accept", "*/*").await).await;
+    assert!(!long.contains("turned this name away"));
+    let turned = proxy.rejections().get(HOST_NAME).expect("the rejection is held");
+    assert_eq!(turned.rejection.framework, "Django");
+}
+
 fn handshake(path: &str, origin: &str) -> hyper::http::request::Builder {
     get(path)
         .header(CONNECTION, "upgrade")
