@@ -199,6 +199,7 @@ pub struct Health {
     history: BTreeMap<Item, History>,
     current: BTreeMap<Item, Status>,
     declined: BTreeSet<Item>,
+    turned_off: BTreeSet<Item>,
 }
 
 impl Health {
@@ -207,6 +208,7 @@ impl Health {
             history,
             current: BTreeMap::new(),
             declined,
+            turned_off: BTreeSet::new(),
         }
     }
 
@@ -229,10 +231,7 @@ impl Health {
             }
             let was_ok = self.history.get(item).is_some_and(|history| history.was_ok);
             if let Some(status) = self.current.get_mut(item) {
-                // The same three lines [`Health::report`] would reach at
-                // the item's next check, so that the row says now what it
-                // would say then.
-                status.redecline(was_ok, declined);
+                status.redecline(was_ok, declined, self.turned_off.contains(item));
             }
         }
     }
@@ -241,6 +240,11 @@ impl Health {
     /// broken after working, and has not been announced yet.
     pub fn report(&mut self, item: Item, check: Check) -> Option<Notice> {
         let declined = self.declined.contains(&item);
+        if matches!(check, Check::TurnedOff { .. }) {
+            self.turned_off.insert(item);
+        } else {
+            self.turned_off.remove(&item);
+        }
         let history = self.history.entry(item).or_default();
         let (status, notice) = Self::transition(item, history, declined, check);
         self.current.insert(item, status);
@@ -332,7 +336,8 @@ impl Health {
 }
 
 impl Status {
-    fn redecline(&mut self, was_ok: bool, declined: bool) {
+    fn redecline(&mut self, was_ok: bool, declined: bool, turned_off: bool) {
+        let declined = declined || turned_off;
         self.declined = declined;
         self.lost = was_ok && !declined && !self.ok;
         self.fix = (!declined && !self.ok).then(|| self.item.fix().to_owned());
@@ -423,6 +428,25 @@ mod tests {
         assert_eq!(problems.len(), 1);
         assert!(!problems[0].lost);
         assert_eq!(problems[0].fix.as_deref(), Some("jiyu trust"));
+    }
+
+    #[test]
+    fn taking_back_a_decline_leaves_a_turned_off_part_reading_as_turned_off() {
+        let mut health = Health::default();
+        let off = || Check::TurnedOff {
+            cause: "nothing to intercept".into(),
+        };
+        health.report(Item::Interception, off());
+        let turned_off = health.statuses();
+        health.set_declined(&[Item::Interception], true);
+        health.set_declined(&[Item::Interception], false);
+        assert_eq!(health.statuses(), turned_off);
+
+        health.report(Item::Interception, failing("the port is taken"));
+        health.set_declined(&[Item::Interception], true);
+        assert!(health.problems().is_empty());
+        health.set_declined(&[Item::Interception], false);
+        assert_eq!(health.problems().len(), 1);
     }
 
     #[test]
@@ -639,19 +663,13 @@ mod verification {
     fn declining_says_now_what_the_next_check_would_say() {
         let item = any_item();
         let mut history = any_history();
-        let failing: bool = kani::any();
-        let check = || {
-            if failing {
-                Check::Failing { cause: String::new() }
-            } else {
-                Check::Ok
-            }
-        };
-        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check());
+        let check = any_check();
+        let turned_off = matches!(check, Check::TurnedOff { .. });
+        let (mut now, _) = Health::transition(item, &mut history, kani::any(), check.clone());
         let declined: bool = kani::any();
 
-        now.redecline(history.was_ok, declined);
-        let (then, _) = Health::transition(item, &mut history.clone(), declined, check());
+        now.redecline(history.was_ok, declined, turned_off);
+        let (then, _) = Health::transition(item, &mut history.clone(), declined, check);
 
         assert_eq!(now.declined, then.declined);
         assert_eq!(now.ok, then.ok);
