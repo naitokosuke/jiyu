@@ -162,8 +162,6 @@ async fn ties_are_made_and_undone_through_the_daemon() {
     assert_eq!(tied.len(), 1);
     assert_eq!(tied[0].port, 5173);
     assert_eq!(handles.tied_ports.borrow().ports.len(), 1);
-    // And reading them back over the API says the same, which is what
-    // `jiyu register` with no port prints.
     let listed = client::ports(&path).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].port, 5173);
@@ -214,16 +212,11 @@ async fn holds_a_name_for_a_run_that_has_not_started_its_dev_server() {
     assert_eq!(reserved.host, "laravel.localhost");
     assert_eq!(reserved.url, "https://laravel.localhost");
 
-    // The URL the run was given exists before anything listens on it, and
-    // the list says so: it leads to the guide page rather than to nothing,
-    // and a name `jiyu ls --all` denied would be one the user is holding.
     let servers = client::servers(&path).await.unwrap();
     assert!(servers.running.is_empty());
     let stopped: Vec<&str> = servers.stopped.iter().map(|name| name.url.as_str()).collect();
     assert_eq!(stopped, [reserved.url]);
 
-    // It is this daemon's promise to one process, so it is not among the
-    // rows kept on disk for the next one.
     assert!(handles.records.borrow().is_empty());
 
     daemon.stop().await;
@@ -367,10 +360,6 @@ async fn refuses_to_start_while_another_daemon_answers() {
     daemon.stop().await;
 }
 
-/// Two daemons that both found a stale socket both went on to remove it
-/// and bind. The order that lost one: the first bound, then the second
-/// removed the socket the first had just made. Taken here a step at a
-/// time, because the real window is a few microseconds wide.
 #[tokio::test]
 async fn a_second_daemon_stops_even_where_the_first_ones_socket_was_removed() {
     let dir = tempfile::tempdir().unwrap();
@@ -458,8 +447,6 @@ async fn a_host_check_rejection_rides_along_with_its_dev_server() {
     assert!(check.file.starts_with("vite.config.ts"));
     assert!(check.diff.contains("allowedHosts"));
 
-    // The dev server was started again, so the process that rejected is
-    // gone and nothing it answered is held against the new one.
     tx.send_replace(Arc::new(Servers {
         running: vec![running_server(&host, 8)],
         ..Servers::default()
@@ -504,8 +491,6 @@ async fn a_refused_websocket_rides_along_with_its_dev_server() {
     assert_eq!(refused.status, 404);
     assert!(listed.running[0].rejected.is_none());
 
-    // The dev server was started again, so the process that refused is
-    // gone and nothing it answered is held against the new one.
     tx.send_replace(Arc::new(Servers {
         running: vec![running_server(&host, 8)],
         ..Servers::default()
@@ -524,8 +509,6 @@ async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
     std::fs::create_dir_all(worktree.join(".git")).unwrap();
     std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
-    // A URL named for fix/cart, serving a worktree that is now on main: the
-    // row looks right and is not (#95).
     let mut server = running_server("fix-cart.shop.localhost", 7);
     server.place.worktree = Some(worktree.display().to_string());
     server.place.branch = Some("fix/cart".into());
@@ -556,8 +539,6 @@ async fn the_branch_a_worktree_is_on_now_comes_from_the_daemon() {
         "the answer is as fresh as the request, not as the last view the core published"
     );
 
-    // A server outside Git has no branch in its URL for a branch to differ
-    // from, and nothing is read for it.
     let mut outside = running_server("scratch.localhost", 8);
     outside.place.worktree = None;
     outside.place.repo = None;
@@ -721,8 +702,6 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     )
     .await;
 
-    // No error from `dns::start`: on this machine nothing points at jiyu's
-    // DNS, so no socket was ever asked for.
     let watcher = tokio::spawn(jiyu::daemon::health::watch_name_resolution(
         None,
         jiyu::tld::Tld::default(),
@@ -741,8 +720,6 @@ async fn name_resolution_reaches_the_table_the_cli_reads() {
     })
     .await
     .expect("the first tick is immediate, so the row is there without waiting out an interval");
-    // Whatever the machine answered, a row the user can act on: a failing
-    // one carries its cause and the command that fixes it.
     assert_eq!(row.ok, row.cause.is_none());
     assert_eq!(row.ok, row.fix.is_none());
 
@@ -1070,8 +1047,6 @@ async fn a_config_changed_since_it_was_approved_is_listed_until_it_is_approved_a
     );
     assert!(jiyu::approval::approved(&handles.approvals.borrow(), &root).is_none());
 
-    // Approved again, and then changed by one of jiyu's own commands, which
-    // asks nothing more.
     let edited = jiyu::approval::read(&root).unwrap();
     let again = Approve {
         project: edited.project.clone(),
@@ -1206,7 +1181,6 @@ async fn the_status_says_where_the_browser_sends_its_https() {
     .await;
     let status = client::status(&path).await.unwrap();
     assert_eq!(status.browser_proxy, None, "another program holds the port");
-    // Taken later, at one of the row's checks (ADR 0042).
     taken.send_replace(Some("127.0.0.1:8481".to_owned()));
     let status = client::status(&path).await.unwrap();
     assert_eq!(status.browser_proxy.as_deref(), Some("127.0.0.1:8481"));
@@ -1233,9 +1207,6 @@ async fn taking_a_port_no_project_declares_takes_nothing() {
     daemon.stop().await;
 }
 
-/// The holder recorded at the daemon's start may have exited since, and
-/// another process may have the port now: the answer names the one that
-/// has it when asked (requirements: 予約ポート).
 #[tokio::test]
 async fn a_taken_port_names_whoever_has_it_when_asked() {
     let now = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

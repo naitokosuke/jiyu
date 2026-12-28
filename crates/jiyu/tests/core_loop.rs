@@ -1,13 +1,3 @@
-//! The loop around the core, which is the only part of it that touches
-//! the world (docs/design/README.md, コアの一歩).
-//!
-//! What the step decides is tested where the step is, in
-//! `jiyu_core::state`. What is tested here is that the loop carries the
-//! decisions out: the history, the choices and the ties reach the
-//! channels the rest of the daemon reads them from. A loop that published
-//! none of them leaves `jiyu doctor` and detection reading what jiyu knew
-//! before.
-
 use std::time::Duration;
 
 use jiyu::daemon::state::{self, Msg};
@@ -46,7 +36,6 @@ async fn a_check_publishes_the_history_once() {
         "the check reached the history"
     );
 
-    // The same answer again is not news.
     handles
         .tx
         .send(
@@ -58,8 +47,6 @@ async fn a_check_publishes_the_history_once() {
         )
         .await
         .unwrap();
-    // Something that *is* news, sent after it, arrives first if the
-    // republish was skipped as it should be.
     handles
         .tx
         .send(

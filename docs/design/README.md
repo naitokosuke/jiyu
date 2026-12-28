@@ -1136,6 +1136,11 @@ release ビルドにするのは、数値が利用者の手元のバイナリの
 計測は、`test` の段階とは別のジョブで、負荷を共有しない環境で回します。
 計測を持たない数値の要件は、満たしているとは言いません。
 
+計測は `#[ignore]` を付けたテストで、`cargo xtask measure` が `--nocapture` を付けてまとめて実行します。
+閾値は測った値より緩いため、余裕がどれだけあるかは印字した値を読んで判断します。
+マシンが混んでいて値が jiyu のものと言えないときは、そのことを印字し、その部分は判定しません。
+要求のログの量を測る `log_volume.rs` は、プロセス全体の subscriber を登録するため、独立したテストのバイナリにします。
+
 ### 文書とコードの一致
 
 要件定義書と利用ガイドが述べる次のものは、コードと一致することを CI で確認します。
@@ -1178,6 +1183,8 @@ Chromium が引数どおりにプロキシと鍵の指定を使い、ふだん�
 lint は workspace の `Cargo.toml` に一か所で定め、各 crate は `[lints] workspace = true` で受け継ぎます。
 組み合わせは uv、ruff、oxc が共通して使うものに倣います。
 clippy の pedantic から公開ライブラリの API のための lint を除き、restriction の lint を一つずつ選んで加えます。
+警告を失敗にするのは、`cargo xtask ci` が clippy に渡す `-D warnings` です。
+`RUSTFLAGS` で渡すと、ほかの cargo のコマンドがすべてをビルドし直します。
 
 * `must_use_candidate`、`missing_errors_doc`、`missing_panics_doc`、`module_name_repetitions` は外します。公開する crate の API のための作法であり、jiyu の crate は公開しません。
 * `similar_names` と `too_many_lines` は外します。助けになるより雑音になることが多いためです。
@@ -1222,6 +1229,13 @@ DNS-SD の応答を読むコードは macOS のものであり、miri の解釈�
 Kani も `cargo xtask ci` に入れず、別のジョブにします。
 Kani の実行は分単位であり、秒単位で終わるテストを待たせないためです。
 ジョブは、harness を持つファイルに触れる PR と、週に一度の定期実行で回し、所要時間を PR に記します。
+harness は数分ずつの組に分けて並列に回し、全体の時間を最も長い組の時間に抑えます。
+名前表の harness は一つずつ別のジョブにします。
+二つを一つのジョブで回すと 30 分を超えたためです。
+最も長い `stop_all` は、ランナーで 27 分かかりました。
+45 分の上限は、終わらない証明を止めるためのものです。
+Kani は `cargo install` と `cargo kani setup` で導入し、Kani の公式の action は使いません。
+その action が参照する `dtolnay/rust-toolchain@stable` は Rust の版が出るたびに作り直されるブランチで、`actions.lock` が固定したコミットが消えるためです ([#311](https://github.com/naitokosuke/jiyu/issues/311))。
 マージ後の main では回し直しません。
 PR で同じコードを証明しており、マージどうしの組み合わせは週の定期実行が拾うためです。
 

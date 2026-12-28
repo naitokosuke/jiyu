@@ -1,23 +1,3 @@
-//! What the proxy's request log costs the file it lands in (requirements:
-//! 観測性).
-//!
-//! The size the log is held to and the request log are one decision, which
-//! is what #156 asks: a line for every request the proxy carries is worth
-//! having only if the file can still answer for a problem that started
-//! days ago. So this sends a page load's worth of requests through a real
-//! proxy, renders what they write through the same subscriber `jiyu`
-//! installs, and reports what a page load costs and how many of them the
-//! default limit allows.
-//!
-//! Its own test binary because it installs a global subscriber. In
-//! `scale.rs` that would have the daemon's events formatted while the idle
-//! measurement is counting processor time, and in the proxy's `latency.rs`
-//! it would make the rewrite measurement pay for writing a line it is
-//! written not to pay for.
-//!
-//! What the log does by default, rather than what it costs when it is
-//! asked for everything, is a behaviour, and the proxy's own tests hold it:
-//! `a_request_that_worked_says_nothing_until_the_setting_asks_for_it`.
 #![allow(clippy::print_stdout, reason = "the measurement is the point")]
 
 use std::convert::Infallible;
@@ -46,8 +26,6 @@ async fn a_page_load_of_request_lines_against_the_limit_the_log_is_held_to() {
     let dev = dev_server().await;
     let (proxy, handle) = proxy_to(dev).await;
 
-    // The default first: a page load that works, on a machine where nobody
-    // has set anything.
     for i in 0..PAGE_LOAD {
         get(proxy, &format!("/assets/silent-{i}.css")).await;
     }
