@@ -354,10 +354,10 @@ pub async fn run() -> anyhow::Result<u8> {
         anyhow::bail!("the daemon's task {:?} {how}", ended.name);
     }
     served?;
+    starts::note_planned_exit();
     if !handover.wanted() {
         return Ok(0);
     }
-    starts::note_handover();
     Ok(jiyu_platform::service::HANDOVER_EXIT)
 }
 

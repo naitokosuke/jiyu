@@ -109,13 +109,13 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     // This start is one jiyu asked for, so it is not held against the
     // daemon that takes over. Left to the last moment, because a note
     // nothing spends is one the next crash spends instead.
-    starts::note_handover();
+    starts::note_planned_exit();
     let refused = match service::bootstrap(plist) {
         Ok(Ok(())) => return Ok(()),
         Ok(Err(err)) => anyhow::anyhow!("launchd refused {}: {err}", plist.display()),
         Err(err) => anyhow::Error::new(err),
     };
-    starts::withdraw_handover();
+    starts::withdraw_planned_exit();
     Err(refused)
 }
 
