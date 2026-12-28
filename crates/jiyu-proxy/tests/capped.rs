@@ -100,6 +100,10 @@ async fn proxy() -> (SocketAddr, Arc<Proxy>) {
 }
 
 async fn navigate(proxy: SocketAddr, path: &str) -> Response<Incoming> {
+    ask(proxy, path, "navigate").await
+}
+
+async fn ask(proxy: SocketAddr, path: &str, mode: &str) -> Response<Incoming> {
     let stream = TcpStream::connect(proxy).await.unwrap();
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -107,10 +111,34 @@ async fn navigate(proxy: SocketAddr, path: &str) -> Response<Incoming> {
     tokio::spawn(conn);
     let req = Request::get(path)
         .header(HOST, HOST_NAME)
-        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-mode", mode)
         .body(Empty::<Bytes>::new())
         .unwrap();
     sender.send_request(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_fetch_the_app_itself_refuses_ends_a_held_rejection_and_one_past_the_cap_does_not() {
+    let (addr, proxy) = proxy().await;
+    let turned = ask(addr, "/vite-blocked", "cors").await;
+    turned.into_body().collect().await.unwrap();
+    assert!(proxy.rejections().get(HOST_NAME).is_some());
+
+    let mut endless = ask(addr, "/own-403-past-the-cap-and-still-going", "cors")
+        .await
+        .into_body();
+    let mut read = 0;
+    while read <= MAX_BODY {
+        read += endless.frame().await.unwrap().unwrap().into_data().unwrap().len();
+    }
+    assert!(proxy.rejections().get(HOST_NAME).is_some());
+
+    let own = ask(addr, "/own-403-at-the-cap", "cors").await;
+    assert_eq!(
+        own.into_body().collect().await.unwrap().to_bytes().len(),
+        MAX_BODY
+    );
+    assert!(proxy.rejections().get(HOST_NAME).is_none());
 }
 
 #[tokio::test]
