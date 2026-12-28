@@ -19,7 +19,12 @@ pub fn load() -> Ports {
 }
 
 fn load_from(path: &Path) -> Ports {
-    read_json_or_default(path)
+    let written: Ports = read_json_or_default(path);
+    let mut ports = Ports::default();
+    for entry in written.ports.into_iter().rev() {
+        ports.add(entry.port, entry.dir);
+    }
+    ports
 }
 
 pub fn save(ports: &Ports) -> anyhow::Result<()> {
@@ -55,5 +60,27 @@ mod tests {
         ports.add(3000, PathBuf::from("/src/shop"));
         write_json(&path, &ports).unwrap();
         assert_eq!(load_from(&path), ports);
+    }
+
+    #[test]
+    fn a_port_a_hand_edit_lists_twice_is_tied_once_and_untied_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registered-ports.json");
+        std::fs::write(
+            &path,
+            r#"{"ports": [
+                {"port": 5173, "dir": "/src/docs"},
+                {"port": 3000, "dir": "/src/shop"},
+                {"port": 3000, "dir": "/src/old"}
+            ]}"#,
+        )
+        .unwrap();
+        let mut ports = load_from(&path);
+        let tied: Vec<_> = ports.ports.iter().map(|entry| entry.port).collect();
+        assert_eq!(tied, [3000, 5173]);
+        assert_eq!(ports.get(3000).unwrap().dir, Path::new("/src/shop"));
+
+        ports.remove(3000);
+        assert!(ports.get(3000).is_none());
     }
 }
