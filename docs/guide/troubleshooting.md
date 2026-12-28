@@ -242,7 +242,7 @@ jiyu のエラーは、どのコマンドでも `error:` で始まり、何が�
 * 繰り返し落ちて、launchd が起動をやめた状態
 * `jiyu init` をまだ済ませておらず、自動起動を登録していない状態
 * `jiyu init` で自動起動を断ったため、デーモンを起動するものが無い状態
-* 登録はあるのに、launchd がその job を持っていない状態
+* 登録はあるのに、launchd がその job を持っていない状態 (`jiyu daemon stop` で止めた後も、この状態です)
 
 `jiyu init` をまだ済ませていない状態では `jiyu init` を、ほかの状態では `jiyu doctor --fix` を案内します。
 `jiyu browser` と `jiyu doctor` も、`jiyu init` をまだ済ませていないマシンでは `jiyu init` を案内します。

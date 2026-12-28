@@ -70,8 +70,10 @@ impl Cause {
                 service::MANAGER,
             ),
             Self::NotLoaded => format!(
-                "The daemon is registered to start at login and {manager} is not holding the job, \
-                 so nothing starts it. `jiyu doctor --fix` hands it to {manager} again.",
+                "The daemon is stopped: it is registered to start at login and {manager} is not \
+                 holding the job, as after `jiyu daemon stop`. It starts at your next login, or now \
+                 with `jiyu daemon start`. If you did not stop it, `jiyu doctor --fix` hands it to \
+                 {manager} again.",
                 manager = service::MANAGER,
             ),
             Self::LoadedAndSilent => format!(
@@ -235,6 +237,14 @@ mod tests {
         assert!(said.contains("turned down"), "{said}");
         assert!(said.contains("no ports 80 and 443"), "{said}");
         assert!(!said.contains("daemon run"), "{said}");
+    }
+
+    #[test]
+    fn a_daemon_stopped_on_purpose_is_said_to_start_again_as_the_stop_said() {
+        let said = Cause::NotLoaded.say();
+        assert!(said.contains("next login"), "{said}");
+        assert!(said.contains("`jiyu daemon start`"), "{said}");
+        assert!(!said.contains("nothing starts it"), "{said}");
     }
 
     #[test]
