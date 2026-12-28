@@ -1,24 +1,5 @@
-//! The port a project's unified origin is declared on, which the daemon
-//! holds for as long as it runs (ADR 0008).
-//!
-//! The declaration is the project's `rewrite.origin` in the user's own
-//! settings, or the `unified_origin.origin` of an approved project config.
-//! That value is already the one the API's allow-list names — it is what
-//! jiyu presents upstream — so holding its number asks the user for
-//! nothing they have not written.
-//!
-//! Holding it is what makes the rewrite reliable rather than usually in
-//! effect: a dev server that took the number first serves the browser
-//! directly, and no header of jiyu's is on that path.
-
 use crate::rewrite::Rewrites;
 
-/// The port a unified origin names, when it is one jiyu can hold.
-///
-/// Only a loopback host with a port of its own: those are the origins a
-/// dev server could take from jiyu. An origin naming a deployed API's
-/// domain is a rewrite and nothing more, and one with no port is port 80,
-/// which jiyu already holds for every name it serves (ADR 0006).
 #[must_use]
 pub fn port_of(origin: &str) -> Option<u16> {
     let rest = origin
@@ -38,34 +19,19 @@ pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-/// One project's declaration, with a number another project took already
-/// settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declaration<P = String> {
     pub port: u16,
     pub project: P,
-    /// The project holding the number instead, when more than one declared
-    /// it.
     pub lost_to: Option<P>,
 }
 
-/// The user's own declarations, by project name: the order the user can
-/// see in their own file, rather than one that turns on which key the
-/// parser reached first.
 pub fn own(rewrites: &Rewrites) -> impl Iterator<Item = (String, String)> + '_ {
     rewrites
         .iter()
         .filter_map(|(project, rewrite)| Some((project.to_owned(), rewrite.origin.clone()?)))
 }
 
-/// Every declaration of `(project, origin)` there is, first come first
-/// served.
-///
-/// Two projects may name one number, and only one of them can have it.
-/// The requirements give it to the project approved first, so the caller
-/// passes the user's own declarations, which need no approval, and then
-/// the approved project configs in the order they were approved. The
-/// worktrees of one project declare its number once between them.
 #[must_use]
 pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Declaration> {
     let mut declarations: Vec<Declaration> = Vec::new();
@@ -256,13 +222,9 @@ mod tests {
 
     #[test]
     fn nothing_else_is() {
-        // The deployed API's own domain: a rewrite, and no port of jiyu's
-        // to hold.
         assert_eq!(port_of("https://api.example.com"), None);
         assert_eq!(port_of("https://api.example.com:443"), None);
-        // Port 80 on loopback, which jiyu serves every name on already.
         assert_eq!(port_of("http://localhost"), None);
-        // Not an origin at all.
         assert_eq!(port_of("localhost:3000"), None);
         assert_eq!(port_of("http://localhost:0"), None);
         assert_eq!(port_of("http://localhost:https"), None);

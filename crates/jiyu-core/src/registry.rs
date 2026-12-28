@@ -1,5 +1,3 @@
-//! Running dev servers tied to their names in the assignment table.
-
 use std::collections::BTreeMap;
 
 use crate::devcmd;
@@ -29,10 +27,6 @@ pub struct Running<P = Place, H = Name> {
     pub upstream: Upstream,
     pub process_name: String,
     pub process: Option<Process>,
-    /// Several processes can hold one port — a reloader and the worker it
-    /// forked — and this is what tells the supervisor from its workers:
-    /// the supervisor was there first and is still there after a reload
-    /// (#130).
     pub since: u64,
 }
 
@@ -65,8 +59,6 @@ pub struct Reserved<P = Place, B: Base = Name, C = String> {
     pub reclaimed: Vec<Record<P, B, C>>,
 }
 
-/// An unmounted drive, a network volume that dropped, a container's bind
-/// reclaims and nothing takes over; a place that is gone gives them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Present,
@@ -162,7 +154,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         self.running.iter()
     }
 
-    /// The rows held for runs that have not listened yet, by their marks.
     pub fn promised(&self) -> impl Iterator<Item = (Process, &Key<P>)> {
         self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
     }
@@ -205,10 +196,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         };
         let joined = self.holders(&key).next().is_some();
         let held = run.and_then(|mark| self.reserved.remove(&mark));
-        // A row borrowed for the run is the row of a port, and the server of
-        // that port may have come back on it before the run listened: then
-        // the row is that server's, and moving it here would leave it
-        // running on a row that is gone, under the name this one answers on.
         let promised = held
             .as_ref()
             .filter(|held| self.table.get(&key).is_none() && self.holders(&held.key).next().is_none());
@@ -225,8 +212,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
             .assign_sparing(key.clone(), base, process, now, |row| {
                 reserved.values().any(|held| &held.key == row)
             })?;
-        // Read now, while the place is there: it is what the question
-        // "deleted, or unmounted?" is answered against later.
         self.table.set_device(&key, device);
         assigned.first |= promised.is_some_and(|held| held.first);
         if let Some(held) = held {
@@ -250,12 +235,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         })
     }
 
-    /// The name is the one this command answered on the last time it was
-    /// run here, and a new name when it has not been run here before. What
-    /// it is never is a name some other row is answering on: the port is
-    /// what tells two dev servers in one directory apart, and there is no
-    /// port yet, so a name taken on a guess would be a URL in a bookmark
-    /// moved to the other application (ADR 0017, [`Entry::run`]).
     fn reserve_at(
         &mut self,
         mark: Process,
@@ -314,10 +293,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         }
     }
 
-    /// A promise lives exactly as long as the mark it was made against. The
-    /// marks are swept by the next `jiyu run` (ADR 0025) and so is this, at
-    /// the next reservation: a command that dies while building leaves a
-    /// name behind for as long as it leaves a mark behind, and no longer.
     pub fn sweep_reserved(&mut self, mut alive: impl FnMut(Process) -> bool) -> Vec<Record<P, B, C>> {
         let ended: Vec<Process> = self
             .reserved
@@ -337,14 +312,8 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         dropped
     }
 
-    /// A dev server that reloads by forking loses a process at every reload
-    /// while its port never stops being held, so the name it answers on is
-    /// only stopped when nothing is left listening on it (#130).
     pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped<P, B::Host>> {
         let running = self.running.remove(&id)?;
-        // This process holds nothing now, so the row stops saying it does;
-        // what is left is the processes a later daemon would still find
-        // listening (#135).
         if let Some(process) = running.process {
             self.table.release(&running.key, process);
         }
@@ -359,9 +328,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
-    /// A row promised to a run is in use like a running one: a run started
-    /// in a moved worktree is promised the row its old place left behind,
-    /// and that place is the one that is gone (ADR 0044).
     pub fn reclaim(&mut self, mut gone: impl FnMut(&Key<P>) -> bool) -> Vec<Record<P, B, C>> {
         let in_use: Vec<Key<P>> = self
             .running
@@ -382,12 +348,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
             .or_else(|| latest(left.into_iter()))
     }
 
-    /// The command is the one thing that says, before any port exists, which
-    /// of the dev servers in a directory a run is about to be: the user
-    /// starts each of them with a command of its own, and starts it again
-    /// with the same one. A row of this place that no run has been recorded
-    /// for is not this run's — it may be the other server's, waiting for the
-    /// port it has always had ([`Entry::run`], #148).
     fn row_for_run(&self, key: &Key<P>, base: &B, command: &C) -> Option<Key<P>> {
         let id = command.identity();
         let ran =
@@ -400,15 +360,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         latest(left.iter().copied().filter(&ran)).or_else(|| latest(left.into_iter()))
     }
 
-    /// Both come out of one pass. The table holds five hundred names and
-    /// every first assignment reads it, so a second pass for the rows
-    /// elsewhere took filling one from 81 ms to 111 ms — the same quadratic
-    /// [`Table::held_by`] was given an index to stay out of
-    /// (`jiyu/tests/scale.rs`, requirements: 規模).
-    ///
-    /// A row a run has been promised counts as in use, or the second of two
-    /// runs started before either listens would be handed the name the first
-    /// is already carrying in its environment (#148).
     fn free_rows(&self, key: &Key<P>, base: &B) -> Free<'_, P, B, C> {
         let running: Vec<&Key<P>> = self.running.values().map(|r| &r.key).collect();
         let promised: Vec<&Key<P>> = self.reserved.values().map(|held| &held.key).collect();
@@ -433,32 +384,6 @@ impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
         free
     }
 
-    /// Of the rows elsewhere under one name, the ones whose place is no
-    /// longer there.
-    ///
-    /// A worktree that moved, one deleted and re-made elsewhere on the same
-    /// branch, one rename of a `ghq` root: the place is the same place, and
-    /// the absolute paths in the key are the only thing that says it is a new
-    /// one. The name says it is the same, because it is built from the
-    /// `origin` remote's repository and the branch, which are what they were
-    /// wherever the worktree sits (ADR 0017). So a row under this very name
-    /// whose place is gone is this row from before the move, and it moves
-    /// here rather than blocking the name and leaving a suffix that never
-    /// comes off (#190).
-    ///
-    /// The row is taken over and not reclaimed. Reclaiming a stopped name
-    /// frees it for whatever asks next, and a stopped name is a URL in a
-    /// bookmark that still answers the guide page — the one thing ADR 0017
-    /// is against. Moving it keeps the URL on the server that earned it, and
-    /// says nothing to the user, because nothing about the URL changed. That
-    /// is also why the uniquing still counts every row: it runs after this,
-    /// and by then the row that moved is here.
-    ///
-    /// This is the only place the question is asked, because asking it is a
-    /// look at the file system and at Git ([`Registry::asking`]). It reaches
-    /// only rows wearing the exact name this place wants, in another place,
-    /// and only where this place has no row of its own: on a machine where
-    /// nothing has moved, no rows and no syscalls.
     fn left_behind<'a>(&self, elsewhere: Vec<Row<'a, P, B, C>>) -> Vec<Row<'a, P, B, C>> {
         let presence = self.presence;
         elsewhere
@@ -879,8 +804,6 @@ mod tests {
             .unwrap();
         registry.down(id(87372, 8932), 2);
 
-        // The user switches branch and starts it again. The new process
-        // happens to wear the pid the old one had.
         let mut next = Registry::new(Table::from_records(registry.table().records()));
         let started = next
             .up(
@@ -1058,7 +981,6 @@ mod tests {
         assert_eq!(host(&one.name), "laravel.main.shop.localhost");
         assert_eq!(host(&two.name), "laravel-2.main.shop.localhost");
 
-        // Whichever opens a socket first, each wears the name it was told.
         let later = up_under(&mut registry, id(22, 5175), second, "/src/shop/laravel", 5);
         let earlier = up_under(&mut registry, id(11, 5174), first, "/src/shop/laravel", 6);
         assert_eq!(later.assigned.name, two.name);
@@ -1104,8 +1026,6 @@ mod tests {
         registry.down(id(1, 8001), 2);
         assert_eq!(host(&kept.name), "laravel.main.shop.localhost");
 
-        // Vite's run asks first. Nothing decides which of two terminals the
-        // user starts first, so nothing may turn on it.
         let vite = process(2, 20);
         let php = process(3, 30);
         let vite_told = reserve(&mut registry, vite, "pnpm dev", "/src/shop/laravel", 3);
@@ -1243,7 +1163,6 @@ mod tests {
         let told = reserve(&mut registry, again, "pnpm dev", "/src/shop", 4);
         assert_eq!(told.name, vite.name, "the run borrows the stopped row");
 
-        // Started by hand before the run listens, on the port the row is for.
         let by_hand = up(&mut registry, id(4, 5174), "/src/shop", 5);
         assert_eq!(by_hand.name, vite.name, "the port's own row wins");
         let run = up_under(&mut registry, id(5, 5175), again, "/src/shop", 6).assigned;
@@ -1386,7 +1305,6 @@ mod tests {
         registry.down(id(1, 5173), 3);
         registry.down(id(2, 3000), 3);
 
-        // The API happens to come back first, as in #148 it did.
         let api_again = at(&mut registry, id(3, 3000), moved("/work/shop"), 4);
         let web_again = at(&mut registry, id(4, 5173), moved("/work/shop"), 5);
         assert_eq!(api_again.name, api.name, "the API kept its own URL");
@@ -1477,7 +1395,6 @@ mod tests {
             .reserve(run, "pnpm dev".to_owned(), moved("/work/shop"), 3)
             .unwrap();
 
-        // The sweep of deleted places comes round before the run listens.
         let old = |key: &Key| key.place.worktree.as_deref() == Some(Path::new("/src/shop"));
         assert!(registry.reclaim(old).is_empty());
 

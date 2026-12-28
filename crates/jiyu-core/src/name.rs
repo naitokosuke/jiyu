@@ -1,11 +1,7 @@
-//! Building the name of a dev server from where it runs (ADR 0017).
-
 use serde::{Deserialize, Serialize};
 
 use crate::label;
 
-/// A host name without the TLD, as labels from the most specific to the
-/// least specific (`["api", "fix-cart", "shop"]`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Name(Vec<String>);
 
@@ -67,17 +63,12 @@ pub fn is_within(host: &str, tld: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Git {
-        /// Repository name, from the `origin` remote or the main worktree's directory.
         repo: String,
-        /// Checked-out branch; `None` for a detached HEAD.
         branch: Option<String>,
-        /// Directory name of the worktree, used when there is no branch.
         worktree_dir: String,
-        /// Name of the working directory when it is not the worktree root.
         subdir: Option<String>,
     },
     Plain {
-        /// Name of the working directory.
         dir: String,
     },
 }
@@ -104,11 +95,6 @@ impl Origin {
     }
 }
 
-/// Repository name at the end of a remote URL, without `.git`.
-///
-/// Handles `https://host/owner/repo.git`, `git@host:owner/repo.git`,
-/// `ssh://git@host/owner/repo`, and local paths, with or without a trailing
-/// slash.
 pub fn repo_name_from_remote(url: &str) -> Option<String> {
     let trimmed = url.trim().trim_end_matches('/');
     let last = trimmed.rsplit(['/', ':']).next()?;
