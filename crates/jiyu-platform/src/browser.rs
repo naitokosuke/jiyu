@@ -1,13 +1,7 @@
-//! Starting a Chromium-family browser on a profile of jiyu's own, for
-//! `jiyu browser` (ADR 0039).
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// In the order they are looked for. Each takes the profile, the proxy and
-/// the pinned key on its command line, which is what keeps everything
-/// `jiyu browser` sets inside the browser it starts.
 pub const CHROMIUM: [&str; 4] = ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"];
 
 const COMMANDS: [(&str, &[&str]); 4] = [
@@ -70,8 +64,6 @@ impl Browsers for System {
     }
 }
 
-/// Whether a browser has `profile` open: Chromium keeps a `SingletonLock`
-/// link in the profile while it runs. Not checked on a machine yet.
 pub fn profile_in_use(profile: &Path) -> bool {
     profile.join("SingletonLock").symlink_metadata().is_ok()
 }
@@ -233,7 +225,6 @@ mod tests {
     fn a_profile_is_in_use_while_its_lock_link_is_there() {
         let profile = tempfile::tempdir().unwrap();
         assert!(!profile_in_use(profile.path()));
-        // Chromium points the link at `<host>-<pid>`, which is no file.
         std::os::unix::fs::symlink("mac.local-4210", profile.path().join("SingletonLock")).unwrap();
         assert!(profile_in_use(profile.path()));
     }

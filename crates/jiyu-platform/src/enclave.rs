@@ -1,17 +1,5 @@
-//! Signing keys held in the Secure Enclave (ADR 0043).
-//!
-//! The key is made inside the enclave and never leaves it. What comes back
-//! is a blob the enclave wrapped with a key of its own, which only this
-//! Mac's enclave can open again; jiyu keeps that blob in a file the way it
-//! used to keep the key. A copy of the file is worth nothing anywhere else.
-//!
-//! The key is not kept in the keychain. That would need the data protection
-//! keychain, which only a binary with a provisioning profile may use, and
-//! jiyu is signed ad hoc (ADR 0019). The wrapped blob needs no entitlement.
-
 use std::fmt;
 
-/// Why the enclave could not make, open or use a key.
 #[derive(Debug, thiserror::Error)]
 pub enum EnclaveError {
     #[error("this machine has no Secure Enclave jiyu can use")]
@@ -20,7 +8,6 @@ pub enum EnclaveError {
     Refused { action: &'static str, code: i64 },
 }
 
-/// A P-256 key in the enclave.
 pub struct Key {
     #[cfg(target_os = "macos")]
     handle: macos::Owned,
@@ -35,12 +22,10 @@ impl fmt::Debug for Key {
 }
 
 impl Key {
-    /// What to write down to open the key again with [`load`].
     pub fn blob(&self) -> &[u8] {
         &self.blob
     }
 
-    /// The public key as an uncompressed point: `04 || X || Y`.
     pub fn public_key(&self) -> &[u8] {
         &self.public
     }
@@ -85,8 +70,6 @@ mod macos {
     const NUMBER_SINT32: CFIndex = 3;
     const STRING_UTF8: u32 = 0x0800_0100;
     const PRIVATE_KEY_USAGE: u64 = 1 << 30;
-    /// `errSecUnimplemented`, and the codes the enclave answers with on a
-    /// Mac that has none.
     const NO_ENCLAVE: [i64; 2] = [-4, -34018];
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -144,7 +127,6 @@ mod macos {
         ) -> CFTypeRef;
     }
 
-    /// A Core Foundation object this code holds one reference to.
     pub(super) struct Owned(CFTypeRef);
 
     // SAFETY: Core Foundation objects are reference counted atomically, and
@@ -154,8 +136,6 @@ mod macos {
     unsafe impl Sync for Owned {}
 
     impl Owned {
-        /// Takes a reference returned by a Create or Copy function, or the
-        /// error that made it null.
         fn new(object: CFTypeRef, action: &'static str, error: CFErrorRef) -> Result<Self, EnclaveError> {
             if !object.is_null() {
                 return Ok(Self(object));
@@ -217,9 +197,6 @@ mod macos {
         unsafe { CFDictionarySetValue(dict.0.cast_mut(), key, value) }
     }
 
-    /// The name of the attribute that holds the wrapped key. Apple does not
-    /// export a constant for it; `CryptoKit`'s `dataRepresentation` is the same
-    /// bytes.
     fn token_object_id() -> Owned {
         // SAFETY: a NUL-terminated literal.
         Owned(unsafe { CFStringCreateWithCString(ptr::null(), c"toid".as_ptr(), STRING_UTF8) })
@@ -246,7 +223,6 @@ mod macos {
         })
     }
 
-    /// A new key, made inside the enclave.
     pub fn generate() -> Result<Key, EnclaveError> {
         let mut error = ptr::null_mut();
         // SAFETY: the constants are Security's own; error is written only
@@ -308,7 +284,6 @@ mod macos {
         finish(key, blob)
     }
 
-    /// Opens a key [`generate`] made on this Mac.
     pub fn load(blob: &[u8]) -> Result<Key, EnclaveError> {
         let attributes = dictionary();
         let name = token_object_id();
@@ -333,8 +308,6 @@ mod macos {
     }
 
     impl Key {
-        /// An ECDSA signature over the SHA-256 of `message`, DER encoded as
-        /// X.509 expects it.
         pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, EnclaveError> {
             let message = data(message);
             let mut error = ptr::null_mut();
@@ -363,16 +336,12 @@ mod macos {
         #[test]
         fn a_key_opened_again_signs_as_the_one_made() {
             let Ok(made) = generate() else {
-                return; // No enclave here: nothing to check.
+                return;
             };
             assert_eq!(made.public_key().len(), 65);
             let opened = load(made.blob()).expect("the enclave opens its own blob");
             assert_eq!(opened.public_key(), made.public_key());
 
-            // A DER SEQUENCE. That it verifies under the public key is what
-            // jiyu-pki's tests check, by verifying the chains it signs: this
-            // crate stays free of C crypto so that CI can type-check it for
-            // macOS from Linux.
             let signature = opened.sign(b"jiyu").expect("a signature");
             assert_eq!(signature.first(), Some(&0x30));
         }

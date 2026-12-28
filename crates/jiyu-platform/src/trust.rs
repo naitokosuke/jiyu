@@ -1,12 +1,3 @@
-//! Registering jiyu's root CA with the OS trust store (ADR 0005).
-//!
-//! On macOS both checking and registering go through `security`. Checking
-//! needs no privileges and runs every time the daemon starts. Registering
-//! writes to the System keychain, which only root may do, so it runs through
-//! `sudo` and only from `jiyu trust`, right after the user asked. Without
-//! root, `security` fails with "`SecCertificateAddToKeychain`: Write
-//! permissions error" (seen on macOS 27).
-
 use std::path::Path;
 use std::process::Command;
 
@@ -24,29 +15,12 @@ pub enum TrustError {
 
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
 
-/// Only macOS does. On Linux that is the documented state of the platform
-/// rather than a fault, so the answer is asked for before the question is
-/// put to the user (requirements: 動作環境).
 pub fn is_supported() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Registering and checking have to name the same policy. They did not
-/// once, and the cost was silent: the trust setting was granted for TLS
-/// alone while the check asked about certificates in general, so a root
-/// every browser accepted was reported as one browsers warn about, and
-/// `jiyu trust --renew` ended by saying macOS had not trusted the CA it
-/// had just trusted.
 const POLICY: &str = "ssl";
 
-/// `-l` lets the CA certificate stand in the leaf position; without it,
-/// `verify-cert` fails even for roots the system trusts. `-L` keeps it off
-/// the network. `-p` has to name [`POLICY`], the same policy the trust
-/// setting was granted under: a setting scoped to TLS server certificates
-/// does not answer a question asked about certificates in general, and
-/// `verify-cert` without a policy of its own answers
-/// `CSSMERR_TP_NOT_TRUSTED` for a root that browsers accept perfectly
-/// well.
 pub fn is_trusted(root: &Path) -> Result<bool, TrustError> {
     if !is_supported() {
         return Ok(false);
@@ -76,10 +50,6 @@ fn fed(command: &mut Command, input: &[u8], action: &'static str) -> Result<(), 
 
 const DELETE: &str = "delete-certificate";
 
-/// Built from the command jiyu runs rather than written out beside it: the
-/// two have to stay the same command, and the policy in it has already
-/// moved once — a hand-written copy would have gone on telling users to
-/// grant a trust no jiyu had asked for since.
 pub fn register_command_line(root: &Path) -> String {
     let command = register_command(root);
     let mut line = quoted(&command.get_program().to_string_lossy());
@@ -98,8 +68,6 @@ fn quoted(word: &str) -> String {
     }
 }
 
-/// The trust setting is keyed on the certificate, so it is removed first;
-/// deleting the certificate alone would leave a setting pointing at nothing.
 pub fn unregister(common_name: &str) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
@@ -132,9 +100,6 @@ fn removed(
     }
 }
 
-/// There can be several: re-making the CA leaves the old ones behind.
-/// Removing by fingerprint takes exactly the certificates that are there,
-/// rather than trusting a name to mean one thing.
 pub fn installed(common_name: &str) -> Result<Vec<String>, TrustError> {
     Ok(found(common_name)?.into_iter().map(|(hash, _)| hash).collect())
 }
@@ -303,17 +268,9 @@ fn certificates(text: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
-/// A bundle being built, with what is in it already.
-///
-/// jiyu's root was in the bundle twice — once from the System keychain
-/// `jiyu trust` registered it in, once appended by the caller — and a
-/// duplicate trust anchor is a second thing to remove when it is time to
-/// stop trusting one.
 #[derive(Default)]
 struct Anchors {
     pem: String,
-    /// The base64 of each certificate, with the line breaks taken out, so
-    /// that the same certificate wrapped differently counts once.
     seen: std::collections::HashSet<String>,
 }
 
@@ -370,10 +327,6 @@ fn register_command(root: &Path) -> Command {
     command
         .arg("/usr/bin/security")
         .arg("add-trusted-cert")
-        // The policy keeps the trust to what jiyu is for: TLS server
-        // certificates. Without it macOS records no policy at all, which
-        // means every one of them — S/MIME, client authentication, code
-        // signing — for every user of the machine.
         .args(["-d", "-r", "trustRoot", "-p", POLICY, "-k", SYSTEM_KEYCHAIN])
         .arg(root);
     command
@@ -389,8 +342,6 @@ fn untrust_command() -> Command {
     command
 }
 
-/// `-t` takes the trust settings with the certificate, for the case where
-/// the certificate file was already gone when this ran.
 fn delete_command(hash: &str) -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
@@ -424,8 +375,6 @@ mod tests {
             ["/usr/bin/security", "remove-trusted-cert", "-d", "/dev/stdin"]
         );
 
-        // By fingerprint, not by name: a name can stand for several
-        // certificates, and after the CA is re-made it does.
         let delete = delete_command("BA1C9A11B01516E6990E8EB0CFBDADB83424822E");
         assert_eq!(delete.get_program(), "/usr/bin/sudo");
         assert_eq!(
@@ -643,8 +592,6 @@ mod tests {
         expected.extend(args(&register_command(root)));
         assert_eq!(register_command_line(root), expected.join(" "));
 
-        // `~/Library/Application Support` is the data directory on a Mac,
-        // and a user name with a space in it puts another one in the path.
         let spaced = Path::new("/Users/ada byron/Library/Application Support/jiyu/ca/root.pem");
         let line = register_command_line(spaced);
         assert!(
@@ -656,7 +603,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_root_the_system_trusts_for_the_web_is_not_what_this_check_asks_about() {
-        // Exporting a built-in root is read-only and needs no privileges.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("isrg.pem");
         let output = Command::new("/usr/bin/security")
@@ -730,8 +676,6 @@ mod tests {
         let mut anchors = Anchors::default();
         anchors.extend(&format!("{ONE}\n{TWO}\n"));
         assert!(anchors.holds(ONE));
-        // The same bytes, rewrapped: `security` and jiyu's own PEM writer
-        // do not have to agree on line length for this to be one anchor.
         anchors.add("-----BEGIN CERTIFICATE-----\nAA\nAA\n-----END CERTIFICATE-----");
         assert_eq!(anchors.pem.matches("BEGIN CERTIFICATE").count(), 2);
         assert_eq!(anchors.pem, format!("{ONE}\n{TWO}\n"));

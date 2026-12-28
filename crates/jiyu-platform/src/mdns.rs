@@ -1,25 +1,7 @@
-//! Announcing the shared names on the local network (ADR 0012).
-//!
-//! The announcing is the OS's: on macOS, mDNSResponder, asked through the
-//! DNS-SD API in libSystem for one address record per name and interface.
-//! The records live as long as the connection that registered them, so a
-//! daemon that exits, however it exits, takes its names off the network.
-//!
-//! Linux would ask Avahi, over D-Bus; that is not built, and the
-//! [`Advertiser`] there says so.
-//!
-//! Checked on macOS 27.2 (arm64), 2026-11-09: [`interfaces`] lists `en0`
-//! with its Wi-Fi address and leaves out `lo0`, the `utun*` tunnels, and
-//! the interfaces with no IPv4 address.
-//! [`Bonjour`] has not been checked against a second machine; a test that
-//! announced would publish on the network the machine is on, so none does.
-
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::net::Ipv4Addr;
 
-/// An interface the names can be announced on: up, able to multicast, and
-/// neither the loopback nor a point-to-point link (a VPN's tunnel).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interface {
     pub name: String,
@@ -27,29 +9,21 @@ pub struct Interface {
     pub addr: Ipv4Addr,
 }
 
-/// One name announced on one interface.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Record {
-    /// `main-shop.local`
     pub name: String,
     pub interface: u32,
     pub addr: Ipv4Addr,
 }
 
-/// What the network said back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
-    /// Names another device already answers for, heard since the last call.
     pub conflicts: BTreeSet<String>,
-    /// Why nothing can be announced, for as long as that is so.
     pub refusal: Option<Refusal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// macOS asks before an app takes part in the local network, and the
-    /// answer was no, or the question is still open (System Settings,
-    /// Privacy & Security, Local Network).
     NoPermission,
     Failed(String),
 }
@@ -66,19 +40,13 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// The OS boundary for announcing names, so that the daemon's side of it
-/// runs in tests against a fake.
 pub trait Advertiser: Send {
-    /// Makes `records` the ones on the network, adding and withdrawing what
-    /// differs from the last call, and returns what was heard since then.
     fn advertise(&mut self, records: &BTreeSet<Record>) -> Heard;
 }
 
-/// The settings pane where the permission is given.
 pub const PERMISSION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 
-/// The platform's advertiser.
 pub fn advertiser() -> Box<dyn Advertiser> {
     #[cfg(target_os = "macos")]
     {
@@ -121,8 +89,6 @@ pub fn interfaces() -> Vec<Interface> {
     found
 }
 
-/// The list `getifaddrs` returned, freed when this is dropped, so that no
-/// way out of [`interfaces`] — a panic included — leaves it allocated.
 struct IfAddrs(*mut libc::ifaddrs);
 
 impl IfAddrs {
@@ -142,16 +108,6 @@ impl Drop for IfAddrs {
     }
 }
 
-/// Reads the interfaces worth announcing out of an `ifaddrs` list. Apart
-/// from `index_of`, it calls nothing, which is what lets Miri check the
-/// pointer walk (docs/tech-notes/verification-tools-2026-09.md).
-///
-/// # Safety
-///
-/// `list` is null or the head of a list in which every `ifa_next` is null
-/// or another such node, every `ifa_name` is a NUL-terminated string, and
-/// every `ifa_addr` is null or points at a socket address as long as its
-/// family says, all of it valid for the whole call.
 unsafe fn read(list: *const libc::ifaddrs, index_of: impl Fn(&CStr) -> u32) -> Vec<Interface> {
     let mut found = Vec::new();
     let mut cursor = list;
@@ -197,9 +153,6 @@ unsafe fn read(list: *const libc::ifaddrs, index_of: impl Fn(&CStr) -> u32) -> V
 
 #[cfg(target_os = "macos")]
 mod bonjour {
-    //! mDNSResponder through `dns_sd.h`. The connection lives on a thread
-    //! of its own, which is the only one that touches it: the API is not
-    //! thread-safe, and its replies arrive on a socket that has to be read.
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::{CString, c_char, c_int, c_void};
@@ -240,13 +193,10 @@ mod bonjour {
     const FLAGS_UNIQUE: u32 = 0x20;
     const TYPE_A: u16 = 1;
     const CLASS_IN: u16 = 1;
-    /// The default mDNSResponder picks for host records.
     const TTL: u32 = 120;
     const ERR_NAME_CONFLICT: i32 = -65548;
     const ERR_POLICY_DENIED: i32 = -65570;
 
-    /// How long the thread waits for new records before it reads the
-    /// replies again.
     const TICK: Duration = Duration::from_millis(250);
 
     pub(super) struct Bonjour {
@@ -286,14 +236,10 @@ mod bonjour {
         }
     }
 
-    /// Ends when the [`Bonjour`] is dropped, and takes every name off the
-    /// network as it does.
     fn run(rx: &mpsc::Receiver<BTreeSet<Record>>, heard: &Arc<Mutex<Heard>>) {
         let mut wanted = BTreeSet::new();
         let mut connection: Option<Connection> = None;
         loop {
-            // With nothing announced there are no replies to read, so the
-            // thread sleeps until there is something to announce.
             let next = if wanted.is_empty() {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
@@ -317,31 +263,22 @@ mod bonjour {
             };
             open.sync(&wanted);
             if !open.read_replies() {
-                // mDNSResponder went away; a new connection registers
-                // everything again.
                 connection = None;
             }
         }
     }
 
-    /// Dropped, it deallocates the connection, which withdraws every record
-    /// registered on it; only then are the slots in `records` freed, so no
-    /// reply can reach one that is gone.
     struct Connection {
         sd: ServiceRef,
         records: BTreeMap<Record, (RecordRef, Owned)>,
         heard: Arc<Mutex<Heard>>,
     }
 
-    /// What a reply needs to say which name it is about.
     struct Slot {
         name: String,
         heard: Arc<Mutex<Heard>>,
     }
 
-    /// A slot on the heap, held through a raw pointer rather than a `Box`:
-    /// mDNSResponder keeps a copy of the pointer, and moving a `Box` would
-    /// assert that nothing else points at what it owns. Freed on drop.
     struct Owned(*mut Slot);
 
     impl Owned {
@@ -436,7 +373,6 @@ mod bonjour {
             self.records.insert(record.clone(), (reference, slot));
         }
 
-        /// False once the connection is broken.
         fn read_replies(&mut self) -> bool {
             // SAFETY: `sd` is an open connection.
             let fd = unsafe { DNSServiceRefSockFD(self.sd) };
@@ -496,9 +432,6 @@ mod bonjour {
         heard.lock().unwrap_or_else(PoisonError::into_inner).refusal = Some(refusal);
     }
 
-    /// No mDNSResponder here: the reply is called the way the client
-    /// library calls it, with the context the record was registered with,
-    /// so that Miri checks the pointer behind it.
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -517,8 +450,6 @@ mod bonjour {
             assert_eq!(heard.lock().unwrap().refusal, None);
             replied(none, none, 0, ERR_NAME_CONFLICT, slot.context());
 
-            // Moved the way `records` moves it, the slot is still the one
-            // the reply points at.
             let moved = vec![slot];
             replied(none, none, 0, ERR_NAME_CONFLICT, moved[0].context());
             drop(moved);
@@ -549,8 +480,6 @@ mod bonjour {
 mod tests {
     use super::*;
 
-    /// One node of a list built the way `getifaddrs` builds it, in memory
-    /// the test owns, so that Miri can follow the pointers.
     struct Node {
         name: std::ffi::CString,
         addr: Option<Box<libc::sockaddr_in>>,
