@@ -2,16 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Only names the root zone will never delegate. The CA can vouch for the
-/// whole TLD and the resolver file sends all of it to jiyu's DNS, so a
-/// public TLD would hand both over for every site under it (ADR 0032).
-const ALLOWED: [&str; 3] = ["localhost", "test", "internal"];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tld(&'static str);
 
 impl Tld {
     pub const LOCALHOST: Tld = Tld("localhost");
+    pub const ALL: [Tld; 3] = [Self::LOCALHOST, Tld("test"), Tld("internal")];
 
     pub fn as_str(self) -> &'static str {
         self.0
@@ -58,10 +54,9 @@ impl std::str::FromStr for Tld {
 
 fn allowed(text: &str) -> Option<Tld> {
     let wanted = text.trim().trim_start_matches('.');
-    ALLOWED
+    Tld::ALL
         .into_iter()
-        .find(|tld| tld.eq_ignore_ascii_case(wanted))
-        .map(Tld)
+        .find(|tld| tld.0.eq_ignore_ascii_case(wanted))
 }
 
 impl<'de> Deserialize<'de> for Tld {
@@ -93,8 +88,8 @@ mod verification {
 
     fn any_tld() -> Tld {
         let i: usize = kani::any();
-        kani::assume(i < ALLOWED.len());
-        Tld(ALLOWED[i])
+        kani::assume(i < Tld::ALL.len());
+        Tld::ALL[i]
     }
 
     #[kani::proof]
@@ -102,7 +97,7 @@ mod verification {
     fn every_tld_is_a_label_that_parses_back() {
         let tld = any_tld();
 
-        assert!(ALLOWED.contains(&tld.as_str()));
+        assert!(Tld::ALL.contains(&tld));
         assert!(is_dns_label(tld.as_str().as_bytes()));
         assert!(allowed(tld.as_str()) == Some(tld));
     }

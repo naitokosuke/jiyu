@@ -11,8 +11,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use jiyu_core::tld::Tld;
 use jiyu_platform::service;
-use jiyu_platform::trust;
+use jiyu_platform::{resolver, trust};
 
 use crate::init::Asker;
 use crate::{ca, client, ssr};
@@ -281,42 +282,42 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Takes away the resolver file that sends jiyu's TLD to its own DNS
-/// (requirements: `jiyu uninstall` lists 名前解決の補助設定 among what it
-/// must take back).
-///
-/// The file is under `/etc`, so removing it needs a password, and it is
-/// asked for like every other privileged step. What is there decides: a
-/// resolver file for the same domain that points somewhere else belongs to
-/// another tool, and jiyu leaves it alone.
 fn resolver_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    let tld = crate::tld::current().as_str();
-    let file = jiyu_platform::resolver::path(tld);
-    if !jiyu_platform::resolver::points_at(tld, crate::daemon::dns::PORT) {
-        println!("- No resolver file of jiyu's for *.{tld}; nothing to remove.");
-        return Ok(());
+    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
+    take_resolver_files(ask, failed, ours, |tld| resolver::remove(tld.as_str()))
+}
+
+fn take_resolver_files<E: std::fmt::Display>(
+    ask: &Asker,
+    failed: &mut bool,
+    ours: impl Fn(Tld) -> bool,
+    mut remove: impl FnMut(Tld) -> Result<(), E>,
+) -> anyhow::Result<()> {
+    let found: Vec<Tld> = Tld::ALL.into_iter().filter(|tld| ours(*tld)).collect();
+    if found.is_empty() {
+        println!("- No resolver file of jiyu's; nothing to remove.");
     }
-    if !ask.yes(&format!(
-        "Remove {}, so *.{tld} stops being sent to jiyu's DNS? sudo will ask for your password.",
-        file.display()
-    ))? {
-        // Not "while its daemon runs": `agent_step` stopped it a moment
-        // ago, and the file that is kept is one that now points at nothing
-        // (#173).
-        println!(
-            "- Kept. *.{tld} is still sent to jiyu's DNS, which answers again \
-             the next time a jiyu daemon runs."
-        );
-        return Ok(());
-    }
-    match jiyu_platform::resolver::remove(tld) {
-        Ok(()) => println!("✓ Removed {}.", file.display()),
-        Err(err) => {
-            *failed = true;
+    for tld in found {
+        let file = resolver::path(tld.as_str());
+        if !ask.yes(&format!(
+            "Remove {}, so *.{tld} stops being sent to jiyu's DNS? sudo will ask for your password.",
+            file.display()
+        ))? {
             println!(
-                "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
-                file.display()
+                "- Kept. *.{tld} is still sent to jiyu's DNS, which answers again \
+                 the next time a jiyu daemon runs."
             );
+            continue;
+        }
+        match remove(tld) {
+            Ok(()) => println!("✓ Removed {}.", file.display()),
+            Err(err) => {
+                *failed = true;
+                println!(
+                    "! Removing it failed: {err}\n  `sudo rm {}` does the same by hand.",
+                    file.display()
+                );
+            }
         }
     }
     Ok(())
@@ -423,6 +424,26 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_resolver_file_of_jiyus_is_taken_away_whatever_the_tld_in_effect() {
+        let ask = Asker { assume_yes: true };
+        let run = |ours: &[&str], refuse: &str| {
+            let (mut failed, mut asked) = (false, Vec::new());
+            let remove = |tld: Tld| {
+                asked.push(tld.as_str());
+                if tld.as_str() == refuse { Err("no") } else { Ok(()) }
+            };
+            take_resolver_files(&ask, &mut failed, |tld| ours.contains(&tld.as_str()), remove).unwrap();
+            (asked, failed)
+        };
+        assert_eq!(run(&[], ""), (vec![], false));
+        assert_eq!(run(&["test"], ""), (vec!["test"], false));
+        assert_eq!(
+            run(&["localhost", "test", "internal"], "localhost"),
+            (vec!["localhost", "test", "internal"], true)
+        );
+    }
 
     #[test]
     fn a_startup_file_another_tool_manages_is_a_step_left_undone() {
