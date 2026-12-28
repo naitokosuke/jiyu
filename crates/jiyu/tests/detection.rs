@@ -1,5 +1,3 @@
-//! End to end: a real process listening in a Git worktree gets a URL, and
-//! loses its running state when it exits.
 #![allow(clippy::print_stdout, reason = "the measurement's timings are the point")]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -163,10 +161,6 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
     spawned(command.stdout(Stdio::null()), cwd)
 }
 
-/// Never with the mark `jiyu run` leaves, even when the tests themselves run
-/// under it: the user's own daemon reads that mark too, and would give every
-/// helper a URL (#233). A test's detector finds the helpers because
-/// [`registering_the_helper`] names them, which the user's daemon does not.
 fn spawned(command: &mut Command, cwd: &Path) -> Helper {
     Helper(
         command
@@ -493,17 +487,6 @@ async fn binds_late_and_is_found_at_once(order: Order) {
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert!(servers.running.iter().any(|r| r.pid == pid));
-    // Not the requirement: one sample cannot be 95 in a hundred of
-    // anything, and this test runs beside the whole of the rest of the
-    // suite, where scans stretch to 2 s (ADR 0007). The requirement's 3 s
-    // is measured in `urls_arrive_within_the_requirement_at_size`, which
-    // takes its samples at the sizes 規模 names and refuses to judge them
-    // on a machine that could not keep the scan cadence.
-    //
-    // What this bound catches is the shape of the bug it was written for:
-    // without watching young processes, the answer waited on the listing
-    // that happens every ten scans, and took about 7 s. Five seconds is
-    // between the two, which is all it has to be.
     assert!(
         listening.elapsed() < Duration::from_secs(5),
         "the URL took {:?} after the server was listening",
@@ -668,7 +651,6 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
         held(),
     ));
 
-    // As it would be when the tests themselves run under `jiyu run`.
     let server = helper(
         Command::new(std::env::current_exe().unwrap()).env(jiyu_platform::listen::RUN_MARKER, "1"),
         &root,
@@ -710,8 +692,6 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// A registered server, which would otherwise get a URL, kept from one by
-/// an ignore list; what comes back is the reason `jiyu ls --all` gives.
 async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(repo_name(stem));
@@ -861,8 +841,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    // `php artisan serve` listens on a port it chose, below the command;
-    // one the OS picked would be internal to the command (#274).
     let mut server = reporting(
         Command::new(std::env::current_exe().unwrap())
             .env(SERVE_BELOW, project.join("public"))
@@ -903,11 +881,8 @@ async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    // Port 0: the helper below the command binds whatever the OS gives it.
     let _server = spawn_server_serving_below(&root, &root);
 
-    // Other dev servers on the machine are seen too, so this one is told
-    // by the command that started it.
     let ours = |e: &&jiyu_core::view::ExcludedServer| {
         e.reason.contains("the OS picked") && e.reason.contains(&command)
     };

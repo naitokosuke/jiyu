@@ -1,7 +1,3 @@
-//! Past fixes to what the CLI prints, each held as a property over
-//! generated inputs so that the bug cannot come back in a shape the fix's
-//! own example did not have.
-
 use jiyu::init;
 use jiyu_api::{HealthStatus, Place, RunningServer, Servers};
 use jiyu_core::health::Item;
@@ -47,9 +43,6 @@ fn broken(item: Item, declined: bool) -> HealthStatus {
 }
 
 proptest! {
-    /// #332: `jiyu init` ends with the running servers' URLs and nothing
-    /// else, whatever the daemon's health table still holds: one line per
-    /// running server, in order, each starting with its URL.
     #[test]
     fn urls_says_the_running_urls_and_nothing_else(
         urls in proptest::sample::subsequence(URLS.to_vec(), 0..=URLS.len()),

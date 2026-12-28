@@ -1,4 +1,3 @@
-//! Project tasks, run with `cargo xtask <task>`.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -69,9 +68,6 @@ const CI: &[Check] = &[
         needs: None,
         in_github_actions: true,
     },
-    // Warnings fail here rather than through RUSTFLAGS, which would make
-    // every other cargo command rebuild from scratch. The lints themselves
-    // are in the workspace Cargo.toml.
     Check {
         name: "lint",
         runner: Runner::Cargo,
@@ -119,27 +115,6 @@ const CI: &[Check] = &[
     },
 ];
 
-/// The measurements behind the numbers in the requirements (docs/design/
-/// README.md, 数値の要件の測定). They are `#[ignore]`d so that the
-/// ordinary test run stays quick, which once left them run by nobody: #89
-/// went in with the idle measurement green because nothing had run it
-/// since the change that broke it (#94). They are a stage of their own
-/// rather than one of the checks above because a number is only jiyu's
-/// when nothing else is using the machine: in CI they run in a job of
-/// their own, on a runner the checks do not share.
-///
-/// A release build, because the numbers the requirements give are for the
-/// binary a user runs, and a debug build's are not those.
-///
-/// `--nocapture` because what they print is the point. Each of them
-/// passes on a bound that is looser than the number it took, and the
-/// number is what says how much room is left and what the machine was
-/// doing at the time. Both of them also say there when they found the
-/// machine too busy for the number to be jiyu's doing rather than the
-/// machine's, and leave that part unjudged: the latency measurement its
-/// 99th percentile (#113), the idle measurement the processor share
-/// (#139). What they still judge on any machine is judged there too, so
-/// a failure here is the change and not the load.
 const MEASURE: Check = Check {
     name: "measurements",
     runner: Runner::Cargo,

@@ -1,17 +1,3 @@
-//! The documents and the code are one list (docs/design/README.md,
-//! 文書とコードの一致).
-//!
-//! What the requirements and the guide say the user can type, can write
-//! in a settings file, can run in the playground, and can run jiyu on is
-//! read out of clap, out of the settings types, out of `playground/` and
-//! out of the verification records, and the two sides are compared. A
-//! change to one side alone fails here, which is the point: a flag that
-//! reached the binary and not the guide, or a guide that promised a
-//! command the binary turned away, is what this replaces.
-//!
-//! Each test says every mismatch it found, not the first, so that one run
-//! is enough to see what to change.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -78,9 +64,6 @@ fn assert_none(what: &str, mismatches: &[String]) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The CLI
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Documented {
     path: Vec<String>,
@@ -131,7 +114,6 @@ fn parse_heading(heading: &str, built: bool) -> Vec<Documented> {
         let path = if let Some(("jiyu", rest)) = words.split_first().map(|(w, r)| (w.as_str(), r)) {
             rest.iter().filter(|w| !w.starts_with('<')).cloned().collect()
         } else {
-            // An alternative for the last word of the previous command.
             let previous = commands.last().expect("an alternative before any command");
             let mut path = previous.path.clone();
             path.pop();
@@ -227,7 +209,6 @@ impl BuiltFlag {
 fn built() -> Vec<Built> {
     fn walk(command: &clap::Command, path: &[String], out: &mut Vec<Built>) {
         for sub in command.get_subcommands() {
-            // `help` is clap's own, added to every level.
             if sub.is_hide_set() || sub.get_name() == "help" {
                 continue;
             }
@@ -623,9 +604,6 @@ fn the_readme_installs_jiyu_before_it_runs_jiyu_init() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The settings files
-
 fn key_paths(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
         toml::Value::Table(table) => {
@@ -950,9 +928,6 @@ fn the_project_settings_that_need_approval_are_what_the_guide_says() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The frameworks
-
 const VERIFIED: &[(&str, &[&str])] = &[
     ("Vite", &["node/apps/web"]),
     ("Next.js", &["node/apps/nextjs"]),
@@ -1002,8 +977,6 @@ fn the_verified_frameworks_are_the_playground() {
         .lines()
         .filter_map(|line| line.strip_prefix("* "))
         .map(|item| {
-            // An item is a sentence that names what was verified first: "Nuxt (4.5.2) では、…",
-            // "Rust、Go、Ruby、Python の標準的な HTTP サーバーでは、…", "…の読み込み直しも確認しました。"
             let end = [" (", "では", "は、", "も確認"]
                 .iter()
                 .filter_map(|mark| item.find(mark))
@@ -1043,9 +1016,6 @@ fn the_verified_frameworks_are_the_playground() {
     }
     assert_none("the verified frameworks and the playground", &mismatches);
 }
-
-// ---------------------------------------------------------------------------
-// Compatibility
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Machine {
