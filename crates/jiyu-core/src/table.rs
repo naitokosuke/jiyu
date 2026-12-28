@@ -233,25 +233,20 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     }
 
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
-        let mut records = once_each(records.into_iter().collect());
+        let records = once_each(records.into_iter().collect());
         let excess = records.len().saturating_sub(N);
-        if excess > 0 {
-            // Stopped before running, the least recently used first: the
-            // order in which rows are given up. The rest keep their order.
-            let mut order: Vec<usize> = (0..records.len()).collect();
-            order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
-            let mut given_up = vec![false; records.len()];
-            for &i in &order[..excess] {
-                given_up[i] = true;
-            }
-            records = records
-                .into_iter()
-                .zip(given_up)
-                .filter_map(|(record, gone)| (!gone).then_some(record))
-                .collect();
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
+        let mut given_up = vec![false; records.len()];
+        for &i in &order[..excess] {
+            given_up[i] = true;
         }
+        let kept = records
+            .into_iter()
+            .zip(given_up)
+            .filter_map(|(record, gone)| (!gone).then_some(record));
         let mut table = Self::new();
-        for (slot, record) in table.rows.iter_mut().zip(records) {
+        for (slot, record) in table.rows.iter_mut().zip(kept) {
             *slot = Some(record);
         }
         table
