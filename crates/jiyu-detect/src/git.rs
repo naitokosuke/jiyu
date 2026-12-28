@@ -240,9 +240,6 @@ fn config_value(common: &Path, wanted: impl Fn(&str) -> bool, wanted_key: &str) 
     let mut in_section = false;
     for line in config.lines() {
         let line = line.trim();
-        if line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             in_section = wanted(section.trim());
             continue;
@@ -986,6 +983,52 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(read_bounded(&link, POINTER_LIMIT).is_err(), "a symlink");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_longer_than_it_says_is_still_read_up_to_the_limit() {
+        let grows = Path::new("/proc/self/status");
+        assert_eq!(fs::metadata(grows).unwrap().len(), 0);
+        let err = read_bounded(grows, 16).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn git_files_as_large_as_real_repositories_have_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path().join("common");
+        fs::create_dir_all(common.join("refs/heads")).unwrap();
+        let worktree = tmp.path().join("linked");
+        fs::create_dir(&worktree).unwrap();
+        let trailing = "\n".repeat(2000);
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}{trailing}", common.display()),
+        )
+        .unwrap();
+        assert!(git_dir(&worktree).is_some(), "a pointer of 2 KiB");
+
+        let sections = "[branch \"b\"]\n\tremote = origin\n".repeat(4000);
+        fs::write(
+            common.join("config"),
+            format!("{sections}[remote \"origin\"]\n\turl = git@github.com:acme/shop.git\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            origin_url(&common).as_deref(),
+            Some("git@github.com:acme/shop.git"),
+            "a config of 100 KiB"
+        );
+
+        let refs = "0123456789012345678901234567890123456789 refs/heads/old\n".repeat(40_000);
+        fs::write(
+            common.join("packed-refs"),
+            format!("{refs}0123456789012345678901234567890123456789 refs/heads/main\n"),
+        )
+        .unwrap();
+        assert!(!branch_is_gone(&common, "main"), "packed refs of 2 MiB");
+        assert!(branch_is_gone(&common, "fix/cart"));
     }
 
     #[test]
