@@ -1,4 +1,5 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 /// The port each project's unified origin is declared on (ADR 0008;
 /// requirements: 予約ポート).
@@ -47,9 +48,18 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
                     reserved.port, reserved.project, reserved.port
                 ),
                 (jiyu_api::Standing::Lost { to }, _) => format!(
-                    "port {} is declared by `{}` and by `{to}`, and `{to}` has it; give `{}` a \
-                     number of its own in `projects.{}.rewrite`",
-                    reserved.port, reserved.project, reserved.project, reserved.project
+                    "port {} is declared by `{}` and by `{to}`, and `{to}` {}; give `{}` a \
+                     number of its own in its approved project config's `[unified_origin] origin` \
+                     or `[projects.{}.rewrite] origin` in your own config",
+                    reserved.port,
+                    reserved.project,
+                    if crate::cli::held_for(servers, reserved.port, to) {
+                        "has it"
+                    } else {
+                        "declared it first"
+                    },
+                    reserved.project,
+                    reserved.project
                 ),
             };
             let held = matches!(reserved.standing, jiyu_api::Standing::Held) && beside.is_none();
@@ -72,17 +82,17 @@ pub(super) fn reserved_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
 /// The cause the daemon reports leads with what the user loses — jiyu can
 /// give out no URLs at all until the ports come back (ADR 0006, #106) — so
 /// this line carries that first and the holder after it.
-pub(super) fn ports_finding(status: jiyu_api::HealthStatus, state: State) -> Finding {
+pub(super) fn ports_finding(status: jiyu_api::HealthStatus, state: State, tld: crate::tld::Tld) -> Finding {
     if status.ok {
         return Finding {
-            title: "Standard ports",
+            title: Item::StandardPorts.title(),
             state,
-            detail: "serving https://<name>.localhost on ports 80 and 443".to_owned(),
+            detail: format!("serving https://<name>.{tld} on ports 80 and 443"),
             fix: None,
         };
     }
     Finding {
-        title: "Standard ports",
+        title: Item::StandardPorts.title(),
         state,
         detail: status.cause.unwrap_or_default(),
         fix: Some(Fix::Agent),
@@ -157,9 +167,48 @@ mod tests {
         // line says that rather than naming nobody.
         assert!(findings[2].detail.contains("another user"), "{findings:?}");
         assert!(findings[3].detail.contains("`shop` has it"), "{findings:?}");
+        assert!(findings[3].detail.contains(".rewrite"), "{findings:?}");
+        assert!(
+            findings[3].detail.contains("`[unified_origin] origin`"),
+            "{findings:?}"
+        );
         // None of the three is `--fix`'s: taking a port cuts off whatever
         // is talking to the process that has it.
         assert!(findings.iter().all(|f| f.fix.is_none()));
+    }
+
+    #[test]
+    fn a_lost_port_names_the_first_project_as_its_holder_only_when_jiyu_holds_it() {
+        let servers = jiyu_api::Servers {
+            reserved: vec![
+                jiyu_api::ReservedPort {
+                    port: 3000,
+                    project: "shop".into(),
+                    standing: jiyu_api::Standing::Free,
+                },
+                jiyu_api::ReservedPort {
+                    port: 3000,
+                    project: "admin".into(),
+                    standing: jiyu_api::Standing::Lost { to: "shop".into() },
+                },
+            ],
+            ..jiyu_api::Servers::default()
+        };
+        let findings = reserved_findings(&servers);
+        assert!(!findings[1].detail.contains("`shop` has it"), "{findings:?}");
+        assert!(
+            findings[1]
+                .detail
+                .contains("`admin` and by `shop`, and `shop` declared it first"),
+            "{findings:?}"
+        );
+        assert!(
+            findings[1].detail.contains(
+                "its approved project config's `[unified_origin] origin` or \
+                 `[projects.admin.rewrite] origin` in your own config"
+            ),
+            "{findings:?}"
+        );
     }
 
     #[test]
@@ -175,6 +224,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: "listening on the port held for the unified origin of `shop`".into(),
+                whose: jiyu_api::Whose::User,
             }],
             ..jiyu_api::Servers::default()
         };
@@ -190,7 +240,7 @@ mod tests {
         let mut failing = ports(false);
         let cause = format!("{}; {why}", failing.cause.take().unwrap());
         failing.cause = Some(cause.clone());
-        let named = ports_finding(failing, State::Failing);
+        let named = ports_finding(failing, State::Failing, crate::tld::Tld::LOCALHOST);
         assert_eq!(named.detail, cause);
         // What the user loses comes first: no URL works until the ports are
         // back (#106).
@@ -198,7 +248,17 @@ mod tests {
         assert_eq!(named.fix, Some(Fix::Agent));
 
         // A row that is not failing says what it serves, whatever its cause.
-        let working = ports_finding(ports(true), State::Ok);
+        let working = ports_finding(ports(true), State::Ok, crate::tld::Tld::LOCALHOST);
         assert!(!working.detail.contains("caddy"), "{}", working.detail);
+        assert_eq!(
+            working.detail,
+            "serving https://<name>.localhost on ports 80 and 443"
+        );
+    }
+
+    #[test]
+    fn the_working_standard_ports_line_names_the_tld_in_effect() {
+        let working = ports_finding(ports(true), State::Ok, "test".parse().unwrap());
+        assert_eq!(working.detail, "serving https://<name>.test on ports 80 and 443");
     }
 }

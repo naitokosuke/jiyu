@@ -28,9 +28,49 @@ pub fn normalize(raw: &str) -> String {
     }
 }
 
+pub fn is_label(label: &str) -> bool {
+    is_label_bytes(label.as_bytes())
+}
+
+pub fn count_labels(text: &str) -> Option<usize> {
+    count_label_bytes(text.as_bytes())
+}
+
+fn is_label_bytes(bytes: &[u8]) -> bool {
+    count_label_bytes(bytes) == Some(1)
+}
+
+fn count_label_bytes(bytes: &[u8]) -> Option<usize> {
+    let mut count = 1;
+    let mut len = 0;
+    let mut previous = b'.';
+    for &b in bytes {
+        if b == b'.' {
+            if len == 0 || previous == b'-' {
+                return None;
+            }
+            count += 1;
+            len = 0;
+        } else {
+            let allowed = b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+            if !allowed || (b == b'-' && (len == 0 || previous == b'-')) || len == MAX_LABEL_LEN {
+                return None;
+            }
+            len += 1;
+        }
+        previous = b;
+    }
+    (len > 0 && previous != b'-').then_some(count)
+}
+
 pub fn with_suffix(label: &str, n: u32) -> String {
     let mut out = [0u8; MAX_LABEL_LEN];
-    let len = with_suffix_into(label.as_bytes(), n, &mut out);
+    let mut len = with_suffix_into(label.as_bytes(), n, &mut out);
+    if out[..len] == *label.as_bytes() {
+        let mut digits = [0u8; 10];
+        let shorter = len.saturating_sub(2 + decimal(n, &mut digits).len());
+        len = with_suffix_into(&label.as_bytes()[..shorter], n, &mut out);
+    }
     ascii_string(&out[..len])
 }
 
@@ -104,17 +144,6 @@ fn ascii_string(bytes: &[u8]) -> String {
 mod verification {
     use super::*;
 
-    fn is_label(out: &[u8]) -> bool {
-        !out.is_empty()
-            && out.len() <= MAX_LABEL_LEN
-            && out
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-            && out[0] != b'-'
-            && out[out.len() - 1] != b'-'
-            && out.windows(2).all(|pair| pair != b"--")
-    }
-
     /// Longest input `normalize_yields_a_label` covers, in bytes. Every
     /// byte sequence up to this length is explored, valid UTF-8 or not.
     /// The 63-byte cut is out of reach at this size;
@@ -131,7 +160,7 @@ mod verification {
         let mut out = [0u8; MAX_LABEL_LEN];
         let n = normalize_into(&bytes[..len], &mut out);
 
-        assert!(n == 0 || is_label(&out[..n]));
+        assert!(n == 0 || is_label_bytes(&out[..n]));
     }
 
     /// How many bytes at the end of an input are left free around the
@@ -155,7 +184,7 @@ mod verification {
         let n = normalize_into(&bytes[..len], &mut out);
 
         assert!(n <= MAX_LABEL_LEN);
-        assert!(is_label(&out[..n]));
+        assert!(is_label_bytes(&out[..n]));
     }
 
     /// Largest suffix `with_suffix_fits_and_keeps_the_suffix` covers,
@@ -251,6 +280,63 @@ mod tests {
     }
 
     #[test]
+    fn a_label_is_what_normalizing_can_give() {
+        for label in ["a", "0", "a-b", "fix-cart2", &"a".repeat(MAX_LABEL_LEN)] {
+            assert!(is_label(label), "{label}");
+        }
+        for label in [
+            "",
+            &"a".repeat(MAX_LABEL_LEN + 1),
+            "-a",
+            "a-",
+            "-",
+            "a--b",
+            "A",
+            "Main",
+            "a.b",
+            "a_b",
+            "a b",
+            "caf\u{e9}",
+        ] {
+            assert!(!is_label(label), "{label}");
+        }
+    }
+
+    fn counted_by_splitting(text: &str) -> Option<usize> {
+        let labels: Vec<&str> = text.split('.').collect();
+        labels
+            .iter()
+            .all(|label| {
+                !label.is_empty()
+                    && label.len() <= MAX_LABEL_LEN
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && !label.contains("--")
+            })
+            .then_some(labels.len())
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn counting_labels_agrees_with_splitting_at_the_dots(text in "[a-zA-Z0-9.\\-/ ]{0,24}") {
+            proptest::prop_assert_eq!(count_labels(&text), counted_by_splitting(&text));
+        }
+    }
+
+    #[test]
+    fn labels_are_counted_only_when_every_one_is_a_label() {
+        assert_eq!(count_labels("a"), Some(1));
+        assert_eq!(count_labels("api.main.shop"), Some(3));
+        assert_eq!(count_labels("a.b.c.d.e"), Some(5));
+        for text in ["", ".", "a.", ".a", "a..b", "a.B", "a.-b", "a/b", "a.b c"] {
+            assert_eq!(count_labels(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn suffix_fits_within_63_bytes() {
         assert_eq!(with_suffix("main", 2), "main-2");
         assert_eq!(with_suffix("main", 0), "main-0");
@@ -259,6 +345,26 @@ mod tests {
         let suffixed = with_suffix(&long, 12);
         assert_eq!(suffixed.len(), 63);
         assert!(suffixed.ends_with("a-12"));
+    }
+
+    #[test]
+    fn a_suffix_never_gives_back_the_label_it_was_given() {
+        let at_63 = format!("{}-2", "a".repeat(61));
+        assert_eq!(with_suffix(&at_63, 2), format!("{}-2", "a".repeat(60)));
+        let at_62 = format!("{}-2", "a".repeat(60));
+        assert_eq!(with_suffix(&at_62, 2), format!("{}-2", "a".repeat(59)));
+        let ten = format!("{}-10", "a".repeat(60));
+        assert_eq!(with_suffix(&ten, 10), format!("{}-10", "a".repeat(59)));
+        let cut_at_hyphen = format!("{}-b-2", "a".repeat(59));
+        assert_eq!(with_suffix(&cut_at_hyphen, 2), format!("{}-2", "a".repeat(59)));
+        assert_eq!(with_suffix(&at_63, 3), format!("{}-3", "a".repeat(61)));
+
+        for base in [&at_63, &at_62, &ten, &cut_at_hyphen] {
+            let names: std::collections::BTreeSet<String> = std::iter::once(base.clone())
+                .chain((2..=20).map(|n| with_suffix(base, n)))
+                .collect();
+            assert_eq!(names.len(), 20, "{base}");
+        }
     }
 
     #[test]

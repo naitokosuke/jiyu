@@ -11,7 +11,7 @@ fail() {
 	exit 1
 }
 
-[ "$(uname -s)" = Darwin ] || fail "jiyu gives URLs on macOS only; on $(uname -s), build it from the source"
+[ "$(uname -s)" = Darwin ] || fail "the releases carry a binary for Apple Silicon Macs only; on $(uname -s), build jiyu from the source"
 [ "$(uname -m)" = arm64 ] || fail "there is a binary for Apple Silicon only; on $(uname -m), build it from the source"
 
 tmp=$(mktemp -d)

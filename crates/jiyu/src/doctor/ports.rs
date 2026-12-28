@@ -39,6 +39,7 @@ fn load() -> Refusal {
     path().map_or_default(|path| read_json_or_default(&path))
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
     let mut kept = load();
     refusal.unwrap_or_default().trim().clone_into(&mut kept.message);
@@ -88,7 +89,21 @@ fn holders(sockets: Vec<ListeningSocket>) -> Vec<ListeningSocket> {
         .collect()
 }
 
+pub(crate) fn held_by_this_user() -> Option<String> {
+    let sockets = jiyu_platform::listen::listening_tcp().unwrap_or_default();
+    name_holders(&holders(sockets)).0
+}
+
 fn explain(refusal: Option<&str>, holders: &[ListeningSocket]) -> String {
+    let (named, unseen) = name_holders(holders);
+    let mut parts: Vec<String> = named.into_iter().collect();
+    if !unseen.is_empty() {
+        parts.push(unexplained(refusal, &unseen));
+    }
+    parts.join("; ")
+}
+
+fn name_holders(holders: &[ListeningSocket]) -> (Option<String>, Vec<u16>) {
     // One entry per process, so a server holding both ports is named once.
     let mut named: Vec<(u32, String, Vec<u16>)> = Vec::new();
     let mut unseen: Vec<u16> = Vec::new();
@@ -103,23 +118,19 @@ fn explain(refusal: Option<&str>, holders: &[ListeningSocket]) -> String {
         }
     }
 
-    let mut parts: Vec<String> = Vec::new();
-    if !named.is_empty() {
-        let held: Vec<String> = named
-            .iter()
-            .map(|(pid, program, ports)| format!("{} held by {program} (pid {pid})", which(ports)))
-            .collect();
-        let whose = if named.len() == 1 {
-            "a process of yours"
-        } else {
-            "processes of yours"
-        };
-        parts.push(format!("{}, {whose}", held.join(", ")));
+    if named.is_empty() {
+        return (None, unseen);
     }
-    if !unseen.is_empty() {
-        parts.push(unexplained(refusal, &unseen));
-    }
-    parts.join("; ")
+    let held: Vec<String> = named
+        .iter()
+        .map(|(pid, program, ports)| format!("{} held by {program} (pid {pid})", which(ports)))
+        .collect();
+    let whose = if named.len() == 1 {
+        "a process of yours"
+    } else {
+        "processes of yours"
+    };
+    (Some(format!("{}, {whose}", held.join(", "))), unseen)
 }
 
 fn unexplained(refusal: Option<&str>, unseen: &[u16]) -> String {

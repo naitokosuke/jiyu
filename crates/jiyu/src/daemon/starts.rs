@@ -40,10 +40,6 @@ const KEEP: usize = 8;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Start {
     at: u64,
-    /// Whether the daemon that ended just before this one meant to end,
-    /// having handed over to a new binary (#109). launchd restarts only
-    /// after a failed exit, so a handover has to look like one to it; this
-    /// is what keeps it from looking like one here.
     #[serde(default)]
     planned: bool,
 }
@@ -51,8 +47,6 @@ struct Start {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Record {
     starts: Vec<Start>,
-    /// Set by the daemon that is about to hand over, read by the one that
-    /// takes its place.
     #[serde(default)]
     handover: bool,
 }
@@ -95,20 +89,24 @@ pub fn clear() {
     }
 }
 
-/// Says that the exit about to happen is a handover to a new binary, not a
-/// crash, so the start that follows is not counted as one (#109).
-///
-/// The daemon that replaces itself has to exit in a way launchd restarts,
-/// which is a failed exit — indistinguishable, from launchd's side, from a
-/// panic. Calling this immediately before that exit is what keeps a run of
-/// upgrades from reading here as a daemon that cannot stay up.
-pub fn note_handover() {
+pub fn note_planned_exit() {
     let Some(path) = path() else { return };
-    if let Err(err) = mark_handover_at(&path) {
+    if let Err(err) = mark_planned_exit_at(&path) {
         tracing::warn!(
             %err,
             file = %path.display(),
-            "could not note the handover; the start after it counts as a crash"
+            "could not note that this exit is planned; the start after it counts as a crash"
+        );
+    }
+}
+
+pub fn withdraw_planned_exit() {
+    let Some(path) = path() else { return };
+    if let Err(err) = withdraw_planned_exit_at(&path) {
+        tracing::warn!(
+            %err,
+            file = %path.display(),
+            "could not withdraw the note of a planned exit; the next crash counts as a planned start"
         );
     }
 }
@@ -117,7 +115,6 @@ fn record_at(path: &Path) -> Option<Crashing> {
     let mut record: Record = read_json_or_default(path);
     record.starts.push(Start {
         at: now(),
-        // A handover is noted once and spent by the start it leads to.
         planned: std::mem::take(&mut record.handover),
     });
     if let Some(extra) = record.starts.len().checked_sub(KEEP) {
@@ -132,9 +129,17 @@ fn record_at(path: &Path) -> Option<Crashing> {
     crashing
 }
 
-fn mark_handover_at(path: &Path) -> std::io::Result<()> {
+fn mark_planned_exit_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, true)
+}
+
+fn withdraw_planned_exit_at(path: &Path) -> std::io::Result<()> {
+    set_handover_at(path, false)
+}
+
+fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
     let mut record: Record = read_json_or_default(path);
-    record.handover = true;
+    record.handover = handover;
     write_json(path, &record)
 }
 
@@ -145,6 +150,9 @@ fn mark_handover_at(path: &Path) -> std::io::Result<()> {
 /// the middle of a crash loop does not make the crashes on either side of
 /// it any less of a loop.
 fn crashing(starts: &[Start]) -> Option<Crashing> {
+    if starts.last()?.planned {
+        return None;
+    }
     let crashes: Vec<u64> = starts
         .iter()
         .filter(|start| !start.planned)
@@ -249,6 +257,29 @@ mod tests {
     }
 
     #[test]
+    fn crashes_from_before_a_handover_do_not_stop_the_daemon_it_starts() {
+        let hours_ago = [
+            crash(0),
+            crash(80_000),
+            crash(80_005),
+            crash(80_010),
+            handover(86_400),
+        ];
+        assert_eq!(
+            crashing(&hours_ago),
+            None,
+            "the upgraded daemon is the start being judged, and it did not crash"
+        );
+
+        let just_now = [crash(1_000), crash(1_005), crash(1_010), handover(1_015)];
+        assert_eq!(
+            crashing(&just_now),
+            None,
+            "a handover is a start someone asked for, whatever came before it"
+        );
+    }
+
+    #[test]
     fn a_clock_that_went_backwards_is_not_evidence() {
         assert_eq!(crashing(&[crash(1_000), crash(1_010), crash(900)]), None);
     }
@@ -273,12 +304,42 @@ mod tests {
         let path = dir.path().join("starts.json");
 
         for _ in 0..=IN_A_ROW {
-            mark_handover_at(&path).unwrap();
+            mark_planned_exit_at(&path).unwrap();
             assert_eq!(record_at(&path), None, "a handover is not a crash");
         }
         let record: Record = read_json_or_default(&path);
         assert!(!record.handover);
         assert!(record.starts.iter().all(|start| start.planned));
+    }
+
+    #[test]
+    fn a_crash_after_a_planned_exit_is_still_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starts.json");
+
+        mark_planned_exit_at(&path).unwrap();
+        for _ in 0..IN_A_ROW {
+            assert_eq!(record_at(&path), None);
+        }
+        assert!(record_at(&path).is_some());
+    }
+
+    #[test]
+    fn a_withdrawn_handover_leaves_the_next_start_counted_as_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starts.json");
+
+        mark_planned_exit_at(&path).unwrap();
+        withdraw_planned_exit_at(&path).unwrap();
+        for _ in 1..IN_A_ROW {
+            assert_eq!(record_at(&path), None);
+        }
+        assert!(
+            record_at(&path).is_some(),
+            "the handover that never happened is not spent by a crash"
+        );
+        let record: Record = read_json_or_default(&path);
+        assert!(record.starts.iter().all(|start| !start.planned));
     }
 
     #[test]
@@ -341,7 +402,7 @@ mod file_contract {
     fn the_record_written_by_the_daemon_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("starts.json");
-        mark_handover_at(&path).unwrap();
+        mark_planned_exit_at(&path).unwrap();
         record_at(&path);
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let at = written["starts"][0]["at"].as_u64().expect("a start has a time");

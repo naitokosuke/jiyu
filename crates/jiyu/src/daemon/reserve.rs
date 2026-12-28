@@ -53,6 +53,8 @@ pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
     )))
 }
 
+const LOST_DECLARATION: &str = "two projects declare this unified origin and only the one declared first is given it; give the other another port in its approved project config's `[unified_origin] origin` or `[projects.<name>.rewrite] origin` in your own config, whichever declares it";
+
 impl Reservations {
     pub fn new(rows: Vec<ReservedPort>, proxy: Arc<jiyu_proxy::Proxy>) -> Self {
         Self {
@@ -120,6 +122,7 @@ impl Reservations {
             return Taking::Held;
         }
         if let Some(pid) = stop
+            && pid != std::process::id()
             && self.listens(port, pid).await
         {
             tracing::info!(port, pid, project = %row.project, "stopping the holder of a reserved port, as the user agreed");
@@ -175,11 +178,14 @@ pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
 /// that nothing listens on.
 pub async fn take(
     config: &crate::config::Config,
+    configs: &super::projects::Configs,
     approvals: &crate::approval::Approvals,
     proxy: &Arc<jiyu_proxy::Proxy>,
 ) -> Reservations {
     let reservations = Reservations::new(Vec::new(), proxy.clone());
-    reservations.add(declarations(config, approvals).await).await;
+    reservations
+        .add(declarations(config, configs, approvals).await)
+        .await;
     reservations
 }
 
@@ -190,6 +196,7 @@ pub async fn take(
 pub async fn follow(
     reservations: Reservations,
     mut config: crate::config::Watched,
+    mut configs: super::projects::Watched,
     mut approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
 ) {
     loop {
@@ -199,11 +206,19 @@ pub async fn follow(
                     return;
                 }
             }
+            changed = configs.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
             Ok(()) = config.changed() => {}
         }
         let approved = Arc::clone(&approvals.borrow_and_update());
+        let read = Arc::clone(&configs.borrow_and_update());
         let settings = Arc::clone(&config.borrow_and_update());
-        reservations.add(declarations(&settings, &approved).await).await;
+        reservations
+            .add(declarations(&settings, &read, &approved).await)
+            .await;
     }
 }
 
@@ -211,21 +226,25 @@ pub async fn follow(
 /// the order they were approved (requirements: 予約ポート).
 async fn declarations(
     config: &crate::config::Config,
+    configs: &super::projects::Configs,
     approvals: &crate::approval::Approvals,
 ) -> Vec<Declaration> {
     let own: Vec<(String, String)> = jiyu_core::reserve::own(&config.rewrites()).collect();
-    let approvals = approvals.clone();
+    let mut by_time: Vec<_> = approvals.approvals.iter().collect();
+    by_time.sort_by_key(|approval| approval.at);
+    let origins: Vec<(std::path::PathBuf, String)> = by_time
+        .into_iter()
+        .filter_map(|approval| {
+            let root = &approval.project.root;
+            let settings = configs.approved(root, approvals)?;
+            let origin = settings.unified_origin.as_ref()?.origin.clone()?;
+            Some((root.clone(), origin))
+        })
+        .collect();
     let approved = tokio::task::spawn_blocking(move || {
-        let mut by_time: Vec<_> = approvals.approvals.iter().collect();
-        by_time.sort_by_key(|approval| approval.at);
-        by_time
+        origins
             .into_iter()
-            .filter_map(|approval| {
-                let root = &approval.project.root;
-                let file = crate::approval::approved(&approvals, root)?;
-                let origin = crate::config::ProjectConfig::of(&file).unified_origin.origin?;
-                Some((project_name(root), origin))
-            })
+            .map(|(root, origin)| (project_name(&root), origin))
             .collect::<Vec<_>>()
     })
     .await
@@ -267,7 +286,7 @@ impl Reservations {
                     port,
                     %project,
                     holder = %to,
-                    "two projects declare this unified origin; the one declared first holds it, so give the other another port in the `origin` of its `[unified_origin]`"
+                    "{LOST_DECLARATION}"
                 );
                 Standing::Lost { to }
             } else {
@@ -322,16 +341,22 @@ async fn claim(list: &List, port: u16) -> Result<Vec<TcpListener>, Option<Holder
     }
 }
 
-/// Both loopbacks or neither: a reservation on one of them leaves the
-/// other to a dev server, and then which of the two answers is the
-/// browser's to decide (ADR 0008). The `?` drops whatever was bound first,
-/// which releases it.
 async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     for addr in loopbacks(port) {
-        listeners.push(TcpListener::bind(addr).await?);
+        match TcpListener::bind(addr).await {
+            Ok(listener) => listeners.push(listener),
+            Err(err) if addr.is_ipv6() && no_ipv6_loopback(&err) => {
+                tracing::debug!(port, %err, "this machine has no ::1, so the port is held on 127.0.0.1 alone");
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(listeners)
+}
+
+fn no_ipv6_loopback(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL))
 }
 
 fn loopbacks(port: u16) -> [SocketAddr; 2] {
@@ -405,6 +430,50 @@ async fn listed(list: &List) -> Listed {
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[test]
+    fn a_lost_declaration_points_to_both_places_a_unified_origin_is_declared() {
+        assert!(LOST_DECLARATION.contains("approved project config's `[unified_origin] origin`"));
+        assert!(LOST_DECLARATION.contains("`[projects.<name>.rewrite] origin` in your own config"));
+        assert!(!LOST_DECLARATION.contains("holds it"));
+    }
+
+    #[test]
+    fn only_a_missing_ipv6_loopback_lets_one_loopback_stand_for_both() {
+        for errno in [libc::EAFNOSUPPORT, libc::EADDRNOTAVAIL] {
+            assert!(no_ipv6_loopback(&std::io::Error::from_raw_os_error(errno)));
+        }
+        for errno in [libc::EADDRINUSE, libc::EACCES] {
+            assert!(!no_ipv6_loopback(&std::io::Error::from_raw_os_error(errno)));
+        }
+        assert!(!no_ipv6_loopback(&std::io::Error::other("no errno")));
+    }
+
+    #[tokio::test]
+    async fn both_loopbacks_are_held_where_there_are_two_and_one_where_there_is_one() {
+        let ipv6 = match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            Ok(_) => true,
+            Err(err) if no_ipv6_loopback(&err) => false,
+            Err(err) => panic!("binding ::1 failed in another way: {err}"),
+        };
+        let mut attempts = 0;
+        let (port, held) = loop {
+            attempts += 1;
+            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            match bind(port).await {
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && attempts < 50 => {}
+                held => break (port, held.unwrap()),
+            }
+        };
+        let addrs: Vec<SocketAddr> = held.iter().map(|l| l.local_addr().unwrap()).collect();
+        assert_eq!(addrs[0], SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        assert_eq!(addrs.len(), if ipv6 { 2 } else { 1 }, "{addrs:?}");
+    }
 
     #[tokio::test]
     async fn a_port_already_taken_is_left_where_it_is() {
@@ -591,16 +660,23 @@ mod tests {
         let config = crate::config::Config::default();
         let mut approvals = crate::approval::Approvals::default();
         let proxy = no_proxy();
-        let reservations = take(&config, &approvals, &proxy).await;
+        let read = |approvals: &crate::approval::Approvals| {
+            super::super::projects::Configs::read(roots.clone(), approvals, crate::approval::read)
+        };
+        let reservations = take(&config, &read(&approvals), &approvals, &proxy).await;
         assert!(
             reservations.rows().is_empty(),
             "a config nobody approved declares nothing"
         );
 
         approvals.approve(crate::approval::read(&roots[0]).unwrap().project, 1);
-        reservations.add(declarations(&config, &approvals).await).await;
+        reservations
+            .add(declarations(&config, &read(&approvals), &approvals).await)
+            .await;
         approvals.approve(crate::approval::read(&roots[1]).unwrap().project, 2);
-        reservations.add(declarations(&config, &approvals).await).await;
+        reservations
+            .add(declarations(&config, &read(&approvals), &approvals).await)
+            .await;
 
         let rows = reservations.rows();
         assert_eq!(rows.len(), 2, "{rows:?}");
@@ -658,6 +734,26 @@ mod tests {
         let reservations = declared(port).listing(failing());
         assert_eq!(reservations.take(port, None).await, Taking::InUse { by: None });
         assert_eq!(reservations.rows()[0].standing, Standing::Taken { by: None });
+    }
+
+    #[tokio::test]
+    async fn the_daemon_never_stops_itself_to_take_a_port() {
+        let port = 1;
+        let own = std::process::id();
+        let list: List = Arc::new(move || {
+            Ok(vec![ListeningSocket {
+                pid: own,
+                process_name: "jiyu".into(),
+                executable: "/usr/local/bin/jiyu".into(),
+                addr: (Ipv4Addr::LOCALHOST, port).into(),
+            }])
+        });
+        let reservations = declared(port).listing(list);
+        let taking = reservations.take(port, Some(own)).await;
+        assert!(
+            matches!(&taking, Taking::InUse { by: Some(by) } if by.pid == own),
+            "{taking:?}"
+        );
     }
 
     #[tokio::test]

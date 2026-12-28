@@ -1,6 +1,3 @@
-//! What the proxy decides about a request and its answer, with nothing of
-//! hyper in it (docs/design/README.md, プロキシ, 転送).
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::rewrite::Rewrite;
@@ -8,12 +5,16 @@ use crate::rewrite::Rewrite;
 pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Option<SocketAddr> {
     let mut v4 = false;
     let mut v6 = false;
+    let mut loopback = None;
     let mut first = None;
     for ip in addrs {
         first.get_or_insert(ip);
         match ip {
-            IpAddr::V4(ip) if ip.is_loopback() || ip.is_unspecified() => v4 = true,
+            IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST || ip.is_unspecified() => v4 = true,
             IpAddr::V6(ip) if ip.is_loopback() || ip.is_unspecified() => v6 = true,
+            IpAddr::V4(ip) if ip.is_loopback() => {
+                loopback.get_or_insert(IpAddr::V4(ip));
+            }
             _ => {}
         }
     }
@@ -22,7 +23,7 @@ pub fn connect_address(port: u16, addrs: impl IntoIterator<Item = IpAddr>) -> Op
     } else if v6 {
         Ipv6Addr::LOCALHOST.into()
     } else {
-        first?
+        loopback.or(first)?
     };
     Some(SocketAddr::new(ip, port))
 }
@@ -34,32 +35,38 @@ pub fn is_navigation(sec_fetch_mode: Option<&str>, accept: Option<&str>) -> bool
     }
 }
 
-/// The host of an origin or a URL as a browser writes it in `Origin` or
-/// `Referer`, lowercased and without its port, or `None` for anything
-/// that is not one.
-///
-/// This is how the proxy asks whether a request came from a page jiyu
-/// itself serves: `https://api.main.shop.localhost/cart?x=1` is
-/// `api.main.shop.localhost`.
 pub fn origin_host(url: &str) -> Option<String> {
-    let host = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let host = host.split('/').next().unwrap_or(host);
-    let host = match host.rsplit_once(':') {
-        // A port, not the tail of an IPv6 address.
-        Some((before, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => before,
-        _ => host,
-    };
+    let (_, host, _) = split_origin(url)?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// The header a request came from, as far as a rewrite is concerned: the
-/// `Origin` where the browser sent one, else the `Referer`. A stylesheet, a
-/// font, an image, a plain script and an ordinary navigation carry only
-/// the latter, and those are exactly the requests an API that allow-lists
-/// by `Referer` sees. A request with neither — curl, server-to-server —
-/// has no provenance, and no rewrite.
+pub fn page_host(url: &str, serves_http_on: impl Fn(u16) -> bool) -> Option<String> {
+    let (https, _, port) = split_origin(url)?;
+    let host = origin_host(url)?;
+    if https {
+        return Some(host);
+    }
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => 80,
+    };
+    serves_http_on(port).then_some(host)
+}
+
+fn split_origin(url: &str) -> Option<(bool, &str, Option<&str>)> {
+    let (https, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, url.strip_prefix("http://")?),
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    Some(match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (https, host, Some(port))
+        }
+        _ => (https, authority, None),
+    })
+}
+
 pub fn provenance<'a>(origin: Option<&'a str>, referer: Option<&'a str>) -> Option<&'a str> {
     origin.or(referer)
 }
@@ -70,13 +77,6 @@ pub enum Header {
     Referer,
 }
 
-/// What a rewrite presents to the upstream in place of what the browser
-/// sent.
-///
-/// The values are reached only through [`Presented::apply`], which hands
-/// back the [`Record`] of what changed. A path that presents a rewrite and
-/// does not record it cannot be written: the record is what `apply`
-/// returns, and it must be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Presented {
     record: Record,
@@ -86,15 +86,8 @@ pub struct Presented {
 pub enum Outcome {
     NotSent,
     Kept(String),
-    Changed {
-        sent: String,
-        presented: String,
-    },
-    /// Presented where the browser sent nothing, which only a unified
-    /// origin does ([`crate::unified`]).
-    Added {
-        presented: String,
-    },
+    Changed { sent: String, presented: String },
+    Added { presented: String },
 }
 
 impl Outcome {
@@ -117,9 +110,6 @@ impl Outcome {
     }
 }
 
-/// What a rewrite did to one request, for the log: both headers, so that
-/// the line tells a header that was never sent from one that was sent and
-/// kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "a request that was changed is recorded; drop this only after writing it"]
 pub struct Record {
@@ -142,14 +132,6 @@ impl Record {
     }
 }
 
-/// What to present to the upstream, or `None` when the rewrite leaves the
-/// request as it is.
-///
-/// Only a header the browser sent is replaced: adding a `Referer` the
-/// browser withheld would tell the upstream something that is not so.
-/// Each of the two is decided on its own, so a project that pins only the
-/// `Referer` changes a request that carries an `Origin` too, and one that
-/// carries no `Origin` at all.
 pub fn present(
     rewrite: &Rewrite,
     sent_origin: Option<&str>,
@@ -176,21 +158,12 @@ impl Presented {
     }
 }
 
-/// How to put the browser's own origin back into an answer the upstream
-/// gave to another origin, so that the browser accepts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reflection {
     pub allow_origin: String,
-    /// Whether `Vary: Origin` has to be added: the answer now depends on
-    /// the origin that asked, and must not be cached for another one.
     pub add_vary: bool,
 }
 
-/// What to change in an answer, or `None` when nothing is: only an answer
-/// that already allows an origin is touched, because an upstream that
-/// allows none still allows none.
-///
-/// `vary` is every field the answer's `Vary` headers list.
 pub fn reflect<'a>(
     browser_origin: &str,
     allows_an_origin: bool,
@@ -208,20 +181,6 @@ pub fn reflect<'a>(
     })
 }
 
-/// The `Cache-Control` a dev server's answer to a page is given, or `None`
-/// when it is left as it is.
-///
-/// A dev server's pages are not meant to outlive it. One that says nothing
-/// of caching — `python3 -m http.server` sends `Last-Modified` alone — is
-/// kept by the browser's heuristic, and the page opened again after the
-/// dev server stopped comes from that cache instead of the waiting page
-/// (#271). `no-cache` has the browser ask jiyu each time, and an answer
-/// that carries `ETag` or `Last-Modified` is still revalidated to a 304.
-/// An answer that says how it may be cached, with `Cache-Control` or
-/// `Expires`, says what its dev server meant, and is not touched
-/// (ADR 0014).
-///
-/// `fields` is the name of every header the answer carries.
 pub fn revalidation<'a>(navigation: bool, mut fields: impl Iterator<Item = &'a str>) -> Option<&'static str> {
     (navigation && !fields.any(says_how_to_keep)).then_some("no-cache")
 }
@@ -230,19 +189,12 @@ fn says_how_to_keep(field: &str) -> bool {
     field.eq_ignore_ascii_case("cache-control") || field.eq_ignore_ascii_case("expires")
 }
 
-/// What a preflight asks to send.
 #[derive(Clone, Copy, Debug)]
 pub struct Preflight<'a> {
     pub method: &'a str,
     pub headers: Option<&'a str>,
 }
 
-/// The CORS headers jiyu answers a preflight with, or sets on an answer,
-/// for a name whose approved project config allows CORS (ADR 0038): the
-/// page's own origin, with credentials, and what the preflight asked for.
-///
-/// Like [`Presented`], the headers are reached only through
-/// [`Allowance::apply`], which hands back what was granted for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Allowance {
     headers: Vec<(&'static str, String)>,
@@ -351,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn a_listener_on_another_loopback_address_is_reached_there() {
+        let other: IpAddr = "127.0.0.2".parse().unwrap();
+        let lan: IpAddr = "10.0.0.5".parse().unwrap();
+        assert_eq!(
+            connect_address(3000, [other]),
+            Some("127.0.0.2:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [lan, other]),
+            Some("127.0.0.2:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [other, Ipv4Addr::LOCALHOST.into()]),
+            Some("127.0.0.1:3000".parse().unwrap())
+        );
+        assert_eq!(
+            connect_address(3000, [other, Ipv6Addr::LOCALHOST.into()]),
+            Some("[::1]:3000".parse().unwrap())
+        );
+    }
+
+    #[test]
     fn the_host_of_an_origin_or_a_referer() {
         assert_eq!(
             origin_host("https://api.main.shop.localhost/cart?x=1").as_deref(),
@@ -364,6 +338,51 @@ mod tests {
         assert_eq!(origin_host("http://[::1]/").as_deref(), Some("[::1]"));
         assert_eq!(origin_host("null"), None);
         assert_eq!(origin_host("https://"), None);
+    }
+
+    #[test]
+    fn a_page_on_https_is_jiyus_on_any_port() {
+        let none = |_: u16| false;
+        assert_eq!(
+            page_host("https://Main.Shop.localhost", none).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("https://main.shop.localhost:8443/cart", none).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("https://", none), None);
+        assert_eq!(page_host("null", |_| true), None);
+        assert_eq!(page_host("ftp://main.shop.localhost", |_| true), None);
+    }
+
+    #[test]
+    fn a_page_on_plain_http_is_jiyus_only_on_a_port_jiyu_serves_pages_on() {
+        let on_8480 = |port: u16| port == 8480;
+        assert_eq!(
+            page_host("http://Main.Shop.localhost:8480", on_8480).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("http://main.shop.localhost:8480/cart?x=1", on_8480).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("http://main.shop.localhost:9999", on_8480), None);
+        assert_eq!(page_host("http://main.shop.localhost", on_8480), None);
+        assert_eq!(page_host("http://main.shop.localhost:99999", |_| true), None);
+        assert_eq!(page_host("http://:8480", on_8480), None);
+
+        let on_80 = |port: u16| port == 80;
+        assert_eq!(
+            page_host("http://main.shop.localhost/", on_80).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(
+            page_host("http://main.shop.localhost:80", on_80).as_deref(),
+            Some("main.shop.localhost")
+        );
+        assert_eq!(page_host("http://[::1]", on_80).as_deref(), Some("[::1]"));
+        assert_eq!(page_host("http://[::1]:8480", on_80), None);
     }
 
     #[test]

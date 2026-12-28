@@ -16,8 +16,10 @@ pub enum TrustError {
     Unsupported(String),
     #[error("running `security` failed: {0}")]
     Spawn(#[from] std::io::Error),
-    #[error("`sudo security add-trusted-cert` did not succeed ({0})")]
-    Refused(std::process::ExitStatus),
+    #[error("`sudo security {0}` did not succeed ({1})")]
+    Refused(&'static str, std::process::ExitStatus),
+    #[error("`security` printed a \"{0}\" certificate with no SHA-1 fingerprint to delete it by")]
+    Unfingerprinted(String),
 }
 
 pub const SYSTEM_KEYCHAIN: &str = "/Library/Keychains/System.keychain";
@@ -60,13 +62,19 @@ pub fn register(certificate: &[u8]) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported("jiyu's root CA".to_owned()));
     }
-    let status = crate::feed(&mut registration(), certificate)?;
+    fed(&mut registration(), certificate, "add-trusted-cert")
+}
+
+fn fed(command: &mut Command, input: &[u8], action: &'static str) -> Result<(), TrustError> {
+    let status = crate::feed(command, input)?;
     if status.success() {
         Ok(())
     } else {
-        Err(TrustError::Refused(status))
+        Err(TrustError::Refused(action, status))
     }
 }
+
+const DELETE: &str = "delete-certificate";
 
 /// Built from the command jiyu runs rather than written out beside it: the
 /// two have to stay the same command, and the policy in it has already
@@ -92,36 +100,56 @@ fn quoted(word: &str) -> String {
 
 /// The trust setting is keyed on the certificate, so it is removed first;
 /// deleting the certificate alone would leave a setting pointing at nothing.
-pub fn unregister(root: Option<&Path>, common_name: &str) -> Result<(), TrustError> {
+pub fn unregister(common_name: &str) -> Result<(), TrustError> {
     if !is_supported() {
         return Err(TrustError::Unsupported(common_name.to_owned()));
     }
-    if let Some(root) = root.filter(|root| root.exists()) {
-        untrust_command(root).status()?;
-    }
-    for hash in installed(common_name) {
-        let status = delete_command(&hash).status()?;
-        if !status.success() {
-            return Err(TrustError::Refused(status));
-        }
+    for (hash, certificate) in found(common_name)? {
+        let untrusted = fed(
+            &mut untrust_command(),
+            format!("{certificate}\n").as_bytes(),
+            "remove-trusted-cert",
+        );
+        removed(untrusted, || {
+            let status = delete_command(&hash).status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(TrustError::Refused(DELETE, status))
+            }
+        })?;
     }
     Ok(())
+}
+
+fn removed(
+    untrusted: Result<(), TrustError>,
+    delete: impl FnOnce() -> Result<(), TrustError>,
+) -> Result<(), TrustError> {
+    match (untrusted, delete()) {
+        (_, Ok(())) => Ok(()),
+        (Err(err), Err(_)) | (Ok(()), Err(err)) => Err(err),
+    }
 }
 
 /// There can be several: re-making the CA leaves the old ones behind.
 /// Removing by fingerprint takes exactly the certificates that are there,
 /// rather than trusting a name to mean one thing.
-pub fn installed(common_name: &str) -> Vec<String> {
+pub fn installed(common_name: &str) -> Result<Vec<String>, TrustError> {
+    Ok(found(common_name)?.into_iter().map(|(hash, _)| hash).collect())
+}
+
+fn found(common_name: &str) -> Result<Vec<(String, String)>, TrustError> {
     if !is_supported() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(output) = find_command(common_name).output() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     named_exactly(&String::from_utf8_lossy(&output.stdout), common_name)
 }
 
-fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
+fn named_exactly(printed: &str, common_name: &str) -> Result<Vec<(String, String)>, TrustError> {
     fingerprinted(printed)
         .filter(|(_, block)| {
             x509_parser::pem::parse_x509_pem(block.as_bytes()).is_ok_and(|(_, pem)| {
@@ -135,11 +163,14 @@ fn named_exactly(printed: &str, common_name: &str) -> Vec<String> {
                 })
             })
         })
-        .map(|(hash, _)| hash.to_owned())
+        .map(|(hash, block)| {
+            hash.map(|hash| (hash.to_owned(), block.to_owned()))
+                .ok_or_else(|| TrustError::Unfingerprinted(common_name.to_owned()))
+        })
         .collect()
 }
 
-fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
+fn fingerprinted(printed: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
     printed.split_inclusive(END).filter_map(|block| {
@@ -147,9 +178,10 @@ fn fingerprinted(printed: &str) -> impl Iterator<Item = (&str, &str)> {
         let hash = before
             .lines()
             .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
-            .next_back()?
-            .trim();
-        (!hash.is_empty()).then_some((hash, certificate.trim()))
+            .next_back()
+            .map(str::trim)
+            .filter(|hash| !hash.is_empty());
+        Some((hash, certificate.trim()))
     })
 }
 
@@ -161,18 +193,6 @@ const STDIN: &str = "/dev/stdin";
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
-/// On Linux, the distribution's bundle. On macOS there are two sources and
-/// Apple's root store is taken as it stands. The alternative,
-/// `/etc/ssl/cert.pem`, is a narrower file but a stale one: measured on
-/// macOS 27 it held 128 certificates against the store's 158, and the 30 it
-/// lacked were not only Apple's code-signing and S/MIME roots but current
-/// TLS roots — GTS Root R1 to R4, ISRG Root X2, `GlobalSign` Root R46 and
-/// The keychain search list — the login keychain and the System keychain —
-/// is where CAs the user added live, which is why ADR 0009 reads it at all.
-/// So each of them is put to the OS's own question instead
-/// ([`is_trusted`]), and only what the OS will vouch for as a TLS root is
-/// kept. That answer honours a Never Trust set in Keychain Access, which no
-/// PEM file can carry.
 pub fn system_certificates() -> std::io::Result<String> {
     const BUNDLES: [&str; 3] = [
         "/etc/ssl/certs/ca-certificates.crt",
@@ -181,7 +201,11 @@ pub fn system_certificates() -> std::io::Result<String> {
     ];
     if cfg!(target_os = "macos") {
         let mut anchors = Anchors::default();
-        anchors.extend(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?);
+        let refused = refused(trust_settings()?);
+        let store = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?;
+        for root in not_refused(&store, &refused) {
+            anchors.add(root);
+        }
         for candidate in certificates(&find_certificates(&[])?) {
             if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
                 anchors.add(candidate);
@@ -198,6 +222,56 @@ pub fn system_certificates() -> std::io::Result<String> {
         std::io::ErrorKind::NotFound,
         "no system CA bundle found",
     ))
+}
+
+type TrustSettings = Vec<(Vec<u8>, bool)>;
+
+#[cfg(target_os = "macos")]
+fn trust_settings() -> std::io::Result<[TrustSettings; 2]> {
+    use security_framework::trust_settings::Domain;
+    Ok([domain_settings(Domain::User)?, domain_settings(Domain::Admin)?])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trust_settings() -> std::io::Result<[TrustSettings; 2]> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "macos")]
+fn domain_settings(domain: security_framework::trust_settings::Domain) -> std::io::Result<TrustSettings> {
+    use security_framework::trust_settings::{TrustSettings as Settings, TrustSettingsForCertificate};
+    let settings = Settings::new(domain);
+    let certificates = settings.iter().map_err(std::io::Error::other)?;
+    Ok(certificates
+        .filter_map(|certificate| {
+            let refused = match settings.tls_trust_settings_for_certificate(&certificate) {
+                Ok(answer) => matches!(answer?, TrustSettingsForCertificate::Deny),
+                Err(_) => true,
+            };
+            Some((certificate.to_der(), refused))
+        })
+        .collect())
+}
+
+fn refused(domains: [TrustSettings; 2]) -> std::collections::HashSet<Vec<u8>> {
+    let mut answers = std::collections::HashMap::new();
+    for (certificate, refused) in domains.into_iter().flatten() {
+        answers.entry(certificate).or_insert(refused);
+    }
+    answers
+        .into_iter()
+        .filter_map(|(certificate, refused)| refused.then_some(certificate))
+        .collect()
+}
+
+fn not_refused<'a>(
+    store: &'a str,
+    refused: &std::collections::HashSet<Vec<u8>>,
+) -> impl Iterator<Item = &'a str> {
+    certificates(store).filter(|root| {
+        x509_parser::pem::parse_x509_pem(root.as_bytes())
+            .is_ok_and(|(_, pem)| !refused.contains(&pem.contents))
+    })
 }
 
 pub fn bundle(anchors: &str, extra: &str) -> String {
@@ -305,13 +379,13 @@ fn register_command(root: &Path) -> Command {
     command
 }
 
-fn untrust_command(root: &Path) -> Command {
+fn untrust_command() -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("/usr/bin/security")
         .arg("remove-trusted-cert")
         .arg("-d")
-        .arg(root);
+        .arg(STDIN);
     command
 }
 
@@ -321,7 +395,7 @@ fn delete_command(hash: &str) -> Command {
     let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("/usr/bin/security")
-        .arg("delete-certificate")
+        .arg(DELETE)
         .args(["-Z", hash, "-t"])
         .arg(SYSTEM_KEYCHAIN);
     command
@@ -343,16 +417,11 @@ mod tests {
 
     #[test]
     fn takes_the_trust_setting_out_before_the_certificate() {
-        let untrust = untrust_command(Path::new("/data/ca/root.pem"));
+        let untrust = untrust_command();
         assert_eq!(untrust.get_program(), "/usr/bin/sudo");
         assert_eq!(
             args(&untrust),
-            [
-                "/usr/bin/security",
-                "remove-trusted-cert",
-                "-d",
-                "/data/ca/root.pem"
-            ]
+            ["/usr/bin/security", "remove-trusted-cert", "-d", "/dev/stdin"]
         );
 
         // By fingerprint, not by name: a name can stand for several
@@ -402,11 +471,36 @@ mod tests {
         let inside = include_str!("../testdata/inside.pem");
         let printed = format!(
             "SHA-256 hash: 01\nSHA-1 hash: 0A\n{longer}SHA-256 hash: 02\nSHA-1 hash: 0B\n{ours}\
-             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{ours}SHA-1 hash: \n{ours}"
+             SHA-1 hash: 0C\n{inside}SHA-1 hash: 0D\n{ours}{longer}"
         );
-        assert_eq!(named_exactly(&printed, "jiyu Local Root CA"), ["0B", "0D"]);
-        assert!(named_exactly(&printed, "jiyu Local Root").is_empty());
-        assert!(named_exactly(ours, "jiyu Local Root CA").is_empty());
+        let found = named_exactly(&printed, "jiyu Local Root CA").unwrap();
+        let hashes: Vec<_> = found.iter().map(|(hash, _)| hash.as_str()).collect();
+        assert_eq!(hashes, ["0B", "0D"]);
+        assert!(found.iter().all(|(_, block)| block == ours.trim()));
+        assert!(named_exactly(&printed, "jiyu Local Root").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_root_printed_without_its_fingerprint_is_an_error_rather_than_nothing_to_delete() {
+        let ours = include_str!("../testdata/ours.pem");
+        for printed in [
+            ours.to_owned(),
+            format!("SHA-1 hash: 0B\n{ours}SHA-1 hash: \n{ours}"),
+        ] {
+            assert!(
+                matches!(
+                    named_exactly(&printed, "jiyu Local Root CA"),
+                    Err(TrustError::Unfingerprinted(name)) if name == "jiyu Local Root CA"
+                ),
+                "{printed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_certificate_of_another_name_without_a_fingerprint_is_not_an_error() {
+        let longer = include_str!("../testdata/longer.pem");
+        assert!(named_exactly(longer, "jiyu Local Root CA").unwrap().is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -425,7 +519,12 @@ mod tests {
             .unwrap()
             .trim()
             .to_owned();
-        assert_eq!(named_exactly(&printed, "ISRG Root X1"), [hash]);
+        let found: Vec<_> = named_exactly(&printed, "ISRG Root X1")
+            .unwrap()
+            .into_iter()
+            .map(|(hash, _)| hash)
+            .collect();
+        assert_eq!(found, [hash]);
     }
 
     #[test]
@@ -433,6 +532,68 @@ mod tests {
         let args = crate::args(&registration());
         assert!(args.contains(&"add-trusted-cert".to_owned()), "{args:?}");
         assert_eq!(args.last().map(String::as_str), Some(STDIN));
+    }
+
+    #[test]
+    fn the_untrusted_root_reaches_security_on_a_pipe_rather_than_in_a_file() {
+        let args = crate::args(&untrust_command());
+        assert!(args.contains(&"remove-trusted-cert".to_owned()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some(STDIN));
+        assert!(
+            !args.iter().any(|arg| Path::new(arg)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pem"))),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_certificate_left_without_trust_settings_is_still_deleted_and_the_first_refusal_is_named() {
+        use std::os::unix::process::ExitStatusExt;
+        let refused = |step| {
+            Err(TrustError::Refused(
+                step,
+                std::process::ExitStatus::from_raw(1 << 8),
+            ))
+        };
+        let mut deleted = false;
+        assert!(
+            removed(refused("remove-trusted-cert"), || {
+                deleted = true;
+                Ok(())
+            })
+            .is_ok()
+        );
+        assert!(
+            deleted,
+            "a certificate with no trust settings left is still deleted"
+        );
+        assert!(matches!(
+            removed(refused("remove-trusted-cert"), || refused(DELETE)),
+            Err(TrustError::Refused("remove-trusted-cert", _))
+        ));
+        assert!(matches!(
+            removed(Ok(()), || refused(DELETE)),
+            Err(TrustError::Refused(DELETE, _))
+        ));
+        assert!(removed(Ok(()), || Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_step_that_exits_non_zero_is_refused_and_named() {
+        let mut failing = Command::new("/bin/sh");
+        failing.args(["-c", "cat > /dev/null; exit 3"]);
+        let err = fed(&mut failing, b"certificate\n", "remove-trusted-cert").unwrap_err();
+        assert!(
+            matches!(err, TrustError::Refused("remove-trusted-cert", status) if status.code() == Some(3))
+        );
+        assert!(
+            err.to_string().contains("`sudo security remove-trusted-cert`"),
+            "{err}"
+        );
+        let mut passing = Command::new("/bin/sh");
+        passing.args(["-c", "cat > /dev/null"]);
+        assert!(fed(&mut passing, b"certificate\n", "remove-trusted-cert").is_ok());
     }
 
     #[test]
@@ -516,6 +677,52 @@ mod tests {
         assert_eq!(certificates(&text).collect::<Vec<_>>(), [ONE, TWO]);
         assert_eq!(certificates("").count(), 0);
         assert_eq!(certificates("nothing here\n").count(), 0);
+    }
+
+    fn der(pem: &str) -> Vec<u8> {
+        x509_parser::pem::parse_x509_pem(pem.as_bytes())
+            .unwrap()
+            .1
+            .contents
+    }
+
+    #[test]
+    fn a_system_root_marked_never_trust_stays_out_and_the_rest_are_kept() {
+        let ours = include_str!("../testdata/ours.pem").trim();
+        let inside = include_str!("../testdata/inside.pem").trim();
+        let longer = include_str!("../testdata/longer.pem").trim();
+        let store = format!("{ours}\n{inside}\n{longer}\n");
+        let kept = |refused| not_refused(&store, &refused).collect::<Vec<_>>();
+        assert_eq!(kept(refused([vec![], vec![]])), [ours, inside, longer]);
+        assert_eq!(
+            kept(refused([vec![(der(ours), true)], vec![(der(longer), true)]])),
+            [inside]
+        );
+        assert_eq!(
+            kept(refused([vec![(der(ours), false)], vec![(der(inside), false)]])),
+            [ours, inside, longer]
+        );
+    }
+
+    #[test]
+    fn the_users_own_trust_setting_wins_over_the_administrators() {
+        let (one, two) = (vec![1], vec![2]);
+        let user = vec![(one.clone(), false), (two.clone(), true)];
+        let admin = vec![(one, true), (two.clone(), false)];
+        assert_eq!(refused([user, admin]), [two].into());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apples_root_store_reaches_the_bundle_but_for_what_the_trust_settings_refuse() {
+        let refused = refused(trust_settings().unwrap());
+        let store = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN]).unwrap();
+        let mut anchors = Anchors::default();
+        anchors.extend(&system_certificates().unwrap());
+        assert!(certificates(&store).count() > 100);
+        for root in certificates(&store) {
+            assert_eq!(anchors.holds(root), !refused.contains(&der(root)), "{root}");
+        }
     }
 
     #[test]

@@ -1,12 +1,8 @@
-//! Holding back changes until they have lasted long enough, so short-lived
-//! processes and flapping listeners do not assign and remove URLs.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::candidate::ServerId;
 
-/// How long a change must last before it is reported (ADR 0007).
 pub const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +33,6 @@ impl Settler {
         let seen: BTreeSet<ServerId> = seen.into_iter().collect();
         let mut changes = Vec::new();
 
-        // A server that disappears before it settles was short-lived; forget it.
         self.appearing.retain(|id, _| seen.contains(id));
         for &id in &seen {
             if self.reported.contains(&id) {
@@ -68,21 +63,12 @@ impl Settler {
         self.reported.contains(&id)
     }
 
-    /// Forgets `id`, so that a server still listening is reported as having
-    /// appeared again.
-    ///
-    /// For when what jiyu makes of a server changes while the server itself
-    /// does not: tying its port to a directory by hand, or untying it
-    /// (ADR 0024). Without this the settler sees no change and nothing is
-    /// reported until the server restarts.
     pub fn forget(&mut self, id: ServerId) {
         self.reported.remove(&id);
         self.appearing.remove(&id);
         self.vanishing.remove(&id);
     }
 
-    /// When the next pending change will have settled, so the caller can
-    /// scan again then instead of waiting for the regular interval.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.appearing
             .values()
@@ -132,6 +118,61 @@ mod tests {
         assert!(s.observe(at(t, 1000), []).is_empty());
         assert!(s.observe(at(t, 1200), [A]).is_empty());
         assert!(s.observe(at(t, 2000), [A]).is_empty());
+    }
+
+    #[test]
+    fn a_server_back_from_a_gap_has_to_be_gone_a_whole_settle_again() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        s.observe(at(t, 0), [A]);
+        s.observe(at(t, 500), [A]);
+        assert!(s.observe(at(t, 1000), []).is_empty());
+        assert!(s.observe(at(t, 1200), [A]).is_empty());
+        assert_eq!(s.next_deadline(), None, "nothing is pending once it is back");
+
+        assert!(s.observe(at(t, 1300), []).is_empty());
+        assert!(
+            s.observe(at(t, 1600), []).is_empty(),
+            "gone 300ms since it came back, not 600ms since the first gap"
+        );
+        assert_eq!(s.observe(at(t, 1800), []), [Change::Vanished(A)]);
+    }
+
+    #[test]
+    fn a_server_that_comes_back_before_settling_starts_its_wait_over() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        s.observe(at(t, 0), [A]);
+        s.observe(at(t, 300), []);
+        assert!(s.observe(at(t, 400), [A]).is_empty());
+        assert!(s.observe(at(t, 600), [A]).is_empty(), "lasted 200ms, not 600ms");
+        assert_eq!(s.next_deadline(), Some(at(t, 900)));
+        assert_eq!(s.observe(at(t, 900), [A]), [Change::Appeared(A)]);
+    }
+
+    #[test]
+    fn the_next_deadline_is_the_soonest_of_everything_pending() {
+        let t = Instant::now();
+        let mut s = Settler::new(SETTLE);
+        s.observe(at(t, 0), [A]);
+        s.observe(at(t, 500), [A]);
+        s.observe(at(t, 600), [B]);
+        assert_eq!(s.next_deadline(), Some(at(t, 1100)), "B appearing, A vanishing");
+
+        s.observe(at(t, 700), [A, B]);
+        assert_eq!(s.next_deadline(), Some(at(t, 1100)), "B alone");
+
+        let changes = s.observe(at(t, 1100), [B]);
+        assert_eq!(changes, [Change::Appeared(B)]);
+        assert_eq!(s.next_deadline(), Some(at(t, 1600)), "A vanishing since 1100");
+    }
+
+    #[test]
+    fn appearing_and_vanishing_in_one_scan_are_both_reported() {
+        let t = Instant::now();
+        let mut s = Settler::new(Duration::ZERO);
+        assert_eq!(s.observe(t, [A]), [Change::Appeared(A)]);
+        assert_eq!(s.observe(t, [B]), [Change::Appeared(B), Change::Vanished(A)]);
     }
 
     #[test]

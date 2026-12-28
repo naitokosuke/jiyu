@@ -200,7 +200,6 @@ async fn ports_reported(server: &mut Helper, count: usize) -> Vec<(u16, Instant)
     ports
 }
 
-#[cfg(target_os = "macos")]
 fn spawn_server_serving_below(cwd: &Path, below: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(SERVE_BELOW, below).arg(STARTS_THE_SERVER);
@@ -623,9 +622,14 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
+    );
+    assert_eq!(
+        excluded.whose,
+        jiyu_api::Whose::User,
+        "a server in a Git repository is the user's, wherever the repository is"
     );
     assert!(
         excluded.reason.contains("helper_http_server"),
@@ -675,7 +679,7 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
     let servers = wait_for(&mut users_view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
     );
@@ -821,7 +825,7 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
         .expect("a URL of at least two labels");
     assert_eq!(suffixed.url, format!("https://{label}-2.{rest}"));
 
-    let out = jiyu::cli::ls(&servers, false);
+    let out = jiyu::ls::ls(&servers, false);
     let line = out
         .lines()
         .find(|line| line.starts_with(&suffixed.url))
@@ -873,10 +877,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
 }
 
-/// `wrangler dev` listens on ports the OS picked in the processes it starts
-/// below itself, and prints none of them (#274). macOS alone: Linux picks
-/// from 32768, below the range jiyu reads as picked.
-#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let tmp = tempfile::tempdir().unwrap();

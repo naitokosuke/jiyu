@@ -6,8 +6,20 @@ use crate::label;
 
 /// A host name without the TLD, as labels from the most specific to the
 /// least specific (`["api", "fix-cart", "shop"]`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct Name(Vec<String>);
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let labels = Vec::<String>::deserialize(deserializer)?;
+        if !(1..=MAX_LABELS).contains(&labels.len()) || !labels.iter().all(|label| label::is_label(label)) {
+            return Err(serde::de::Error::custom(
+                "a name is one to four labels of lowercase letters, digits and single hyphens",
+            ));
+        }
+        Ok(Name(labels))
+    }
+}
 
 impl Name {
     pub fn labels(&self) -> &[String] {
@@ -39,6 +51,17 @@ impl Name {
         labels[0] = label::with_suffix(&labels[0], n);
         Name(labels)
     }
+}
+
+pub const MAX_LABELS: usize = 4;
+
+pub const WORKTREE_LABELS: usize = 2;
+
+pub fn is_within(host: &str, tld: &str) -> bool {
+    let Some(rest) = host.strip_suffix(tld).and_then(|rest| rest.strip_suffix('.')) else {
+        return false;
+    };
+    label::count_labels(rest).is_some_and(|count| count <= MAX_LABELS)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +114,35 @@ pub fn repo_name_from_remote(url: &str) -> Option<String> {
     let last = trimmed.rsplit(['/', ':']).next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const HOST: usize = 14;
+
+    const TLD: &str = "test";
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn a_host_is_within_the_tld_exactly_when_up_to_four_labels_come_before_it() {
+        let bytes: [u8; HOST] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= HOST);
+        let Ok(host) = std::str::from_utf8(&bytes[..len]) else {
+            return;
+        };
+
+        let shaped = len > TLD.len() && {
+            let dot = len - TLD.len() - 1;
+            bytes[dot] == b'.'
+                && &bytes[dot + 1..len] == TLD.as_bytes()
+                && label::count_labels(&host[..dot]).is_some_and(|count| (1..=MAX_LABELS).contains(&count))
+        };
+
+        assert!(is_within(host, TLD) == shaped);
+    }
 }
 
 #[cfg(test)]
@@ -157,6 +209,34 @@ mod tests {
             name.push_host(&mut after, "localhost");
             assert_eq!(after, format!("https://{joined}"));
         }
+    }
+
+    #[test]
+    fn a_host_is_within_the_tld_when_up_to_four_labels_come_before_it() {
+        for host in [
+            "a.localhost",
+            "main.shop.localhost",
+            "api-2.main.shop.localhost",
+            "a.b.c.d.localhost",
+        ] {
+            assert!(is_within(host, "localhost"), "{host}");
+        }
+        for host in [
+            "a.b.c.d.e.localhost",
+            "localhost",
+            ".localhost",
+            "alocalhost",
+            "a.test",
+            "a.localhost.",
+            "a..localhost",
+            "Main.shop.localhost",
+            "-a.localhost",
+            "a_b.localhost",
+            "",
+        ] {
+            assert!(!is_within(host, "localhost"), "{host}");
+        }
+        assert!(is_within("main.shop.test", "test"));
     }
 
     #[test]

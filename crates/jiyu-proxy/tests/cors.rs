@@ -294,6 +294,31 @@ async fn a_rewrite_for_a_path_leaves_the_rest_of_the_page_alone() {
 }
 
 #[tokio::test]
+async fn a_page_on_another_port_of_a_plain_http_name_gets_no_allowance() {
+    let fixture = fixture().await;
+    approve(&fixture.proxy, API, "api", None, true);
+    let from = |origin: &str| {
+        Request::get("/none")
+            .header(HOST, API)
+            .header("origin", origin)
+            .body(Empty::new())
+            .unwrap()
+    };
+    let squatter = "http://main.shop.localhost:9999";
+    let (_, headers) = exchange(fixture.addr, from(squatter)).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), None);
+    let (_, headers) = exchange(fixture.addr, from("http://main.shop.localhost")).await;
+    assert_eq!(header(&headers, "access-control-allow-origin"), None);
+
+    let own = format!("http://main.shop.localhost:{}", fixture.addr.port());
+    let (_, headers) = exchange(fixture.addr, from(&own)).await;
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some(own.as_str())
+    );
+}
+
+#[tokio::test]
 async fn the_users_own_setting_comes_before_the_projects() {
     let fixture = fixture().await;
     approve(&fixture.proxy, API, "api", Some("http://localhost:3000"), false);
@@ -361,4 +386,48 @@ async fn an_allowance_is_only_for_a_page_jiyu_serves() {
         .unwrap();
     let (_, headers) = exchange(fixture.addr, elsewhere).await;
     assert_eq!(header(&headers, "access-control-allow-origin"), None);
+}
+
+#[tokio::test]
+async fn a_referer_only_rewrite_does_not_turn_a_refusal_into_an_allowance() {
+    let fixture = fixture().await;
+    fixture.proxy.set_approved(ApprovedByHost::new(
+        [(
+            API.to_owned(),
+            Approved {
+                rewrites: [(
+                    "api".to_owned(),
+                    Rewrite {
+                        referer: Some("http://localhost:3000/".to_owned()),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Approved::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    ));
+    let req = from_page(Method::GET, API, "/fixed")
+        .header("referer", "https://main.shop.localhost/cart")
+        .body(Empty::new())
+        .unwrap();
+    let (_, headers) = exchange(fixture.addr, req).await;
+    assert_eq!(
+        header(&headers, "x-seen-origin"),
+        Some(PAGE),
+        "the Origin was not changed"
+    );
+    assert_eq!(
+        header(&headers, "access-control-allow-origin"),
+        Some("http://localhost:3000"),
+        "the API refused the page's own origin, and jiyu changed nothing it would put back"
+    );
+    assert_eq!(
+        fixture.proxy.cors().now().len(),
+        1,
+        "and the refusal is diagnosed"
+    );
 }

@@ -1,7 +1,3 @@
-//! The answer check and the proxy's decisions, as properties
-//! (docs/design/README.md, 開発サーバーの判定 and 転送), tried over
-//! whatever a generator makes.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use jiyu_core::health::{self, Check, Health, Item};
@@ -10,9 +6,6 @@ use jiyu_core::proxy::{self, Header, Outcome};
 use jiyu_core::rewrite::Rewrite;
 use jiyu_core::server::Scheme;
 use proptest::prelude::*;
-
-// ---------------------------------------------------------------------------
-// The answer check
 
 fn any_answer() -> impl Strategy<Value = Answer> {
     prop_oneof![
@@ -66,15 +59,13 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The address a listener is reached on
-
 fn any_ip() -> impl Strategy<Value = IpAddr> {
     prop_oneof![
         Just(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
         Just(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         Just(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         Just(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        any::<[u8; 3]>().prop_map(|[b, c, d]| IpAddr::V4(Ipv4Addr::new(127, b, c, d))),
         any::<[u8; 4]>().prop_map(|o| IpAddr::V4(o.into())),
         any::<[u16; 8]>().prop_map(|s| IpAddr::V6(s.into())),
     ]
@@ -93,21 +84,22 @@ proptest! {
         }
         let reached = reached.expect("a listener is reachable");
         prop_assert_eq!(reached.port(), port);
-        let local = |ip: &IpAddr| ip.is_loopback() || ip.is_unspecified();
-        let v4 = addrs.iter().any(|ip| ip.is_ipv4() && local(ip));
-        let v6 = addrs.iter().any(|ip| ip.is_ipv6() && local(ip));
+        let v4 = addrs
+            .iter()
+            .any(|ip| *ip == IpAddr::V4(Ipv4Addr::LOCALHOST) || *ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let v6 = addrs.iter().any(|ip| ip.is_ipv6() && (ip.is_loopback() || ip.is_unspecified()));
         if v4 {
             prop_assert_eq!(reached.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         } else if v6 {
             prop_assert_eq!(reached.ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
         } else {
             prop_assert!(addrs.contains(&reached.ip()), "{reached} is not one the server listens on");
+            if addrs.iter().any(IpAddr::is_loopback) {
+                prop_assert!(reached.ip().is_loopback(), "{reached} is not on loopback");
+            }
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// What the upstream is shown
 
 fn any_url() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -170,8 +162,6 @@ proptest! {
                     .collect();
                 prop_assert_eq!(&recorded, &expected);
                 prop_assert_eq!(&set, &expected);
-                // The record says of each header what was sent, so a reader
-                // can tell a header that was kept from one that never came.
                 for (header, sent) in [(Header::Origin, &origin), (Header::Referer, &referer)] {
                     let outcome = record.of(header);
                     match sent {
@@ -232,9 +222,6 @@ proptest! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The browser's copy of a page (#271)
-
 fn any_field() -> impl Strategy<Value = String> {
     prop_oneof![
         Just("Cache-Control".to_owned()),
@@ -262,9 +249,6 @@ proptest! {
         prop_assert_eq!(added, (navigation && !said).then_some("no-cache"));
     }
 }
-
-// ---------------------------------------------------------------------------
-// The interception port held by another program (ADR 0042)
 
 proptest! {
     #[test]

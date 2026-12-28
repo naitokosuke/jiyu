@@ -1,4 +1,5 @@
 use crate::doctor::{Finding, Fix, State};
+use jiyu_core::health::Item;
 
 pub(super) fn daemon_finding(
     daemon: Option<&jiyu_api::Status>,
@@ -8,7 +9,7 @@ pub(super) fn daemon_finding(
 ) -> Finding {
     match (daemon, agent_loaded) {
         (Some(status), true) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: State::Ok,
             detail: format!(
                 "running, started at login (jiyu {}){}; `jiyu logs` shows what it wrote",
@@ -18,17 +19,19 @@ pub(super) fn daemon_finding(
             fix: None,
         },
         (Some(status), false) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: unset,
             detail: format!(
-                "running by hand (jiyu {}){}; it will not start at login",
+                "running by hand (jiyu {}){}; it will not start at login\n\
+                 stop it with Ctrl-C where `jiyu daemon run` is running, \
+                 then `jiyu doctor --fix` starts it at login",
                 status.daemon_version,
                 resources(status.usage)
             ),
-            fix: Some(Fix::Agent),
+            fix: None,
         },
         (None, _) => Finding {
-            title: "Daemon",
+            title: Item::Autostart.title(),
             state: unset,
             detail: if agent_installed {
                 "not running; `jiyu daemon start` starts it".to_owned()
@@ -44,14 +47,15 @@ pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now
     use crate::daemon::starts::{ago, seconds};
 
     Finding {
-        title: "Daemon",
+        title: Item::Autostart.title(),
         state: State::Failing,
         detail: format!(
-            "crashing: {} starts in {}, the last {}; launchd is no longer restarting it\n\
+            "crashing: {} starts in {}, the last {}; {} is no longer restarting it\n\
              `jiyu logs` has what it wrote before each of them",
             crashing.starts,
             seconds(crashing.within),
             ago(now.saturating_sub(crashing.last)),
+            jiyu_platform::service::MANAGER,
         ),
         fix: Some(Fix::RestartDaemon),
     }
@@ -87,8 +91,9 @@ pub(super) fn daemon_binary_finding(
     };
     let detail = if by_hand {
         format!(
-            "{detail}\n`jiyu doctor --fix` restarts only a daemon launchd started: stop this one \
-             with Ctrl-C where `jiyu daemon run` is running, and start it again"
+            "{detail}\n`jiyu doctor --fix` restarts only a daemon {} started: stop this one \
+             with Ctrl-C where `jiyu daemon run` is running, and start it again",
+            jiyu_platform::service::MANAGER
         )
     } else {
         detail
@@ -186,9 +191,17 @@ mod tests {
         let report = crate::doctor::report(&[finding]);
         assert_eq!(
             report,
-            "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
-             launchd is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
-             them\n  fix: jiyu doctor --fix\n"
+            format!(
+                "✗ Daemon           crashing: 3 starts in 24 seconds, the last 2 minutes ago; \
+                 {} is no longer restarting it\n  `jiyu logs` has what it wrote before each of \
+                 them\n  fix: jiyu doctor --fix\n",
+                jiyu_platform::service::MANAGER
+            )
+        );
+        assert_eq!(
+            report.contains("launchd"),
+            !cfg!(target_os = "linux"),
+            "systemd restarts the daemon on Linux: {report}"
         );
         assert!(!report.contains("not running"), "stopped is a different problem");
     }
@@ -219,7 +232,10 @@ mod tests {
         assert_eq!(restart.fix, Some(Fix::RestartDaemon));
 
         let by_hand = daemon_finding(Some(&mine), false, true, State::Failing);
-        assert_eq!((by_hand.state, by_hand.fix), (State::Failing, Some(Fix::Agent)));
+        assert_eq!((by_hand.state, by_hand.fix), (State::Failing, None));
+        assert!(by_hand.detail.contains("Ctrl-C"), "{}", by_hand.detail);
+        let json = serde_json::to_value(crate::doctor::report_json(std::slice::from_ref(&by_hand))).unwrap();
+        assert_eq!(json["findings"][0]["fix"], serde_json::Value::Null);
         assert!(
             by_hand.detail.starts_with("running by hand"),
             "{}",

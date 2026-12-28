@@ -1,6 +1,3 @@
-//! What the user turned down in `jiyu init` or `jiyu untrust`, and the history of each
-//! degradable item, kept in the data directory.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,11 +16,6 @@ impl Choices {
         Ok(load_choices_from(&choices_path()?))
     }
 
-    /// Records that the user turned `items` down, or accepted them.
-    ///
-    /// Only for when the daemon is not running to be told (`jiyu init`).
-    /// While it runs it owns this file, so that its idea of what the user
-    /// turned down and the file cannot drift apart.
     pub fn set(items: &[Item], declined: bool) -> anyhow::Result<()> {
         let mut choices = Self::load()?;
         for item in items {
@@ -38,9 +30,6 @@ impl Choices {
     }
 }
 
-/// Records what the user accepted or turned down, telling the daemon when
-/// it is running so that it stops announcing a part they turned down at
-/// once, and writing the file itself when it is not (`jiyu init`).
 pub async fn record(items: &[Item], declined: bool) -> anyhow::Result<()> {
     let socket = jiyu_platform::paths::control_socket()?;
     let change = jiyu_api::ChoiceChange {
@@ -158,6 +147,57 @@ mod tests {
         fs::write(&path, b"{ not json").unwrap();
 
         assert!(load_choices_from(&path).declined.is_empty());
+        assert!(load_history_from(&path).is_empty());
+    }
+
+    #[test]
+    fn a_choices_file_that_is_missing_empty_or_of_the_wrong_shape_reads_as_nothing_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("choices.json");
+        assert!(load_choices_from(&path).declined.is_empty(), "missing");
+        for text in [
+            "",
+            "{}",
+            r#"{"declined":"trust"}"#,
+            r#"{"declined":{"trust":true}}"#,
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(load_choices_from(&path).declined.is_empty(), "{text:?}");
+        }
+
+        fs::write(
+            &path,
+            r#"{"declined":["trust",3,null,"trust",{"x":1},"autostart"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_choices_from(&path).declined,
+            BTreeSet::from([Item::Trust, Item::Autostart]),
+            "what is not a name is skipped, and a name given twice is kept once"
+        );
+    }
+
+    #[test]
+    fn a_history_entry_of_the_wrong_shape_is_skipped_and_a_list_reads_as_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("health.json");
+        fs::write(
+            &path,
+            r#"{"trust":"ok","network":{"was_ok":true,"notified":false},"autostart":[true]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_history_from(&path),
+            BTreeMap::from([(
+                Item::Network,
+                History {
+                    was_ok: true,
+                    notified: false
+                }
+            )])
+        );
+
+        fs::write(&path, r#"[{"was_ok":true,"notified":false}]"#).unwrap();
         assert!(load_history_from(&path).is_empty());
     }
 }

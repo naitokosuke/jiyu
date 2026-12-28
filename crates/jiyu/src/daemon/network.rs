@@ -55,6 +55,7 @@ pub struct Parts {
     pub advertiser: Box<dyn Advertiser>,
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
+    pub dev_connections: jiyu_proxy::DevConnections,
 }
 
 /// Ends with the core.
@@ -69,6 +70,7 @@ pub async fn run(parts: Parts) {
         mut advertiser,
         interfaces,
         publish,
+        dev_connections,
     } = parts;
     let mut sharing = Sharing {
         tld,
@@ -92,11 +94,13 @@ pub async fn run(parts: Parts) {
         let check = if lan {
             let started = match serving.take() {
                 Some(serving) => Ok(serving),
-                None => Serving::start(&ca_dir, &addrs).await,
+                None => Serving::start(&ca_dir, &addrs, dev_connections.clone()).await,
             };
             match started {
                 Ok(started) => {
-                    let heard = sharing.share(&routes.load(), &interfaces(), &mut *advertiser, &started);
+                    let found = interfaces();
+                    started.answer_on(&found);
+                    let heard = sharing.share(&routes.load(), &found, &mut *advertiser, &started);
                     serving = Some(started);
                     publish.send_replace(Some(Arc::new(sharing.shared())));
                     match heard.refusal {
@@ -143,6 +147,7 @@ struct Sharing {
     names: BTreeMap<String, String>,
     refused: BTreeSet<String>,
     addresses: Vec<String>,
+    last_on: Vec<String>,
     changed: Option<AddressChange>,
 }
 
@@ -180,16 +185,21 @@ impl Sharing {
         let mut now: Vec<String> = interfaces.iter().map(|i| i.addr.to_string()).collect();
         now.sort();
         now.dedup();
-        if now.is_empty() || now == self.addresses {
+        if now == self.addresses {
             return;
         }
-        if !self.addresses.is_empty() {
-            tracing::info!(from = ?self.addresses, to = ?now, "the address on the local network changed");
+        if now.is_empty() {
+            self.addresses = now;
+            return;
+        }
+        if !self.last_on.is_empty() && now != self.last_on {
+            tracing::info!(from = ?self.last_on, to = ?now, "the address on the local network changed");
             self.changed = Some(AddressChange {
-                from: std::mem::take(&mut self.addresses),
+                from: std::mem::take(&mut self.last_on),
                 at: super::starts::now(),
             });
         }
+        self.last_on.clone_from(&now);
         self.addresses = now;
     }
 
@@ -223,11 +233,16 @@ fn records(routes: &Routes, names: &BTreeMap<String, String>, interfaces: &[Inte
 struct Serving {
     routes: SharedRoutes,
     proxy: Arc<jiyu_proxy::Proxy>,
+    local: Vec<std::net::SocketAddr>,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl Serving {
-    async fn start(ca_dir: &Path, addrs: &[String; 2]) -> Result<Self, String> {
+    async fn start(
+        ca_dir: &Path,
+        addrs: &[String; 2],
+        dev_connections: jiyu_proxy::DevConnections,
+    ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
         let authority = tokio::task::spawn_blocking(move || {
             crate::ca::ensure_network(&dir)?;
@@ -250,17 +265,36 @@ impl Serving {
         let lookup = routes.clone();
         let resolver =
             jiyu_pki::Resolver::new(authority, lan::TLD, move |host| lookup.load().get(host).is_some());
-        let proxy = Arc::new(jiyu_proxy::Proxy::new(routes.clone()).checking_owners(super::owner_check()));
+        let proxy = Arc::new(
+            jiyu_proxy::Proxy::new(routes.clone())
+                .sharing(dev_connections)
+                .checking_owners(super::owner_check()),
+        );
+        proxy.answer_only_on(Vec::new());
         let tls = jiyu_proxy::tls_config(Arc::new(resolver));
-        tracing::info!(http = ?http.local_addr().ok(), https = ?https.local_addr().ok(), "sharing the URLs on the local network");
+        let local: Vec<std::net::SocketAddr> = [&http, &https]
+            .into_iter()
+            .filter_map(|listener| listener.local_addr().ok())
+            .collect();
+        tracing::info!(addrs = ?local, "sharing the URLs on the local network");
         Ok(Self {
             routes,
             proxy: proxy.clone(),
+            local,
             tasks: vec![
                 tokio::spawn(jiyu_proxy::serve_redirect_for(http, proxy.clone())),
                 tokio::spawn(jiyu_proxy::serve_tls(https, proxy, tls)),
             ],
         })
+    }
+
+    fn answer_on(&self, interfaces: &[Interface]) {
+        self.proxy.answer_only_on(
+            interfaces
+                .iter()
+                .map(|interface| std::net::IpAddr::V4(interface.addr))
+                .collect(),
+        );
     }
 
     fn publish(&self, local: &Routes, names: &BTreeMap<String, String>) {
@@ -279,7 +313,7 @@ impl Drop for Serving {
         }
         self.proxy.close_connections();
         self.routes.publish(Routes::default());
-        tracing::info!("stopped sharing the URLs on the local network");
+        tracing::info!(addrs = ?self.local, "stopped sharing the URLs on the local network");
     }
 }
 
@@ -290,6 +324,7 @@ mod tests {
 
     use jiyu_core::server::{Scheme, Upstream};
     use jiyu_proxy::Route;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -353,7 +388,12 @@ mod tests {
     async fn serving() -> (Serving, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let addrs = ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()];
-        (Serving::start(dir.path(), &addrs).await.unwrap(), dir)
+        (
+            Serving::start(dir.path(), &addrs, jiyu_proxy::DevConnections::default())
+                .await
+                .unwrap(),
+            dir,
+        )
     }
 
     fn names(announced: &BTreeSet<Record>) -> Vec<&str> {
@@ -422,6 +462,11 @@ mod tests {
         // Off the network for a while, then on with another address.
         sharing.share(&table(), &[], &mut Fake(network.clone()), &serving);
         assert!(network.lock().unwrap().announced.is_empty());
+        assert!(
+            sharing.shared().network.addresses.is_empty(),
+            "on no network, no address is shared"
+        );
+        assert_eq!(sharing.shared().network.changed, None);
         sharing.share(&table(), &wifi(9), &mut Fake(network.clone()), &serving);
 
         let announced = network.lock().unwrap().announced.clone();
@@ -437,6 +482,20 @@ mod tests {
             "main-shop.local",
             "the name stays"
         );
+    }
+
+    #[tokio::test]
+    async fn coming_back_on_the_same_address_is_no_change() {
+        let (serving, _dir) = serving().await;
+        let network = Arc::new(Mutex::new(Air::default()));
+        let mut sharing = Sharing::default();
+        sharing.share(&table(), &wifi(5), &mut Fake(network.clone()), &serving);
+        sharing.share(&table(), &[], &mut Fake(network.clone()), &serving);
+        sharing.share(&table(), &wifi(5), &mut Fake(network), &serving);
+
+        let shared = sharing.shared().network;
+        assert_eq!(shared.addresses, ["192.168.1.5"]);
+        assert_eq!(shared.changed, None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -465,6 +524,7 @@ mod tests {
             advertiser: Box::new(Fake(network.clone())),
             interfaces: || wifi(5),
             publish,
+            dev_connections: jiyu_proxy::DevConnections::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -491,5 +551,56 @@ mod tests {
         drop(rx);
         task.abort();
         following.abort();
+    }
+
+    fn loopback() -> Vec<Interface> {
+        vec![Interface {
+            name: "lo".to_owned(),
+            index: 1,
+            addr: Ipv4Addr::LOCALHOST,
+        }]
+    }
+
+    async fn first_line(addr: std::net::SocketAddr) -> Option<String> {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _ = stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: main-shop.local\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer).await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        answer.lines().next().map(str::to_owned)
+    }
+
+    async fn closed_at_once(addr: std::net::SocketAddr) -> bool {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut byte = [0_u8; 1];
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), stream.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn the_shared_names_are_answered_only_on_the_addresses_they_are_announced_on() {
+        let (serving, _dir) = serving().await;
+        let [http, https] = [serving.local[0], serving.local[1]];
+        assert_eq!(first_line(http).await, None, "before any interface is known");
+        assert!(closed_at_once(https).await);
+
+        serving.answer_on(&wifi(5));
+        assert_eq!(
+            first_line(http).await,
+            None,
+            "the loopback is not an interface the names are announced on"
+        );
+        assert!(closed_at_once(https).await);
+
+        serving.answer_on(&loopback());
+        assert_eq!(
+            first_line(http).await.as_deref(),
+            Some("HTTP/1.1 307 Temporary Redirect")
+        );
+        assert!(!closed_at_once(https).await, "the TLS handshake is waited for");
     }
 }

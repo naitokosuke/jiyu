@@ -2,6 +2,8 @@
 //! startup file (ADR 0009).
 
 use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -27,33 +29,35 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
 /// So `_jiyu_ca_stale` runs at each prompt and does the least that can
 /// notice: it looks at the three variables, and only when one of them still
 /// names the bundle does it ask the filesystem whether the bundle is there.
-///
-/// appended, once — the guard is a match on the entry, so a shell that
-/// inherited it from its parent and then changed directory does not grow
-/// the list a second time. Nothing has to undo it when jiyu goes away: an
-/// entry for a TLD nothing answers costs a name lookup nobody makes,
-/// unlike a `CURL_CA_BUNDLE` pointing at a file that is gone (#173).
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root, shell);
     let bundle = quote(&files.bundle, shell);
     let repos = quote(&files.repos, shell);
     let adding = ADDING.join(" ");
     let replacing = REPLACING.join(" ");
-    let bypass = super::proxy::entry(crate::tld::current().as_str());
+    let tld = crate::tld::current().as_str();
+    let bypass = super::proxy::entry(tld);
     match shell {
         Shell::Zsh => format!(
             r#"# jiyu: CA variables for SSR (ADR 0009). Written by jiyu; edits are overwritten.
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    [[ -z ${{(P)v-}} && -r $root ]] && export $v=$root
+    if [[ -r $root ]]; then
+      [[ -z ${{(P)v-}} ]] && export $v=$root
+    elif [[ ${{(P)v-}} == "$root" ]]; then
+      unset $v
+    fi
   done
-  np=${{NO_PROXY:-${{no_proxy-}}}}
-  case ",$np," in
-    *",{bypass},"*) ;;
-    *) np=${{np:+$np,}}{bypass} ;;
+  np=${{NO_PROXY-}}
+  if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
+  case ",${{np// /}}," in
+    *",*,"*|*",{tld},"*|*",{bypass},"*) ;;
+    *)
+      np=${{np:+$np,}}{bypass}
+      export NO_PROXY=$np no_proxy=$np
+      ;;
   esac
-  export NO_PROXY=$np no_proxy=$np
   if [[ -r $repos ]]; then
     here=${{PWD:A}}
     while IFS= read -r dir; do
@@ -74,7 +78,13 @@ _jiyu_ca_env() {{
   done
 }}
 _jiyu_ca_stale() {{
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{(P)v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{(P)v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -93,14 +103,21 @@ _jiyu_ca_env
 _jiyu_ca_env() {{
   local root={root} bundle={bundle} repos={repos} inside=0 dir v saved here np
   for v in {adding}; do
-    if [[ -z ${{!v-}} && -r $root ]]; then export "$v=$root"; fi
+    if [[ -r $root ]]; then
+      if [[ -z ${{!v-}} ]]; then export "$v=$root"; fi
+    elif [[ ${{!v-}} == "$root" ]]; then
+      unset "$v"
+    fi
   done
-  np=${{NO_PROXY:-${{no_proxy-}}}}
-  case ",$np," in
-    *",{bypass},"*) ;;
-    *) np=${{np:+$np,}}{bypass} ;;
+  np=${{NO_PROXY-}}
+  if [[ -n ${{no_proxy-}} && $no_proxy != "$np" ]]; then np=${{np:+$np,}}$no_proxy; fi
+  case ",${{np// /}}," in
+    *",*,"*|*",{tld},"*|*",{bypass},"*) ;;
+    *)
+      np=${{np:+$np,}}{bypass}
+      export NO_PROXY="$np" no_proxy="$np"
+      ;;
   esac
-  export NO_PROXY="$np" no_proxy="$np"
   if [[ -r $repos ]]; then
     here=$(pwd -P)
     while IFS= read -r dir; do
@@ -123,7 +140,13 @@ _jiyu_ca_env() {{
 }}
 _jiyu_ca_env_prompt() {{
   if [[ $PWD != "${{_jiyu_ca_env_pwd-}}" ]]; then _jiyu_ca_env; return; fi
-  local bundle={bundle} v
+  local root={root} bundle={bundle} v
+  for v in {adding}; do
+    if [[ ${{!v-}} == "$root" ]]; then
+      [[ -r $root ]] || _jiyu_ca_env
+      break
+    fi
+  done
   for v in {replacing}; do
     if [[ ${{!v-}} == "$bundle" ]]; then
       [[ -r $bundle ]] || _jiyu_ca_env
@@ -145,23 +168,32 @@ function _jiyu_ca_env --on-variable PWD
     set -l bundle {bundle}
     set -l repos {repos}
     for v in {adding}
-        if test -z "$$v"; and test -r $root
-            set -gx $v $root
+        if test -r $root
+            if test -z "$$v"
+                set -gx $v $root
+            end
+        else if test "$$v" = "$root"
+            set -e $v
         end
     end
     set -l np $NO_PROXY
-    if test -z "$np"
-        set np $no_proxy
+    if test -n "$no_proxy"; and test "$no_proxy" != "$np"
+        if test -z "$np"
+            set np $no_proxy
+        else
+            set np "$np,$no_proxy"
+        end
     end
-    if not string match -q -- '*,{bypass},*' ",$np,"
+    set -l listed (string split -- , "$np" | string trim)
+    if not contains -- '*' $listed; and not contains -- {tld} $listed; and not contains -- {bypass} $listed
         if test -z "$np"
             set np {bypass}
         else
             set np "$np,{bypass}"
         end
+        set -gx NO_PROXY $np
+        set -gx no_proxy $np
     end
-    set -gx NO_PROXY $np
-    set -gx no_proxy $np
     set -l inside 0
     if test -r $repos
         set -l here (builtin pwd -P)
@@ -194,7 +226,16 @@ function _jiyu_ca_env --on-variable PWD
     end
 end
 function _jiyu_ca_stale --on-event fish_prompt
+    set -l root {root}
     set -l bundle {bundle}
+    for v in {adding}
+        if test "$$v" = "$root"
+            if not test -r $root
+                _jiyu_ca_env
+            end
+            break
+        end
+    end
     for v in {replacing}
         if test "$$v" = "$bundle"
             if not test -r $bundle
@@ -235,18 +276,26 @@ pub fn shells_in_use(home: &Path) -> Vec<Shell> {
         .collect()
 }
 
+pub fn not_sourced(missing: &[&str]) -> String {
+    let verb = if missing.len() == 1 { "does" } else { "do" };
+    format!(
+        "{} {verb} not source jiyu's hook, so SSR there does not trust jiyu's CA",
+        missing.join(", ")
+    )
+}
+
 pub fn is_installed(home: &Path, shell: Shell) -> bool {
-    fs::read_to_string(startup_file(home, shell)).is_ok_and(|text| text.contains(MARKER))
+    read(&startup_file(home, shell)).is_ok_and(|bytes| bytes.is_some_and(|b| holds_marker(&b)))
 }
 
 pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Installed> {
     let path = startup_file(home, shell);
-    let mut text = fs::read_to_string(&path).unwrap_or_default();
-    if text.contains(MARKER) {
+    let mut bytes = read(&path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .unwrap_or_default();
+    if holds_marker(&bytes) {
         return Ok(Installed::Added(path));
     }
-    // A symlink means another tool (home-manager, a dotfiles manager) owns
-    // the file; writing through it would edit, or fail to edit, their copy.
     if let Some(target) = managed_link(&path, home) {
         return Ok(Installed::Managed {
             path,
@@ -254,16 +303,53 @@ pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Insta
             line: startup_line(files, shell),
         });
     }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
     }
-    text.push_str(&startup_line(files, shell));
-    text.push('\n');
+    bytes.extend_from_slice(startup_line(files, shell).as_bytes());
+    bytes.push(b'\n');
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    replace(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
     Ok(Installed::Added(path))
+}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn holds_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.jiyu-{}", std::process::id()));
+    let mode = match fs::metadata(path) {
+        Ok(meta) => meta.permissions().mode() & 0o7777,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => 0o644,
+        Err(err) => return Err(err),
+    };
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -286,26 +372,27 @@ pub enum Removed {
 /// rather than left empty.
 pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
     let path = startup_file(home, shell);
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Some(bytes) = read(&path).with_context(|| format!("reading {}", path.display()))? else {
         return Ok(Removed::NotThere);
     };
-    if !text.contains(MARKER) {
+    if !holds_marker(&bytes) {
         return Ok(Removed::NotThere);
     }
     if let Some(target) = managed_link(&path, home) {
         return Ok(Removed::Managed { path, target });
     }
-    let kept: Vec<&str> = text.lines().filter(|line| !line.contains(MARKER)).collect();
+    let kept: Vec<u8> = bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|line| !holds_marker(line))
+        .flatten()
+        .copied()
+        .collect();
     let ours = shell == Shell::Fish;
-    if ours && kept.iter().all(|line| line.trim().is_empty()) {
+    if ours && kept.iter().all(u8::is_ascii_whitespace) {
         fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         return Ok(Removed::Removed(path));
     }
-    let mut left = kept.join("\n");
-    if !left.is_empty() {
-        left.push('\n');
-    }
-    fs::write(&path, left).with_context(|| format!("writing {}", path.display()))?;
+    replace(&path, &kept).with_context(|| format!("writing {}", path.display()))?;
     Ok(Removed::Removed(path))
 }
 
@@ -348,6 +435,18 @@ pub enum Installed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_verb_agrees_with_how_many_shells_lack_the_hook() {
+        assert_eq!(
+            super::not_sourced(&["bash"]),
+            "bash does not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
+        assert_eq!(
+            super::not_sourced(&["bash", "fish"]),
+            "bash, fish do not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
+    }
+
     use std::process::Command;
 
     use super::*;
@@ -510,6 +609,41 @@ mod tests {
 
     #[test]
     #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_prompt_lets_go_of_the_adding_variables_when_the_root_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let root = files.root.display().to_string();
+
+        for shell in Shell::ALL {
+            let prompt = match shell {
+                Shell::Zsh => "for f in $precmd_functions; do $f; done",
+                Shell::Bash => r#"eval "$PROMPT_COMMAND""#,
+                Shell::Fish => "function __fish_on_interactive; end; emit fish_prompt",
+            };
+            let print = r#"echo "$NODE_EXTRA_CA_CERTS|$DENO_CERT""#;
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let Some(set) = run(shell, &files, &elsewhere, &[], &format!("{prompt}; {print}")) else {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            };
+            assert_eq!(set.trim(), format!("{root}|{root}"), "{}", shell.name());
+
+            let script = format!("rm -f '{root}'; {prompt}; {print}");
+            let gone = run(shell, &files, &elsewhere, &[], &script).unwrap();
+            assert_eq!(gone.trim(), "|", "{}", shell.name());
+
+            fs::write(&files.root, "ROOT\n").unwrap();
+            let mine = [("NODE_EXTRA_CA_CERTS", "/mine.pem")];
+            let kept = run(shell, &files, &elsewhere, &mine, &script).unwrap();
+            assert_eq!(kept.trim(), "/mine.pem|", "{}", shell.name());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
     fn the_hook_puts_jiyus_tld_in_the_proxy_bypass_list() {
         let tmp = tempfile::tempdir().unwrap();
         let files = files(&tmp.path().join("data"));
@@ -555,8 +689,61 @@ mod tests {
             // A shell that inherited the entry and then moved does not
             // grow the list a second time.
             let again = format!("cd '{}'; _jiyu_ca_env; {print}", elsewhere.display());
-            let twice = run(shell, &files, &elsewhere, &[("NO_PROXY", &entry)], &again).unwrap();
+            let twice = run(
+                shell,
+                &files,
+                &elsewhere,
+                &[("NO_PROXY", &entry), ("no_proxy", &entry)],
+                &again,
+            )
+            .unwrap();
             assert_eq!(twice.trim(), format!("{entry}|{entry}"), "{}", shell.name());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::print_stderr, reason = "says which shells the test skipped")]
+    fn the_hook_leaves_a_list_that_already_lets_jiyus_names_past_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = files(&tmp.path().join("data"));
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let tld = crate::tld::current().as_str();
+        let entry = super::super::proxy::entry(tld);
+
+        for shell in Shell::ALL {
+            let print = r#"echo "$NO_PROXY|$no_proxy""#;
+            if run(shell, &files, &elsewhere, &[], "true").is_none() {
+                eprintln!("{} is not installed; skipped", shell.name());
+                continue;
+            }
+            for list in [
+                "*".to_owned(),
+                tld.to_owned(),
+                entry.clone(),
+                format!(".corp, {entry}"),
+                format!("{tld},.corp"),
+            ] {
+                assert_eq!(
+                    super::super::proxy::bypass(Some(&list), tld),
+                    None,
+                    "the other routes leave {list:?} alone too"
+                );
+                let upper = run(shell, &files, &elsewhere, &[("NO_PROXY", &list)], print).unwrap();
+                assert_eq!(
+                    upper.trim_end(),
+                    format!("{list}|"),
+                    "{} with {list:?}",
+                    shell.name()
+                );
+                let lower = run(shell, &files, &elsewhere, &[("no_proxy", &list)], print).unwrap();
+                assert_eq!(
+                    lower.trim_end(),
+                    format!("|{list}"),
+                    "{} with {list:?}",
+                    shell.name()
+                );
+            }
         }
     }
 
@@ -672,6 +859,75 @@ mod tests {
         );
         assert!(!is_installed(tmp.path(), Shell::Bash));
         assert_eq!(uninstall(tmp.path(), Shell::Bash).unwrap(), Removed::NotThere);
+    }
+
+    #[test]
+    fn installing_keeps_every_byte_of_a_file_that_is_not_utf8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        let path = tmp.path().join(".bashrc");
+        let original = b"export EDITOR=vim\r\n# \x93\xfa\x96\x7b\r\nalias ll='ls -l'".to_vec();
+        fs::write(&path, &original).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        let installed = fs::read(&path).unwrap();
+        let line = format!("\n{}\n", startup_line(&files, Shell::Bash));
+        assert_eq!(installed, [original.as_slice(), line.as_bytes()].concat());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert!(is_installed(tmp.path(), Shell::Bash));
+
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), installed);
+    }
+
+    #[test]
+    fn uninstalling_keeps_every_other_byte_and_line_ending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".bashrc");
+        let before = b"export EDITOR=vim\r\n# \x93\xfa\r\n".to_vec();
+        let after = b"alias ll='ls -l'\r\n".to_vec();
+        let ours = format!(". hook {MARKER}\n");
+        fs::write(
+            &path,
+            [before.as_slice(), ours.as_bytes(), after.as_slice()].concat(),
+        )
+        .unwrap();
+
+        assert!(is_installed(tmp.path(), Shell::Bash));
+        assert!(matches!(
+            uninstall(tmp.path(), Shell::Bash).unwrap(),
+            Removed::Removed(_)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), [before, after].concat());
+        assert!(!is_installed(tmp.path(), Shell::Bash));
+    }
+
+    #[test]
+    fn a_startup_file_that_cannot_be_read_is_an_error_and_is_left_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        let path = tmp.path().join(".bashrc");
+        fs::create_dir(&path).unwrap();
+
+        assert!(install(&files, tmp.path(), Shell::Bash).is_err());
+        assert!(uninstall(tmp.path(), Shell::Bash).is_err());
+        assert!(!is_installed(tmp.path(), Shell::Bash));
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn installing_leaves_no_temporary_file_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = Files::new(tmp.path());
+        install(&files, tmp.path(), Shell::Bash).unwrap();
+        uninstall(tmp.path(), Shell::Bash).unwrap();
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [".bashrc"]);
     }
 
     #[test]

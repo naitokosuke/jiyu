@@ -26,6 +26,7 @@ use crate::table::{Key, Process, Record};
 use crate::tld::Tld;
 use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
+    Whose,
 };
 
 #[derive(Debug)]
@@ -46,6 +47,7 @@ pub enum Msg {
         id: ServerId,
         process_name: String,
         reason: String,
+        whose: Whose,
     },
     Reclaim {
         keys: Vec<Key>,
@@ -91,7 +93,7 @@ pub struct Announcement {
 #[derive(Clone)]
 pub struct State {
     registry: Registry,
-    excluded: BTreeMap<ServerId, (String, String)>,
+    excluded: BTreeMap<ServerId, (String, String, Whose)>,
     /// The detector reports a server once, when it appears (ADR 0007), so
     /// the core keeps what it was told: the ports coming back have to name
     /// these servers without the user restarting anything they are running
@@ -152,7 +154,10 @@ impl State {
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
-        if self.approvals.apply(project.clone(), rewritten_from, now) {
+        if self
+            .approvals
+            .apply(project.clone(), rewritten_from.map(str::to_owned), now)
+        {
             tracing::info!(root = %project.root.display(), "approved the project config");
         }
         self.approvals.standing(project)
@@ -167,10 +172,7 @@ impl State {
     ) -> (Option<crate::view::Reserved>, Effects) {
         let tld = self.tld;
         let mut effects = Effects::default();
-        let dropped = self.registry.sweep_reserved(self.alive);
-        for record in &dropped {
-            tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
-        }
+        self.sweep_reserved(None);
         let reserved = match self.registry.reserve(mark, command, placement, now) {
             Ok(reserved) => reserved,
             Err(full) => {
@@ -207,7 +209,7 @@ impl State {
                 };
                 if let Some(notice) = self.health.report(item, check) {
                     tracing::warn!(
-                        ?item,
+                        item = item.title(),
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
@@ -237,6 +239,7 @@ impl State {
                     self.withheld.insert(id, *seen);
                     return effects;
                 }
+                self.sweep_reserved(seen.run);
                 effects.persist = self.assign(id, *seen, announce, now, &mut effects);
             }
             Msg::Down { id } => {
@@ -266,10 +269,11 @@ impl State {
                 id,
                 process_name,
                 reason,
+                whose,
             } => {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
                 self.withheld.remove(&id);
-                self.excluded.insert(id, (process_name, reason));
+                self.excluded.insert(id, (process_name, reason, whose));
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
@@ -278,6 +282,18 @@ impl State {
             }
         }
         effects
+    }
+
+    fn sweep_reserved(&mut self, carried: Option<Process>) {
+        let tld = self.tld;
+        let alive = self.alive;
+        let withheld = &self.withheld;
+        let ended = self.registry.sweep_reserved(|mark| {
+            alive(mark) || carried == Some(mark) || withheld.values().any(|seen| seen.run == Some(mark))
+        });
+        for record in ended {
+            tracing::debug!(url = %url_of(tld, &record), "the run this URL was held for ended without listening");
+        }
     }
 
     fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64, effects: &mut Effects) -> bool {
@@ -341,6 +357,7 @@ impl State {
     /// name them, which is the case ADR 0018 lists rather than announces,
     /// and a browser tab for each at once is not what the user asked for.
     fn assign_withheld(&mut self, now: u64, effects: &mut Effects) -> bool {
+        self.sweep_reserved(None);
         let mut saved = false;
         for (id, server) in std::mem::take(&mut self.withheld) {
             saved |= self.assign(id, server, false, now, effects);
@@ -432,15 +449,17 @@ impl State {
             port: id.port,
             process_name: server.process_name.clone(),
             reason: NO_STANDARD_PORTS.to_owned(),
+            whose: Whose::User,
         });
         let excluded = self
             .excluded
             .iter()
-            .map(|(id, (process_name, reason))| ExcludedServer {
+            .map(|(id, (process_name, reason, whose))| ExcludedServer {
                 pid: id.pid,
                 port: id.port,
                 process_name: process_name.clone(),
                 reason: reason.clone(),
+                whose: *whose,
             })
             .chain(withheld)
             .collect();
@@ -523,7 +542,11 @@ fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mu
                 tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
             }
         }
-        effects.events.push(Event::Reclaimed { url });
+        let why = match why {
+            Reclaimed::OverTheLimit => crate::view::Reclaim::OverTheLimit,
+            Reclaimed::PlaceGone => crate::view::Reclaim::PlaceGone,
+        };
+        effects.events.push(Event::Reclaimed { url, why: Some(why) });
     }
 }
 
@@ -682,6 +705,53 @@ mod tests {
     }
 
     #[test]
+    fn a_reclaimed_url_says_why_it_was_taken_back() {
+        let reasons = |log: &Log| -> Vec<Option<crate::view::Reclaim>> {
+            log.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Reclaimed { why, .. } => Some(*why),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut gone = state();
+        let mut log = Log::default();
+        log.take(gone.step(up(1, "main"), 1));
+        log.take(gone.step(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        ));
+        let keys = gone
+            .registry
+            .table()
+            .kept_records()
+            .iter()
+            .map(|record| record.key.clone())
+            .collect();
+        log.take(gone.step(Msg::Reclaim { keys }, 3));
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::PlaceGone)]);
+
+        let mut full = state();
+        let mut log = Log::default();
+        let capacity = u32::try_from(full.registry.table().capacity()).unwrap();
+        for pid in 1..=capacity + 1 {
+            let port = 3000 + u16::try_from(pid).unwrap();
+            log.take(full.step(up_on(pid, port, &format!("b{pid}")), u64::from(pid) * 2));
+            log.take(full.step(
+                Msg::Down {
+                    id: ServerId { pid, port },
+                },
+                u64::from(pid) * 2 + 1,
+            ));
+        }
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::OverTheLimit)]);
+    }
+
+    #[test]
     fn an_approval_is_kept_by_the_core_and_answered_with_where_it_stands() {
         let mut state = state();
         let shop = Project {
@@ -782,6 +852,109 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_ended_without_listening_leaves_its_name_to_the_next_server() {
+        let mut state = State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        );
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        assert_eq!(held.url, "https://main.shop.localhost");
+
+        state.step(up_on(9001, 5173, "main"), 9);
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(
+            view.running[0].url, held.url,
+            "the run is gone, so its name is free rather than taken by a row nothing will answer on"
+        );
+        assert!(view.stopped.is_empty(), "{:?}", view.stopped);
+    }
+
+    fn ended_runs() -> State {
+        State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        )
+    }
+
+    fn url_on(state: &State, port: u16) -> String {
+        let view = state.view();
+        let server = view.running.iter().find(|server| server.port == port);
+        server.map_or_default(|server| server.url.clone())
+    }
+
+    #[test]
+    fn a_server_withheld_with_an_ended_runs_mark_still_gets_the_name_it_was_promised() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        let mut marked = up_on(9002, 5174, "main");
+        if let Msg::Up { seen, .. } = &mut marked {
+            seen.run = Some(mark);
+        }
+        state.step(marked, 4);
+        state.step(standard_ports(Check::Ok), 5);
+
+        assert_eq!(
+            url_on(&state, 5174),
+            held.url,
+            "the run's own server keeps its name"
+        );
+        assert_ne!(url_on(&state, 5173), held.url);
+    }
+
+    #[test]
+    fn a_run_still_starting_keeps_its_name_from_another_server_in_its_place() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(up_on(9001, 5173, "main"), 2);
+        assert_ne!(
+            url_on(&state, 5173),
+            held.url,
+            "the run is alive, so its name waits for it"
+        );
+    }
+
+    #[test]
+    fn a_withheld_server_without_the_mark_takes_the_name_of_a_run_that_ended() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        state.step(standard_ports(Check::Ok), 4);
+
+        assert_eq!(
+            url_on(&state, 5173),
+            held.url,
+            "nothing carries the mark any more"
+        );
+        assert!(state.view().stopped.is_empty(), "{:?}", state.view().stopped);
+    }
+
+    #[test]
     fn view_shows_running_suffixed_stopped_and_excluded() {
         let mut state = state();
         state.step(up(1, "fix/cart"), 1);
@@ -797,6 +970,7 @@ mod tests {
             id: ServerId { pid: 9, port: 5432 },
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            whose: Whose::System,
         };
         assert!(!state.step(excluded, 2).persist);
 
@@ -818,6 +992,7 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+        assert_eq!(view.excluded[0].whose, Whose::System);
     }
 
     #[test]
@@ -1029,6 +1204,38 @@ mod tests {
                 )
                 .persist
         );
+    }
+
+    #[test]
+    fn a_table_full_of_running_servers_assigns_no_url_announces_nothing_and_holds_no_name_for_a_run() {
+        let mut state = state();
+        let limit = u32::try_from(crate::table::DEFAULT_LIMIT).unwrap();
+        for pid in 1..=limit {
+            state.step(up_on(pid, 3000, &format!("b{pid}")), u64::from(pid));
+        }
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let over = limit + 1;
+        let mut log = Log::default();
+        let effects = log.take(state.step(up_on(over, 3000, "one-too-many"), u64::from(over)));
+        assert!(!effects.persist, "{effects:?}");
+        assert!(log.announcements.is_empty(), "{:?}", log.announcements);
+        assert!(log.events.is_empty(), "{:?}", log.events);
+        assert!(state.routes().get("one-too-many.shop.localhost").is_none());
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let (answer, effects) = state.reserve(
+            Process {
+                pid: over + 1,
+                started_at: u64::from(over + 1),
+            },
+            "pnpm dev".into(),
+            placement("held"),
+            u64::from(over) + 1,
+        );
+        assert_eq!(answer, None, "{effects:?}");
+        assert!(!effects.persist, "{effects:?}");
+        assert!(state.routes().get("held.shop.localhost").is_none());
     }
 
     #[test]
@@ -1304,6 +1511,7 @@ mod properties {
                 id: ServerId { pid, port },
                 process_name: "node".into(),
                 reason: "the test said so".into(),
+                whose: Whose::User,
             },
             Op::Reclaim { nth } => Msg::Reclaim {
                 keys: state

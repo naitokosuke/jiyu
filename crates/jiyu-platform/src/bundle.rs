@@ -82,6 +82,11 @@ pub fn info_plist(version: &str, source: &Source) -> String {
 /// The new bundle is built beside the old one and swapped in by renaming,
 /// so a daemon running from the old bundle keeps its executable intact.
 pub fn install(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
+    let _lock = lock(bundle)?;
+    build(binary, bundle, version)
+}
+
+fn build(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
     let staging = bundle.with_extension("app.new");
     let old = bundle.with_extension("app.old");
     remove_dir_if_exists(&staging)?;
@@ -111,8 +116,26 @@ pub fn install_if_stale(binary: &Path, bundle: &Path, version: &str) -> io::Resu
     if is_built_from(bundle, binary)? {
         return Ok(false);
     }
-    install(binary, bundle, version)?;
+    let _lock = lock(bundle)?;
+    if is_built_from(bundle, binary)? {
+        return Ok(false);
+    }
+    build(binary, bundle, version)?;
     Ok(true)
+}
+
+fn lock(bundle: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = bundle.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(bundle.with_extension("app.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// The two executables cannot be compared with each other: `install` signs
@@ -286,6 +309,47 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, b"").unwrap();
         assert!(remove_dir_if_exists(&file).is_err());
+    }
+
+    #[test]
+    fn a_stale_check_waits_for_a_build_in_progress_and_reads_the_bundle_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = path(dir.path());
+        let binary = dir.path().join("jiyu");
+        fs::write(&binary, b"jiyu daemon run").unwrap();
+
+        let held = lock(&bundle).unwrap();
+        let checking = std::thread::spawn({
+            let (binary, bundle) = (binary.clone(), bundle.clone());
+            move || install_if_stale(&binary, &bundle, "0.1.0")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !checking.is_finished(),
+            "the check did not wait for the build that holds the lock"
+        );
+
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            info_plist("0.1.0", &Source::of(&binary).unwrap()),
+        )
+        .unwrap();
+        drop(held);
+
+        assert!(
+            !checking.join().unwrap().unwrap(),
+            "the bundle the other build finished is current, so nothing is built again"
+        );
+    }
+
+    #[test]
+    fn the_lock_sits_beside_the_bundle_and_makes_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Applications").join("jiyu.app");
+        drop(lock(&bundle).unwrap());
+        assert!(dir.path().join("Applications/jiyu.app.lock").is_file());
+        assert!(!bundle.exists());
     }
 
     #[cfg(target_os = "macos")]

@@ -10,13 +10,19 @@ use std::path::Path;
 
 pub use jiyu_core::tld::Tld;
 
-/// A config file that cannot be read means the default; `jiyu doctor`
-/// names the error on its `Config` line.
 pub fn configured() -> Tld {
-    crate::config::dir()
-        .ok()
-        .and_then(|dir| crate::config::load(&dir).ok())
-        .map_or_default(|config| config.tld)
+    let Ok(dir) = crate::config::dir() else {
+        return Tld::default();
+    };
+    let read = crate::config::load(&dir).map(|config| config.tld);
+    match crate::ca::dir() {
+        Ok(ca_dir) => asked(read.ok(), &ca_dir),
+        Err(_) => read.unwrap_or_default(),
+    }
+}
+
+fn asked(read: Option<Tld>, ca_dir: &Path) -> Tld {
+    read.unwrap_or_else(|| in_effect(Tld::default(), ca_dir))
 }
 
 pub fn current() -> Tld {
@@ -87,6 +93,17 @@ mod tests {
         jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
         assert_eq!(in_effect(test(), dir.path()), test());
         assert_eq!(vouched_for(dir.path()), Some(test()));
+    }
+
+    #[test]
+    fn an_unreadable_config_asks_for_the_tld_in_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(asked(None, dir.path()), Tld::default(), "no CA yet");
+
+        jiyu_pki::ca::generate(dir.path(), &["test"]).unwrap();
+        assert_eq!(asked(None, dir.path()), test());
+        assert_eq!(asked(Some(Tld::LOCALHOST), dir.path()), Tld::LOCALHOST);
+        assert_eq!(asked(Some(test()), dir.path()), test());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use jiyu_core::proxy as decide;
 use jiyu_core::rewrite::{ApprovedByHost, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
@@ -30,7 +30,10 @@ use tokio_stream::StreamExt as _;
 use crate::accept::Patience;
 use crate::compat;
 use crate::guide::{self, Situation};
-use crate::limits::{Limits, Slots, accept, auto_builder};
+use crate::limits::{
+    DevConnections, IDLE_DEV_CONNECTIONS_PER_HOST, Idle, Limits, Preface, Slots, accept, http1_builder,
+    http2_builder, until_idle,
+};
 use crate::routes::{Route, SharedRoutes};
 
 mod outside;
@@ -49,6 +52,7 @@ const HOP_BY_HOP: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
+    "http2-settings",
 ];
 
 /// How long to wait for a dev server to accept a connection. On loopback a
@@ -62,6 +66,7 @@ pub const RESTART_GRACE: Duration = Duration::from_secs(5);
 
 const SUSPECT_FOR: Duration = Duration::from_secs(2);
 const RETRY_AFTER_REFUSAL: Duration = Duration::from_millis(100);
+const INSPECTION_PATIENCE: Duration = Duration::from_secs(2);
 
 struct Suspect {
     addr: SocketAddr,
@@ -89,6 +94,7 @@ pub struct Proxy {
     http: Client<crate::owner::Checked, Body>,
     https: Client<HttpsConnector<crate::owner::Checked>, Body>,
     owners: crate::owner::Slot,
+    connect_timeout: Duration,
     restart_grace: Duration,
     suspects: Mutex<HashMap<String, Suspect>>,
     rejections: Arc<compat::Rejections>,
@@ -115,14 +121,41 @@ pub struct Proxy {
     /// The `Host` a dev server is sent in place of the name opened, for
     /// the names shared on the local network (ADR 0034).
     upstream_hosts: arc_swap::ArcSwap<HashMap<String, String>>,
+    local_addresses: arc_swap::ArcSwapOption<Vec<std::net::IpAddr>>,
     /// The upstreams an approved project config forwards a path to
     /// (ADR 0041).
     outside: outside::Outside,
+    tld: jiyu_core::tld::Tld,
     closed: watch::Sender<bool>,
     pub(crate) limits: Limits,
+    plain_pages: Mutex<Vec<u16>>,
 }
 
 const MAX_SHAPES: usize = 256;
+
+type DevClients = (
+    Client<crate::owner::Checked, Body>,
+    Client<HttpsConnector<crate::owner::Checked>, Body>,
+);
+
+fn dev_clients(connect: Duration, owners: &crate::owner::Slot, connections: DevConnections) -> DevClients {
+    let mut connector = HttpConnector::new();
+    connector.set_nodelay(true);
+    connector.set_connect_timeout(Some(connect));
+    connector.enforce_http(false);
+    let connector = crate::owner::Checked::new(connector, Arc::clone(owners), connections, connect);
+    let tls = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
+        .https_only()
+        .enable_http1()
+        .wrap_connector(connector.clone());
+    let mut builder = Client::builder(TokioExecutor::new());
+    builder
+        .http1_max_headers(crate::limits::UPSTREAM_HEADER_COUNT)
+        .pool_max_idle_per_host(IDLE_DEV_CONNECTIONS_PER_HOST)
+        .pool_timer(TokioTimer::new());
+    (builder.build(connector), builder.build(tls))
+}
 
 impl Proxy {
     pub fn new(routes: SharedRoutes) -> Self {
@@ -130,23 +163,14 @@ impl Proxy {
     }
 
     pub fn with_timeouts(routes: SharedRoutes, timeouts: Timeouts) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.set_nodelay(true);
-        connector.set_connect_timeout(Some(timeouts.connect));
-        connector.enforce_http(false);
         let owners = crate::owner::Slot::default();
-        let connector = crate::owner::Checked::new(connector, Arc::clone(&owners));
-        let tls = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(Arc::unwrap_or_clone(jiyu_pki::loopback::client_config()))
-            .https_only()
-            .enable_http1()
-            .wrap_connector(connector.clone());
-        let executor = TokioExecutor::new();
+        let (http, https) = dev_clients(timeouts.connect, &owners, DevConnections::default());
         Self {
             routes,
-            http: Client::builder(executor.clone()).build(connector),
-            https: Client::builder(executor).build(tls),
+            http,
+            https,
             owners,
+            connect_timeout: timeouts.connect,
             restart_grace: timeouts.restart_grace,
             suspects: Mutex::new(HashMap::new()),
             rejections: Arc::new(compat::Rejections::default()),
@@ -161,9 +185,33 @@ impl Proxy {
             announced: Mutex::new(HashSet::new()),
             announced_allowances: Mutex::new(HashSet::new()),
             upstream_hosts: arc_swap::ArcSwap::from_pointee(HashMap::new()),
+            local_addresses: arc_swap::ArcSwapOption::empty(),
             outside: outside::Outside::default(),
+            tld: jiyu_core::tld::Tld::default(),
             closed: watch::Sender::new(false),
             limits: Limits::default(),
+            plain_pages: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn under(mut self, tld: jiyu_core::tld::Tld) -> Self {
+        self.tld = tld;
+        self
+    }
+
+    fn answers_for(&self, host: &str) -> bool {
+        self.tld.covers(host) || is_loopback(host)
+    }
+
+    pub fn answer_only_on(&self, addresses: Vec<std::net::IpAddr>) {
+        self.local_addresses.store(Some(Arc::new(addresses)));
+    }
+
+    fn answers_on(&self, local: std::io::Result<SocketAddr>) -> bool {
+        match &*self.local_addresses.load() {
+            None => true,
+            Some(addresses) => local.is_ok_and(|local| addresses.contains(&local.ip())),
         }
     }
 
@@ -186,6 +234,12 @@ impl Proxy {
     #[must_use]
     pub fn limited(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    #[must_use]
+    pub fn sharing(mut self, connections: DevConnections) -> Self {
+        (self.http, self.https) = dev_clients(self.connect_timeout, &self.owners, connections);
         self
     }
 
@@ -297,7 +351,19 @@ impl Proxy {
     }
 
     pub(crate) fn serves(&self, origin: &str) -> bool {
-        decide::origin_host(origin).is_some_and(|host| self.routes.load().get(&host).is_some())
+        let plain_pages = self
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        decide::page_host(origin, |port| plain_pages.contains(&port))
+            .is_some_and(|host| self.routes.load().get(&host).is_some())
+    }
+
+    pub(crate) fn serves_for(&self, page: &str, host: &str) -> bool {
+        let project_of = jiyu_core::rewrite::project_of;
+        self.serves(page)
+            && decide::origin_host(page)
+                .is_some_and(|page| project_of(&page).is_some() && project_of(&page) == project_of(host))
     }
 
     fn is_suspect(&self, host: &str, addr: SocketAddr) -> bool {
@@ -370,9 +436,31 @@ impl Proxy {
         }
     }
 
+    fn not_reached(
+        &self,
+        host: &str,
+        addr: SocketAddr,
+        err: &hyper_util::client::legacy::Error,
+        navigation: bool,
+    ) -> Response<Body> {
+        tracing::debug!(%host, %err, "forwarding failed");
+        if exhausted(err) {
+            return text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Every dev server connection jiyu may open is in use, so this request was not sent.\n",
+            );
+        }
+        if err.is_connect() {
+            self.mark_suspect(host, addr);
+            return self.unavailable(host, Situation::NotAnswering, navigation);
+        }
+        self.unavailable(host, Situation::AnsweredBadly, navigation)
+    }
+
     fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
-            return guide::page(host, situation, self.routes.load().running_hosts());
+            let routes = self.routes.load();
+            return guide::page(host, situation, routes.running_hosts(), self.routes.version());
         }
         match situation {
             Situation::Unassigned => text(
@@ -387,8 +475,17 @@ impl Proxy {
                 StatusCode::BAD_GATEWAY,
                 &format!("The dev server for {host} is not answering.\n"),
             ),
+            Situation::AnsweredBadly => text(
+                StatusCode::BAD_GATEWAY,
+                &format!("The dev server for {host} sent an answer jiyu could not read.\n"),
+            ),
         }
     }
+}
+
+fn exhausted(err: &hyper_util::client::legacy::Error) -> bool {
+    std::iter::successors(std::error::Error::source(err), |err| err.source())
+        .any(<dyn std::error::Error>::is::<crate::owner::Busy>)
 }
 
 fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Body> {
@@ -399,7 +496,11 @@ fn reserved(proxy: &Proxy, req: &Request<Incoming>, host: String) -> Response<Bo
         );
     }
     if req.uri().path() == guide::EVENTS_PATH && req.method() == Method::GET {
-        return guide::events(proxy.routes.clone(), host);
+        return guide::events(
+            proxy.routes.clone(),
+            host,
+            guide::Waiting::from_query(req.uri().query()),
+        );
     }
     text(StatusCode::NOT_FOUND, "Not found.\n")
 }
@@ -424,15 +525,17 @@ struct Template {
 }
 
 impl Template {
-    fn new(mut parts: hyper::http::request::Parts, upgrade: bool, conn: &Conn, hops: u32) -> Self {
-        let authority = parts.headers.get(header::HOST).cloned().or_else(|| {
-            parts
-                .uri
-                .authority()
-                .and_then(|a| HeaderValue::try_from(a.as_str()).ok())
-        });
+    fn new(
+        mut parts: hyper::http::request::Parts,
+        authority: &Authority,
+        upgrade: bool,
+        conn: &Conn,
+        hops: u32,
+    ) -> Self {
         strip_hop_by_hop(&mut parts.headers, upgrade);
-        if let Some(authority) = authority {
+        append_forwarded_for(&mut parts.headers, conn.peer);
+        join_cookie_crumbs(&mut parts.headers);
+        if let Ok(authority) = HeaderValue::try_from(authority.to_string()) {
             // The dev server sees the name the browser used (ADR 0014).
             parts.headers.insert(header::HOST, authority.clone());
             parts.headers.insert("x-forwarded-host", authority);
@@ -440,7 +543,6 @@ impl Template {
         parts
             .headers
             .insert("x-forwarded-proto", HeaderValue::from_static(conn.scheme));
-        append_forwarded_for(&mut parts.headers, conn.peer);
         parts.headers.insert(HOPS_HEADER, HeaderValue::from(hops + 1));
         let path = path_and_query(&parts.uri).to_owned();
         Self {
@@ -497,6 +599,10 @@ struct Conn {
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
+    let _pages = listener
+        .local_addr()
+        .ok()
+        .map(|addr| PlainPages::new(Arc::clone(&proxy), addr.port()));
     let slots = Slots::new(&proxy.limits);
     let mut patience = Patience::default();
     loop {
@@ -510,7 +616,37 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
                 sni: None,
             },
             proxy,
+            false,
         ));
+    }
+}
+
+struct PlainPages {
+    proxy: Arc<Proxy>,
+    port: u16,
+}
+
+impl PlainPages {
+    fn new(proxy: Arc<Proxy>, port: u16) -> Self {
+        proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(port);
+        Self { proxy, port }
+    }
+}
+
+impl Drop for PlainPages {
+    fn drop(&mut self) {
+        let mut ports = self
+            .proxy
+            .plain_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = ports.iter().position(|port| *port == self.port) {
+            ports.swap_remove(at);
+        }
     }
 }
 
@@ -521,13 +657,23 @@ pub async fn serve_redirect(listener: TcpListener) {
         listener,
         Limits::default(),
         watch::channel(false).1,
-        redirect_to_https,
+        |_| true,
+        |req| std::future::ready(redirect_to_https(&req)),
     )
     .await;
 }
 
 pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
-    answer_each(listener, proxy.limits, proxy.closed(), redirect_to_https).await;
+    let limits = proxy.limits;
+    let closed = proxy.closed();
+    answer_each(
+        listener,
+        limits,
+        closed,
+        move |local| proxy.answers_on(local),
+        |req| std::future::ready(redirect_to_https(&req)),
+    )
+    .await;
 }
 
 /// Answers a request on a port held for a unified origin (ADR 0008). An
@@ -538,35 +684,96 @@ pub async fn serve_redirect_for(listener: TcpListener, proxy: Arc<Proxy>) {
 pub async fn serve_reserved(listener: TcpListener, proxy: Arc<Proxy>, port: u16, project: String) {
     let limits = proxy.limits;
     let closed = proxy.closed();
-    answer_each(listener, limits, closed, move |req| {
-        match proxy.deliver(port, path_and_query(req.uri())) {
-            jiyu_core::login::Delivery::To(url) => login_redirect(port, &url),
-            jiyu_core::login::Delivery::Choose(urls) => guide::choose_worktree(port, &urls),
-            jiyu_core::login::Delivery::Guide => {
-                guide::reserved_port(port, &project, proxy.routes.load().running_hosts())
-            }
-        }
-    })
+    answer_each(
+        listener,
+        limits,
+        closed,
+        |_| true,
+        move |req| {
+            let proxy = proxy.clone();
+            let project = project.clone();
+            async move { answer_reserved(req, &proxy, port, &project).await }
+        },
+    )
     .await;
 }
 
-async fn answer_each<F>(listener: TcpListener, limits: Limits, closed: watch::Receiver<bool>, answer: F)
-where
-    F: Fn(&Request<Incoming>) -> Response<Body> + Clone + Send + Sync + 'static,
+const FORM_LIMIT: usize = 64 * 1024;
+const FORM_DEADLINE: Duration = Duration::from_secs(10);
+
+async fn answer_reserved(req: Request<Incoming>, proxy: &Proxy, port: u16, project: &str) -> Response<Body> {
+    if !request_authority(&req).is_ok_and(|authority| is_loopback(&authority.host)) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            "This port answers only localhost.\n",
+        );
+    }
+    let method = req.method().clone();
+    let path_and_query = path_and_query(req.uri()).to_owned();
+    let form = posted_form(req).await;
+    match proxy.deliver(port, &path_and_query, form.as_deref()) {
+        jiyu_core::login::Delivery::To(url) => login_redirect(port, &url, &method),
+        jiyu_core::login::Delivery::Choose(urls) => {
+            let fields = form
+                .as_deref()
+                .filter(|_| method == Method::POST)
+                .map(jiyu_core::login::form_fields);
+            guide::choose_worktree(port, &urls, fields.as_deref())
+        }
+        jiyu_core::login::Delivery::Guide => {
+            guide::reserved_port(port, project, proxy.routes.load().running_hosts())
+        }
+    }
+}
+
+async fn posted_form(req: Request<Incoming>) -> Option<String> {
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    let is_form = header_text(req.headers(), header::CONTENT_TYPE).is_some_and(|value| {
+        value.split(';').next().is_some_and(|kind| {
+            kind.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+    });
+    if !is_form {
+        return None;
+    }
+    let body = http_body_util::Limited::new(req.into_body(), FORM_LIMIT);
+    let collected = tokio::time::timeout(FORM_DEADLINE, body.collect())
+        .await
+        .ok()?
+        .ok()?;
+    String::from_utf8(collected.to_bytes().to_vec()).ok()
+}
+
+async fn answer_each<F, A>(
+    listener: TcpListener,
+    limits: Limits,
+    closed: watch::Receiver<bool>,
+    admits: impl Fn(std::io::Result<SocketAddr>) -> bool,
+    answer: F,
+) where
+    F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response<Body>> + Send + 'static,
 {
     let slots = Slots::new(&limits);
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !admits(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let answer = answer.clone();
         let closed = closed.clone();
         tokio::spawn(until_closed(
             async move {
                 let service = service_fn(move |req: Request<Incoming>| {
-                    let res = answer(&req);
-                    async move { Ok::<_, Infallible>(res) }
+                    let res = answer(req);
+                    async move { Ok::<_, Infallible>(res.await) }
                 });
-                if let Err(err) = auto_builder(&limits)
+                if let Err(err) = http1_builder(&limits)
                     .serve_connection(TokioIo::new(stream), service)
                     .await
                 {
@@ -580,7 +787,7 @@ where
 
 /// The URL carries the provider's `code`, so the log names only where it
 /// went.
-fn login_redirect(port: u16, url: &str) -> Response<Body> {
+fn login_redirect(port: u16, url: &str, method: &Method) -> Response<Body> {
     let Ok(location) = HeaderValue::try_from(url) else {
         return text(StatusCode::BAD_REQUEST, "The request cannot be sent on.\n");
     };
@@ -590,7 +797,11 @@ fn login_redirect(port: u16, url: &str) -> Response<Body> {
         "an auth answer to the unified origin went to the worktree that started the login"
     );
     let mut res = Response::new(empty());
-    *res.status_mut() = StatusCode::FOUND;
+    *res.status_mut() = if matches!(*method, Method::GET | Method::HEAD) {
+        StatusCode::FOUND
+    } else {
+        StatusCode::TEMPORARY_REDIRECT
+    };
     res.headers_mut().insert(header::LOCATION, location);
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -598,9 +809,13 @@ fn login_redirect(port: u16, url: &str) -> Response<Body> {
 }
 
 fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
-    let Some(host) = request_host(req) else {
-        return text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
+    let host = match request_authority(req) {
+        Ok(authority) => authority.host,
+        Err(body) => return text(StatusCode::BAD_REQUEST, body),
     };
+    if let Some(res) = asterisk_form(req) {
+        return res;
+    }
     let path = path_and_query(req.uri());
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
         return text(
@@ -614,12 +829,34 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     res
 }
 
+fn asterisk_form<B>(req: &Request<B>) -> Option<Response<Body>> {
+    if req
+        .uri()
+        .path_and_query()
+        .is_none_or(|target| target.as_str() != "*")
+    {
+        return None;
+    }
+    Some(if req.method() == Method::OPTIONS {
+        let mut res = Response::new(empty());
+        res.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        res
+    } else {
+        text(StatusCode::BAD_REQUEST, "The target * is only for OPTIONS.\n")
+    })
+}
+
 pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<ServerConfig>) {
     let acceptor = TlsAcceptor::from(config);
     let slots = Slots::new(&proxy.limits);
     let mut patience = Patience::default();
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
+        if !proxy.answers_on(stream.local_addr()) {
+            tracing::debug!(%peer, "closed a connection to an address the names are not served on");
+            continue;
+        }
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         let closed = proxy.closed();
@@ -635,6 +872,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
                     .1
                     .server_name()
                     .map(|name| Arc::from(name.to_ascii_lowercase()));
+                let h2 = tls.get_ref().1.alpn_protocol() == Some(&b"h2"[..]);
                 serve_connection(
                     tls,
                     Conn {
@@ -643,6 +881,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
                         sni,
                     },
                     proxy,
+                    h2,
                 )
                 .await;
             },
@@ -667,14 +906,29 @@ async fn serve_connection(
     io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     conn: Conn,
     proxy: Arc<Proxy>,
+    h2: bool,
 ) {
     let peer = conn.peer;
-    let builder = auto_builder(&proxy.limits);
-    let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
-    if let Err(err) = builder
-        .serve_connection_with_upgrades(TokioIo::new(io), service)
-        .await
-    {
+    let limits = proxy.limits;
+    let served = if h2 {
+        let idle = Idle::new();
+        let tracker = idle.clone();
+        let service = service_fn(move |req| {
+            let busy = tracker.busy();
+            let answer = handle(proxy.clone(), req, conn.clone());
+            async move { answer.await.map(|res| busy.until_answered(res)) }
+        });
+        let connection =
+            http2_builder(&limits).serve_connection(TokioIo::new(Preface::within(io, &limits)), service);
+        until_idle(connection, &idle, limits.header_read).await
+    } else {
+        let service = service_fn(move |req| handle(proxy.clone(), req, conn.clone()));
+        http1_builder(&limits)
+            .serve_connection(TokioIo::new(io), service)
+            .with_upgrades()
+            .await
+    };
+    if let Err(err) = served {
         tracing::debug!(%err, %peer, "connection ended with an error");
     }
 }
@@ -684,16 +938,18 @@ async fn serve_connection(
 async fn handle(proxy: Arc<Proxy>, req: Request<Incoming>, conn: Conn) -> Result<Response<Body>, Infallible> {
     let started = Instant::now();
     let asked = Asked::of(&req);
-    let Some(host) = request_host(&req) else {
-        // Written whatever the settings say, and with no name to file it
-        // under: a request that names no host is one nothing else in jiyu
-        // will ever mention.
-        let res = text(StatusCode::BAD_REQUEST, "The request has no Host header.\n");
-        tracing::info!(host = "(none)", ms = %Millis(started.elapsed()), "{asked} -> 400 from jiyu");
-        return Ok(res);
+    let authority = match request_authority(&req) {
+        Ok(authority) => authority,
+        Err(body) => {
+            let res = text(StatusCode::BAD_REQUEST, body);
+            let host = if body == NO_HOST { "(none)" } else { "(invalid)" };
+            tracing::info!(host, ms = %Millis(started.elapsed()), "{asked} -> 400 from jiyu");
+            return Ok(res);
+        }
     };
+    let host = authority.host.clone();
     let mut carried = None;
-    let res = forward(&proxy, req, conn, &host, &mut carried).await;
+    let res = forward(&proxy, req, conn, &authority, &mut carried).await;
     let outcome = Outcome {
         carried,
         answered: res.status(),
@@ -712,9 +968,10 @@ async fn forward(
     proxy: &Proxy,
     mut req: Request<Incoming>,
     conn: Conn,
-    host: &str,
+    authority: &Authority,
     carried: &mut Option<Carried>,
 ) -> Response<Body> {
+    let host = authority.host.as_str();
     // A connection is for the name it was opened with. Browsers reuse HTTP/2
     // connections across names that share a certificate; jiyu's certificates
     // name exactly one host, so a mismatch means the client must reconnect.
@@ -725,6 +982,17 @@ async fn forward(
             StatusCode::MISDIRECTED_REQUEST,
             "This connection is for another name.\n",
         );
+    }
+
+    if conn.scheme == "http" && !proxy.answers_for(host) {
+        return text(
+            StatusCode::MISDIRECTED_REQUEST,
+            &format!("This port answers only names under .{}.\n", proxy.tld),
+        );
+    }
+
+    if let Some(res) = asterisk_form(&req) {
+        return res;
     }
 
     let hops = hops(req.headers());
@@ -741,7 +1009,7 @@ async fn forward(
     }
 
     let navigation = guide::is_navigation(req.headers());
-    let page = proxy.page_of(host, &req, conn.scheme);
+    let page = proxy.page_of(host, authority, conn.scheme);
     if navigation && let Some(page) = &page {
         proxy.note_navigation(host, page);
     }
@@ -791,7 +1059,7 @@ async fn forward(
             // site the answer with the user's cookies in it. A whole
             // `Referer` goes to `serves` as it stands: it trims the path
             // off what it is given.
-            if !proxy.serves(provenance) {
+            if !proxy.serves_for(provenance, host) {
                 return None;
             }
             // The user's own settings first: they are what the user wrote
@@ -809,6 +1077,7 @@ async fn forward(
     let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
     let converted = proxy.convert_request(host, &mut parts);
+    let mut origin_presented = false;
     if converted.is_none()
         && let Some(rewrite) = &rewrite
     {
@@ -818,10 +1087,10 @@ async fn forward(
             header_text(&parts.headers, header::REFERER),
         );
         if let Some(presented) = presented {
-            proxy.present(host, &mut parts.headers, presented);
+            origin_presented = proxy.present(host, &mut parts.headers, presented);
         }
     }
-    let mut template = Template::new(parts, upgrade, &conn, hops);
+    let mut template = Template::new(parts, authority, upgrade, &conn, hops);
     if let Target::Outside { uri, .. } = &target {
         outside::address(&mut template.headers, uri);
     } else if let Some(upstream_host) = proxy.upstream_hosts.load().get(host)
@@ -833,7 +1102,7 @@ async fn forward(
     let mut result = proxy.send(&target, template.request(&target, body.boxed())).await;
     if retryable
         && let Target::Dev { upstream, pid } = &mut target
-        && matches!(&result, Err(err) if err.is_connect())
+        && matches!(&result, Err(err) if err.is_connect() && !exhausted(err))
     {
         proxy.mark_suspect(host, upstream.addr);
         if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
@@ -847,11 +1116,7 @@ async fn forward(
         (Ok(res), _) => res,
         (Err(err), Target::Outside { uri, .. }) => return outside::not_reached(host, uri, &err),
         (Err(err), Target::Dev { upstream, .. }) => {
-            tracing::debug!(%host, %err, "forwarding failed");
-            if err.is_connect() {
-                proxy.mark_suspect(host, upstream.addr);
-            }
-            return proxy.unavailable(host, Situation::NotAnswering, navigation);
+            return proxy.not_reached(host, upstream.addr, &err, navigation);
         }
     };
     // What the dev server itself answered, which is what the request log
@@ -948,7 +1213,7 @@ async fn forward(
     }
     if let Some(converted) = &converted {
         converted.answer(res.headers_mut());
-    } else if (rewrite.is_some() || allow_cors.is_some())
+    } else if (origin_presented || allow_cors.is_some())
         && let Some(origin) = &browser_origin
     {
         reflect_origin(res.headers_mut(), origin);
@@ -961,7 +1226,7 @@ async fn forward(
         && might_be_rejection(&res)
     {
         let (parts, body) = res.into_parts();
-        let bytes = match read_capped(body, compat::MAX_BODY).await {
+        let bytes = match read_capped(body, compat::MAX_BODY, INSPECTION_PATIENCE).await {
             Ok(Read::Whole(bytes)) => bytes,
             // Longer than the cap, so the body is sent on as it comes —
             // but what was read of it is still looked at, because a
@@ -978,7 +1243,7 @@ async fn forward(
             }
             Err(err) => {
                 tracing::debug!(%host, %err, "reading the response failed");
-                return proxy.unavailable(host, Situation::NotAnswering, navigation);
+                return proxy.unavailable(host, Situation::AnsweredBadly, navigation);
             }
         };
         if let Some(page) = proxy.turned_away(host, parts.status, &bytes, pid) {
@@ -1092,27 +1357,22 @@ enum Read {
     Streaming { prefix: Bytes, body: Body },
 }
 
-async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
+async fn read_capped(body: Incoming, cap: usize, patience: Duration) -> Result<Read, hyper::Error> {
+    let deadline = tokio::time::Instant::now() + patience;
     let mut stream = http_body_util::BodyStream::new(body);
     let mut frames: Vec<Frame<Bytes>> = Vec::new();
     let mut read = 0;
-    while let Some(frame) = stream.next().await {
-        let frame = frame?;
+    loop {
+        let next = tokio::time::timeout_at(deadline, stream.next()).await;
+        let frame = match next {
+            Ok(Some(frame)) => frame?,
+            Ok(None) => break,
+            Err(_) => return Ok(streaming(frames, read, stream)),
+        };
         read += frame.data_ref().map_or(0, Bytes::len);
         frames.push(frame);
         if read > cap {
-            let mut prefix = Vec::with_capacity(read);
-            for frame in &frames {
-                if let Some(data) = frame.data_ref() {
-                    prefix.extend_from_slice(data);
-                }
-            }
-            let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
-            let body = StreamBody::new(buffered.chain(stream)).boxed();
-            return Ok(Read::Streaming {
-                prefix: Bytes::from(prefix),
-                body,
-            });
+            return Ok(streaming(frames, read, stream));
         }
     }
     let mut whole = Vec::with_capacity(read);
@@ -1124,6 +1384,20 @@ async fn read_capped(body: Incoming, cap: usize) -> Result<Read, hyper::Error> {
     Ok(Read::Whole(Bytes::from(whole)))
 }
 
+fn streaming(frames: Vec<Frame<Bytes>>, read: usize, rest: http_body_util::BodyStream<Incoming>) -> Read {
+    let mut prefix = Vec::with_capacity(read);
+    for frame in &frames {
+        if let Some(data) = frame.data_ref() {
+            prefix.extend_from_slice(data);
+        }
+    }
+    let buffered = tokio_stream::iter(frames.into_iter().map(Ok));
+    Read::Streaming {
+        prefix: Bytes::from(prefix),
+        body: StreamBody::new(buffered.chain(rest)).boxed(),
+    }
+}
+
 /// The status is the whole of it. A `Content-Length` is not required: Node
 /// sends `res.end(body)` as chunked unless the length is set by hand, which
 /// is how the frameworks this is for answer. Requiring one meant the guide
@@ -1133,22 +1407,76 @@ fn might_be_rejection<B>(res: &Response<B>) -> bool {
     compat::could_be_a_rejection(res.status().as_u16())
 }
 
-fn request_host<B>(req: &Request<B>) -> Option<String> {
+fn is_loopback(host: &str) -> bool {
+    jiyu_core::reserve::is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Authority {
+    host: String,
+    port: Option<u16>,
+}
+
+impl Authority {
+    fn parse(raw: &str) -> Option<Self> {
+        let (name, rest) = if let Some(inside) = raw.strip_prefix('[') {
+            let (literal, rest) = inside.split_once(']')?;
+            literal.parse::<std::net::Ipv6Addr>().ok()?;
+            (&raw[..literal.len() + 2], rest)
+        } else {
+            let end = raw.find(':').unwrap_or(raw.len());
+            let name = raw[..end].strip_suffix('.').unwrap_or(&raw[..end]);
+            let name_ok = name.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            });
+            if !name_ok {
+                return None;
+            }
+            (name, &raw[end..])
+        };
+        let port = match rest.strip_prefix(':') {
+            None if rest.is_empty() => None,
+            Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+                Some(digits.parse().ok()?)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            host: name.to_ascii_lowercase(),
+            port,
+        })
+    }
+}
+
+impl std::fmt::Display for Authority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.host)?;
+        match self.port {
+            Some(port) => write!(f, ":{port}"),
+            None => Ok(()),
+        }
+    }
+}
+
+const NO_HOST: &str = "The request has no Host header.\n";
+
+fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
     let raw = match req.headers().get(header::HOST) {
-        Some(value) => value.to_str().ok()?.to_owned(),
-        None => req.uri().host()?.to_owned(),
+        Some(value) => value.to_str().ok(),
+        None => match req.uri().authority() {
+            Some(authority) => Some(authority.as_str()),
+            None => return Err(NO_HOST),
+        },
     };
-    let without_port = if raw.starts_with('[') {
-        raw.split_inclusive(']').next().unwrap_or(&raw)
-    } else {
-        raw.split(':').next().unwrap_or(&raw)
-    };
-    let host = without_port.trim_end_matches('.').to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+    raw.and_then(Authority::parse)
+        .ok_or("The request has an invalid Host header.\n")
 }
 
 impl Proxy {
-    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) {
+    pub(crate) fn present(&self, host: &str, headers: &mut HeaderMap, presented: decide::Presented) -> bool {
         let record = presented.apply(|which, value| {
             let name = match which {
                 decide::Header::Origin => header::ORIGIN,
@@ -1159,6 +1487,7 @@ impl Proxy {
             }
         });
         self.note_rewrite(host, &record);
+        record.origin.presented().is_some()
     }
 
     fn note_rewrite(&self, host: &str, record: &decide::Record) {
@@ -1238,9 +1567,22 @@ impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             decide::Outcome::NotSent => f.write_str("(not sent)"),
-            decide::Outcome::Kept(sent) => write!(f, "{sent} (kept)"),
-            decide::Outcome::Changed { sent, presented } => write!(f, "{sent} -> {presented}"),
-            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {presented}"),
+            decide::Outcome::Kept(sent) => write!(f, "{} (kept)", Unqueried(sent)),
+            decide::Outcome::Changed { sent, presented } => {
+                write!(f, "{} -> {}", Unqueried(sent), Unqueried(presented))
+            }
+            decide::Outcome::Added { presented } => write!(f, "(not sent) -> {}", Unqueried(presented)),
+        }
+    }
+}
+
+struct Unqueried<'a>(&'a str);
+
+impl std::fmt::Display for Unqueried<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('?') {
+            Some((before, _)) => write!(f, "{before}?…"),
+            None => f.write_str(self.0),
         }
     }
 }
@@ -1274,8 +1616,29 @@ fn hops(headers: &HeaderMap) -> u32 {
 }
 
 pub(crate) fn wants_upgrade(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::UPGRADE)
+    upgrade_protocols(headers).is_some()
         && connection_tokens(headers).any(|t| t.eq_ignore_ascii_case("upgrade"))
+}
+
+fn upgrade_protocols(headers: &HeaderMap) -> Option<HeaderValue> {
+    let kept: Vec<&str> = headers
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|t| {
+            !t.is_empty()
+                && !t
+                    .split('/')
+                    .next()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("h2c"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&kept.join(", ")).ok()
 }
 
 fn connection_tokens(headers: &HeaderMap) -> impl Iterator<Item = &str> {
@@ -1291,26 +1654,83 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
     let named: Vec<HeaderName> = connection_tokens(headers)
         .filter_map(|t| HeaderName::try_from(t).ok())
         .collect();
-    let upgrade = headers.get(header::UPGRADE).cloned();
+    let upgrade = keep_upgrade.then(|| upgrade_protocols(headers)).flatten();
     for name in named {
         headers.remove(name);
     }
     for name in HOP_BY_HOP {
         headers.remove(*name);
     }
-    if keep_upgrade && let Some(upgrade) = upgrade {
+    if let Some(upgrade) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, upgrade);
     }
 }
 
+fn join_cookie_crumbs(headers: &mut HeaderMap) {
+    let mut crumbs = headers.get_all(header::COOKIE).iter();
+    let (Some(first), Some(_)) = (crumbs.next(), crumbs.next()) else {
+        return;
+    };
+    let mut joined = first.as_bytes().to_vec();
+    for crumb in headers.get_all(header::COOKIE).iter().skip(1) {
+        joined.extend_from_slice(b"; ");
+        joined.extend_from_slice(crumb.as_bytes());
+    }
+    if let Ok(value) = HeaderValue::from_bytes(&joined) {
+        headers.insert(header::COOKIE, value);
+    }
+}
+
+const CLIENT_FORWARDING: &[&str] = &[
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+    "client-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-forwarded",
+    "forwarded-for",
+    "x-forwarded-port",
+    "x-forwarded-prefix",
+    "x-forwarded-server",
+    "x-forwarded-scheme",
+    "x-forwarded-ssl",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-original-forwarded-for",
+    "x-remote-addr",
+    "x-originating-ip",
+    "x-proxyuser-ip",
+    "x-forwarded-user",
+    "x-forwarded-client-cert",
+];
+
+fn claims_client_identity(name: &HeaderName) -> bool {
+    let name = name.as_str().replace(['_', '.'], "-");
+    CLIENT_FORWARDING.contains(&name.as_str())
+}
+
 fn append_forwarded_for(headers: &mut HeaderMap, peer: SocketAddr) {
+    if !peer.ip().to_canonical().is_loopback() {
+        let claimed: Vec<HeaderName> = headers
+            .keys()
+            .filter(|name| claims_client_identity(name))
+            .cloned()
+            .collect();
+        for name in claimed {
+            headers.remove(name);
+        }
+    }
     let mut chain: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .collect();
-    let ip = peer.ip().to_string();
+    let ip = peer.ip().to_canonical().to_string();
     chain.push(&ip);
     let value = chain.join(", ");
     if let Ok(value) = HeaderValue::try_from(value) {
@@ -1361,6 +1781,7 @@ pub(crate) fn splice(
         },
         closed,
     ));
+    strip_hop_by_hop(res.headers_mut(), true);
     let (parts, _) = res.into_parts();
     Response::from_parts(parts, empty())
 }
@@ -1373,17 +1794,113 @@ mod tests {
         Request::builder().header(header::HOST, host).body(()).unwrap()
     }
 
+    fn host_of<B>(req: &Request<B>) -> Option<String> {
+        request_authority(req).ok().map(|authority| authority.host)
+    }
+
+    fn forwarded_as(host: &str) -> Result<String, &'static str> {
+        request_authority(&with_host(host)).map(|authority| authority.to_string())
+    }
+
+    #[test]
+    fn a_host_with_anything_but_a_name_and_a_port_is_refused() {
+        for host in [
+            "main.shop.localhost:1@evil.example",
+            "user@main.shop.localhost",
+            "main.shop.localhost:x",
+            "main.shop.localhost:443\"<",
+            "main.shop.localhost:",
+            "main.shop.localhost:65536",
+            "main.shop.localhost:1:2",
+            "main.shop.localhost/x",
+            "",
+            ".",
+            ":443",
+            "[::1",
+            "[]:443",
+            "[::1]x",
+            "[::1]:",
+            "[evil.example]",
+            ".foo",
+            "a..b",
+            "foo..",
+            "[:]",
+            "[1.2.3.4]",
+            "[...]",
+        ] {
+            assert_eq!(
+                forwarded_as(host),
+                Err("The request has an invalid Host header.\n"),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_is_forwarded_as_its_lowercase_name_and_port() {
+        assert_eq!(
+            forwarded_as("Main.Shop.Localhost.:443").as_deref(),
+            Ok("main.shop.localhost:443")
+        );
+        assert_eq!(
+            forwarded_as("main.shop.localhost:08480").as_deref(),
+            Ok("main.shop.localhost:8480")
+        );
+        assert_eq!(
+            forwarded_as("Main.Shop.localhost").as_deref(),
+            Ok("main.shop.localhost")
+        );
+        assert_eq!(forwarded_as("[::1]:8480").as_deref(), Ok("[::1]:8480"));
+        assert_eq!(forwarded_as("[::1]").as_deref(), Ok("[::1]"));
+        assert_eq!(forwarded_as("[::ABCD]:8080").as_deref(), Ok("[::abcd]:8080"));
+    }
+
+    #[test]
+    fn a_uri_authority_with_userinfo_is_refused() {
+        let req = Request::builder()
+            .uri("https://x@main.shop.localhost/x")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            request_authority(&req),
+            Err("The request has an invalid Host header.\n")
+        );
+    }
+
+    #[test]
+    fn a_request_naming_no_host_is_told_so() {
+        let req = Request::builder().uri("/x").body(()).unwrap();
+        assert_eq!(request_authority(&req), Err("The request has no Host header.\n"));
+    }
+
+    #[test]
+    fn a_host_that_is_not_ascii_is_invalid_rather_than_missing() {
+        let host = HeaderValue::from_bytes(b"caf\xc3\xa9.localhost").unwrap();
+        let req = Request::builder().header(header::HOST, host).body(()).unwrap();
+        assert_eq!(
+            request_authority(&req),
+            Err("The request has an invalid Host header.\n")
+        );
+    }
+
+    #[test]
+    fn plain_http_with_a_bad_host_is_refused_rather_than_redirected() {
+        let res = redirect_to_https(&with_host("main.shop.localhost:1@evil.example"));
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(!res.headers().contains_key(header::LOCATION));
+    }
+
     #[test]
     fn host_is_lowercased_without_port_or_trailing_dot() {
         assert_eq!(
-            request_host(&with_host("Main.Shop.localhost:8480")).as_deref(),
+            host_of(&with_host("Main.Shop.localhost:8480")).as_deref(),
             Some("main.shop.localhost")
         );
         assert_eq!(
-            request_host(&with_host("main.shop.localhost.")).as_deref(),
+            host_of(&with_host("main.shop.localhost.")).as_deref(),
             Some("main.shop.localhost")
         );
-        assert_eq!(request_host(&with_host("[::1]:8480")).as_deref(), Some("[::1]"));
+        assert_eq!(host_of(&with_host("[::1]:8480")).as_deref(), Some("[::1]"));
     }
 
     #[test]
@@ -1392,7 +1909,7 @@ mod tests {
             .uri("https://main.shop.localhost/x")
             .body(())
             .unwrap();
-        assert_eq!(request_host(&req).as_deref(), Some("main.shop.localhost"));
+        assert_eq!(host_of(&req).as_deref(), Some("main.shop.localhost"));
     }
 
     #[test]
@@ -1455,6 +1972,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_http_page_is_jiyus_only_while_jiyu_serves_pages_on_its_port() {
+        let (routes, _) = hub("main.shop.localhost", 5173);
+        let proxy = Arc::new(Proxy::new(routes));
+        assert!(proxy.serves("https://main.shop.localhost"));
+        assert!(proxy.serves("https://main.shop.localhost:8443"));
+        assert!(!proxy.serves("https://other.shop.localhost"));
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
+
+        let first = PlainPages::new(Arc::clone(&proxy), 8480);
+        let second = PlainPages::new(Arc::clone(&proxy), 8480);
+        assert!(proxy.serves("http://main.shop.localhost:8480"));
+        assert!(!proxy.serves("http://main.shop.localhost:9999"));
+        assert!(!proxy.serves("http://main.shop.localhost"));
+        drop(first);
+        assert!(
+            proxy.serves("http://main.shop.localhost:8480"),
+            "the other listener on the port still serves"
+        );
+        drop(second);
+        assert!(!proxy.serves("http://main.shop.localhost:8480"));
+    }
+
+    #[test]
     fn hop_by_hop_headers_are_removed_including_those_named_in_connection() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1467,6 +2007,51 @@ mod tests {
         strip_hop_by_hop(&mut headers, false);
         assert_eq!(headers.len(), 1);
         assert!(headers.contains_key(header::ACCEPT));
+    }
+
+    #[test]
+    fn the_asterisk_form_is_answered_without_a_redirect() {
+        let asking = |method: Method| {
+            Request::builder()
+                .method(method)
+                .uri("*")
+                .header(header::HOST, "main.shop.localhost")
+                .body(())
+                .unwrap()
+        };
+        let res = redirect_to_https(&asking(Method::OPTIONS));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get(header::LOCATION).is_none());
+        assert_eq!(
+            redirect_to_https(&asking(Method::GET)).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(asterisk_form(&Request::get("/").body(()).unwrap()).is_none());
+    }
+
+    #[test]
+    fn cookie_crumbs_are_joined_into_one_header_in_their_order() {
+        let mut headers = HeaderMap::new();
+        for crumb in ["a=1", "sessionid=2", "theme=dark"] {
+            headers.append(header::COOKIE, HeaderValue::from_static(crumb));
+        }
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        join_cookie_crumbs(&mut headers);
+        let cookies: Vec<_> = headers.get_all(header::COOKIE).iter().collect();
+        assert_eq!(cookies, ["a=1; sessionid=2; theme=dark"]);
+        assert_eq!(headers[header::ACCEPT], "*/*");
+
+        let mut one = HeaderMap::new();
+        one.insert(header::COOKIE, HeaderValue::from_static("a=1; b=2"));
+        join_cookie_crumbs(&mut one);
+        assert_eq!(
+            one.get_all(header::COOKIE).iter().collect::<Vec<_>>(),
+            ["a=1; b=2"]
+        );
+
+        let mut none = HeaderMap::new();
+        join_cookie_crumbs(&mut none);
+        assert!(none.is_empty());
     }
 
     #[test]
@@ -1520,6 +2105,105 @@ mod tests {
             (header::CONNECTION, "keep-alive"),
         ])));
         assert!(!wants_upgrade(&HeaderMap::new()));
+    }
+
+    fn sent_by_client() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("forwarded", HeaderValue::from_static("for=127.0.0.1;proto=https"));
+        headers.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("true-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("fastly-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-cluster-client-ip", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded", HeaderValue::from_static("for=127.0.0.1"));
+        headers.insert("forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        headers.insert("x-forwarded-port", HeaderValue::from_static("443"));
+        headers.insert("x-forwarded-prefix", HeaderValue::from_static("//evil.example"));
+        headers.insert("x-forwarded-server", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-scheme", HeaderValue::from_static("https"));
+        headers.insert("x-forwarded-ssl", HeaderValue::from_static("on"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("evil.example"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers
+    }
+
+    #[test]
+    fn a_lan_peer_reaches_the_dev_server_as_itself_and_nothing_it_claims_about_proxies() {
+        let mut headers = sent_by_client();
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        assert_eq!(names, ["x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_lan_peer_cannot_slip_identity_headers_past_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "X_Forwarded_For",
+            "X.Forwarded.For",
+            "X-Forwarded_For",
+            "X_Real_IP",
+            "True.Client.IP",
+            "X-Original-Forwarded-For",
+            "X-Remote-Addr",
+            "X-Originating-IP",
+            "X-ProxyUser-IP",
+            "X-Forwarded-User",
+            "X-Forwarded-Client-Cert",
+            "X_Forwarded_Client_Cert",
+        ] {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("127.0.0.1"),
+            );
+        }
+        headers.insert("accept", HeaderValue::from_static("text/html"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([192, 168, 1, 23], 50000)));
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "x-forwarded-for"]);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_identity_headers_under_other_spellings() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x_real_ip", HeaderValue::from_static("10.0.0.9"));
+        headers.insert("x-originating-ip", HeaderValue::from_static("10.0.0.9"));
+        append_forwarded_for(&mut headers, SocketAddr::from(([127, 0, 0, 1], 50000)));
+        assert_eq!(header_text(&headers, "x_real_ip"), Some("10.0.0.9"));
+        assert_eq!(header_text(&headers, "x-originating-ip"), Some("10.0.0.9"));
+    }
+
+    #[test]
+    fn a_lan_peer_seen_as_a_mapped_ipv6_address_is_still_not_loopback() {
+        let mut headers = sent_by_client();
+        let peer: SocketAddr = "[::ffff:192.168.1.23]:50000".parse().unwrap();
+        append_forwarded_for(&mut headers, peer);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(header_text(&headers, "x-forwarded-for"), Some("192.168.1.23"));
+    }
+
+    #[test]
+    fn a_loopback_peer_keeps_its_forwarding_headers_and_the_chain_grows() {
+        for peer in ["127.0.0.1:50000", "[::1]:50000", "[::ffff:127.0.0.1]:50000"] {
+            let mut headers = sent_by_client();
+            let peer: SocketAddr = peer.parse().unwrap();
+            append_forwarded_for(&mut headers, peer);
+            let chain = format!("127.0.0.1, 10.0.0.9, {}", peer.ip().to_canonical());
+            assert_eq!(header_text(&headers, "x-forwarded-for"), Some(chain.as_str()));
+            assert_eq!(header_text(&headers, "x-real-ip"), Some("127.0.0.1"));
+            assert_eq!(
+                header_text(&headers, "x-forwarded-prefix"),
+                Some("//evil.example")
+            );
+            assert_eq!(headers.keys_len(), sent_by_client().keys_len());
+        }
     }
 
     fn hub(host: &str, port: u16) -> (SharedRoutes, SocketAddr) {
@@ -1604,5 +2288,108 @@ mod tests {
         let found = proxy.wait_for_server(host, addr).await;
         assert_eq!(found.map(|(upstream, _)| upstream.addr), Some(addr));
         assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_rewrite_log_leaves_a_referers_query_out() {
+        let proxy = Proxy::new(crate::routes::shared(crate::Routes::default()));
+        let presented = jiyu_core::unified::present(
+            "http://localhost:3000",
+            None,
+            Some("https://main.shop.localhost/callback?code=SECRET&state=S"),
+        )
+        .unwrap();
+        let leaked = crate::logged::lines_about("SECRET", || {
+            let mut headers = HeaderMap::new();
+            proxy.present("main.shop.localhost", &mut headers, presented);
+        });
+        assert_eq!(leaked, 0, "a login's code stays out of daemon.log");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_pool_of_dev_server_connections_answers_503_and_holds_nothing_against_the_server() {
+        let host = "main.shop.localhost";
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let (routes, addr) = hub(host, free.port());
+        let connections = DevConnections::new(1);
+        let held = connections.take().await;
+        let proxy = Proxy::with_timeouts(
+            routes,
+            Timeouts {
+                connect: Duration::from_millis(200),
+                restart_grace: Duration::from_secs(5),
+            },
+        )
+        .sharing(connections);
+        let target = Target::Dev {
+            upstream: Upstream {
+                addr,
+                scheme: Scheme::Http,
+            },
+            pid: 1,
+        };
+        let request = || Request::get(format!("http://{addr}/")).body(empty()).unwrap();
+
+        let Err(err) = proxy.send(&target, request()).await else {
+            panic!("a connection was opened past the limit");
+        };
+        assert!(exhausted(&err));
+        let answer = proxy.not_reached(host, addr, &err, true);
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!proxy.is_suspect(host, addr));
+
+        drop(held);
+        let Err(err) = proxy.send(&target, request()).await else {
+            panic!("nothing listens at {addr}");
+        };
+        assert!(
+            err.is_connect() && !exhausted(&err),
+            "a refusal is not a full pool"
+        );
+        proxy.not_reached(host, addr, &err, true);
+        assert!(proxy.is_suspect(host, addr));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_name_and_a_port_are_forwarded_lowercased(
+            name in "[A-Za-z0-9][A-Za-z0-9_-]{0,9}(\\.[A-Za-z0-9_-]{1,10}){0,3}",
+            dot in any::<bool>(),
+            port in proptest::option::of(any::<u16>()),
+        ) {
+            let raw = format!(
+                "{name}{}{}",
+                if dot { "." } else { "" },
+                port.map_or_else(String::new, |port| format!(":{port}"))
+            );
+            let authority = Authority::parse(&raw).unwrap();
+            prop_assert_eq!(&authority.host, &name.to_ascii_lowercase());
+            prop_assert_eq!(authority.port, port);
+        }
+
+        #[test]
+        fn whatever_is_accepted_is_a_bare_name_and_port_that_reads_back_the_same(raw in "[ -~]{0,30}") {
+            if let Some(authority) = Authority::parse(&raw) {
+                let shown = authority.to_string();
+                prop_assert!(
+                    shown.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b)),
+                    "{shown}"
+                );
+                prop_assert!(!shown.bytes().any(|b| b.is_ascii_uppercase()), "{shown}");
+                prop_assert_eq!(Authority::parse(&shown), Some(authority));
+            }
+        }
     }
 }

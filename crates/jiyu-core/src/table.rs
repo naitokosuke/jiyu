@@ -233,13 +233,22 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
     }
 
     pub fn from_records(records: impl IntoIterator<Item = Record<P, B, C>>) -> Self {
-        let mut records: Vec<Record<P, B, C>> = records.into_iter().collect();
+        let mut records = once_each(records.into_iter().collect());
         let excess = records.len().saturating_sub(N);
         if excess > 0 {
             // Stopped before running, the least recently used first: the
             // order in which rows are given up. The rest keep their order.
-            records.sort_by_key(|record| (record.entry.running, record.entry.last_used));
-            records.drain(..excess);
+            let mut order: Vec<usize> = (0..records.len()).collect();
+            order.sort_by_key(|&i| (records[i].entry.running, records[i].entry.last_used));
+            let mut given_up = vec![false; records.len()];
+            for &i in &order[..excess] {
+                given_up[i] = true;
+            }
+            records = records
+                .into_iter()
+                .zip(given_up)
+                .filter_map(|(record, gone)| (!gone).then_some(record))
+                .collect();
         }
         let mut table = Self::new();
         for (slot, record) in table.rows.iter_mut().zip(records) {
@@ -299,7 +308,18 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         process: Option<Process>,
         now: u64,
     ) -> Result<Assigned<P, B, C>, Full> {
-        self.take(key, base, process, true, now)
+        self.assign_sparing(key, base, process, now, |_| false)
+    }
+
+    pub fn assign_sparing(
+        &mut self,
+        key: Key<P>,
+        base: &B,
+        process: Option<Process>,
+        now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
+    ) -> Result<Assigned<P, B, C>, Full> {
+        self.take(key, base, process, true, now, spare)
     }
 
     /// A held name is a stopped name in every way that shows — it is in the
@@ -317,7 +337,18 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         command: C,
         now: u64,
     ) -> Result<Assigned<P, B, C>, Full> {
-        let assigned = self.take(key.clone(), base, None, false, now)?;
+        self.reserve_sparing(key, base, command, now, |_| false)
+    }
+
+    pub fn reserve_sparing(
+        &mut self,
+        key: &Key<P>,
+        base: &B,
+        command: C,
+        now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
+    ) -> Result<Assigned<P, B, C>, Full> {
+        let assigned = self.take(key.clone(), base, None, false, now, spare)?;
         self.remember_run(key, command);
         Ok(assigned)
     }
@@ -344,6 +375,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
         process: Option<Process>,
         running: bool,
         now: u64,
+        spare: impl Fn(&Key<P>) -> bool,
     ) -> Result<Assigned<P, B, C>, Full> {
         if let Some(record) = self.row_mut(&key) {
             record.entry.running = running;
@@ -358,7 +390,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             });
         }
 
-        let reclaimed = self.make_room()?;
+        let reclaimed = self.make_room(spare)?;
         let name = self.unique(base);
         let mut processes = Holders::default();
         if let Some(process) = process {
@@ -478,7 +510,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .expect("an unused suffix exists")
     }
 
-    fn make_room(&mut self) -> Result<Vec<Record<P, B, C>>, Full> {
+    fn make_room(&mut self, spare: impl Fn(&Key<P>) -> bool) -> Result<Vec<Record<P, B, C>>, Full> {
         if self.rows.iter().any(Option::is_none) {
             return Ok(Vec::new());
         }
@@ -487,7 +519,7 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             .iter()
             .enumerate()
             .filter_map(|(i, row)| row.as_ref().map(|record| (i, record)))
-            .filter(|(_, record)| !record.entry.running)
+            .filter(|(_, record)| !record.entry.running && !spare(&record.key))
             .min_by_key(|(_, record)| record.entry.last_used)
             .map(|(i, _)| i);
         match oldest.and_then(|i| self.rows[i].take()) {
@@ -517,6 +549,27 @@ impl<P: Clone + Ord, B: Base, C: Clone, const N: usize> Table<P, B, C, N> {
             })
         })
     }
+}
+
+fn once_each<P: Ord, B: Base, C>(records: Vec<Record<P, B, C>>) -> Vec<Record<P, B, C>> {
+    let mut latest_first: Vec<usize> = (0..records.len()).collect();
+    latest_first.sort_by_key(|&i| std::cmp::Reverse((records[i].entry.running, records[i].entry.last_used)));
+    let mut keys = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let mut kept = vec![false; records.len()];
+    for i in latest_first {
+        let record = &records[i];
+        if !keys.contains(&record.key) && !names.contains(&record.entry.name) {
+            keys.insert(&record.key);
+            names.insert(&record.entry.name);
+            kept[i] = true;
+        }
+    }
+    records
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(record, kept)| kept.then_some(record))
+        .collect()
 }
 
 /// The port a row is for, when it has one.
@@ -1145,6 +1198,26 @@ mod tests {
     }
 
     #[test]
+    fn loading_past_the_capacity_keeps_the_order_of_the_rows_it_keeps() {
+        let mut full: Table = Table::new();
+        for (branch, now) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            full.assign(key(branch, "/src/shop", 0), &base(branch, None), None, now)
+                .unwrap();
+        }
+        full.stop(&key("b", "/src/shop", 0), 9);
+        full.stop(&key("c", "/src/shop", 0), 5);
+        full.stop(&key("d", "/src/shop", 0), 7);
+
+        let three: Table<Place, Name, String, 3> = Table::from_records(full.records());
+        let branches: Vec<_> = three
+            .records()
+            .into_iter()
+            .map(|record| record.key.place.branch.unwrap())
+            .collect();
+        assert_eq!(branches, ["a", "b", "d"]);
+    }
+
+    #[test]
     fn the_invariant_rejects_a_shared_name_and_a_repeated_process() {
         let mut one: Table = Table::new();
         one.assign(key("a", "/src/shop", 0), &base("a", None), None, 1)
@@ -1154,8 +1227,14 @@ mod tests {
             key: key("b", "/src/shop", 0),
             ..twice[0].clone()
         });
-        let shared: Table = Table::from_records(twice);
+        let mut shared: Table = Table::new();
+        for (row, record) in shared.rows.iter_mut().zip(twice.clone()) {
+            *row = Some(record);
+        }
         assert!(!shared.invariant());
+        let read_back: Table = Table::from_records(twice);
+        assert!(read_back.invariant());
+        assert_eq!(read_back.len(), 1);
 
         let process = Process {
             pid: 7,
@@ -1164,5 +1243,71 @@ mod tests {
         let repeated = Holders([Some(process), Some(process), None, None, None, None, None, None]);
         assert!(!repeated.each_once());
         assert!(Holders([Some(process), None, None, None, None, None, None, None]).each_once());
+    }
+
+    fn process(pid: u32) -> Process {
+        Process {
+            pid,
+            started_at: u64::from(pid) * 10,
+        }
+    }
+
+    #[test]
+    fn holders_read_back_drop_a_repeated_process_and_keep_the_first_ones() {
+        let mut listed: Vec<serde_json::Value> = (1_u32..=10)
+            .map(|pid| serde_json::json!({ "pid": pid, "started_at": u64::from(pid) * 10 }))
+            .collect();
+        listed.insert(1, serde_json::json!({ "pid": 1, "started_at": 10 }));
+        let holders: Holders = serde_json::from_value(serde_json::Value::Array(listed)).unwrap();
+        assert_eq!(
+            holders.iter().collect::<Vec<_>>(),
+            (1..=8).map(process).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_row_records_the_first_processes_that_listen_for_it_and_no_more() {
+        let mut table: Table = Table::new();
+        let at = key("main", "/src/shop", 5173);
+        for pid in 1..=10 {
+            table
+                .assign(
+                    at.clone(),
+                    &base("main", None),
+                    Some(process(pid)),
+                    u64::from(pid),
+                )
+                .expect("room");
+        }
+        let recorded = table.get(&at).unwrap().processes;
+        assert_eq!(
+            recorded.iter().collect::<Vec<_>>(),
+            (1..=8).map(process).collect::<Vec<_>>()
+        );
+        assert_eq!(table.held_by(process(8), 5173), Some(&at));
+        assert_eq!(table.held_by(process(9), 5173), None);
+        assert_eq!(table.held_by(process(1), 3000), None, "another port");
+    }
+
+    #[test]
+    fn a_device_is_kept_until_another_is_known_and_never_makes_a_row() {
+        let mut table: Table = Table::new();
+        let at = key("main", "/src/shop", 5173);
+        assign(&mut table, at.clone(), &base("main", None), 1);
+        table.set_device(&at, Some(7));
+        assert_eq!(table.get(&at).unwrap().device, Some(7));
+        table.set_device(&at, None);
+        assert_eq!(
+            table.get(&at).unwrap().device,
+            Some(7),
+            "an unknown device keeps the one recorded"
+        );
+        table.set_device(&at, Some(9));
+        assert_eq!(table.get(&at).unwrap().device, Some(9));
+
+        let elsewhere = key("fix", "/src/shop", 3000);
+        table.set_device(&elsewhere, Some(7));
+        assert_eq!(table.get(&elsewhere), None);
+        assert_eq!(table.records().len(), 1);
     }
 }

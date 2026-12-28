@@ -127,6 +127,17 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_ending_in_its_own_suffix_still_gets_a_second_name() {
+        let base = format!("{}-2", "a".repeat(61));
+        let first = format!("{base}.localhost");
+        let second = format!("{}.2.localhost", "a".repeat(61));
+        let names = fresh(&[&first, &second]);
+        let given: BTreeSet<&String> = names.values().collect();
+        assert_eq!(given.len(), 2, "{names:?}");
+        assert!(given.contains(&format!("{base}.local")));
+    }
+
+    #[test]
     fn a_name_another_machine_holds_moves_to_the_next_suffix() {
         let first = fresh(&["main.shop.localhost"]);
         let refused = hosts(&["main-shop.local"]);

@@ -17,6 +17,12 @@ impl Tld {
         self.0
     }
 
+    #[must_use]
+    pub fn covers(self, host: &str) -> bool {
+        host.strip_suffix(self.0)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    }
+
     /// Chrome, Firefox, and Edge resolve `*.localhost` for themselves and
     /// nothing else (ADR 0003).
     pub fn browsers_resolve(self) -> bool {
@@ -41,18 +47,21 @@ impl std::str::FromStr for Tld {
 
     /// With or without the leading dot, in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let wanted = text.trim().trim_start_matches('.').to_ascii_lowercase();
-        ALLOWED
-            .into_iter()
-            .find(|tld| *tld == wanted)
-            .map(Tld)
-            .ok_or_else(|| {
-                format!(
-                    "`{text}` is not a TLD jiyu assigns names under; write one of .localhost, .test, \
+        allowed(text).ok_or_else(|| {
+            format!(
+                "`{text}` is not a TLD jiyu assigns names under; write one of .localhost, .test, \
                      or .internal, which no site on the internet can have"
-                )
-            })
+            )
+        })
     }
+}
+
+fn allowed(text: &str) -> Option<Tld> {
+    let wanted = text.trim().trim_start_matches('.');
+    ALLOWED
+        .into_iter()
+        .find(|tld| tld.eq_ignore_ascii_case(wanted))
+        .map(Tld)
 }
 
 impl<'de> Deserialize<'de> for Tld {
@@ -65,6 +74,37 @@ impl<'de> Deserialize<'de> for Tld {
 impl Serialize for Tld {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.0)
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn is_dns_label(label: &[u8]) -> bool {
+        !label.is_empty()
+            && label.len() <= crate::label::MAX_LABEL_LEN
+            && label
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            && label[0] != b'-'
+            && label[label.len() - 1] != b'-'
+    }
+
+    fn any_tld() -> Tld {
+        let i: usize = kani::any();
+        kani::assume(i < ALLOWED.len());
+        Tld(ALLOWED[i])
+    }
+
+    #[kani::proof]
+    #[kani::unwind(11)]
+    fn every_tld_is_a_label_that_parses_back() {
+        let tld = any_tld();
+
+        assert!(ALLOWED.contains(&tld.as_str()));
+        assert!(is_dns_label(tld.as_str().as_bytes()));
+        assert!(allowed(tld.as_str()) == Some(tld));
     }
 }
 
@@ -92,5 +132,16 @@ mod tests {
     fn only_localhost_is_resolved_by_browsers_themselves() {
         assert!(Tld::LOCALHOST.browsers_resolve());
         assert!(!"test".parse::<Tld>().unwrap().browsers_resolve());
+    }
+
+    #[test]
+    fn a_tld_covers_its_own_names_and_no_others() {
+        let test: Tld = "test".parse().unwrap();
+        for host in ["test", "app.test", "main.shop.test"] {
+            assert!(test.covers(host), "{host}");
+        }
+        for host in ["attacker.example", "contest", "test.example", "app.localhost", ""] {
+            assert!(!test.covers(host), "{host}");
+        }
     }
 }

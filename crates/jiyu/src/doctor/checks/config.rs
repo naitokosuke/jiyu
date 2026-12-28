@@ -8,6 +8,10 @@ use crate::doctor::{Finding, State};
 /// here whole — the rest of the file is in effect (#169).
 pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
     let located = crate::config::locate(dir);
+    let mut ignored = located
+        .ignored
+        .as_ref()
+        .map(|ignored| format!("{} is ignored because config.toml is used", ignored.display()));
     let (state, mut detail) = match (&located.path, crate::config::load(dir)) {
         (None, _) => (
             State::Ok,
@@ -18,7 +22,10 @@ pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
             if unknown.is_empty() {
                 (State::Ok, format!("{} is in effect", path.display()))
             } else {
-                let mut detail = format!("{} is in effect, except:", path.display());
+                let mut detail = match ignored.take() {
+                    Some(ignored) => format!("{ignored}; {} is in effect, except:", path.display()),
+                    None => format!("{} is in effect, except:", path.display()),
+                };
                 for key in unknown {
                     let _ = write!(detail, "\n{key}");
                 }
@@ -33,12 +40,8 @@ pub(super) fn config_finding(dir: &std::path::Path) -> Finding {
             ),
         ),
     };
-    if let Some(ignored) = located.ignored {
-        let _ = write!(
-            detail,
-            "; {} is ignored because config.toml is used",
-            ignored.display()
-        );
+    if let Some(ignored) = ignored {
+        let _ = write!(detail, "; {ignored}");
     }
     Finding {
         title: "Config",
@@ -160,6 +163,29 @@ mod tests {
     }
 
     #[test]
+    fn the_ignored_json_config_is_not_read_as_part_of_the_last_unknown_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "open_in_brwser = false\n").unwrap();
+        std::fs::write(dir.path().join("config.json"), "{}").unwrap();
+        let finding = config_finding(dir.path());
+        assert_eq!(finding.state, State::Failing);
+        let lines: Vec<&str> = finding.detail.lines().collect();
+        assert!(
+            lines[0].contains("config.json is ignored because config.toml is used"),
+            "{}",
+            finding.detail
+        );
+        assert!(lines[0].ends_with("is in effect, except:"), "{}", finding.detail);
+        assert_eq!(lines.len(), 2, "{}", finding.detail);
+        assert!(
+            lines[1].starts_with("`open_in_brwser` is not a setting jiyu has")
+                && !lines[1].contains("config.json"),
+            "{}",
+            finding.detail
+        );
+    }
+
+    #[test]
     fn a_json_config_beside_a_toml_one_is_said_to_be_ignored() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), "").unwrap();
@@ -172,6 +198,32 @@ mod tests {
                 .ends_with("config.json is ignored because config.toml is used"),
             "{}",
             finding.detail
+        );
+    }
+
+    #[test]
+    fn the_rewrite_line_names_every_project_with_a_rewrite_in_order_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[projects.zoo.rewrite]\norigin = \"http://localhost:1111\"\n\n\
+             [projects.plain]\n\n\
+             [projects.admin.rewrite]\norigin = \"http://localhost:2222\"\n",
+        )
+        .unwrap();
+        let finding = rewrite_finding(dir.path()).expect("a finding");
+        assert!(
+            finding.detail.starts_with("on for admin, zoo;"),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("plain"), "{}", finding.detail);
+
+        std::fs::write(&path, "[projects.shop.rewrite\n").unwrap();
+        assert!(
+            rewrite_finding(dir.path()).is_none(),
+            "the config line already says it does not parse"
         );
     }
 }

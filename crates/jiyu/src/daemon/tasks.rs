@@ -16,6 +16,14 @@ impl Stop {
     }
 }
 
+pub async fn off_the_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => std::future::pending().await,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub name: &'static str,
@@ -158,6 +166,23 @@ mod tests {
                 panicked: false
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_blocking_work_is_the_tasks_own_panic() {
+        let mut tasks = Tasks::default();
+        tasks.spawn("waits", std::future::pending());
+        tasks.spawn("works off the runtime", async {
+            off_the_runtime(|| panic!("on purpose")).await;
+        });
+        assert_eq!(
+            tasks.failed().await,
+            Ended {
+                name: "works off the runtime",
+                panicked: true
+            }
+        );
+        assert_eq!(off_the_runtime(|| 6 * 7).await, 42);
     }
 
     #[tokio::test]

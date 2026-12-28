@@ -401,6 +401,27 @@ mod tests {
     }
 
     #[test]
+    fn the_daily_deny_run_checks_the_dependencies_as_ci_does() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/deny.yml");
+        let workflow = std::fs::read_to_string(&path).unwrap();
+        assert!(workflow.contains("\n  schedule:\n"), "deny.yml has no schedule");
+        assert!(workflow.contains("\n  workflow_dispatch:\n"));
+        assert!(workflow.contains("\npermissions: {}\n"));
+
+        let dependencies = CI.iter().find(|c| c.name == "dependencies").unwrap();
+        let jobs = jobs(&workflow);
+        let step = format!("cargo {}", dependencies.args.join(" "));
+        assert_eq!(running(&jobs, &step), ["deny"]);
+        let text = &jobs["deny"];
+        assert!(
+            text.contains("tool: cargo-deny\n"),
+            "deny does not install cargo-deny"
+        );
+        assert!(text.contains("permissions:\ncontents: read\n"));
+        assert!(!workflow.contains(": write"));
+    }
+
+    #[test]
     fn measure_runs_the_ignored_measurements_in_a_release_build_in_a_job_of_its_own() {
         assert_eq!(MEASURE.name, "measurements");
         assert!(
@@ -576,6 +597,20 @@ mod tests {
                 "clippy --workspace --all-targets -- -D warnings"
             ]
         );
+    }
+
+    #[test]
+    fn the_measure_job_compares_with_main_even_when_listing_main_s_runs_fails() {
+        let jobs = ci_workflow();
+        let listing: Vec<&str> = jobs["measure"]
+            .lines()
+            .filter(|line| line.contains("gh run list"))
+            .collect();
+        let [line] = listing[..] else {
+            panic!("{listing:?}");
+        };
+        assert!(line.starts_with("runs=$(gh run list "), "{line}");
+        assert!(line.ends_with(") || runs=\"\""), "{line}");
     }
 
     #[test]

@@ -52,11 +52,10 @@ impl Item {
             | Item::Autostart
             | Item::Notifications
             | Item::ShellHook
-            | Item::NameResolution
-            | Item::Network => "jiyu doctor --fix",
+            | Item::NameResolution => "jiyu doctor --fix",
             // Freeing the port means stopping another program, which
             // `--fix` does not do; `jiyu doctor` names that program.
-            Item::Interception => "jiyu doctor",
+            Item::Interception | Item::Network => "jiyu doctor",
         }
     }
 
@@ -70,6 +69,19 @@ impl Item {
             Item::NameResolution => "name resolution",
             Item::Network => "local network",
             Item::Interception => "interception",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Item::Trust => "Trust",
+            Item::StandardPorts => "Standard ports",
+            Item::Autostart => "Daemon",
+            Item::Notifications => "Notifications",
+            Item::ShellHook => "SSR trust",
+            Item::NameResolution => "Name resolution",
+            Item::Network => "Local network",
+            Item::Interception => "Interception",
         }
     }
 
@@ -414,11 +426,55 @@ mod tests {
     }
 
     #[test]
+    fn only_an_item_fix_can_always_act_on_is_sent_to_fix() {
+        assert_eq!(Item::Network.fix(), "jiyu doctor");
+        assert_eq!(Item::Interception.fix(), "jiyu doctor");
+        assert_eq!(Item::StandardPorts.fix(), "jiyu doctor --fix");
+        assert_eq!(Item::Trust.fix(), "jiyu trust");
+    }
+
+    #[test]
     fn a_rows_name_leads_back_to_the_item_it_names() {
         for item in Item::ALL {
             assert_eq!(Item::from_name(item.name()), Some(item), "{}", item.name());
         }
         assert_eq!(Item::from_name("quantum entanglement"), None);
+    }
+
+    #[test]
+    fn a_rows_name_stays_what_the_control_api_has_sent_since_v0_2_0() {
+        let names = Item::ALL.map(Item::name);
+        assert_eq!(
+            names,
+            [
+                "trust",
+                "standard ports",
+                "start at login",
+                "notifications",
+                "shell hook",
+                "name resolution",
+                "local network",
+                "interception",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rows_title_is_what_jiyu_doctor_calls_the_part() {
+        let titles = Item::ALL.map(Item::title);
+        assert_eq!(
+            titles,
+            [
+                "Trust",
+                "Standard ports",
+                "Daemon",
+                "Notifications",
+                "SSR trust",
+                "Name resolution",
+                "Local network",
+                "Interception",
+            ]
+        );
     }
 
     #[test]

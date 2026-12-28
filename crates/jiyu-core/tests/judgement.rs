@@ -1,7 +1,3 @@
-//! The order in which the facts about a listening process decide whether
-//! it is a dev server (docs/design/README.md, 開発サーバーの判定), tried
-//! over every combination of facts a generator can make.
-
 use std::path::Path;
 
 use jiyu_core::judge::{Exclusion, Facts, Judgement, Started, judge};
@@ -15,8 +11,8 @@ const NAMES: [&str; 6] = [
     "ruby",
     "redis-server",
 ];
-// 54952 is one the OS picked (`EPHEMERAL_PORTS`); the rest were chosen.
-const PORTS: [u16; 7] = [5173, 5432, 4000, 9229, 3000, 15672, 54952];
+const OS_PICKED_PORT: u16 = 54952;
+const PORTS: [u16; 7] = [5173, 5432, 4000, 9229, 3000, 15672, OS_PICKED_PORT];
 
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools, reason = "the facts are yes-or-no")]
@@ -91,9 +87,6 @@ fn cheaply_excluded(any: &AnyFacts) -> bool {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
-    /// The two a tie cannot overrule: jiyu's own process, and a port jiyu
-    /// answers on for a unified origin, where the URL the tie asks for
-    /// would reach jiyu rather than the server (ADR 0008).
     #[test]
     fn a_tied_port_is_a_dev_server_whatever_else_is_true(any in any_facts()) {
         let tied = AnyFacts { own_process: false, reserved: false, tied: true, ..any };
@@ -171,11 +164,6 @@ proptest! {
         }
     }
 
-    /// What started the process says which of its ports is the dev
-    /// server's: one the OS picked for a process the registered command
-    /// started below itself is how its own processes reach each other, even
-    /// under `jiyu run` (#274). The generator above seldom reaches this, so
-    /// it is held here and the rest is left free.
     #[test]
     fn a_port_the_os_picked_below_a_registered_command_is_internal(
         any in any_facts(),

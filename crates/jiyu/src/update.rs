@@ -2,7 +2,6 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use http_body_util::{BodyExt, Empty};
@@ -92,15 +91,15 @@ fn checksum_matches(checksum_file: &str, archive: &[u8]) -> bool {
     let Some(expected) = checksum_file.split_whitespace().next() else {
         return false;
     };
-    expected.eq_ignore_ascii_case(&crate::approval::digest(archive))
+    expected.eq_ignore_ascii_case(&jiyu_pki::outbound::sha256_hex(archive))
 }
 
 async fn client() -> anyhow::Result<HttpsClient> {
-    let config = jiyu_proxy::intercept::client_config(Arc::new(jiyu_platform::trust::system_certificates))
-        .await
+    let pem = tokio::task::spawn_blocking(jiyu_platform::trust::system_certificates)
+        .await?
+        .map_err(|err| anyhow::anyhow!("could not set up TLS: the OS's CAs could not be read: {err}"))?;
+    let config = jiyu_pki::outbound::client_config(&pem)
         .map_err(|err| anyhow::anyhow!("could not set up TLS: {err}"))?;
-    let mut config = Arc::unwrap_or_clone(config);
-    config.alpn_protocols.clear();
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(config)
         .https_only()
@@ -231,7 +230,7 @@ mod tests {
         let archive = b"jiyu";
         let zeros = "0".repeat(64);
         assert!(!checksum_matches(&format!("{zeros}  {ARCHIVE}\n"), archive));
-        let real = crate::approval::digest(archive);
+        let real = jiyu_pki::outbound::sha256_hex(archive);
         assert!(checksum_matches(&format!("{real}  {ARCHIVE}\n"), archive));
         assert!(checksum_matches(&real.to_uppercase(), archive));
         assert!(!checksum_matches("", archive));
@@ -307,7 +306,7 @@ mod properties {
             other in prop::collection::vec(any::<u8>(), 0..64),
             upper in any::<bool>(),
         ) {
-            let digest = crate::approval::digest(&archive);
+            let digest = jiyu_pki::outbound::sha256_hex(&archive);
             let digest = if upper { digest.to_ascii_uppercase() } else { digest };
             let file = format!("{digest}  jiyu-aarch64-apple-darwin.tar.gz\n");
             prop_assert!(checksum_matches(&file, &archive));

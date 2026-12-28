@@ -24,6 +24,11 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
     let mut asked = None;
     let mut taking = client::take(&socket, &Take { port, stop: None }).await?;
     if let Taking::InUse { by: Some(by) } = &taking {
+        let daemon = client::status(&socket).await.ok().and_then(|status| status.pid);
+        if daemon == Some(by.pid) {
+            println!("{}", the_daemons_own(port));
+            return Ok(ExitCode::FAILURE);
+        }
         println!("{}", before_asking(&servers, port, by));
         let question = format!("Stop {} (pid {}) and take port {port}?", by.process_name, by.pid);
         if !Asker::new(false).explicit_yes(&question)? {
@@ -49,8 +54,9 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
 /// those are the worktrees the rewrite applies to.
 pub fn list(servers: &Servers) -> String {
     if servers.reserved.is_empty() {
-        return "No project's unified origin names a port. One is held once \
-                `[projects.<name>.rewrite] origin` names one, like \"http://localhost:3000\".\n"
+        return "No project's unified origin names a port. One is held once an approved \
+                project config's `[unified_origin] origin` or `[projects.<name>.rewrite] origin` \
+                in your own config names one, like \"http://localhost:3000\".\n"
             .to_owned();
     }
     let mut out = String::new();
@@ -90,8 +96,18 @@ fn standing(servers: &Servers, row: &ReservedPort) -> String {
             "free, and not held by jiyu  → run `jiyu port --take {}`",
             row.port
         ),
-        Standing::Lost { to } => format!("declared by `{to}` too, which holds it"),
+        Standing::Lost { to } if crate::cli::held_for(servers, row.port, to) => {
+            format!("declared by `{to}` too, which holds it")
+        }
+        Standing::Lost { to } => format!("declared by `{to}` first"),
     }
+}
+
+fn the_daemons_own(port: u16) -> String {
+    format!(
+        "Port {port} is one the jiyu daemon itself listens on, so it cannot also be held for a \
+         unified origin. Name another port in the project's `origin`."
+    )
 }
 
 /// What the user is about to cut off, said before they are asked.
@@ -148,6 +164,9 @@ fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String)
         ),
     }
 }
+
+#[cfg(test)]
+mod asking;
 
 #[cfg(test)]
 mod tests {
@@ -214,6 +233,22 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_port_says_the_first_project_holds_it_only_when_jiyu_does() {
+        let servers = Servers {
+            reserved: vec![
+                row(3000, "shop", Standing::Free),
+                row(3000, "admin", Standing::Lost { to: "shop".into() }),
+            ],
+            ..Servers::default()
+        };
+        assert_eq!(
+            list(&servers),
+            "port 3000  shop  free, and not held by jiyu  → run `jiyu port --take 3000`\n\
+             port 3000  admin  declared by `shop` first\n"
+        );
+    }
+
+    #[test]
     fn a_server_beside_a_held_port_is_named() {
         let servers = Servers {
             reserved: vec![row(3000, "shop", Standing::Held)],
@@ -222,6 +257,7 @@ mod tests {
                 port: 3000,
                 process_name: "node".into(),
                 reason: String::new(),
+                whose: jiyu_api::Whose::User,
             }],
             ..Servers::default()
         };
@@ -252,7 +288,7 @@ mod tests {
             "port 4000  docs  free, and not held by jiyu  → run `jiyu port --take 4000`\n"
         );
         assert!(
-            crate::cli::ls(&servers, false).contains("jiyu port --take 4000"),
+            crate::ls::ls(&servers, false).contains("jiyu port --take 4000"),
             "`jiyu ls` says it too"
         );
     }
@@ -270,8 +306,20 @@ mod tests {
     }
 
     #[test]
+    fn a_port_the_daemon_listens_on_is_not_offered_to_be_taken() {
+        let said = the_daemons_own(8443);
+        assert!(said.contains("8443"), "{said}");
+        assert!(!said.contains("--take"), "{said}");
+    }
+
+    #[test]
     fn nothing_declared_says_how_to_declare_one() {
         assert!(list(&Servers::default()).contains("[projects.<name>.rewrite] origin"));
+    }
+
+    #[test]
+    fn nothing_declared_names_the_project_config_too() {
+        assert!(list(&Servers::default()).contains("[unified_origin] origin"));
     }
 
     #[test]

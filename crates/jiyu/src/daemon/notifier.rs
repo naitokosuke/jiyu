@@ -28,9 +28,14 @@ pub fn for_url(url: &str) -> Message {
 
 pub fn for_notice(notice: &Notice) -> Message {
     let fix = notice.item.fix();
+    let does = if fix == "jiyu doctor" {
+        "says what to do"
+    } else {
+        "fixes it"
+    };
     Message {
-        title: format!("jiyu: {} stopped working", notice.item.name()),
-        body: format!("{}\nClick to copy `{fix}`, which fixes it.", notice.cause),
+        title: format!("jiyu: {} stopped working", notice.item.title()),
+        body: format!("{}\nClick to copy `{fix}`, which {does}.", notice.cause),
         copy: fix.to_owned(),
     }
 }
@@ -165,8 +170,49 @@ mod tests {
             item: Item::Trust,
             cause: "browsers do not trust jiyu's root CA and will warn".into(),
         });
-        assert_eq!(message.title, "jiyu: trust stopped working");
+        assert_eq!(message.title, "jiyu: Trust stopped working");
         assert_eq!(message.copy, "jiyu trust");
+        assert!(message.body.ends_with("which fixes it."), "{}", message.body);
+    }
+
+    #[test]
+    fn a_part_doctor_only_explains_is_not_said_to_be_fixed_by_it() {
+        for item in [Item::Network, Item::Interception] {
+            let message = for_notice(&Notice {
+                item,
+                cause: "0.0.0.0:80 could not be taken (Address already in use)".into(),
+            });
+            assert_eq!(message.copy, "jiyu doctor");
+            assert!(!message.body.contains("fixes it"), "{}", message.body);
+            assert!(
+                message.body.ends_with("which says what to do."),
+                "{}",
+                message.body
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_allowed_permission_makes_the_notifications_row_work() {
+        use jiyu_core::health::Check;
+
+        assert_eq!(check(Ok(Permission::Allowed)), Check::Ok);
+        let cause = |permission| match check(permission) {
+            Check::Failing { cause } => cause,
+            other => panic!("not a failure: {other:?}"),
+        };
+        assert_eq!(
+            cause(Ok(Permission::Denied)),
+            "notifications from jiyu are turned off in System Settings"
+        );
+        assert_eq!(
+            cause(Ok(Permission::NotDetermined)),
+            "jiyu has not asked to show notifications yet"
+        );
+        assert_eq!(
+            cause(Err(std::io::Error::other("osascript exited with 1"))),
+            "checking the notification permission failed: osascript exited with 1"
+        );
     }
 
     fn refusal(api: &str, host: &str) -> CorsRefusal {

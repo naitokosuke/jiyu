@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to jiyu are written here.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and jiyu follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Releases before v0.2.0 are described only in their [GitHub release notes](https://github.com/naitokosuke/jiyu/releases).
+
+## [Unreleased]
+
+### Changed
+
+- `jiyu ls` lines up its columns in each section, and puts the notes after the aligned columns. Scripts that split its rows on two spaces should read `jiyu ls --json` instead ([#582](https://github.com/naitokosuke/jiyu/pull/582)).
+- `jiyu doctor --fix` no longer offers to restart a daemon started by hand with `jiyu daemon run`, which launchd does not hold, and no longer loads a launchd job beside it; it tells you to stop that daemon with Ctrl-C and start it again ([#483](https://github.com/naitokosuke/jiyu/pull/483)).
+- `jiyu hosts add` and `jiyu hosts remove` replace `/etc/hosts` in one privileged step, atomically and only if it did not change since jiyu read it, instead of piping the whole file into `sudo tee`. `sudo` asks for the password before the file is read ([#515](https://github.com/naitokosuke/jiyu/pull/515)).
+- New intermediate CAs are limited to TLS server authentication ([#491](https://github.com/naitokosuke/jiyu/pull/491)).
+
+### Added
+
+- `jiyu doctor --json` and `jiyu register --json`, and a description of every command's exit codes in the commands guide ([#585](https://github.com/naitokosuke/jiyu/pull/585)).
+
+### Fixed
+
+- The fallback HTTP port and the ports held for a unified origin answer a `Host` outside jiyu's TLD without listing the running names ([#506](https://github.com/naitokosuke/jiyu/pull/506)).
+- Turning LAN sharing off closes the connections other devices already had open ([#486](https://github.com/naitokosuke/jiyu/pull/486)).
+- Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).
+- The daemon no longer exits right after it starts because the interception task returned once it was listening ([#645](https://github.com/naitokosuke/jiyu/pull/645)).
+
+## [0.2.0] - 2026-12-23
+
+Releases carry a build provenance attestation and a CycloneDX SBOM from this version on. See the [v0.2.0 release notes](https://github.com/naitokosuke/jiyu/releases/tag/v0.2.0).
+
+[Unreleased]: https://github.com/naitokosuke/jiyu/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/naitokosuke/jiyu/releases/tag/v0.2.0

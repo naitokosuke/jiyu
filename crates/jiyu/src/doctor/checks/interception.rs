@@ -1,5 +1,6 @@
 use super::older_daemon;
 use crate::doctor::{Finding, State};
+use jiyu_core::health::Item;
 
 /// The port the browser `jiyu browser` starts is pointed at, and, while
 /// another program has it, which one (ADR 0042). The holder is looked up
@@ -11,13 +12,13 @@ pub fn interception_finding(
 ) -> Finding {
     let port = crate::browser::PORT;
     let finding = |state, detail: String, fix| Finding {
-        title: "Interception",
+        title: Item::Interception.title(),
         state,
         detail,
         fix,
     };
     let Some(row) = row else {
-        return older_daemon("Interception");
+        return older_daemon(Item::Interception.title());
     };
     if row.ok {
         return finding(
@@ -57,7 +58,6 @@ pub fn interception_finding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiyu_core::health::Item;
 
     fn interception_row(ok: bool, declined: bool) -> jiyu_api::HealthStatus {
         jiyu_api::HealthStatus {
@@ -139,5 +139,44 @@ mod tests {
         assert_eq!(older.state, State::Unknown);
         assert_eq!(older.fix, None);
         assert!(older.detail.contains("older than this jiyu"), "{}", older.detail);
+    }
+
+    #[test]
+    fn every_interception_standing_reads_as_its_own_line() {
+        let ok = interception_finding(Some(&interception_row(true, false)), None);
+        assert_eq!(
+            ok.detail,
+            "listening on 127.0.0.1:8481 for the browser `jiyu browser` starts"
+        );
+        assert_eq!(ok.fix, None);
+
+        let other = jiyu_api::Standing::Taken { by: None };
+        let unseen = interception_finding(Some(&interception_row(false, true)), Some(&other));
+        assert_eq!(unseen.state, State::Declined);
+        assert_eq!(
+            unseen.detail,
+            "port 8481 is held by a program of another user on this machine, which costs nothing until an \
+             approved jiyu.toml declares `intercept`; only an administrator can see whose \
+             (sudo lsof -nP -iTCP:8481 -sTCP:LISTEN)"
+        );
+
+        let free = interception_finding(
+            Some(&interception_row(false, true)),
+            Some(&jiyu_api::Standing::Free),
+        );
+        assert_eq!(free.state, State::Declined, "nothing declared, nothing lost");
+
+        for standing in [
+            jiyu_api::Standing::Held,
+            jiyu_api::Standing::Lost {
+                to: "shop".to_owned(),
+            },
+        ] {
+            let finding = interception_finding(Some(&interception_row(false, false)), Some(&standing));
+            assert_eq!(
+                finding.detail, "port 8481 is held by another program",
+                "{standing:?}"
+            );
+        }
     }
 }

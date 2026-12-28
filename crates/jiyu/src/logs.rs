@@ -31,7 +31,11 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         Err(err) if err.is::<crate::client::NoAnswer>() => {
             crate::report::error("The daemon is not running, so its log cannot be asked for.");
             eprintln!("{}", crate::silence::Cause::read().say());
-            eprintln!("It writes to {} when launchd starts it.", path()?.display());
+            eprintln!(
+                "It writes to {} when {} starts it.",
+                path()?.display(),
+                jiyu_platform::service::MANAGER
+            );
             return Ok(ExitCode::FAILURE);
         }
         Err(err) => return Err(err),
@@ -49,7 +53,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         }
         let _ = out.flush();
     }
-    if log.lines.is_empty() && !follow {
+    if says_nothing_yet(log.lines.len(), asked, follow) {
         eprintln!(
             "Nothing in {log_path} yet: the daemon writes it as it runs, and the one running now has written nothing."
         );
@@ -58,7 +62,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         eprintln!("{note}");
     }
     if follow {
-        crate::client::follow_log(&socket, |line| {
+        crate::client::follow_log(&socket, log.end, |line| {
             println!("{}", plain(&line));
             true
         })
@@ -142,14 +146,19 @@ fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<Stri
         return None;
     }
     let previous = previous?;
+    let lines = if shown == 1 { "line" } else { "lines" };
     Some(format!(
-        "That is the whole current log: {shown} lines, not the {asked} asked for.\n\
+        "That is the whole current log: {shown} {lines}, not the {asked} asked for.\n\
          Older lines are in {previous}, until the next rotation replaces it."
     ))
 }
 
+fn says_nothing_yet(shown: usize, asked: usize, follow: bool) -> bool {
+    shown == 0 && asked > 0 && !follow
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -158,6 +167,12 @@ mod tests {
             .expect("the rotated log holds the rest");
         assert!(note.contains("3 lines, not the 200 asked for"));
         assert!(note.contains("daemon.log.1"));
+    }
+
+    #[test]
+    fn a_log_of_one_line_says_one_line() {
+        let note = older_note(1, 200, Some("daemon.log.1")).expect("the rotated log holds the rest");
+        assert!(note.contains("1 line, not the 200 asked for"), "{note}");
     }
 
     #[test]
@@ -171,6 +186,14 @@ mod tests {
         // and saying otherwise would send the user to a file that is not
         // there.
         assert_eq!(older_note(3, 200, None), None);
+    }
+
+    #[test]
+    fn an_empty_log_is_said_only_when_lines_were_asked_for() {
+        assert!(says_nothing_yet(0, 200, false));
+        assert!(!says_nothing_yet(0, 0, false), "-n 0 asked for no lines");
+        assert!(!says_nothing_yet(0, 200, true), "-f goes on to show what comes");
+        assert!(!says_nothing_yet(3, 200, false));
     }
 
     #[derive(Clone, Default)]
@@ -195,15 +218,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_line_written_to_the_log_file_has_no_escape_byte() {
+    pub(crate) fn written_while(f: impl FnOnce()) -> String {
         let kept = Kept::default();
         let ansi = colored(false, None);
         let subscriber = subscriber(tracing_subscriber::EnvFilter::new("info"), ansi, kept.clone());
-        tracing::subscriber::with_default(subscriber, || {
+        tracing::subscriber::with_default(subscriber, f);
+        String::from_utf8(kept.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn the_line_written_to_the_log_file_has_no_escape_byte() {
+        let written = written_while(|| {
             tracing::warn!(dir = "/a/ca", "created the local CA");
         });
-        let written = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
         assert!(written.contains("created the local CA"), "{written}");
         assert!(written.contains("WARN"), "{written}");
         assert!(!written.contains('\u{1b}'), "{written:?}");

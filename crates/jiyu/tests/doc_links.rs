@@ -4,10 +4,9 @@ use std::path::{Component, Path, PathBuf};
 const DOCS: &str = "docs";
 const README: &str = "README.md";
 const SKIPPED_DIRS: [&str; 2] = ["node_modules", "dist"];
-const REPOSITORY_ROOTS: [&str; 8] = [
+const REPOSITORY_ROOTS: [&str; 7] = [
     ".cargo",
     ".github",
-    "Formula",
     "crates",
     "docs",
     "playground",

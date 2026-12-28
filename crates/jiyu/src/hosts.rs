@@ -26,7 +26,7 @@ pub async fn add() -> anyhow::Result<ExitCode> {
     }
     let socket = jiyu_platform::paths::control_socket()?;
     let servers = client::servers(&socket).await.map_err(silence::explained)?;
-    add_step(&Asker::new(false), &hosts, &assigned(&servers))?;
+    add_step(&Asker::new(false), &hosts, tld, &assigned(&servers))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -93,7 +93,12 @@ pub(crate) fn assigned(servers: &jiyu_api::Servers) -> BTreeSet<String> {
     hosts.map(str::to_owned).collect()
 }
 
-fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyhow::Result<()> {
+fn add_step(
+    ask: &Asker,
+    hosts: &HostsFile,
+    tld: crate::tld::Tld,
+    assigned: &BTreeSet<String>,
+) -> anyhow::Result<()> {
     let path = hosts.path().display();
     if assigned.is_empty() {
         println!("jiyu has given out no names yet; run this again once it has.");
@@ -111,7 +116,7 @@ fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyh
     }
     println!();
     if !ask.yes("Add them? sudo will ask for your password.")? {
-        println!("- Nothing written. Safari, curl, and SSR still cannot reach these names.");
+        println!("{}", nothing_written(tld));
         return Ok(());
     }
     hosts.add(&new)?;
@@ -143,6 +148,13 @@ pub(crate) fn remove_step(ask: &Asker, hosts: &HostsFile) -> anyhow::Result<()> 
     hosts.remove()?;
     println!("✓ Took jiyu's lines out of {path}.");
     Ok(())
+}
+
+fn nothing_written(tld: crate::tld::Tld) -> String {
+    format!(
+        "- Nothing written, so {} still cannot reach these names.",
+        left_out(tld)
+    )
 }
 
 fn count(names: usize) -> String {
@@ -239,10 +251,17 @@ mod tests {
         std::fs::write(&path, theirs).expect("writing the hosts file");
         let hosts = HostsFile::at(&path);
 
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("adding");
         add_step(
             &unattended(),
             &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("adding");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
             &names(&["main.shop.localhost", "fix.shop.localhost"]),
         )
         .expect("adding again");
@@ -261,13 +280,31 @@ mod tests {
         std::fs::write(&path, "127.0.0.1 localhost\n").expect("writing the hosts file");
         let hosts = HostsFile::at(&path);
 
-        add_step(&unattended(), &hosts, &BTreeSet::new()).expect("no names given out");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &BTreeSet::new(),
+        )
+        .expect("no names given out");
         remove_step(&unattended(), &hosts).expect("no lines of jiyu's");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "127.0.0.1 localhost\n");
 
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("adding");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("adding");
         let written = std::fs::read_to_string(&path).unwrap();
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("every name is there");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("every name is there");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
         assert_ne!(written, "127.0.0.1 localhost\n");
     }
@@ -276,8 +313,27 @@ mod tests {
     fn a_hosts_file_that_cannot_be_read_stops_the_step() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let hosts = HostsFile::at(dir.path());
-        assert!(add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).is_err());
+        assert!(
+            add_step(
+                &unattended(),
+                &hosts,
+                crate::tld::Tld::LOCALHOST,
+                &names(&["main.shop.localhost"])
+            )
+            .is_err()
+        );
         assert!(remove_step(&unattended(), &hosts).is_err());
+    }
+
+    #[test]
+    fn a_refusal_names_who_still_cannot_reach_the_names_for_the_tld() {
+        let localhost = nothing_written(crate::tld::Tld::LOCALHOST);
+        assert!(localhost.contains("Safari, curl, and SSR"), "{localhost}");
+        for tld in ["test", "internal"] {
+            let said = nothing_written(tld.parse().unwrap());
+            assert!(said.contains("browsers, curl, and SSR"), "{said}");
+            assert!(!said.contains("Safari"), "{said}");
+        }
     }
 
     #[test]

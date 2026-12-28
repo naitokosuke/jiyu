@@ -84,9 +84,7 @@ pub async fn run(url: Option<String>) -> anyhow::Result<ExitCode> {
 async fn unapproved_here() -> Option<String> {
     let root = crate::approval::root(&std::env::current_dir().ok()?);
     let file = crate::approval::read(&root)?;
-    if !crate::config::ProjectConfig::of(&file).needs_approval()
-        || crate::approval::current().await.ok()?.approves(&file.project)
-    {
+    if !file.needs_approval() || crate::approval::current().await.ok()?.approves(&file.project) {
         return None;
     }
     Some(format!(
@@ -108,10 +106,11 @@ pub struct Launch {
 pub fn start(browsers: &dyn Browsers, launch: &Launch) -> Result<String, String> {
     let Some(browser) = browsers.find() else {
         return Err(format!(
-            "jiyu browser starts {}, and none of them is in /Applications or ~/Applications. \
+            "jiyu browser starts {}, and none of them is {}. \
              Safari and Firefox cannot be started with a profile, a proxy and a CA of their own, \
              so interception works in none of them. Install one of them and run `jiyu browser` again.",
-            or_list(&CHROMIUM)
+            or_list(&CHROMIUM),
+            jiyu_platform::browser::looked_in()
         ));
     };
     let pin = pin(&launch.ca).map_err(|err| format!("The browser's CA could not be made: {err:#}"))?;
@@ -266,6 +265,18 @@ mod tests {
         assert!(
             said.contains("Google Chrome, Chromium, Microsoft Edge, or Brave Browser"),
             "{said}"
+        );
+        assert!(
+            said.contains(&format!(
+                "none of them is {}.",
+                jiyu_platform::browser::looked_in()
+            )),
+            "{said}"
+        );
+        assert_eq!(
+            said.contains("/Applications"),
+            cfg!(target_os = "macos"),
+            "only macOS has /Applications to look in: {said}"
         );
         assert!(fake.launched.borrow().is_empty());
         assert!(
