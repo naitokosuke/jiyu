@@ -193,18 +193,6 @@ const STDIN: &str = "/dev/stdin";
 
 const SYSTEM_ROOTS_KEYCHAIN: &str = "/System/Library/Keychains/SystemRootCertificates.keychain";
 
-/// On Linux, the distribution's bundle. On macOS there are two sources and
-/// Apple's root store is taken as it stands. The alternative,
-/// `/etc/ssl/cert.pem`, is a narrower file but a stale one: measured on
-/// macOS 27 it held 128 certificates against the store's 158, and the 30 it
-/// lacked were not only Apple's code-signing and S/MIME roots but current
-/// TLS roots — GTS Root R1 to R4, ISRG Root X2, `GlobalSign` Root R46 and
-/// The keychain search list — the login keychain and the System keychain —
-/// is where CAs the user added live, which is why ADR 0009 reads it at all.
-/// So each of them is put to the OS's own question instead
-/// ([`is_trusted`]), and only what the OS will vouch for as a TLS root is
-/// kept. That answer honours a Never Trust set in Keychain Access, which no
-/// PEM file can carry.
 pub fn system_certificates() -> std::io::Result<String> {
     const BUNDLES: [&str; 3] = [
         "/etc/ssl/certs/ca-certificates.crt",
@@ -213,7 +201,11 @@ pub fn system_certificates() -> std::io::Result<String> {
     ];
     if cfg!(target_os = "macos") {
         let mut anchors = Anchors::default();
-        anchors.extend(&find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?);
+        let refused = refused(trust_settings()?);
+        let store = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN])?;
+        for root in not_refused(&store, &refused) {
+            anchors.add(root);
+        }
         for candidate in certificates(&find_certificates(&[])?) {
             if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
                 anchors.add(candidate);
@@ -230,6 +222,56 @@ pub fn system_certificates() -> std::io::Result<String> {
         std::io::ErrorKind::NotFound,
         "no system CA bundle found",
     ))
+}
+
+type TrustSettings = Vec<(Vec<u8>, bool)>;
+
+#[cfg(target_os = "macos")]
+fn trust_settings() -> std::io::Result<[TrustSettings; 2]> {
+    use security_framework::trust_settings::Domain;
+    Ok([domain_settings(Domain::User)?, domain_settings(Domain::Admin)?])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trust_settings() -> std::io::Result<[TrustSettings; 2]> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "macos")]
+fn domain_settings(domain: security_framework::trust_settings::Domain) -> std::io::Result<TrustSettings> {
+    use security_framework::trust_settings::{TrustSettings as Settings, TrustSettingsForCertificate};
+    let settings = Settings::new(domain);
+    let certificates = settings.iter().map_err(std::io::Error::other)?;
+    Ok(certificates
+        .filter_map(|certificate| {
+            let refused = match settings.tls_trust_settings_for_certificate(&certificate) {
+                Ok(answer) => matches!(answer?, TrustSettingsForCertificate::Deny),
+                Err(_) => true,
+            };
+            Some((certificate.to_der(), refused))
+        })
+        .collect())
+}
+
+fn refused(domains: [TrustSettings; 2]) -> std::collections::HashSet<Vec<u8>> {
+    let mut answers = std::collections::HashMap::new();
+    for (certificate, refused) in domains.into_iter().flatten() {
+        answers.entry(certificate).or_insert(refused);
+    }
+    answers
+        .into_iter()
+        .filter_map(|(certificate, refused)| refused.then_some(certificate))
+        .collect()
+}
+
+fn not_refused<'a>(
+    store: &'a str,
+    refused: &std::collections::HashSet<Vec<u8>>,
+) -> impl Iterator<Item = &'a str> {
+    certificates(store).filter(|root| {
+        x509_parser::pem::parse_x509_pem(root.as_bytes())
+            .is_ok_and(|(_, pem)| !refused.contains(&pem.contents))
+    })
 }
 
 pub fn bundle(anchors: &str, extra: &str) -> String {
@@ -635,6 +677,52 @@ mod tests {
         assert_eq!(certificates(&text).collect::<Vec<_>>(), [ONE, TWO]);
         assert_eq!(certificates("").count(), 0);
         assert_eq!(certificates("nothing here\n").count(), 0);
+    }
+
+    fn der(pem: &str) -> Vec<u8> {
+        x509_parser::pem::parse_x509_pem(pem.as_bytes())
+            .unwrap()
+            .1
+            .contents
+    }
+
+    #[test]
+    fn a_system_root_marked_never_trust_stays_out_and_the_rest_are_kept() {
+        let ours = include_str!("../testdata/ours.pem").trim();
+        let inside = include_str!("../testdata/inside.pem").trim();
+        let longer = include_str!("../testdata/longer.pem").trim();
+        let store = format!("{ours}\n{inside}\n{longer}\n");
+        let kept = |refused| not_refused(&store, &refused).collect::<Vec<_>>();
+        assert_eq!(kept(refused([vec![], vec![]])), [ours, inside, longer]);
+        assert_eq!(
+            kept(refused([vec![(der(ours), true)], vec![(der(longer), true)]])),
+            [inside]
+        );
+        assert_eq!(
+            kept(refused([vec![(der(ours), false)], vec![(der(inside), false)]])),
+            [ours, inside, longer]
+        );
+    }
+
+    #[test]
+    fn the_users_own_trust_setting_wins_over_the_administrators() {
+        let (one, two) = (vec![1], vec![2]);
+        let user = vec![(one.clone(), false), (two.clone(), true)];
+        let admin = vec![(one, true), (two.clone(), false)];
+        assert_eq!(refused([user, admin]), [two].into());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apples_root_store_reaches_the_bundle_but_for_what_the_trust_settings_refuse() {
+        let refused = refused(trust_settings().unwrap());
+        let store = find_certificates(&[SYSTEM_ROOTS_KEYCHAIN]).unwrap();
+        let mut anchors = Anchors::default();
+        anchors.extend(&system_certificates().unwrap());
+        assert!(certificates(&store).count() > 100);
+        for root in certificates(&store) {
+            assert_eq!(anchors.holds(root), !refused.contains(&der(root)), "{root}");
+        }
     }
 
     #[test]
