@@ -2,10 +2,6 @@ use super::older_daemon;
 use crate::doctor::{Finding, State};
 use jiyu_core::health::Item;
 
-/// The port the browser `jiyu browser` starts is pointed at, and, while
-/// another program has it, which one (ADR 0042). The holder is looked up
-/// here, as the reserved ports' is, because the one the daemon met may
-/// have exited since.
 pub fn interception_finding(
     row: Option<&jiyu_api::HealthStatus>,
     now: Option<&jiyu_api::Standing>,

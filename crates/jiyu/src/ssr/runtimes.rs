@@ -1,7 +1,3 @@
-//! Runtimes the CA variables cannot reach, for `jiyu doctor` (ADR 0009).
-
-/// A runtime found on `PATH`, and why SSR in it may not trust jiyu's CA
-/// through the variables (ADR 0009).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Runtime {
     pub name: &'static str,
@@ -10,8 +6,6 @@ pub struct Runtime {
     pub trust_store: bool,
 }
 
-/// The runtimes on `PATH` whose support depends on the version or that the
-/// variables cannot reach, for `jiyu doctor`.
 pub fn runtimes(trusted: bool) -> Vec<Runtime> {
     let mut found = Vec::new();
     if let Some(version) = version_of("bun", &["--version"]) {
@@ -51,11 +45,9 @@ pub fn runtimes(trusted: bool) -> Vec<Runtime> {
 
 fn version_of(program: &str, args: &[&str]) -> Option<String> {
     let output = std::process::Command::new(program).args(args).output().ok()?;
-    // macOS ships stubs such as /usr/bin/java that fail when nothing is installed.
     if !output.status.success() {
         return None;
     }
-    // `java -version` writes to stderr.
     let text = if output.stdout.is_empty() {
         output.stderr
     } else {
@@ -74,7 +66,6 @@ fn go_version(output: &str) -> &str {
         .unwrap_or(output)
 }
 
-/// `(major, minor, patch)` from a version such as `1.3.2` or `1.27rc1`.
 fn parse_version(version: &str) -> (u32, u32, u32) {
     let mut parts = version.split('.').map(|p| {
         p.chars()
@@ -90,16 +81,12 @@ fn parse_version(version: &str) -> (u32, u32, u32) {
     )
 }
 
-/// Bun reads `NODE_EXTRA_CA_CERTS` fully from 1.2.3, and the 1.3 line lost
-/// it until 1.3.2.
 pub fn bun_problem(version: &str) -> Option<String> {
     let v = parse_version(version);
     let bad = v < (1, 2, 3) || ((1, 3, 0)..(1, 3, 2)).contains(&v);
     bad.then(|| format!("Bun {version} misses NODE_EXTRA_CA_CERTS; upgrade to 1.3.2 or later"))
 }
 
-/// Go on macOS ignores `SSL_CERT_FILE` before 1.27 and reads only the OS
-/// trust store, so it trusts jiyu's CA only after `jiyu trust`.
 fn go_problem(version: &str, macos: bool, trusted: bool) -> Option<String> {
     (go_reads_only_the_trust_store(version, macos) && !trusted).then(|| {
         format!("Go {version} on macOS ignores SSL_CERT_FILE; run `jiyu trust` or use Go 1.27 or later")

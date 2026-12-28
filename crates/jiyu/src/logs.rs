@@ -1,16 +1,3 @@
-//! `jiyu logs`: what the daemon wrote, and what it writes next.
-//!
-//! The daemon runs under launchd, which sends its output to a file
-//! (`jiyu_platform::service`). Everything jiyu knows about a problem that
-//! `jiyu doctor` cannot name is in there, so there has to be a command
-//! that shows it.
-//!
-//! It asks the daemon, over the control API, and opens nothing itself
-//! (docs/design/README.md, 制御 API; #202): the log is the daemon's state
-//! as much as its assignments are, and a UI that read it off disk would be
-//! one that could not be swapped for another. Where the daemon does not
-//! answer, this says why it does not, and where the file is for whoever
-//! wants to open it by hand.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -71,8 +58,6 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where the daemon's output goes. The daemon reads it back for the
-/// control API; the CLI only names it.
 pub fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::state_dir()?.join("daemon.log"))
 }
@@ -132,15 +117,6 @@ fn plain(line: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// What to say when the log could not give as many lines as were asked for
-/// and the rotated file beside it holds the rest.
-///
-/// The daemon keeps to the current file: reaching back into `daemon.log.1`
-/// would mean reading a file it may replace in the middle of the read, and
-/// `-f` would have no single file to go on following afterwards; the
-/// previous log is a plain file anyone can open. So the honest answer is
-/// to show what the current file has and say where the older lines are,
-/// rather than to show fewer lines than asked without a word.
 fn older_note(shown: usize, asked: usize, previous: Option<&str>) -> Option<String> {
     if shown >= asked {
         return None;
@@ -182,9 +158,6 @@ pub(crate) mod tests {
 
     #[test]
     fn nothing_is_said_when_the_log_has_never_been_rotated() {
-        // A log short of what was asked for is all there has ever been,
-        // and saying otherwise would send the user to a file that is not
-        // there.
         assert_eq!(older_note(3, 200, None), None);
     }
 

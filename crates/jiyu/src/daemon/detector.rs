@@ -1,6 +1,3 @@
-//! The detection loop: scan listeners, settle changes, probe new servers,
-//! and report to the core (ADR 0007).
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
@@ -49,8 +46,6 @@ pub type Reserved = tokio::sync::watch::Receiver<Vec<jiyu_api::ReservedPort>>;
 
 pub const MAX_TRUSTED_SUMMARIES: u32 = 10;
 
-/// How many scans a process is watched for after it appears, which is the
-/// window in which a dev server that is still building may start to listen.
 const YOUNG_SCANS: u32 = 30;
 
 const FIRST_SCAN_YOUNG_SCANS: u32 = MAX_TRUSTED_SUMMARIES;
@@ -63,8 +58,6 @@ struct Listing {
     trusted: u32,
     registered: registered::Ports,
     ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
-    /// The ports declared for a unified origin (`super::reserve`). Read
-    /// once a scan, since `jiyu port --take` can hold another one.
     reserved: Reserved,
     marks: crate::runmark::Marks,
     ties_changed: Vec<u16>,
@@ -279,7 +272,6 @@ struct Decision {
     whose: Whose,
     placement: Option<Placement>,
     run: Option<Process>,
-    /// What an ignore pattern is looked for in (ADR 0028).
     command: Option<String>,
 }
 
@@ -403,19 +395,11 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
-/// Reading another process's working directory is a system call, and the
-/// answer can only matter for a server whose own directory names no
-/// project, so that is asked first — every other dev server is named from
-/// what it was already read for.
 fn name_as_started(place: &mut Placement, started_by: Option<u32>, processes: &mut Processes) {
     if !git::in_serving_dir(place) {
         return;
     }
     let Some(pid) = started_by else {
-        // Nothing says which process the user started: the environment
-        // marker of `jiyu run` is inherited by everything below it and
-        // names no one ancestor. The listening process names the server, as
-        // it did before.
         return;
     };
     let Some(dir) = processes.inspect(&[pid]).remove(&pid).and_then(|info| info.cwd) else {
@@ -424,11 +408,6 @@ fn name_as_started(place: &mut Placement, started_by: Option<u32>, processes: &m
     git::skip_serving_dir(place, &dir);
 }
 
-/// Gives a server the label its project declared for its port, in place of
-/// the one its working directory would give it (ADR 0017).
-///
-/// A monorepo that runs several servers can then say which is which,
-/// instead of leaving it to where each was started from.
 fn name_as_declared(place: &mut Placement, project: &crate::config::ProjectConfig, port: u16) {
     let Some(label) = crate::config::service_label(project, port) else {
         return;
@@ -438,13 +417,6 @@ fn name_as_declared(place: &mut Placement, project: &crate::config::ProjectConfi
     }
 }
 
-/// Gives the ports tied by hand (ADR 0024) to the directory they were tied
-/// to, whatever detection made of them.
-///
-/// A tie holds only while something listens on the port: it says which
-/// server to look at, not that one is always there. Which process listens
-/// does not matter, so a port published by Docker, or held by a process of
-/// another user, gets its URL like any other.
 fn take_registered(
     scanned: &mut Scanned,
     sockets: &[listen::ListeningSocket],
@@ -452,9 +424,6 @@ fn take_registered(
     held: &BTreeMap<u16, String>,
 ) {
     for entry in &ports.ports {
-        // The one thing a tie cannot overrule: jiyu answers on this number
-        // itself, so the URL the tie asks for would reach jiyu and not the
-        // server (ADR 0008, `jiyu_core::judge`).
         if held.contains_key(&entry.port) {
             continue;
         }
@@ -482,16 +451,11 @@ fn take_registered(
             cwd: Some(entry.dir.clone()),
             started_at: listen::started_at(first.pid),
         };
-        // Detection may have made this port into another server, or into a
-        // reason for having none; the tie replaces both.
         scanned.retain(|id, _| id.port != entry.port);
         let decision = Decision {
             exclusion: None,
             whose: Whose::User,
             placement: Some(git::place(&entry.dir)),
-            // A tie says which directory names this port, whatever
-            // started it, so it takes the tie's name and not a run's
-            // (ADR 0024).
             run: None,
             command: None,
         };
@@ -499,8 +463,6 @@ fn take_registered(
     }
 }
 
-/// Whether a registered command started this server (ADR 0023). `None` means
-/// it did, so nothing excludes it.
 fn registration(
     processes: &mut Processes,
     candidate: &Candidate,
@@ -508,19 +470,12 @@ fn registration(
     marks: &crate::runmark::Marks,
     held: &BTreeMap<u16, String>,
 ) -> Decision {
-    // Where the process runs decides its name (ADR 0017) and which project
-    // settings apply; both are read once, here.
     let mut placement = candidate.cwd.as_deref().map(git::place);
-    // A project says what its servers are called and which commands start
-    // them; its file is read once per server, with the rest.
     let project = placement
         .as_ref()
         .and_then(|place| place.worktree.as_deref())
         .map_or_default(crate::config::project_config);
     let lineage = processes.lineage(candidate.id.pid);
-    // The marker `jiyu run` sets travels in the environment; the mark it
-    // leaves beside it is for the servers that lose their environment, and
-    // it is looked up by the process and its ancestors alike (#127).
     let run = marks.matching(&lineage.pids);
     let commands = if project.dev_commands.is_empty() {
         commands.clone()
@@ -528,8 +483,6 @@ fn registration(
         commands.with(&project.dev_commands)
     };
     let matched = commands.find_at(&lineage.commands);
-    // Which process the user started, before the project has its say: what
-    // `jiyu run` marked, or the ancestor whose command line is registered.
     let started_by = run
         .map(|mark| mark.pid)
         .or_else(|| matched.and_then(|(step, _)| lineage.command_pids.get(step).copied()));
@@ -537,11 +490,6 @@ fn registration(
         name_as_started(place, started_by, processes);
         name_as_declared(place, &project, candidate.id.port);
     }
-    // The judgement itself is made in the core, from these facts and
-    // nothing else (docs/design/README.md, 開発サーバーの判定). The cheap
-    // facts were judged before the lineage was read, in
-    // `jiyu_detect::candidate::sort`, so they are given again as they
-    // were: what this adds is what started the process.
     let commands: Vec<String> = lineage
         .commands
         .iter()
@@ -560,8 +508,6 @@ fn registration(
         started: Some(jiyu_core::judge::Started {
             by_run: lineage.marked || run.is_some(),
             registered: matched.map(|(_, command)| command),
-            // A listener that wrote a title over its command line is not in
-            // `commands`, so the pid says which process matched, not the step.
             below: matched.is_some_and(|(step, _)| lineage.command_pids.get(step) != Some(&candidate.id.pid)),
             renamed: lineage.renamed.as_deref(),
             commands: &commands,
@@ -580,8 +526,6 @@ fn registration(
             unreachable!("what started the process was given")
         }
     };
-    // A process that wrote a title over its command line is shown by that
-    // title, so a pattern is looked for in it instead.
     let command = match lineage.command_pids.first() {
         Some(&pid) if pid == candidate.id.pid => {
             Some(jiyu_core::devcmd::shown(&lineage.commands[0]).join(" "))
@@ -624,15 +568,6 @@ fn whose(exclusion: &Exclusion, cwd: Option<&std::path::Path>, in_git: impl FnOn
     }
 }
 
-/// A command line short enough to read in `jiyu ls --all`. An app's can run
-/// to thousands of characters (Visual Studio Code's helpers do).
-///
-/// The program keeps only its file name, which is also how a registered
-/// command is matched, so what is left reads like what the user would
-/// register. A command a runtime runs as a script is shown by the script's
-/// name for the same reason: `python /nix/store/…/bin/uvicorn main:app`
-/// spends the whole width on a store path, and the word the user needs to
-/// register is `uvicorn`.
 fn shorten(words: &[String]) -> String {
     let mut line = String::new();
     for word in jiyu_core::devcmd::shown(words) {
@@ -648,9 +583,6 @@ fn shorten(words: &[String]) -> String {
     line
 }
 
-/// Probes a candidate, with the placement Git already gave for it: reading
-/// Git again for every retry would repeat work that cannot have changed
-/// while the same process keeps listening.
 fn start_probe(
     candidate: Candidate,
     placement: Option<Placement>,
@@ -683,17 +615,11 @@ async fn handle_probe(
     retries: &mut BTreeMap<ServerId, (Instant, Pending)>,
     core: &mpsc::Sender<Incoming>,
 ) {
-    // The server may have vanished while it was being probed; its Down has
-    // already been sent, so an Up now would bring back a dead server.
     let Some((candidate, decision)) = latest.get(&result.id).filter(|_| settler.is_reported(result.id))
     else {
         return;
     };
     let verdict = match jiyu_core::probe::step(result.pending, result.classification.answer()) {
-        // Nothing was learned, so nothing is decided: the port may belong
-        // to a server that has not finished starting. The notice, when
-        // there is one, is what `jiyu ls --all` shows meanwhile, and the
-        // Up that follows a verdict lifts it.
         Next::Again {
             after,
             pending,
@@ -718,14 +644,10 @@ async fn handle_probe(
                     placement,
                     upstream,
                     process_name: candidate.process_name.clone(),
-                    // The pid on its own says nothing across a restart, so
-                    // it travels with the microsecond it started (#135).
                     process: candidate.started_at.map(|started_at| Process {
                         pid: result.id.pid,
                         started_at,
                     }),
-                    // The mark of the run that started it, so the core can
-                    // give it the name that run was promised (#148).
                     run: decision.run,
                 };
                 let msg = Msg::Up {
@@ -818,8 +740,6 @@ mod tests {
         );
     }
 
-    /// What detection makes of a port it excluded for `exclusion`, once the
-    /// port is tied to a directory.
     fn tied(process_name: &str, port: u16, exclusion: Exclusion) -> Decision {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let socket = listen::ListeningSocket {

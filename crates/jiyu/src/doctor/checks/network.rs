@@ -5,9 +5,6 @@ use jiyu_core::health::Item;
 use super::{no_daemon, older_daemon};
 use crate::doctor::{Finding, Fix, State};
 
-/// Shown whether it is on or off: on, it says the URLs are shared and
-/// lists them (requirements: 同一ネットワークへの公開); off, it is the
-/// setting's choice.
 pub fn network_finding(lan: Option<bool>, servers: Option<&jiyu_api::Servers>) -> Finding {
     let finding = |state, detail: String, fix| Finding {
         title: Item::Network.title(),

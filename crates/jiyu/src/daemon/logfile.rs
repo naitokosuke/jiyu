@@ -1,13 +1,3 @@
-//! The daemon's own log, read back for the control API (#202).
-//!
-//! launchd opens the file and the daemon's stdout and stderr go into it
-//! (`jiyu_platform::service`), so the daemon does not hold a handle to
-//! what it writes; it reads the file like anyone else would. What is here
-//! is the reading: the end of the file for `GET /v1/log`, and the lines
-//! written from now on for `GET /v1/log/follow`. The CLI asks for both
-//! over the socket and opens nothing itself (docs/design/README.md,
-//! 制御 API).
-
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -16,23 +6,14 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-/// How often the file is looked at again while it is being followed.
-///
-/// Looked at, not watched: launchd owns the file, a log line is not urgent,
-/// and looking costs one `stat`.
 const POLL: Duration = Duration::from_millis(300);
 
-/// The one previous log, which rotation leaves beside the current one
-/// ([`super::rotate`]).
 pub fn previous_path(current: &Path) -> PathBuf {
     let mut name = current.as_os_str().to_os_string();
     name.push(".1");
     PathBuf::from(name)
 }
 
-/// The last `lines` lines of the file, oldest first, and where the file
-/// ended, which is where following it starts. A file that is not there is
-/// an empty one: the daemon may not have written yet.
 pub fn tail(path: &Path, lines: usize) -> std::io::Result<(Vec<String>, u64)> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -61,12 +42,6 @@ pub fn tail(path: &Path, lines: usize) -> std::io::Result<(Vec<String>, u64)> {
     Ok((kept.into(), at))
 }
 
-/// The lines written to the file from `from` on, as they appear, for as
-/// long as the stream is read.
-///
-/// Rotation empties the file in place ([`super::rotate`]), so a file that
-/// got shorter is the same file started over, and following it means
-/// starting again from its beginning.
 pub fn follow(path: PathBuf, from: u64) -> ReceiverStream<String> {
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(feed(path, from, tx));

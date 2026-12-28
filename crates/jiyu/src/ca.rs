@@ -1,6 +1,3 @@
-//! Where the local CA lives, shared by the daemon and the CLI, and what
-//! came of asking the OS to trust it.
-
 use std::path::{Path, PathBuf};
 
 use jiyu_platform::trust::{self, TrustError};
@@ -20,8 +17,6 @@ pub fn ensure(dir: &Path, tld: Tld) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The CA of the names shared on the local network (ADR 0034), which only
-/// other devices trust.
 pub fn network_dir() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("network-ca"))
 }
@@ -33,8 +28,6 @@ pub fn ensure_network(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A new CA for `tld` in place of the one in `dir`, with the old root taken
-/// out of the trust store first when `untrust_old`.
 pub fn replace(dir: &Path, tld: Tld, untrust_old: bool) -> anyhow::Result<()> {
     if untrust_old
         && !trust::installed(jiyu_pki::ca::ROOT_NAME)
@@ -52,12 +45,6 @@ fn old_root_kept(err: &TrustError) -> anyhow::Error {
     anyhow::anyhow!("removing the old CA from the trust store failed: {err}")
 }
 
-/// Registering is the one step of the setup whose answer can come from
-/// something other than the user — a cancelled authorization dialog, a
-/// mistyped sudo password, a profile on a managed Mac, an OS with no trust
-/// store at all — and none of those answers is a reason to stop: jiyu
-/// assigns and serves the URL either way, and an untrusted CA costs a
-/// browser warning, not a URL (requirements: HTTPS と証明書, 縮退と修復).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trusted {
     Yes,
@@ -73,9 +60,6 @@ impl Trusted {
         *self == Trusted::Yes
     }
 
-    /// Only a refusal. `sudo` has spent its three password attempts by the
-    /// time it exits, so a password typed wrong ends the step with the user
-    /// still sitting there, and one more dialog is the whole remedy.
     pub fn worth_asking_again(&self) -> bool {
         matches!(self, Trusted::Refused(_))
     }
@@ -107,10 +91,6 @@ impl Trusted {
     }
 }
 
-/// Both questions, because `security` exiting zero is not the same as the
-/// root being trusted: the policy the setting was granted under decides
-/// that, and a setting granted under another one leaves this at
-/// [`Trusted::NotYet`].
 pub fn register(checked: &TrustableRoot, root: &Path) -> Trusted {
     outcome(trust::register(checked.pem().as_bytes()), || {
         trust::is_trusted(root).unwrap_or(false)
@@ -133,16 +113,7 @@ fn outcome(registered: Result<(), TrustError>, trusted: impl FnOnce() -> bool) -
     }
 }
 
-/// What is said after [`Trusted::said`]: what still works, and how to trust
-/// the root by hand.
-///
-/// Empty for a root the OS trusts. For every other answer both halves are
-/// said, because a user who reads only that the registration failed has no
-/// way to know that the rest of jiyu is theirs, and no way to the trust
-/// they asked for (requirements: HTTPS と証明書).
 pub fn advice(outcome: &Trusted, root: &Path) -> String {
-    // No URLs to promise here, and no keychain to send anyone to: this is
-    // Linux, where jiyu assigns no URL at all (requirements: 動作環境).
     match outcome {
         Trusted::Yes => return String::new(),
         Trusted::Unsupported => {
@@ -171,16 +142,6 @@ pub fn report(outcome: &Trusted, root: &Path) -> String {
     format!("{}\n{}", outcome.said(), advice(outcome, root))
 }
 
-/// Trusting the root without jiyu, for the user whose keychain refused it
-/// (requirements: 失敗した場合は手で登録する手順を示す, 縮退と修復).
-///
-/// `jiyu trust` comes first because it is the same question again, and a
-/// dialog answered by mistake or a password typed wrong is the common case.
-/// The command below it is the one jiyu runs, for a Mac where the user's
-/// own `sudo` is the part that says no; Keychain Access is the route left
-/// on a Mac where no `sudo` will do it. Three lines, because this is a
-/// terminal: the parts `jiyu doctor` cannot do for the user are handed over
-/// the way the client stores' `certutil` line already is (ADR 0014).
 pub fn manual_steps(root: &Path) -> String {
     format!(
         "`jiyu trust` asks the OS again; by hand, run\n  {}\nor, in Keychain Access, \
@@ -190,7 +151,6 @@ pub fn manual_steps(root: &Path) -> String {
     )
 }
 
-/// What `jiyu untrust` says, and whether it did what it was asked.
 pub fn untrust(
     installed: Result<usize, TrustError>,
     unregister: impl FnOnce() -> Result<(), TrustError>,
@@ -267,9 +227,6 @@ mod tests {
         assert!(matches!(spawn, Trusted::Unavailable(_)), "{spawn:?}");
         assert!(matches!(refused(), Trusted::Refused(_)));
 
-        // An exit status of zero is not trust: the check under the policy
-        // jiyu granted decides, and a setting granted under another one
-        // leaves the root untrusted with nothing having failed.
         assert_eq!(outcome(Ok(()), || true), Trusted::Yes);
         assert_eq!(outcome(Ok(()), || false), Trusted::NotYet);
         assert!(!Trusted::NotYet.is_trusted());
@@ -301,16 +258,11 @@ mod tests {
             assert!(said.contains("jiyu trust"), "{said}");
             assert!(said.contains("add-trusted-cert"), "{said}");
             assert!(said.contains("Keychain Access"), "{said}");
-            // What still works, not only what failed: the URL is there
-            // whether or not the keychain took the CA.
             assert!(said.contains("jiyu still works"), "{said}");
         }
 
         assert_eq!(advice(&Trusted::Yes, root), "");
 
-        // A refusal is not flattened into the others: the exit status hides
-        // which no it was, and the managed Mac is the one the user cannot
-        // answer themselves.
         let said = report(&refused(), root);
         assert!(said.contains("MDM"), "{said}");
         assert!(!report(&Trusted::NotYet, root).contains("MDM"));

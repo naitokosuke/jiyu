@@ -1,13 +1,3 @@
-//! The global config file (requirements: 設定ファイル; ADR 0011).
-//!
-//! `config.toml` or `config.json` in the config directory. Every key is
-//! optional; a missing file means the defaults. The daemon reads the file
-//! again when it changes, so a setting takes effect without a restart,
-//! except the fallback ports, which are bound once at start.
-//!
-//! A key jiyu does not read costs only that key: it is skipped, and named
-//! in `jiyu doctor` and in the daemon's log ([`Config::unknown_keys`]).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -19,10 +9,6 @@ use jiyu_core::unknown::Unknown;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-// `Serialize` on the settings is for `tests/docs.rs`, which writes a
-// settings table out to learn the keys this build reads and holds the
-// guide to that list (docs/design/README.md, 文書とコードの一致). jiyu
-// itself never writes the file.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 #[allow(
@@ -30,23 +16,16 @@ use tokio::sync::watch;
     reason = "each is a setting the user writes as true or false"
 )]
 pub struct Config {
-    /// Takes effect with a CA made for it ([`crate::tld`]).
     pub tld: jiyu_core::tld::Tld,
     pub open_in_browser: bool,
     pub notifications: bool,
-    /// False keeps jiyu's root CA out of the trust store (ADR 0029).
     pub trust: bool,
-    /// True shares every URL on the local network under a `.local` name
-    /// (ADR 0012).
     pub lan: bool,
     pub dev_commands: Vec<String>,
     pub disabled_presets: Vec<String>,
     pub ports: Ports,
     pub ignore: Ignore,
     pub logs: Logs,
-    /// These live in the user's own file rather than the project's,
-    /// because ADR 0016 asks for an approval only where the settings
-    /// arrive with the clone. A key the user typed here is their own.
     pub projects: std::collections::BTreeMap<String, Project>,
     #[serde(flatten)]
     pub unknown: Unknown,
@@ -123,9 +102,6 @@ impl std::fmt::Display for UnknownKey {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self.not_built {
             Some(stands) => write!(f, "`{}` is not built yet: {stands}", self.path),
-            // A misspelling and a setting whose key nobody has decided on
-            // land here together, and the reader is the one who can tell
-            // them apart — so the line says where each answer is.
             None => write!(
                 f,
                 "`{}` is not a setting jiyu has; the guide lists the keys it reads, and the \
@@ -136,16 +112,8 @@ impl std::fmt::Display for UnknownKey {
     }
 }
 
-/// Only a setting whose key the documents already fix belongs here; every
-/// one of them is built now.
 const NOT_BUILT: [(&str, &str); 0] = [];
 
-/// Both files now skip a key they do not read rather than refusing the
-/// file. Only the global one names what it skipped: that file is the one
-/// the user typed into, and a key that does nothing is theirs to fix. A
-/// project file arrives with the clone, so its unread keys are as likely to
-/// be a teammate's settings for a jiyu newer than this one, and a report
-/// about a file the reader cannot change is noise.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProjectConfig {
@@ -171,7 +139,6 @@ pub fn project_config(root: &Path) -> ProjectConfig {
     project_settings(&path, &text)
 }
 
-/// The defaults when the text does not read as a project config.
 pub fn project_settings(path: &Path, text: &str) -> ProjectConfig {
     read_strict::<ProjectConfig>(path, text).unwrap_or_else(|err| {
         tracing::warn!(
@@ -284,27 +251,8 @@ impl Default for Logs {
     }
 }
 
-/// The question this answers is what a person wants to find when they run
-/// `jiyu logs` after something went wrong, not how much disk a megabyte
-/// costs. Ordinary use writes on the order of 70 KB a day (202 KB over
-/// three days on the machine in the report), so a megabyte is
-///
-/// The requirements give the same megabyte (docs/requirements.md, 観測性,
-/// amended by #88), and say what it is measured against: the daemon's own
-/// events and the requests the proxy could not carry. Every request is a
-/// setting ([`Logs::requests`]), and turning it on is what turns the two
-/// weeks into an afternoon, so the two are one decision.
 const DEFAULT_LOG_SIZE: u64 = 1024 * 1024;
 
-/// A size as a person writes it, such as `"1 MB"` or `"512 KB"`.
-///
-/// The setting takes a written size rather than a count of bytes because
-/// the question behind it is how much of the log to keep: `1048576` is
-/// easy to mistype by a factor of ten and hard to read back, while
-/// `"1 MB"` can be checked at a glance and says in the file itself what
-/// unit was meant. The suffixes go up by 1024, the way a file's size is
-/// usually meant; the difference from powers of a thousand is a few per
-/// cent, and nothing this number decides is that precise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Size(u64);
 
@@ -314,8 +262,6 @@ impl Size {
     }
 }
 
-/// The suffixes a size may carry, largest first so that `MB` is never read
-/// as a `B` with `M` left over.
 const UNITS: [(&str, u64); 4] = [
     ("gb", 1024 * 1024 * 1024),
     ("mb", 1024 * 1024),
@@ -333,9 +279,6 @@ impl std::str::FromStr for Size {
             .iter()
             .find_map(|(suffix, unit)| Some((lower.strip_suffix(suffix)?, *unit)))
             .ok_or_else(|| format!("`{text}` has no unit; write a size such as \"1 MB\""))?;
-        // Whole numbers only. A fraction would have to be rounded, and the
-        // smaller unit says the same thing without anyone having to know
-        // which way it rounds.
         let count: u64 = count.trim().parse().map_err(|_| {
             format!("`{text}` is not a whole number of B, KB, MB, or GB; for a fraction use the smaller unit, such as \"1536 KB\"")
         })?;
@@ -357,9 +300,6 @@ impl<'de> Deserialize<'de> for Size {
 }
 
 impl Serialize for Size {
-    /// The size in the largest unit that divides it, so that what was
-    /// read as `"1MB"` is written as `"1 MB"` and not as a count of bytes
-    /// the reader would refuse.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let (suffix, unit) = UNITS
             .iter()
@@ -513,9 +453,6 @@ impl Reader {
 
     fn refresh(&mut self) -> bool {
         let path = locate(&self.dir).path;
-        // The file the link finally points at, not just the link: home-manager
-        // links the config into the Nix store, where every file's mtime is
-        // the epoch, so only the target's path changes with the content.
         let stamp = path.as_ref().and_then(|p| {
             let target = std::fs::canonicalize(p).ok()?;
             let modified = std::fs::metadata(&target).and_then(|m| m.modified()).ok()?;
@@ -530,10 +467,6 @@ impl Reader {
                 let changed = config != self.config;
                 if changed {
                     tracing::info!(?config, "config loaded");
-                    // Once per edit, next to the line that says what was
-                    // loaded, so that `jiyu logs` answers "why is my
-                    // setting doing nothing" without waiting for a
-                    // `jiyu doctor` the user has no reason to run.
                     for key in config.unknown_keys() {
                         tracing::warn!(
                             key = key.path,

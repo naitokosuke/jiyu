@@ -11,8 +11,6 @@ fn main() -> ExitCode {
             command: DaemonCommand::Run | DaemonCommand::Reload
         }
     ));
-    // The daemon leaves the main thread to the main dispatch queue, where
-    // macOS may deliver clicks on notifications.
     #[cfg(target_os = "macos")]
     if matches!(
         cli.command,
@@ -22,9 +20,6 @@ fn main() -> ExitCode {
     ) {
         std::thread::spawn(|| {
             let code = match runtime().block_on(jiyu::daemon::run()) {
-                // Zero after a stop; a failing status when the daemon is
-                // handing over to a new binary, which is what makes
-                // launchd start the successor (ADR 0019).
                 Ok(code) => i32::from(code),
                 Err(err) => {
                     jiyu::report::failure(&err);

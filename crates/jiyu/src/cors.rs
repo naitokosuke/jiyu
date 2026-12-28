@@ -1,5 +1,3 @@
-//! `jiyu cors`: the CORS refusals the proxy suspects, and why (ADR 0037),
-//! and saving an origin the API allows to the project config (ADR 0038).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
@@ -21,8 +19,6 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     if choices.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    // What is saved keeps the approval of the file it goes into, so an
-    // agent's shell cannot add to an approved config this way.
     if !std::io::stdin().is_terminal() {
         println!("\nOnly a person at a terminal can save one of these origins. Run `jiyu cors` there.");
         return Ok(ExitCode::SUCCESS);
@@ -56,7 +52,6 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Every origin a refusal names, with the refusal it came from.
 fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
     refusals
         .iter()
@@ -69,9 +64,6 @@ fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
         .collect()
 }
 
-/// The name whose worktree's config applies to the refused request: the
-/// dev server's that got it, or for an intercepted domain, which no dev
-/// server gets, the page's (ADR 0039).
 fn read_by(refusal: &CorsRefusal) -> String {
     if refusal.intercepted
         && let Some(page) = jiyu_core::proxy::origin_host(&refusal.origin)
@@ -81,7 +73,6 @@ fn read_by(refusal: &CorsRefusal) -> String {
     refusal.host.clone()
 }
 
-/// The worktree whose config the request to `host` is read from.
 fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
     let server = servers.running.iter().find(|server| server.host() == host)?;
     Some(server.place.root().into())
@@ -89,12 +80,9 @@ fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
 
 pub struct Saved {
     pub file: ProjectFile,
-    /// The digest of what the file said before, `None` when there was no file.
     pub before: Option<String>,
 }
 
-/// Writes `origin` as the `origin` of `[rewrite.<api>]` in the config at
-/// `root`, making a `jiyu.toml` when there is none.
 pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
     let before = approval::checked(root)?;
     let path = before
@@ -184,8 +172,6 @@ pub fn shown(refusals: &[CorsRefusal]) -> String {
                 continue;
             }
             let _ = writeln!(out, "    The answer names no origin the API allows.");
-            // Headers only the browser reads, so no help for an API the
-            // dev server forwards to; and the interception adds none.
             if answers_no_cors && !refusal.api.starts_with('/') && !refusal.intercepted {
                 let _ = writeln!(
                     out,
@@ -288,9 +274,6 @@ mod tests {
         assert!(!out.contains("answers no CORS itself"), "{out}");
     }
 
-    /// An API's own domain in the browser `jiyu browser` starts (ADR 0039):
-    /// no dev server got the request, so the page's worktree is where the
-    /// origin is saved, and jiyu adds no CORS headers there to suggest.
     #[test]
     fn a_refusal_on_an_intercepted_domain_is_saved_for_the_page() {
         let refusal = CorsRefusal {

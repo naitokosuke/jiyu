@@ -1,19 +1,3 @@
-//! When the daemon last started, so that one crashing over and over stops
-//! being started again (requirements: 常駐と管理).
-//!
-//! The `LaunchAgent` asks launchd to restart the daemon after a failed exit
-//! and to wait ten seconds in between (`jiyu_platform::service`). That
-//! spaces the restarts out; it does not end them, so a daemon that dies a
-//! second after starting is started again every ten seconds for as long as
-//! the machine is up, each time scanning every process on it.
-//!
-//! Stopping means exiting cleanly. `KeepAlive` is conditioned on
-//! `SuccessfulExit` being false, so a daemon that finds a loop and returns
-//! zero is one launchd does not start again — while the job stays loaded
-//! and the plist stays on disk, so nothing has to be put back by hand:
-//! `jiyu daemon start` and the next login both bring it up, and both clear
-//! this record first.
-
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,20 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{read_json_or_default, write_json};
 
-/// How many starts in [`WINDOW`] make a crash loop.
-///
-/// Two is one unlucky crash away from a false alarm; three is twenty
-/// seconds of launchd's throttle, so it is reached quickly and only by a
-/// daemon that really cannot stay up.
 const IN_A_ROW: usize = 3;
 
-/// How close together those starts have to be, in seconds. A daemon that
-/// ran for a few minutes and then died is not looping, it had one bad
-/// moment, and launchd restarting it is what the requirement asks for.
 const WINDOW: u64 = 60;
 
-/// How many starts the record keeps. Enough to see the loop with a
-/// deliberate handover or two mixed in, and small enough to stay one read.
 const KEEP: usize = 8;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -58,18 +32,10 @@ pub struct Crashing {
     pub last: u64,
 }
 
-/// Beside daemon.log, which is where the report sends the user next: both
-/// say what happened rather than what jiyu holds.
 fn path() -> Option<PathBuf> {
     Some(jiyu_platform::paths::state_dir().ok()?.join("starts.json"))
 }
 
-/// Writes down that the daemon is starting now, and says whether it is
-/// starting for the third time in a minute.
-///
-/// Called at the top of [`crate::daemon::run`], before anything that can
-/// fail, so that the record is the one thing a daemon which dies in its
-/// first second still leaves behind.
 pub fn record() -> Option<Crashing> {
     record_at(&path()?)
 }
@@ -79,9 +45,6 @@ pub fn recorded() -> Option<Crashing> {
     crashing(&record.starts)
 }
 
-/// Forgets the starts so far. An explicit `jiyu daemon start`, `jiyu init`,
-/// or `jiyu doctor --fix` is the user saying to try again, so the loop that
-/// stopped the last daemon is not held against the next one.
 pub fn clear() {
     let Some(path) = path() else { return };
     if let Err(err) = write_json(&path, &Record::default()) {
@@ -122,8 +85,6 @@ fn record_at(path: &Path) -> Option<Crashing> {
     }
     let crashing = crashing(&record.starts);
     if let Err(err) = write_json(path, &record) {
-        // Worth a line, not worth refusing to run over: a daemon that
-        // serves is more use than the record of it having started.
         tracing::warn!(%err, file = %path.display(), "could not write down this start");
     }
     crashing
@@ -143,12 +104,6 @@ fn set_handover_at(path: &Path, handover: bool) -> std::io::Result<()> {
     write_json(path, &record)
 }
 
-/// The last [`IN_A_ROW`] unplanned starts, if they all fall within
-/// [`WINDOW`].
-///
-/// Planned starts are left out rather than breaking the run: a handover in
-/// the middle of a crash loop does not make the crashes on either side of
-/// it any less of a loop.
 fn crashing(starts: &[Start]) -> Option<Crashing> {
     if starts.last()?.planned {
         return None;
@@ -160,9 +115,6 @@ fn crashing(starts: &[Start]) -> Option<Crashing> {
         .collect();
     let recent = crashes.get(crashes.len().checked_sub(IN_A_ROW)?..)?;
     let (first, last) = (*recent.first()?, *recent.last()?);
-    // The clock can move between two starts. A span that reads as negative
-    // is no evidence of anything, and saturating it to zero would turn it
-    // into evidence of the tightest loop there is.
     let within = last.checked_sub(first)?;
     (within <= WINDOW).then_some(Crashing {
         starts: recent.len(),
@@ -181,9 +133,6 @@ pub fn seconds(count: u64) -> String {
     plural(count, "second")
 }
 
-/// How long ago something was, from a span of seconds. Coarser the further
-/// back it is, because that is the whole of what the reader needs from it:
-/// this daemon is down, and has been for a while.
 pub fn ago(seconds: u64) -> String {
     let said = if seconds < 90 {
         plural(seconds, "second")

@@ -1,5 +1,3 @@
-//! The jiyu daemon and CLI.
-
 pub mod approval;
 pub mod args;
 pub mod browser;

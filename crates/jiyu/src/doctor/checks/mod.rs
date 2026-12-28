@@ -1,5 +1,3 @@
-//! The checks behind `jiyu doctor`: each returns one line of the report.
-
 mod clients;
 mod config;
 mod daemon;
@@ -139,8 +137,6 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         findings.extend(host_check_findings(servers));
         findings.extend(upgrade_findings(servers));
     }
-    // The configured TLD rather than the one in effect: while the two
-    // differ, this says what the names need once `--fix` has switched.
     findings.push(name_resolution(
         configured,
         declined.contains(&Item::NameResolution),
@@ -244,8 +240,6 @@ impl Findings {
     }
 }
 
-/// A daemon from before the check answers without the row it reads, and a
-/// restart puts this jiyu's daemon in its place.
 fn older_daemon(title: &'static str) -> Finding {
     Finding {
         title,

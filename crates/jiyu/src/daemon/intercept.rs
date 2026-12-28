@@ -1,6 +1,3 @@
-//! The port the browser `jiyu browser` starts sends its HTTPS to, and the
-//! domains intercepted there (ADR 0013, ADR 0039).
-
 use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -23,16 +20,10 @@ pub struct Parts {
     pub configs: Watched,
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
-    /// [`bind`] in the daemon.
     pub take: Box<dyn FnMut() -> io::Result<TcpListener> + Send>,
-    /// The address the browser is pointed at, once it is listened on,
-    /// which is what `jiyu browser` asks the daemon for.
     pub publish: watch::Sender<Option<String>>,
 }
 
-/// Takes the port, and while another program holds it, tries again at
-/// each check of the row (ADR 0042). Ends once the port is taken, or with
-/// the core.
 pub async fn run(mut parts: Parts) {
     let mut tick = tokio::time::interval(super::health::every(Item::Interception));
     let mut reported: Option<Check> = None;
@@ -90,7 +81,6 @@ fn client_check() -> jiyu_proxy::owner::OwnerCheck {
     Arc::new(move |local, peer| owners.is_this_user(local, peer))
 }
 
-/// The port the browser is pointed at, bound as `TcpListener::bind` would.
 pub fn bind() -> io::Result<TcpListener> {
     let socket = TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
@@ -127,9 +117,6 @@ impl Targets {
     }
 }
 
-/// Every project with a URL, stopped ones too: a dev server restarting
-/// while its page is open must not let the page's next connection to the
-/// API slip past the interception.
 fn roots(servers: &Servers) -> BTreeSet<&Path> {
     let running = servers.running.iter().map(|server| &server.place);
     let stopped = servers.stopped.iter().map(|name| &name.place);

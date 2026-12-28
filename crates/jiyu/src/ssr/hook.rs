@@ -1,6 +1,3 @@
-//! The shell hook that sets the CA variables, and adding it to a shell's
-//! startup file (ADR 0009).
-
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -18,17 +15,6 @@ pub fn startup_line(files: &Files, shell: Shell) -> String {
     }
 }
 
-/// `_jiyu_ca_env` runs when the directory changes, which is the only thing
-/// that can change the answer while jiyu is installed. One thing changes it
-/// without the shell moving: jiyu going away. `jiyu uninstall` removes the
-/// bundle, and a shell sitting inside a repository then holds
-/// `CURL_CA_BUNDLE` and its two siblings on a file that is gone — which
-/// curl answers with `(77) error setting certificate verify locations` for
-/// *every* HTTPS request, jiyu's names or not (#173).
-///
-/// So `_jiyu_ca_stale` runs at each prompt and does the least that can
-/// notice: it looks at the three variables, and only when one of them still
-/// names the bundle does it ask the filesystem whether the bundle is there.
 pub fn script(files: &Files, shell: Shell) -> String {
     let root = quote(&files.root, shell);
     let bundle = quote(&files.bundle, shell);
@@ -361,20 +347,9 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub enum Removed {
     Removed(PathBuf),
     NotThere,
-    /// The startup file is a symlink managed by another tool; the user takes
-    /// the line out of its source themselves.
-    Managed {
-        path: PathBuf,
-        target: PathBuf,
-    },
+    Managed { path: PathBuf, target: PathBuf },
 }
 
-/// Takes the hook line back out of `shell`'s startup file.
-///
-/// Only the marked line goes; everything else in the file is left as it is,
-/// including a line the user wrote themselves that happens to look like it.
-/// `~/.config/fish/conf.d/jiyu.fish` is jiyu's own file, so it is removed
-/// rather than left empty.
 pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
     let path = startup_file(home, shell);
     let Some(bytes) = read(&path).with_context(|| format!("reading {}", path.display()))? else {
@@ -401,14 +376,10 @@ pub fn uninstall(home: &Path, shell: Shell) -> anyhow::Result<Removed> {
     Ok(Removed::Removed(path))
 }
 
-/// Where `shell`'s startup file really lives, when another tool manages it.
 pub fn managed(home: &Path, shell: Shell) -> Option<PathBuf> {
     managed_link(&startup_file(home, shell), home)
 }
 
-/// Where `path` really lives when it, or a directory between it and `home`,
-/// is a symlink: GNU Stow links whole directories such as `~/.config/fish`
-/// into a dotfiles repository, and home-manager links single files.
 fn managed_link(path: &Path, home: &Path) -> Option<PathBuf> {
     if let Ok(target) = fs::read_link(path) {
         return Some(target);
@@ -429,8 +400,6 @@ fn managed_link(path: &Path, home: &Path) -> Option<PathBuf> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Added(PathBuf),
-    /// The startup file is a symlink managed by another tool; the user adds
-    /// `line` to its source.
     Managed {
         path: PathBuf,
         target: PathBuf,
@@ -533,8 +502,6 @@ mod tests {
             let outside = run(shell, &files, &elsewhere, &[], print).unwrap();
             assert_eq!(outside.trim(), format!("{root}|{unset}"), "{}", shell.name());
 
-            // Leaving the repository puts back the user's own value.
-            // bash follows directory changes at the prompt, which `bash -c` never shows.
             let prompt = if shell == Shell::Bash {
                 "_jiyu_ca_env_prompt; "
             } else {
@@ -590,11 +557,6 @@ mod tests {
                 Shell::Fish => r#"echo "$NODE_EXTRA_CA_CERTS|$SSL_CERT_FILE""#,
                 _ => r#"echo "$NODE_EXTRA_CA_CERTS|${SSL_CERT_FILE-unset}""#,
             };
-            // Whatever the shell itself runs before a prompt, so that the
-            // test shows the hook is wired to it and not merely present.
-            // fish's own handler for the event writes the greeting and the
-            // terminal's working directory to stdout, which is not what is
-            // being read here, so it is replaced with nothing.
             let prompt = match shell {
                 Shell::Zsh => "for f in $precmd_functions; do $f; done",
                 Shell::Bash => r#"eval "$PROMPT_COMMAND""#,
@@ -610,8 +572,6 @@ mod tests {
             };
             assert_eq!(kept.trim(), format!("{root}|{bundle}"), "{}", shell.name());
 
-            // The bundle goes while the shell stays put: the user's own
-            // value comes back rather than a path to nothing.
             let script = format!("rm -f '{bundle}'; {prompt}; {print}");
             let gone = run(shell, &files, &repo, &mine, &script).unwrap();
             assert_eq!(gone.trim(), format!("{root}|/mine.pem"), "{}", shell.name());
@@ -675,8 +635,6 @@ mod tests {
             };
             assert_eq!(bare.trim(), format!("{entry}|{entry}"), "{}", shell.name());
 
-            // A company's own exceptions are what make its proxy usable,
-            // so they are kept and jiyu's entry appended.
             let theirs = run(
                 shell,
                 &files,
@@ -692,8 +650,6 @@ mod tests {
                 shell.name()
             );
 
-            // The lowercase spelling answers for the uppercase one, so a
-            // shell that has only that one does not lose it.
             let lower = run(shell, &files, &elsewhere, &[("no_proxy", ".corp")], print).unwrap();
             assert_eq!(
                 lower.trim(),
@@ -702,8 +658,6 @@ mod tests {
                 shell.name()
             );
 
-            // A shell that inherited the entry and then moved does not
-            // grow the list a second time.
             let again = format!("cd '{}'; _jiyu_ca_env; {print}", elsewhere.display());
             let twice = run(
                 shell,
@@ -785,8 +739,6 @@ mod tests {
             .chain(REPLACING.map(|v| format!("{SAVED_PREFIX}{v}")))
             .collect();
 
-        // Nothing set; a corporate root in each kind; and jiyu's own value
-        // inherited from a shell that was inside the repository.
         let environments: [&[(&str, &str)]; 4] = [
             &[],
             &[("NODE_EXTRA_CA_CERTS", "/corp.pem")],
@@ -797,8 +749,6 @@ mod tests {
             ],
         ];
         for shell in Shell::ALL {
-            // Every variable on one line, each followed by a bar, so an
-            // unset one is an empty field rather than a missing one.
             let print = watched
                 .iter()
                 .map(|v| match shell {

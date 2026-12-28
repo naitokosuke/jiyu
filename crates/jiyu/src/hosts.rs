@@ -1,9 +1,3 @@
-//! `jiyu hosts add / remove`: the names jiyu has given out, written into
-//! the hosts file one by one, for a machine where neither the OS nor the
-//! resolver file makes them resolve (ADR 0003).
-//!
-//! Every new name needs another `sudo`, which is why this is only ever done
-//! when the user asks for it (requirements: 権限境界).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::collections::BTreeSet;
@@ -35,10 +29,6 @@ pub fn remove() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What the hosts file does for the names jiyu has given out, for the
-/// name resolution row of `jiyu doctor` and of the daemon. Nothing at all
-/// while jiyu has written no line there; otherwise the names it lacks,
-/// which are the ones Safari, curl, and SSR still cannot reach.
 pub(crate) fn lacking<'a>(
     registered: &BTreeSet<String>,
     assigned: impl IntoIterator<Item = &'a str>,
@@ -55,8 +45,6 @@ pub(crate) fn lacking<'a>(
     Some(lacking)
 }
 
-/// The cause for names that do not resolve while some of them are in the
-/// hosts file.
 pub(crate) fn lacking_cause(tld: crate::tld::Tld, lacking: &[String]) -> String {
     const SHOWN: usize = 3;
     let shown = lacking.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
@@ -72,8 +60,6 @@ pub(crate) fn lacking_cause(tld: crate::tld::Tld, lacking: &[String]) -> String 
     )
 }
 
-/// Who cannot reach a name that does not resolve: everyone but the browsers
-/// that resolve `*.localhost` themselves (ADR 0003).
 pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
     if tld.browsers_resolve() {
         "Safari, curl, and SSR"
@@ -82,8 +68,6 @@ pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
     }
 }
 
-/// Stopped names too: `jiyu open` hands them out, and the guide page that
-/// answers on them is reached by name like any other.
 pub(crate) fn assigned(servers: &jiyu_api::Servers) -> BTreeSet<String> {
     let hosts = servers
         .running
@@ -128,7 +112,6 @@ fn add_step(
     Ok(())
 }
 
-/// Also the step of `jiyu uninstall` that takes these lines back.
 pub(crate) fn remove_step(ask: &Asker, hosts: &HostsFile) -> anyhow::Result<()> {
     let path = hosts.path().display();
     let names = hosts.registered()?;
