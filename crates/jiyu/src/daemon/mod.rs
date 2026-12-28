@@ -53,6 +53,7 @@ pub use api::{Api, ControlServer, Own};
 /// launchd restarts only after a failed exit, so returning zero is how a
 /// daemon that cannot stay up asks not to be started again ([`starts`]).
 pub async fn run() -> anyhow::Result<u8> {
+    let told_to_stop = api::shutdown_signal();
     api::mark_start();
     let path = jiyu_platform::paths::control_socket()?;
     let bound = match ControlServer::bind(&path).await {
@@ -333,7 +334,7 @@ pub async fn run() -> anyhow::Result<u8> {
                 cors: Some(proxy.cors()),
             },
         },
-        stop(handover.clone()),
+        stop(told_to_stop, handover.clone()),
     );
     let (served, failed) = tokio::select! {
         served = serving => (served, None),
@@ -364,9 +365,9 @@ pub async fn run() -> anyhow::Result<u8> {
 /// Resolves when the daemon should stop serving: on SIGINT or SIGTERM, and
 /// on a handover to a new binary, which ends the daemon the same way and
 /// differs only in the status it then exits with.
-async fn stop(handover: upgrade::Handover) {
+async fn stop(told_to_stop: impl Future<Output = ()>, handover: upgrade::Handover) {
     tokio::select! {
-        () = api::shutdown_signal() => {}
+        () = told_to_stop => {}
         () = handover.asked() => {}
     }
 }
