@@ -253,7 +253,13 @@ fn zshenv(home: &Path, zdotdir: Option<std::ffi::OsString>) -> PathBuf {
 }
 
 pub fn shells_in_use(home: &Path) -> Vec<Shell> {
-    let login = std::env::var("SHELL").ok().and_then(|s| Shell::from_name(&s));
+    used_in(
+        home,
+        std::env::var("SHELL").ok().and_then(|s| Shell::from_name(&s)),
+    )
+}
+
+fn used_in(home: &Path, login: Option<Shell>) -> Vec<Shell> {
     Shell::ALL
         .into_iter()
         .filter(|shell| {
@@ -409,6 +415,20 @@ pub enum Installed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shell_is_in_use_when_it_is_the_login_shell_or_has_a_startup_file() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(used_in(home.path(), None).is_empty());
+        assert_eq!(used_in(home.path(), Some(Shell::Fish)), [Shell::Fish]);
+
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        assert_eq!(used_in(home.path(), None), [Shell::Bash]);
+        std::fs::write(home.path().join(".zshrc"), "").unwrap();
+        assert_eq!(used_in(home.path(), None), [Shell::Zsh, Shell::Bash]);
+        std::fs::create_dir_all(home.path().join(".config/fish")).unwrap();
+        assert_eq!(used_in(home.path(), Some(Shell::Bash)), Shell::ALL);
+    }
+
     #[test]
     fn an_empty_zdotdir_does_not_make_the_startup_file_relative() {
         let home = Path::new("/home/ada");
@@ -931,6 +951,17 @@ mod tests {
         let installed = install(&files, tmp.path(), Shell::Bash).unwrap();
         assert!(matches!(&installed, Installed::Managed { line, .. } if line.contains(MARKER)));
         assert_eq!(fs::read_to_string(&managed).unwrap(), "export EDITOR=vi\n");
+    }
+
+    #[test]
+    fn a_link_above_the_home_directory_manages_no_startup_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("real/home")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        let home = dir.path().join("link/home");
+        for shell in Shell::ALL {
+            assert_eq!(managed(&home, shell), None, "{shell:?}");
+        }
     }
 
     #[test]

@@ -269,6 +269,46 @@ async fn a_run_is_told_why_no_name_was_held_for_it() {
 }
 
 #[tokio::test]
+async fn a_request_body_is_read_up_to_its_limit() {
+    use http_body_util::Full;
+    use hyper::body::Bytes;
+    use hyper::{Request, StatusCode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_in(&dir);
+    let daemon = Running::start(&path).await;
+
+    let send = async |length: usize| {
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let change = r#"{"items":[],"declined":true}"#;
+        let change = [change, &" ".repeat(length - change.len())].concat();
+        let request = Request::post(format!("http://localhost{}", jiyu_api::CHOICES_PATH))
+            .header("host", "localhost")
+            .body(Full::new(Bytes::from(change)))
+            .unwrap();
+        sender
+            .send_request(request)
+            .await
+            .map(|response| response.status())
+    };
+    let limit = 64 * 1024;
+    assert_ne!(send(limit).await.unwrap(), StatusCode::BAD_REQUEST);
+    let refused = send(limit + 1).await;
+    assert!(
+        refused
+            .as_ref()
+            .map_or(true, |status| *status == StatusCode::BAD_REQUEST),
+        "answered or hung up on without being read: {refused:?}"
+    );
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_part_turned_down_is_told_to_the_running_daemon() {
     use jiyu_core::health::Item;
 

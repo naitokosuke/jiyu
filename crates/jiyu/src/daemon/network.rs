@@ -518,6 +518,35 @@ mod tests {
         following.abort();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn names_under_another_tld_are_shared_without_it() {
+        let network = Arc::new(Mutex::new(Air::default()));
+        let (core, mut rx) = mpsc::channel(4);
+        let (publish, published) = watch::channel(None);
+        let ca = tempfile::tempdir().unwrap();
+        let (_config, config) = watch::channel(Arc::new(crate::config::Config {
+            lan: true,
+            ..crate::config::Config::default()
+        }));
+        let routes = [("main.shop.test".to_owned(), running(5173))];
+        let task = tokio::spawn(run(Parts {
+            config,
+            routes: jiyu_proxy::routes::shared(routes.into_iter().collect()),
+            tld: "test".parse().unwrap(),
+            core,
+            ca_dir: ca.path().to_owned(),
+            addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
+            advertiser: Box::new(Fake(network.clone())),
+            interfaces: || wifi(5),
+            publish,
+            dev_connections: jiyu_proxy::DevConnections::default(),
+        }));
+        rx.recv().await.expect("the first look reports");
+        assert_eq!(names(&network.lock().unwrap().announced), ["main-shop.local"]);
+        assert!(published.borrow().is_some());
+        task.abort();
+    }
+
     fn loopback() -> Vec<Interface> {
         vec![Interface {
             name: "lo".to_owned(),

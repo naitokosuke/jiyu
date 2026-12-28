@@ -308,7 +308,11 @@ mod tests {
         assert_eq!(seconds(24), "24 seconds");
         assert_eq!(ago(0), "0 seconds ago");
         assert_eq!(ago(45), "45 seconds ago");
+        assert_eq!(ago(89), "89 seconds ago");
+        assert_eq!(ago(90), "1 minute ago");
         assert_eq!(ago(120), "2 minutes ago");
+        assert_eq!(ago(90 * 60 - 1), "89 minutes ago");
+        assert_eq!(ago(90 * 60), "1 hour ago");
         assert_eq!(ago(60 * 60 * 3), "3 hours ago");
     }
 }

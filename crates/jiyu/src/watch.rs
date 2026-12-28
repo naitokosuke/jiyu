@@ -210,4 +210,11 @@ mod tests {
         );
         assert_eq!(problem, "! Trust: gone");
     }
+
+    #[test]
+    fn events_missed_are_counted_before_the_list_is_shown_again() {
+        let said = |missed| lagged_line(jiyu_api::Lagged { missed });
+        assert!(said(1).contains("missed 1 event;"), "{}", said(1));
+        assert!(said(2).contains("missed 2 events;"), "{}", said(2));
+    }
 }

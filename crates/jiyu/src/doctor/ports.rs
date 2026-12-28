@@ -15,6 +15,12 @@ struct Refusal {
     asked_at: u64,
 }
 
+impl Refusal {
+    fn said(self) -> Option<String> {
+        (!self.message.is_empty()).then_some(self.message)
+    }
+}
+
 fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("ports.json"))
 }
@@ -43,8 +49,7 @@ pub(crate) fn asked_at() -> u64 {
 }
 
 fn recorded() -> Option<String> {
-    let message = load().message;
-    (!message.is_empty()).then_some(message)
+    load().said()
 }
 
 pub(crate) fn explanation() -> String {
@@ -287,6 +292,16 @@ mod file_contract {
             serde_json::to_value(Refusal::default()).unwrap(),
             json!({"message": "", "asked_at": 0})
         );
+    }
+
+    #[test]
+    fn an_empty_message_is_no_refusal() {
+        assert_eq!(Refusal::default().said(), None);
+        let refused = Refusal {
+            message: "Address already in use".to_owned(),
+            asked_at: 0,
+        };
+        assert_eq!(refused.said().as_deref(), Some("Address already in use"));
     }
 
     #[test]

@@ -71,6 +71,30 @@ struct Listing {
 }
 
 impl Listing {
+    fn new(
+        ties: tokio::sync::watch::Receiver<std::sync::Arc<registered::Ports>>,
+        reserved: Reserved,
+        marks: crate::runmark::Marks,
+    ) -> Self {
+        Self {
+            sockets: Vec::new(),
+            summary: None,
+            trusted: 0,
+            registered: registered::Ports::default(),
+            ties,
+            reserved,
+            marks,
+            ties_changed: Vec::new(),
+            reconsider: Vec::new(),
+            starts: BTreeMap::new(),
+            seen_pids: None,
+            young: HashMap::new(),
+            processes: Processes::new(),
+            decided: HashMap::new(),
+            known_processes: BTreeMap::new(),
+        }
+    }
+
     fn worth_listing(&mut self, own_pid: u32) -> bool {
         let registered = registered::Ports::clone(&self.ties.borrow_and_update());
         if registered != self.registered {
@@ -87,21 +111,28 @@ impl Listing {
         watched.retain(|pid| *pid != own_pid);
         watched.sort_unstable();
         watched.dedup();
-        let summary = listen::activity_summary(&watched);
+        !self.trusts(listen::activity_summary(&watched))
+    }
+
+    fn trusts(&mut self, summary: Option<u64>) -> bool {
         if summary.is_some() && summary == self.summary && self.trusted < MAX_TRUSTED_SUMMARIES {
             self.trusted += 1;
-            return false;
+            return true;
         }
         self.summary = summary;
         self.trusted = 0;
-        true
+        false
     }
 
     fn watch_young(&mut self) -> bool {
         let Some(pids) = listen::processes_of_this_user() else {
             return false;
         };
-        let pids: BTreeSet<u32> = pids.into_iter().collect();
+        self.watch(pids.into_iter().collect());
+        true
+    }
+
+    fn watch(&mut self, pids: BTreeSet<u32>) {
         for scans in self.young.values_mut() {
             *scans = scans.saturating_sub(1);
         }
@@ -119,7 +150,6 @@ impl Listing {
             }
         }
         self.seen_pids = Some(pids);
-        true
     }
 }
 
@@ -144,23 +174,7 @@ pub async fn run(
 ) {
     let own_pid = std::process::id();
     let own_uid = jiyu_platform::current_uid();
-    let mut listing = Some(Listing {
-        sockets: Vec::new(),
-        summary: None,
-        trusted: 0,
-        registered: registered::Ports::default(),
-        ties,
-        reserved,
-        marks,
-        ties_changed: Vec::new(),
-        reconsider: Vec::new(),
-        starts: BTreeMap::new(),
-        seen_pids: None,
-        young: HashMap::new(),
-        processes: Processes::new(),
-        decided: HashMap::new(),
-        known_processes: BTreeMap::new(),
-    });
+    let mut listing = Some(Listing::new(ties, reserved, marks));
     let mut settler = Settler::new(SETTLE);
     let mut latest: Scanned = HashMap::new();
     let mut retries: BTreeMap<ServerId, (Instant, Pending)> = BTreeMap::new();
@@ -526,12 +540,7 @@ fn registration(
             unreachable!("what started the process was given")
         }
     };
-    let command = match lineage.command_pids.first() {
-        Some(&pid) if pid == candidate.id.pid => {
-            Some(jiyu_core::devcmd::shown(&lineage.commands[0]).join(" "))
-        }
-        _ => lineage.renamed.clone(),
-    };
+    let command = own_command(&lineage, candidate.id.pid);
     let exclusion = project
         .ignore
         .rule_for(candidate.id.port, &candidate.process_name, command.as_deref())
@@ -548,6 +557,13 @@ fn registration(
         placement,
         run,
         command,
+    }
+}
+
+fn own_command(lineage: &listen::Lineage, pid: u32) -> Option<String> {
+    match lineage.command_pids.first() {
+        Some(&first) if first == pid => Some(jiyu_core::devcmd::shown(&lineage.commands[0]).join(" ")),
+        _ => lineage.renamed.clone(),
     }
 }
 
@@ -692,6 +708,75 @@ mod tests {
         line.split_whitespace().map(str::to_owned).collect()
     }
 
+    fn listing() -> Listing {
+        let (_, ties) = tokio::sync::watch::channel(std::sync::Arc::default());
+        let (_, reserved) = tokio::sync::watch::channel(Vec::new());
+        let marks = crate::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent"));
+        Listing::new(ties, reserved, marks)
+    }
+
+    #[test]
+    fn the_time_between_scans_grows_with_what_a_scan_takes_up_to_a_limit() {
+        let after = |took| next_interval(SCAN_INTERVAL, Duration::from_millis(took));
+        assert_eq!(after(0), SCAN_INTERVAL);
+        assert_eq!(after(75), Duration::from_millis(1500));
+        assert_eq!(after(5000), MAX_SCAN_INTERVAL);
+    }
+
+    #[test]
+    fn listeners_that_look_the_same_are_listed_again_only_after_a_run_of_scans() {
+        let mut listing = listing();
+        assert!(!listing.trusts(Some(1)), "nothing was listed before");
+        for scan in 0..MAX_TRUSTED_SUMMARIES {
+            assert!(listing.trusts(Some(1)), "scan {scan}");
+        }
+        assert!(!listing.trusts(Some(1)), "trusted for too long");
+        assert!(listing.trusts(Some(1)));
+        assert!(!listing.trusts(Some(2)), "something changed");
+        assert!(listing.trusts(Some(2)));
+        assert!(!listing.trusts(None));
+        assert!(!listing.trusts(None), "no summary says nothing");
+    }
+
+    #[test]
+    fn only_the_ports_whose_directory_changed_are_looked_at_again() {
+        let ties = |entries: &[(u16, &str)]| {
+            let mut ports = registered::Ports::default();
+            for (port, dir) in entries {
+                ports.add(*port, std::path::PathBuf::from(dir));
+            }
+            ports
+        };
+        let before = ties(&[(3000, "/shop"), (4000, "/blog"), (5000, "/docs")]);
+        let now = ties(&[(3000, "/shop"), (4000, "/news"), (6000, "/wiki")]);
+        assert_eq!(changed_ports(&before, &now), [4000, 5000, 6000]);
+        assert!(changed_ports(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn a_process_is_watched_for_a_while_after_it_is_first_seen() {
+        let mut listing = listing();
+        listing.watch(BTreeSet::from([1, 2]));
+        assert_eq!(
+            listing.young,
+            HashMap::from([(1, FIRST_SCAN_YOUNG_SCANS), (2, FIRST_SCAN_YOUNG_SCANS)])
+        );
+
+        listing.watch(BTreeSet::from([1, 3]));
+        assert_eq!(
+            listing.young,
+            HashMap::from([(1, FIRST_SCAN_YOUNG_SCANS - 1), (3, YOUNG_SCANS)])
+        );
+
+        for _ in 0..FIRST_SCAN_YOUNG_SCANS - 1 {
+            listing.watch(BTreeSet::from([1, 3]));
+        }
+        assert_eq!(
+            listing.young,
+            HashMap::from([(3, YOUNG_SCANS - (FIRST_SCAN_YOUNG_SCANS - 1))])
+        );
+    }
+
     #[test]
     fn a_long_command_line_keeps_the_program_name_and_the_first_arguments() {
         let mut long = vec!["/Applications/Visual Studio Code.app/Contents/MacOS/Code Helper".to_owned()];
@@ -700,6 +785,25 @@ mod tests {
         assert!(shown.starts_with("Code Helper --flag=value"), "{shown}");
         assert!(shown.ends_with('…'), "{shown}");
         assert!(shown.chars().count() <= MAX_COMMAND_CHARS + 1, "{shown}");
+    }
+
+    #[test]
+    fn a_command_line_is_cut_only_past_the_limit() {
+        let word = |length| "x".repeat(length);
+        let fits = vec!["a".to_owned(), word(MAX_COMMAND_CHARS - 2)];
+        assert_eq!(shorten(&fits), fits.join(" "));
+        assert_eq!(shorten(&["a".to_owned(), word(MAX_COMMAND_CHARS - 1)]), "a …");
+    }
+
+    #[test]
+    fn the_loop_wakes_for_the_earliest_retry() {
+        let id = |pid| ServerId { pid, port: 3000 };
+        let now = Instant::now();
+        let mut retries = BTreeMap::new();
+        assert_eq!(first_retry(&retries), None);
+        retries.insert(id(1), (now + Duration::from_secs(2), Pending::new()));
+        retries.insert(id(2), (now + Duration::from_secs(1), Pending::new()));
+        assert_eq!(first_retry(&retries), Some(now + Duration::from_secs(1)));
     }
 
     #[test]
@@ -764,7 +868,11 @@ mod tests {
             run: None,
             command: None,
         };
-        let mut scanned: Scanned = HashMap::from([(id, (candidate, decision))]);
+        let other = ServerId { pid: 43, port: 1 };
+        let mut scanned: Scanned = HashMap::from([
+            (id, (candidate.clone(), decision.clone())),
+            (other, (candidate, decision)),
+        ]);
 
         let mut ports = registered::Ports::default();
         ports.add(port, dir.path().to_path_buf());
@@ -774,7 +882,24 @@ mod tests {
             &ports,
             &BTreeMap::new(),
         );
+        assert!(
+            scanned.contains_key(&other),
+            "a tie leaves the other ports as they are"
+        );
         scanned.remove(&id).expect("the tied port is scanned").1
+    }
+
+    #[test]
+    fn a_process_without_a_command_of_its_own_goes_by_the_name_it_took() {
+        let lineage = listen::Lineage {
+            commands: vec![words("/usr/bin/ruby bin/dev")],
+            command_pids: vec![7],
+            pids: vec![8, 7],
+            marked: false,
+            renamed: Some("puma 7.0".to_owned()),
+        };
+        assert_eq!(own_command(&lineage, 7).as_deref(), Some("ruby bin/dev"));
+        assert_eq!(own_command(&lineage, 8).as_deref(), Some("puma 7.0"));
     }
 
     #[test]

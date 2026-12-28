@@ -212,6 +212,11 @@ mod tests {
             );
         }
         assert_eq!(
+            rounds.round(true, asked_at, asked_at + 10 * 60),
+            Step::Wait,
+            "ten minutes are too few as well"
+        );
+        assert_eq!(
             rounds.round(true, asked_at, asked_at + COOLDOWN),
             Step::Ask,
             "once the cooldown is out, the ports are still owed"

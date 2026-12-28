@@ -718,11 +718,14 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn environment() -> Vec<(String, String)> {
+    directories(|key| std::env::var(key).ok())
+}
+
+fn directories(value: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
         .into_iter()
         .filter_map(|key| {
-            std::env::var(key)
-                .ok()
+            value(key)
                 .filter(|v| v.starts_with('/'))
                 .map(|v| (key.to_owned(), v))
         })
@@ -759,11 +762,15 @@ impl Asker {
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
-        Ok(match answer.trim().to_ascii_lowercase().as_str() {
-            "y" | "yes" => true,
-            "n" | "no" => false,
-            _ => default,
-        })
+        Ok(says_yes(&answer, default))
+    }
+}
+
+fn says_yes(answer: &str, default: bool) -> bool {
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => true,
+        "n" | "no" => false,
+        _ => default,
     }
 }
 pub fn urls(servers: &jiyu_api::Servers) -> String {
@@ -786,6 +793,42 @@ mod tests {
     use jiyu_api::Servers;
 
     use super::*;
+
+    #[test]
+    fn the_service_is_given_the_directories_set_to_an_absolute_path() {
+        let set = |key: &str| match key {
+            "XDG_CONFIG_HOME" => Some("/home/me/config".to_owned()),
+            "XDG_DATA_HOME" => Some("relative/data".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            directories(set),
+            [("XDG_CONFIG_HOME".to_owned(), "/home/me/config".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_yes_or_a_no_is_taken_as_it_is_and_anything_else_as_the_default() {
+        for default in [true, false] {
+            for yes in ["y\n", "YES\n", " y "] {
+                assert!(says_yes(yes, default), "{yes:?}");
+            }
+            for no in ["n\n", "No\n"] {
+                assert!(!says_yes(no, default), "{no:?}");
+            }
+            for other in ["\n", "", "maybe\n"] {
+                assert_eq!(says_yes(other, default), default, "{other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_question_on_autostart_says_what_jiyu_serves_and_whether_sudo_asks() {
+        let question = autostart_question();
+        assert!(question.contains("ports 80 and 443?"), "{question}");
+        assert!(question.contains("https://<name>."), "{question}");
+        assert_eq!(question.contains("sudo"), cfg!(target_os = "linux"), "{question}");
+    }
 
     #[test]
     fn a_line_added_for_one_shell_counts_though_another_shell_is_managed_elsewhere() {

@@ -7,6 +7,10 @@ pub struct Runtime {
 }
 
 pub fn runtimes(trusted: bool) -> Vec<Runtime> {
+    installed(version_of, trusted)
+}
+
+fn installed(version_of: impl Fn(&str, &[&str]) -> Option<String>, trusted: bool) -> Vec<Runtime> {
     let mut found = Vec::new();
     if let Some(version) = version_of("bun", &["--version"]) {
         let problem = bun_problem(&version);
@@ -100,6 +104,43 @@ fn go_reads_only_the_trust_store(version: &str, macos: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_runtimes_installed_are_listed_with_their_versions() {
+        let none = |_: &str, _: &[&str]| None;
+        assert!(installed(none, true).is_empty());
+
+        let all = |program: &str, _: &[&str]| {
+            Some(match program {
+                "bun" => "1.3.5".to_owned(),
+                "go" => "go version go1.27.0 linux/amd64".to_owned(),
+                _ => "openjdk version \"25\"\nOpenJDK Runtime Environment".to_owned(),
+            })
+        };
+        let listed: Vec<_> = installed(all, true)
+            .into_iter()
+            .map(|runtime| (runtime.name, runtime.version, runtime.problem))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Bun", "1.3.5".to_owned(), None),
+                ("Go", "1.27.0".to_owned(), None),
+                ("Java", "openjdk version \"25\"".to_owned(), None),
+            ]
+        );
+        let java = installed(all, false).pop().unwrap();
+        assert!(java.problem.is_some_and(|said| said.contains("jiyu trust")));
+    }
+
+    #[test]
+    fn a_version_is_read_from_either_output_of_a_program_that_succeeds() {
+        let version = |script: &str| version_of("sh", &["-c", script]);
+        assert_eq!(version("echo 1.2; echo note >&2").as_deref(), Some("1.2"));
+        assert_eq!(version("echo 1.2 >&2").as_deref(), Some("1.2"));
+        assert_eq!(version("echo 1.2; exit 1"), None);
+        assert_eq!(version_of("no-such-program", &[]), None);
+    }
 
     #[test]
     fn bun_needs_1_2_3_and_not_the_early_1_3_releases() {

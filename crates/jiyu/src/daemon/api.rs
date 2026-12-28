@@ -341,17 +341,8 @@ async fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     let configs = Arc::clone(&api.configs.borrow());
     let approvals = Arc::clone(&api.approvals.borrow());
     note_changed_configs(&mut servers, &configs, &approvals);
-    if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
-        && let Some(row) = servers
-            .health
-            .iter_mut()
-            .find(|row| row.item == Item::StandardPorts.name() && !row.ok)
-    {
-        let cause = row.cause.get_or_insert_with(String::new);
-        if !cause.is_empty() {
-            cause.push_str("; ");
-        }
-        cause.push_str(why);
+    if let Some(why) = ports_explanation {
+        explain_ports(&mut servers.health, why);
     }
     let shared = api
         .own
@@ -385,6 +376,20 @@ async fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
         }
     }
     servers
+}
+
+fn explain_ports(health: &mut [jiyu_api::HealthStatus], why: &str) {
+    let failing = health
+        .iter_mut()
+        .find(|row| row.item == Item::StandardPorts.name() && !row.ok);
+    let Some(row) = failing.filter(|_| !why.is_empty()) else {
+        return;
+    };
+    let cause = row.cause.get_or_insert_with(String::new);
+    if !cause.is_empty() {
+        cause.push_str("; ");
+    }
+    cause.push_str(why);
 }
 
 pub fn note_branch_switches(servers: &mut Servers) {
@@ -641,6 +646,39 @@ mod tests {
     use jiyu_api::{BranchNow, Place, RunningServer};
 
     use super::*;
+
+    #[test]
+    fn only_a_failing_row_for_the_ports_says_who_holds_them() {
+        let row = |item: Item, ok, cause: Option<&str>| jiyu_api::HealthStatus {
+            item: item.name().to_owned(),
+            ok,
+            cause: cause.map(str::to_owned),
+            fix: None,
+            declined: false,
+            lost: false,
+        };
+        let causes = |mut health: Vec<jiyu_api::HealthStatus>, why: &str| {
+            explain_ports(&mut health, why);
+            health.into_iter().map(|row| row.cause).collect::<Vec<_>>()
+        };
+        let held = "port 443 held by nginx";
+        assert_eq!(
+            causes(
+                vec![
+                    row(Item::Trust, false, Some("not trusted")),
+                    row(Item::StandardPorts, false, Some("refused")),
+                ],
+                held
+            ),
+            [Some("not trusted".to_owned()), Some(format!("refused; {held}"))]
+        );
+        assert_eq!(
+            causes(vec![row(Item::StandardPorts, false, None)], held),
+            [Some(held.to_owned())]
+        );
+        assert_eq!(causes(vec![row(Item::StandardPorts, true, None)], held), [None]);
+        assert_eq!(causes(vec![row(Item::StandardPorts, false, None)], ""), [None]);
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")

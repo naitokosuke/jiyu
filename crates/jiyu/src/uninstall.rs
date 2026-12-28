@@ -376,6 +376,12 @@ fn settings_step(ask: &Asker) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_daemon_that_does_not_answer_has_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(stopped(&dir.path().join("jiyu.sock")).await);
+    }
+
     #[test]
     fn every_resolver_file_of_jiyus_is_taken_away_whatever_the_tld_in_effect() {
         let ask = Asker { assume_yes: true };
@@ -418,6 +424,38 @@ mod tests {
             fs::read_to_string(home.path().join(".bashrc")).unwrap(),
             "echo kept\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_has_not_stopped_while_it_answers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("jiyu.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let status = r#"{"daemon_version":"0.0.0","api_version":0}"#;
+        let answering = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 1024]).await.unwrap();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{status}",
+                    status.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        assert!(stopped(&socket).await);
+        assert!(answering.is_finished(), "asked until it no longer answered");
+    }
+
+    #[tokio::test]
+    async fn a_daemon_started_by_hand_is_stopped_by_its_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        assert!(stop_by_hand(&dir.path().join("jiyu.sock"), Some(daemon.id())).await);
+        assert!(!daemon.wait().unwrap().success(), "told to stop");
     }
 
     #[tokio::test]

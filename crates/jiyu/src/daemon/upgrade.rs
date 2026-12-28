@@ -149,6 +149,17 @@ impl Fingerprint {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn a_handover_is_waited_for_until_it_is_asked() {
+        let handover = Handover::default();
+        let waiting = tokio::time::timeout(std::time::Duration::from_secs(60), handover.asked()).await;
+        assert!(waiting.is_err(), "nobody asked");
+        assert!(!handover.wanted());
+        handover.ask();
+        handover.asked().await;
+        assert!(handover.wanted());
+    }
+
     #[cfg(target_os = "macos")]
     fn watcher(dir: &Path) -> Watcher {
         let source = dir.join("jiyu");

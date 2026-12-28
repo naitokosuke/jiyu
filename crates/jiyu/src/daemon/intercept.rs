@@ -172,6 +172,50 @@ mod tests {
         check
     }
 
+    fn named_from(root: &Path) -> Servers {
+        Servers {
+            stopped: vec![jiyu_api::StoppedName {
+                url: String::new(),
+                place: jiyu_api::Place {
+                    worktree: None,
+                    repo: None,
+                    branch: None,
+                    dir: root.to_string_lossy().into_owned(),
+                },
+                last_used: 0,
+            }],
+            ..Servers::default()
+        }
+    }
+
+    #[test]
+    fn a_host_is_a_target_only_while_an_approved_project_in_use_declares_it() {
+        let shop = project("intercept = [\"api.dev.example.com\"]\n");
+        let mut approvals = Approvals::default();
+        approve(&mut approvals, shop.path());
+        let (in_use, servers) = watch::channel(Arc::new(named_from(shop.path())));
+        let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals)));
+        let (approved, approvals) = watch::channel(Arc::new(approvals));
+        let targets = Targets {
+            servers,
+            configs,
+            approvals,
+        };
+        assert!(targets.contains("api.dev.example.com"));
+        assert!(!targets.contains("www.example.com"));
+
+        let given = approved.send_replace(Arc::default());
+        assert!(!targets.contains("api.dev.example.com"), "approved no more");
+        approved.send_replace(given);
+        assert!(targets.contains("api.dev.example.com"));
+
+        in_use.send_replace(Arc::default());
+        assert!(
+            !targets.contains("api.dev.example.com"),
+            "no server of the project is named"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_held_port_is_a_row_while_a_domain_is_declared_and_is_taken_once_free() {
         let shop = project("intercept = [\"api.dev.example.com\"]\n");
@@ -179,19 +223,7 @@ mod tests {
         approve(&mut approvals, shop.path());
         let (approved, approvals) = watch::channel(Arc::new(approvals));
         let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals.borrow())));
-        let (_servers, servers) = watch::channel(Arc::new(Servers {
-            stopped: vec![jiyu_api::StoppedName {
-                url: String::new(),
-                place: jiyu_api::Place {
-                    worktree: None,
-                    repo: None,
-                    branch: None,
-                    dir: shop.path().to_string_lossy().into_owned(),
-                },
-                last_used: 0,
-            }],
-            ..Servers::default()
-        }));
+        let (_servers, servers) = watch::channel(Arc::new(named_from(shop.path())));
         let freed: Arc<Mutex<Option<TcpListener>>> = Arc::default();
         let (core, mut rows) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
