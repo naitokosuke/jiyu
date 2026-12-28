@@ -1,19 +1,3 @@
-//! Ports tied to a working directory by hand (ADR 0024).
-//!
-//! Detection reaches a dev server through the command that started it
-//! (ADR 0023). Where that cannot work — a port published by Docker, a
-//! process of another user, a port forwarded from a virtual machine — the
-//! user says "this port, here" and jiyu takes their word for it.
-//!
-//! What is kept is the port and the directory, never the name: the name is
-//! built from the directory each time, so switching branches moves the URL
-//! as it does for a detected server.
-//!
-//! The table itself is here, under the core, because the core owns it: one
-//! writer, so that two `jiyu register` commands at once cannot each write
-//! over what the other wrote. Reading and writing the file it lives in is
-//! the daemon's (`jiyu::registered`).
-
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};

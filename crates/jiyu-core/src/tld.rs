@@ -1,5 +1,3 @@
-//! The TLD jiyu assigns names under (ADR 0002, ADR 0032).
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,8 +17,6 @@ impl Tld {
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
     }
 
-    /// Chrome, Firefox, and Edge resolve `*.localhost` for themselves and
-    /// nothing else (ADR 0003).
     pub fn browsers_resolve(self) -> bool {
         self == Self::LOCALHOST
     }
@@ -41,7 +37,6 @@ impl std::fmt::Display for Tld {
 impl std::str::FromStr for Tld {
     type Err = String;
 
-    /// With or without the leading dot, in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         allowed(text).ok_or_else(|| {
             format!(

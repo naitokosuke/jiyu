@@ -1,13 +1,3 @@
-//! A project's unified origin as its config declares it, and what the
-//! conversion changes in a request to the API and in its answer (ADR 0008,
-//! ADR 0035).
-//!
-//! Every worktree's request reaches the API from the one origin its
-//! allow-list names, and each answer goes back in the form the worktree's
-//! own page accepts. Nothing is kept between requests: what goes back is
-//! made from what the browser sent, so two worktrees using one API at once
-//! cannot see each other's answers.
-
 use serde::{Deserialize, Serialize};
 
 use crate::proxy::{Outcome, Presented, Record};
@@ -15,41 +5,25 @@ use crate::proxy::{Outcome, Presented, Record};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UnifiedOrigin {
-    /// What the API's allow-list names, such as `http://localhost:3000`.
     pub origin: Option<String>,
     pub route: Route,
-    /// The paths of a worktree's own name that lead to the API, on the
-    /// [`Route::Path`] route. A request for any other path is the app's,
-    /// and is left as it is.
     pub paths: Vec<String>,
-    /// The paths on the unified origin an auth provider sends the browser
-    /// back to, which go to the worktree that started the login
-    /// ([`crate::login`]).
     pub callbacks: Vec<String>,
 }
 
-/// How the browser reaches the API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Route {
-    /// Through a path of the page's own origin, which the dev server or
-    /// jiyu forwards to the API.
     #[default]
     Path,
-    /// At the API's own domain, which only the browser `jiyu browser`
-    /// starts lets jiyu see (ADR 0013).
     Domain,
 }
 
 impl UnifiedOrigin {
-    /// The origin as a browser writes it in `Origin`: without a slash at
-    /// the end.
     pub fn origin(&self) -> Option<&str> {
         self.origin.as_deref().map(|origin| origin.trim_end_matches('/'))
     }
 
-    /// Whether a request for `path` on a worktree's own name goes to the
-    /// API and is converted.
     pub fn applies(&self, path: &str) -> bool {
         self.route == Route::Path
             && self.origin().is_some()
@@ -57,7 +31,6 @@ impl UnifiedOrigin {
     }
 }
 
-/// `/api` covers `/api` and `/api/cart`, and not `/apis`.
 pub(crate) fn covers(path: &str, prefix: &str) -> bool {
     prefix.starts_with('/') && under(path, prefix)
 }
@@ -68,15 +41,6 @@ pub(crate) fn under(path: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Whether the request came from a page jiyu serves, which is the only
-/// kind the conversion is for.
-///
-/// Any site on the web can reach jiyu's names, and presenting the origin
-/// an API trusts for a request from one of them would hand it the answer
-/// with the user's cookies in it. A browser names the page in `Origin`,
-/// or else in `Referer`. Where it names neither — a page with
-/// `Referrer-Policy: no-referrer`, a URL typed into the address bar —
-/// `Sec-Fetch-Site` still says whether another site sent it.
 pub fn from_a_page_jiyu_serves(
     origin: Option<&str>,
     referer: Option<&str>,
@@ -89,13 +53,6 @@ pub fn from_a_page_jiyu_serves(
     }
 }
 
-/// What the API is shown in place of what the browser sent.
-///
-/// `Origin` is always the unified origin, added where the browser sent
-/// none: a browser leaves it off a same-origin `GET`, which is most of
-/// what the path route carries, and an API that checks it would refuse
-/// those. `Referer` keeps its path and takes the unified origin in front
-/// of it, and is never added: a browser that withheld it was asked to.
 pub fn present(origin: &str, sent_origin: Option<&str>, sent_referer: Option<&str>) -> Option<Presented> {
     let origin = origin.trim_end_matches('/');
     let record = Record {
@@ -124,22 +81,12 @@ fn outcome(sent: &str, presented: String) -> Outcome {
     }
 }
 
-/// `https://main.shop.localhost/cart?x=1` as `http://localhost:3000/cart?x=1`.
 fn rebase(url: &str, origin: &str) -> String {
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
     let path = rest.find('/').map_or("/", |at| &rest[at..]);
     format!("{origin}{path}")
 }
 
-/// A `Set-Cookie` the API sent, as the worktree's page can keep it, or
-/// `None` when it can as it is.
-///
-/// The `Domain` goes: the API names its own domain or the unified
-/// origin's, and a browser on a worktree's name refuses a cookie for
-/// either. Without it the cookie belongs to the worktree's name alone, so
-/// the worktrees' logins stay apart as their pages' storage does.
-/// `SameSite=None` gets the `Secure` a browser requires of it, which a
-/// worktree's `https` name can honour though the unified origin is `http`.
 pub fn cookie(set_cookie: &str) -> Option<String> {
     let mut parts = set_cookie.split(';');
     let pair = parts.next().unwrap_or_default();
