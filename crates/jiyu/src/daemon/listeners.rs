@@ -1,6 +1,3 @@
-//! Where the proxy listens: the sockets launchd hands over, or jiyu's own
-//! on the unprivileged ports (ADR 0006), and the TLS settings for them.
-
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -8,8 +5,6 @@ use std::sync::Arc;
 
 use tokio::net::TcpListener;
 
-/// The unprivileged `port` on both loopbacks, since an assigned name may
-/// resolve to either (ADR 0003).
 pub fn fallback_addrs(port: u16) -> [String; 2] {
     [format!("127.0.0.1:{port}"), format!("[::1]:{port}")]
 }
@@ -186,14 +181,6 @@ async fn bind_all(addrs: &[String]) -> Vec<TcpListener> {
     listeners
 }
 
-/// Loads the CA from `dir`, creating it first if there is none, and builds
-/// the TLS settings that issue leaves for jiyu's names.
-///
-/// Creating the CA needs no privileges; trusting it is `jiyu trust`'s job.
-///
-/// The resolver comes back alongside the settings rustls was given, because
-/// it is the one part of them that can still be changed afterwards: the CA
-/// it signs with is replaced when the one on disk is (see `follow_ca`).
 pub fn tls_config(
     dir: &Path,
     routes: jiyu_proxy::SharedRoutes,

@@ -1,8 +1,3 @@
-//! `jiyu doctor [--fix]`: what works, what does not, and how to fix it
-//! (requirements: jiyu doctor, 縮退と修復).
-//!
-//! The checks run in the CLI itself where they can, so `doctor` still says
-//! something useful when the daemon is not running.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -51,19 +46,9 @@ pub enum Fix {
     Agent,
     Notifications,
     ShellHook,
-    /// Write the resolver file that sends jiyu's TLD to its own DNS, and
-    /// restart the daemon so that the DNS is there to answer (ADR 0003).
     NameResolution,
-    /// Make a CA for the configured TLD in place of the one in effect, take
-    /// away the resolver file of the old one, and restart the daemon onto
-    /// the new one (ADR 0032).
     Tld(crate::tld::Tld),
-    /// Stop the daemon and start it again. `jiyu daemon start` builds
-    /// jiyu.app again from the binary that is asking when it holds another
-    /// one, so this does move the daemon onto the new jiyu (ADR 0019).
     RestartDaemon,
-    /// Open the settings where macOS lets jiyu use the local network. Only
-    /// the user can turn it on there.
     LocalNetwork,
 }
 
@@ -91,19 +76,6 @@ pub async fn run(fix: bool, assume_yes: bool, json: bool) -> anyhow::Result<Exit
     Ok(exit_code(&findings))
 }
 
-/// Asks about every finding that has a fix, and applies the ones the user
-/// wants.
-///
-/// One repair that fails does not take the rest with it. Trust is not
-/// special in this: it is only the first fix that can fail on a machine
-/// that is otherwise fine, and the shell hook, the resolver file and the
-/// notifications that come after it are what a user whose keychain just
-/// refused needs most (#186, requirements: 縮退からの復帰は `jiyu doctor
-/// --fix` に集め). Nothing is taken on trust either — the report printed
-/// after this is a second diagnosis, and it is what decides the exit code.
-///
-/// The applying is passed in so that a failing fix can be made here, where
-/// making one for real means writing to the System keychain.
 async fn apply_all<F, Fut>(findings: &[Finding], ask: &Asker, mut apply: F) -> anyhow::Result<()>
 where
     F: FnMut(Fix) -> Fut,
@@ -114,7 +86,6 @@ where
             continue;
         };
         let question = format!("Fix \"{}\"?", finding.title);
-        // Something the user turned down is only turned on when they say so.
         let go = if finding.state == State::Declined {
             ask.explicit_yes(&format!("{question} You turned this down."))?
         } else {
@@ -136,9 +107,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             crate::choices::record(&[Item::Trust], false).await?;
             let dir = ca::dir()?;
             let root = jiyu_pki::ca::root_path(&dir);
-            // Reported rather than raised: an OS that refuses the keychain
-            // has not broken anything jiyu can fix here, and the way to do
-            // it by hand is what is left to say (requirements: 縮退と修復).
             print!(
                 "{}",
                 ca::report(&checked_and_registered(&dir, crate::tld::current(), &root), &root)
@@ -176,7 +144,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         }
         Fix::NameResolution => {
             crate::choices::record(&[Item::NameResolution], false).await?;
-            // The configured one, which the check was made for.
             let tld = crate::tld::configured();
             let port = crate::daemon::dns::PORT;
             jiyu_platform::resolver::may_write(tld.as_str(), port)?;
@@ -186,10 +153,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
                 jiyu_platform::resolver::path(tld.as_str()).display()
             );
             jiyu_platform::resolver::install(tld.as_str(), port)?;
-            // The daemon reads that file once, when it starts, and
-            // the one running now started before it existed. So
-            // the file alone resolves nothing until the daemon
-            // comes back (`jiyu::daemon::dns`).
             restart_daemon("jiyu's DNS comes up with the daemon").await?;
         }
         Fix::Tld(tld) => {
@@ -209,8 +172,6 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         }
         Fix::Notifications => {
             crate::choices::record(&[Item::Notifications], false).await?;
-            // macOS asks only once; after a "Don't Allow", only
-            // System Settings can turn notifications on.
             if notifications::query(true)? == Some(Permission::Denied) {
                 println!("  Turn on \"Allow notifications\" for jiyu in the settings that opened.");
                 notifications::open_settings()?;
@@ -273,9 +234,6 @@ fn running_from(loaded: bool, answering: bool) -> Running {
     }
 }
 
-/// The new CA is trusted unless the user chose an untrusted one, and the
-/// resolver file of the old TLD goes, since jiyu's DNS stops answering for
-/// it (ADR 0032).
 fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
     let dir = ca::dir()?;
     let old = crate::tld::in_effect(tld, &dir);
@@ -314,10 +272,6 @@ pub fn report(findings: &[Finding]) -> String {
             State::Declined => "-",
             State::Unknown => "?",
         };
-        // One line per finding, so the report can be read at a glance.
-        // The one finding the user has to apply by hand — the change to
-        // make in a project's own config — carries that change under its
-        // line, indented like the fix line below (ADR 0014).
         let mut lines = f.detail.lines();
         let _ = writeln!(out, "{mark} {:<16} {}", f.title, lines.next().unwrap_or_default());
         for line in lines {
@@ -500,8 +454,6 @@ mod tests {
             finding(State::Failing, Some(Fix::ShellHook)),
             finding(State::Failing, Some(Fix::NameResolution)),
             finding(State::Failing, Some(Fix::Notifications)),
-            // Turned down in `jiyu init`, so it is not turned on without an
-            // explicit yes, which an unattended run does not give.
             finding(State::Declined, Some(Fix::RestartDaemon)),
         ];
         let tried = std::cell::RefCell::new(Vec::new());
@@ -637,7 +589,6 @@ mod tests {
 
     #[test]
     fn this_machine_resolves_localhost_names_to_loopback() {
-        // macOS 26 and later, systemd-resolved, and glibc with nss-myhostname do this.
         if cfg!(target_os = "macos") {
             assert_eq!(
                 checks::name_resolution(crate::tld::Tld::LOCALHOST, false, None).state,

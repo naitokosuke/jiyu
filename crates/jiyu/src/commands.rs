@@ -1,5 +1,3 @@
-//! What each command of the CLI does. `main` parses the arguments and
-//! dispatches here; the formatting lives in [`crate::cli`].
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -136,8 +134,6 @@ async fn ties() -> anyhow::Result<crate::registered::Ports> {
     client::or_offline(asked, || Ok(crate::registered::load())).await
 }
 
-/// With no daemon to ask, the file is written here: a tie made before
-/// `jiyu daemon start` still counts.
 async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_api::TiedPort>> {
     let socket = jiyu_platform::paths::control_socket()?;
     client::or_offline(client::tie_ports(&socket, &change), || {
@@ -217,8 +213,6 @@ pub async fn url(all: bool, wait: Option<u64>) -> anyhow::Result<ExitCode> {
             }
             Err(err) => return Err(crate::silence::explained(err)),
         };
-        // An agent that reads this URL would hold one that reaches nothing, so
-        // it gets the reason and a failure instead (#106).
         if let Some(blocked) = cli::unreachable(&servers) {
             eprintln!("{}", blocked.with_cause);
             return Ok(ExitCode::from(URL_UNAVAILABLE));
@@ -241,9 +235,6 @@ fn said_url(choice: UrlChoice) -> ExitCode {
             ExitCode::SUCCESS
         }
         UrlChoice::StoppedOnly(urls) => {
-            // One of them is this directory's own whenever anything is
-            // (`url::url`), and then it is the only one printed, so the line
-            // above it says one URL rather than a list (#192).
             let kept = if urls.len() == 1 {
                 "Its URL is kept while it is stopped:"
             } else {
@@ -290,13 +281,6 @@ pub fn ca_cert(lan: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `export` is for the whole shell and outlives the directory it was run
-/// in, so the variables that replace the CA list are fenced to the
-/// directories they are meant for, as the hook fences them (ADR 0009).
-/// Outside those, what was left out is said on stderr rather than in the
-/// output: the output is `eval`ed, and a user who ran the command
-/// deliberately in a repository jiyu has not named yet would otherwise be
-/// left to work out why Python still refuses the certificate (#187).
 pub fn ca_env(shell: Option<Shell>) -> anyhow::Result<ExitCode> {
     let shell = shell
         .or_else(|| Shell::from_name(&std::env::var("SHELL").unwrap_or_default()))
@@ -333,10 +317,6 @@ pub async fn trust(renew: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let code = register_root(renew).await?;
-    // Asking for the trust takes back a "no" from `jiyu init` or
-    // `jiyu untrust`, so that losing it later is a fault that is announced.
-    // Recorded once the root is in, because recording is also what has the
-    // daemon check the trust again for `jiyu ls`.
     crate::choices::record(&[jiyu_core::health::Item::Trust], false).await?;
     Ok(code)
 }
@@ -370,9 +350,6 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
     println!("Adding jiyu's root CA to the System keychain as a trusted root.");
     println!("It can only vouch for {}.", checked.scope().said());
     println!("Writing to the System keychain needs sudo, which will ask for your password.");
-    // This command is the user asking for the trust directly, so a refusal
-    // is its own failure and says so in the exit code — while still handing
-    // over what to do by hand, which is what a `?` here never did (#186).
     let outcome = crate::ca::register(&checked, &root);
     print!("{}", crate::ca::report(&outcome, &root));
     if outcome.is_trusted() {
@@ -386,8 +363,6 @@ async fn register_root(renew: bool) -> anyhow::Result<ExitCode> {
 pub async fn untrust() -> anyhow::Result<ExitCode> {
     use jiyu_platform::trust;
 
-    // Recorded before the root goes, so that the daemon's next check finds
-    // the user's choice rather than a lost trust to announce.
     crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
     let installed = trust::installed(jiyu_pki::ca::ROOT_NAME);
     if installed.as_ref().is_ok_and(|hashes| !hashes.is_empty()) {
@@ -397,8 +372,6 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
         trust::unregister(jiyu_pki::ca::ROOT_NAME)
     });
     println!("{said}");
-    // Again, now that the root is gone, so that the daemon checks the trust
-    // at once and `jiyu ls` does not wait for the hourly check.
     crate::choices::record(&[jiyu_core::health::Item::Trust], true).await?;
     Ok(if done {
         ExitCode::SUCCESS
@@ -407,12 +380,6 @@ pub async fn untrust() -> anyhow::Result<ExitCode> {
     })
 }
 
-/// For a CA made by an older jiyu, which could vouch for `.local` and for
-/// every address in 127.0.0.0/8. Nothing else needs it: the CA lasts ten
-/// years and leaf certificates are made as they are needed.
-///
-/// The new CA is for the TLD in effect: switching to another one is
-/// `jiyu doctor --fix`'s, which also restarts the daemon (ADR 0032).
 async fn renew_ca(dir: &std::path::Path) -> anyhow::Result<ExitCode> {
     let root = jiyu_pki::ca::root_path(dir);
     print!("{}", renewing_said(jiyu_platform::trust::is_supported()));
@@ -495,12 +462,8 @@ fn after_opening(url: &str, opened: std::io::Result<()>) -> (&str, Option<String
     (url, failed)
 }
 
-/// The URL of this worktree that `jiyu open` and `jiyu browser` open, or
-/// `None` once the user has been told why there is none.
 pub(crate) async fn url_here() -> anyhow::Result<Option<String>> {
     let servers = servers_of(&jiyu_platform::paths::control_socket()?).await?;
-    // Opening a browser at a name that resolves to nothing tells the user
-    // less than saying why there is nothing to open (#106).
     if let Some(blocked) = cli::unreachable(&servers) {
         eprintln!("{}", blocked.with_cause);
         if blocked.reach == jiyu_core::health::Reach::Nobody {
@@ -532,18 +495,11 @@ enum Open {
     Nothing,
 }
 
-/// What is not offered any more is every running URL on the machine. That
-/// list is as long as the user has repositories open — other projects, other
-/// agents' worktrees — and none of its entries is the one they asked about;
-/// 「複数ある場合は…対応するものがなければ一覧から選ばせる」 is about the
-/// servers of この Worktree, which is [`UrlChoice::Ambiguous`].
 fn opening(choice: UrlChoice) -> Opening {
     let said = |text: &str| Some(text.to_owned());
     match choice {
         UrlChoice::Urls(urls) => Opening {
             said: None,
-            // `url::url` answers `Urls` with at least one URL; an empty one
-            // is nothing to open and nothing to say about it either.
             what: urls.into_iter().next().map_or(Open::Nothing, Open::Url),
         },
         UrlChoice::Ambiguous(urls) => Opening {
@@ -584,8 +540,6 @@ fn choose(urls: &[String]) -> anyhow::Result<Option<String>> {
     Ok(read_pick(urls)?.cloned())
 }
 
-/// The item of a list numbered from 1 that the line typed next names;
-/// anything else names none.
 pub(crate) fn read_pick<T>(items: &[T]) -> anyhow::Result<Option<&T>> {
     use std::io::BufRead;
     let mut answer = String::new();
@@ -602,19 +556,12 @@ pub async fn watch() -> anyhow::Result<ExitCode> {
 
     let socket = jiyu_platform::paths::control_socket()?;
     let mut picks = watch::Picks::default();
-    // The list `jiyu watch` opens with, and the one `l` prints, are the
-    // `jiyu ls` list and say the same things — the branch each worktree is
-    // on now among them, which the daemon reads as it answers. What follows
-    // is a stream of events, and a branch switched under a running server is
-    // not one: the daemon never learns of it, so there would be nothing to
-    // raise the event from but a poll. `l` is how the user asks again.
     let servers = servers_of(&socket).await?;
     print!("{}", watch::watch_list(&servers, &mut picks));
 
     let (line_tx, mut lines) = tokio::sync::mpsc::unbounded_channel();
     if std::io::stdin().is_terminal() {
         println!("\n{}", watch::WATCH_HELP);
-        // A plain thread, so a pending read never holds up the exit.
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                 if line_tx.send(line).is_err() {
@@ -877,13 +824,10 @@ mod tests {
         let url = "https://ruby.worktree-shop.localhost";
         let kept = opening(UrlChoice::StoppedOnly(vec![url.into()]));
         assert_eq!(kept.what, Open::Url(url.into()));
-        // What the tab holds, said before it opens: a page, not the app yet.
         let said = kept.said.expect("the user is told what they will see");
         assert!(said.contains("No dev server is running here."), "{said}");
         assert!(said.contains("jiyu's page"), "{said}");
 
-        // Several kept names and none of them this directory's own: the user
-        // picks, and still nothing opens unasked.
         let several = vec!["https://web.shop.localhost".to_owned(), url.to_owned()];
         assert_eq!(
             opening(UrlChoice::StoppedOnly(several.clone())).what,
@@ -893,9 +837,6 @@ mod tests {
 
     #[test]
     fn open_offers_no_other_worktrees_url() {
-        // Built here rather than read from the machine this runs on: a test
-        // that asked Git about a directory would answer differently on the
-        // CI's Linux, which is how #162 broke there.
         let shop = jiyu_core::server::Placement {
             worktree: Some(PathBuf::from("/src/shop")),
             branch: Some("main".into()),

@@ -5,9 +5,6 @@ use jiyu_core::health::Item;
 use crate::doctor::{Finding, Fix, State};
 use crate::ssr;
 
-/// A startup file another tool manages is one `--fix` cannot write either,
-/// so for that shell the line to add is said here rather than offered as a
-/// fix that would only say it again (#329).
 pub(super) fn shell_hook_finding(
     home: &std::path::Path,
     files: &ssr::Files,
@@ -128,7 +125,6 @@ mod tests {
         assert!(finding.detail.contains(ssr::MARKER), "{}", finding.detail);
         assert!(finding.detail.contains("store-zshenv"), "{}", finding.detail);
 
-        // A shell whose file jiyu can write keeps the fix, and gets no line.
         std::fs::write(home.path().join(".bashrc"), "").unwrap();
         let finding = hook_finding(
             home.path(),

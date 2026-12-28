@@ -1,15 +1,3 @@
-//! Sharing the URLs on the local network (ADR 0012, ADR 0034).
-//!
-//! While `lan = true`, every name is served a second time as one `.local`
-//! label, on ports 80 and 443 of every interface, under the network CA, and
-//! the running ones are announced over mDNS with this machine's addresses.
-//! The `.localhost` names stay on the loopback: the sockets here answer for
-//! the shared names only.
-//!
-//! Everything is looked at again every few seconds — the setting, the
-//! addresses, what the network said back — so turning it on or off, and a
-//! new Wi-Fi network, need nothing from the user.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,20 +13,14 @@ use tokio::task::JoinHandle;
 
 use super::state;
 
-/// What the control API adds to its answer while the URLs are shared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shared {
-    /// From each `.localhost` name to its shared one.
     pub names: BTreeMap<String, String>,
     pub network: Network,
 }
 
 pub type Published = watch::Receiver<Option<Arc<Shared>>>;
 
-/// Ports 80 and 443 on every interface. macOS lets a user's process bind
-/// these on the wildcard address (ADR 0006), and the loopback sockets
-/// launchd handed over are more specific, so the loopback keeps going to
-/// them.
 pub const ADDRS: [&str; 2] = ["0.0.0.0:80", "0.0.0.0:443"];
 
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
@@ -46,11 +28,9 @@ const OFF: &str = "not shared; `lan = true` in the config shares every URL on th
 pub struct Parts {
     pub config: crate::config::Watched,
     pub routes: SharedRoutes,
-    /// The TLD the routes are under, which the shared names leave out.
     pub tld: crate::tld::Tld,
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
-    /// HTTP, then HTTPS.
     pub addrs: [String; 2],
     pub advertiser: Box<dyn Advertiser>,
     pub interfaces: fn() -> Vec<Interface>,
@@ -58,7 +38,6 @@ pub struct Parts {
     pub dev_connections: jiyu_proxy::DevConnections,
 }
 
-/// Ends with the core.
 pub async fn run(parts: Parts) {
     let Parts {
         mut config,
@@ -139,8 +118,6 @@ fn cause_of(refusal: &Refusal) -> String {
     }
 }
 
-/// What is remembered between looks: the names already given out, the
-/// names another device answers for, and the addresses last announced.
 #[derive(Default)]
 struct Sharing {
     tld: crate::tld::Tld,
@@ -152,9 +129,6 @@ struct Sharing {
 }
 
 impl Sharing {
-    /// Names every host, serves them, and announces the running ones on
-    /// every interface. A name another device turns out to hold is given
-    /// up at once, and its host announced under the next one.
     fn share(
         &mut self,
         routes: &Routes,
@@ -163,9 +137,6 @@ impl Sharing {
         serving: &Serving,
     ) -> Heard {
         self.follow(interfaces);
-        // Each round gives up at least one name, and only names that were
-        // announced can be given up, so this ends; the bound is for a
-        // network that answers every name with a conflict.
         for _ in 0..8 {
             let hosts: BTreeSet<String> = routes.hosts().map(str::to_owned).collect();
             self.names = lan::assign(&self.names, &hosts, self.tld.as_str(), &self.refused);
@@ -228,8 +199,6 @@ fn records(routes: &Routes, names: &BTreeMap<String, String>, interfaces: &[Inte
         .collect()
 }
 
-/// The sockets on every interface and the proxy behind them. Dropped, it
-/// closes them and turns away whatever connection is still open.
 struct Serving {
     routes: SharedRoutes,
     proxy: Arc<jiyu_proxy::Proxy>,
@@ -331,7 +300,6 @@ mod tests {
     #[derive(Default)]
     struct Air {
         announced: BTreeSet<Record>,
-        /// Names another device holds: announcing one is a conflict.
         others: BTreeSet<String>,
         refusal: Option<Refusal>,
     }
@@ -459,7 +427,6 @@ mod tests {
             "the first address is no change"
         );
 
-        // Off the network for a while, then on with another address.
         sharing.share(&table(), &[], &mut Fake(network.clone()), &serving);
         assert!(network.lock().unwrap().announced.is_empty());
         assert!(
@@ -539,8 +506,6 @@ mod tests {
             "the names are still shown while it is on"
         );
 
-        // Turned off: nothing announced, nothing shown, and the row is the
-        // setting's choice.
         std::fs::write(dir.path().join("config.toml"), "lan = false\n").unwrap();
         let Some(state::Incoming::Plain(state::Msg::Health { check, .. })) = rx.recv().await else {
             panic!("turning it off is reported");

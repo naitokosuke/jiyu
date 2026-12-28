@@ -42,8 +42,6 @@ pub fn url(servers: &Servers, here: &Placement, all: bool) -> UrlChoice {
                 .map(|n| n.url.clone())
                 .collect(),
             Some(name) => vec![name.url.clone()],
-            // Nothing here is this directory's own, so all of them are said,
-            // as the running branch says all of an ambiguous worktree's.
             _ => mine.iter().map(|n| n.url.clone()).collect(),
         });
     }
@@ -179,13 +177,10 @@ mod tests {
             url(&monorepo_stopped(), &here("/src/shop/apps/api"), false),
             UrlChoice::StoppedOnly(vec!["https://api.main.shop.localhost".into()])
         );
-        // The same steps as the running branch: the worktree root for a
-        // directory that has no name of its own…
         assert_eq!(
             url(&monorepo_stopped(), &here("/src/shop/docs"), false),
             UrlChoice::StoppedOnly(vec!["https://main.shop.localhost".into()])
         );
-        // …and all of them for `--all`.
         let UrlChoice::StoppedOnly(all) = url(&monorepo_stopped(), &here("/src/shop"), true) else {
             panic!("the names of the worktree")
         };

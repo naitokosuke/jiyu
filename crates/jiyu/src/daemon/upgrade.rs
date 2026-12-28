@@ -1,11 +1,3 @@
-//! Replacing the daemon when the binary behind it changes (ADR 0019).
-//!
-//! The daemon runs the copy of jiyu inside `jiyu.app`, not the one on
-//! `PATH`, because only a process in a bundle may post notifications. So
-//! `brew upgrade` reaches nothing by itself, and the only party who can
-//! notice is jiyu: it watches the binary it was built from and hands
-//! itself over to the new version (requirements: 常駐と管理).
-
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -27,9 +19,6 @@ pub struct Handover {
 impl Handover {
     pub(super) fn ask(&self) {
         self.wanted.store(true, Ordering::Release);
-        // `notify_one` leaves a permit behind when nobody is waiting yet,
-        // so a handover decided in the moment before the control API
-        // started listening is acted on rather than missed.
         self.asked.notify_one();
     }
 
@@ -56,9 +45,6 @@ pub async fn watch(bundle: PathBuf, version: String, handover: Handover) {
     };
     loop {
         tokio::time::sleep(EVERY).await;
-        // Hashing reads the whole binary and building the bundle runs
-        // `codesign`, so a round that finds something belongs off the
-        // runtime's worker threads.
         let (returned, round) = match tokio::task::spawn_blocking(move || {
             let round = watcher.round();
             (watcher, round)
@@ -82,10 +68,6 @@ pub async fn watch(bundle: PathBuf, version: String, handover: Handover) {
                 return;
             }
             Ok(false) => {}
-            // Expected while an upgrade is halfway through replacing the
-            // binary, and for a binary moved away for good. Neither is the
-            // daemon's to fix, and both leave `seen` untouched, so the next
-            // round looks again.
             Err(err) => tracing::debug!(%err, "the binary behind this daemon could not be read"),
         }
     }
@@ -131,9 +113,6 @@ impl Watcher {
         self.settling = None;
         let stale = !bundle::is_built_from(&self.bundle, &self.source)?;
         if stale {
-            // The bundle has to hold the new binary before the daemon
-            // goes; otherwise launchd starts the old copy again and the
-            // upgrade is exactly where it was.
             bundle::install_if_stale(&self.source, &self.bundle, &self.version)?;
             if Fingerprint::of(&self.source)? != now {
                 return Ok(false);
@@ -144,10 +123,6 @@ impl Watcher {
     }
 }
 
-/// Inode and device because `brew upgrade` moves the symbolic link rather
-/// than rewriting the binary; change time because `cp -p` and `ditto`
-/// write new contents under the old modification time, and the kernel
-/// will not let the change time be preserved with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fingerprint {
     length: u64,
@@ -199,10 +174,6 @@ mod tests {
             "the bundle already holds this binary, so nothing is owed"
         );
 
-        // `fs::copy` on macOS keeps the source's timestamps, and these two
-        // binaries are of the same length and are overwritten in place, so
-        // this is the adversarial case for the cheap check: the same name,
-        // the same inode, the same modification time, other contents.
         std::fs::copy("/usr/bin/false", &watcher.source).unwrap();
         assert!(
             !watcher.round().unwrap(),

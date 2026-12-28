@@ -1,15 +1,3 @@
-//! What has ports 80 and 443 when launchd could not give them to jiyu
-//! (ADR 0006, requirements: 使用ポート).
-//!
-//! Two things can be said about that, and neither is at hand when `jiyu
-//! doctor` runs. launchd gives its reason once, to the `launchctl
-//! bootstrap` that asked for the sockets, which is `jiyu init` or `jiyu
-//! doctor --fix`; the daemon `doctor` is diagnosing was started by launchd
-//! at some earlier login, and nothing asks launchd again in between. So
-//! the reason is written down when it is heard, or it is lost. The holder
-//! is read live instead, because the process listening now is the one
-//! worth naming now.
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -23,10 +11,6 @@ const STANDARD: [u16; 2] = [80, 443];
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Refusal {
     message: String,
-    /// It is written here because it has to outlive the daemon that wrote
-    /// it: the asking is what stops that daemon, and the one that takes its
-    /// place is the one that must not ask again straight away
-    /// (`jiyu::daemon::retake`).
     #[serde(default)]
     asked_at: u64,
 }
@@ -47,10 +31,6 @@ pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Written before the asking rather than after it, because what it guards
-/// against is asking over and over, and an attempt that ends in a daemon
-/// too broken to write anything down is exactly the attempt that must not
-/// be repeated at once.
 pub(crate) fn note_ask() -> anyhow::Result<()> {
     let mut kept = load();
     kept.asked_at = crate::daemon::starts::now();
@@ -67,18 +47,11 @@ fn recorded() -> Option<String> {
     (!message.is_empty()).then_some(message)
 }
 
-/// The full listing of listeners walks every file descriptor of every
-/// process of this user, which is why it runs only here, where the ports
-/// are already known to be missing, and not on every `jiyu doctor`.
 pub(crate) fn explanation() -> String {
     let sockets = jiyu_platform::listen::listening_tcp().unwrap_or_default();
     explain(recorded().as_deref(), &holders(sockets))
 }
 
-/// launchd binds 127.0.0.1 and `::1` (ADR 0006), and macOS lets a wildcard
-/// bind take those addresses with them, so a listener on a loopback or on
-/// the wildcard is a holder and one bound to a LAN address of its own is
-/// not.
 fn holders(sockets: Vec<ListeningSocket>) -> Vec<ListeningSocket> {
     sockets
         .into_iter()
@@ -104,7 +77,6 @@ fn explain(refusal: Option<&str>, holders: &[ListeningSocket]) -> String {
 }
 
 fn name_holders(holders: &[ListeningSocket]) -> (Option<String>, Vec<u16>) {
-    // One entry per process, so a server holding both ports is named once.
     let mut named: Vec<(u32, String, Vec<u16>)> = Vec::new();
     let mut unseen: Vec<u16> = Vec::new();
     for port in STANDARD {
@@ -139,8 +111,6 @@ fn unexplained(refusal: Option<&str>, unseen: &[u16]) -> String {
     let whose = if one { "whose it is" } else { "whose they are" };
     let mut out = format!("nothing of yours listens on {}", which(unseen));
     match refusal {
-        // The one refusal that says some other process is on the port,
-        // rather than something being wrong with the plist or the session.
         Some(message) if in_use(message) => {
             let lsof: Vec<String> = unseen.iter().map(|port| format!("-iTCP:{port}")).collect();
             let _ = write!(
@@ -164,8 +134,6 @@ fn unexplained(refusal: Option<&str>, unseen: &[u16]) -> String {
     out
 }
 
-/// launchd reports the errno of the bind it could not make by the words
-/// `strerror` gives it, so `EADDRINUSE` arrives as this phrase.
 fn in_use(message: &str) -> bool {
     message.to_ascii_lowercase().contains("address already in use")
 }
@@ -178,9 +146,6 @@ fn which(ports: &[u16]) -> String {
     }
 }
 
-/// What to call the holder. `proc_name` truncates at sixteen characters,
-/// and gives nothing at all for a process that ended between the listing
-/// and the question, so the executable's own name stands in for it.
 pub(crate) fn program(socket: &ListeningSocket) -> String {
     if !socket.process_name.is_empty() {
         return socket.process_name.clone();

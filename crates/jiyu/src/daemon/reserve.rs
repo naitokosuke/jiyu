@@ -1,16 +1,3 @@
-//! Holding the port a project's unified origin names (ADR 0008).
-//!
-//! The number is held so that no dev server takes it: one that did would
-//! serve the browser directly, with no header of jiyu's on the path, and
-//! the rewrite the project asked for would silently not apply. Both
-//! loopbacks are taken, because a browser that resolved `localhost` the
-//! other way would otherwise reach the dev server after all.
-//!
-//! Taken at the daemon's start, and held until it stops — as the fallback
-//! ports are (`crate::config`). A declaration added to the config later is
-//! taken at the next start. A port something else was listening on is left
-//! to it until the user runs `jiyu port --take` ([`Reservations::take`]).
-
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -23,19 +10,11 @@ use jiyu_platform::listen::ListeningSocket;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-/// How long a process asked to stop has to let go of the port. A dev server
-/// that is still listening after this is left running, not killed: the user
-/// agreed to ask it to stop, and nothing more.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// The declared ports and what became of each, shared by the control API,
-/// which shows and changes them, and the detector, which gives no URL on a
-/// port jiyu holds.
 #[derive(Clone)]
 pub struct Reservations {
     rows: watch::Sender<Vec<ReservedPort>>,
-    /// The proxy whose requests start the logins whose answers a held port
-    /// receives (ADR 0020).
     proxy: Arc<jiyu_proxy::Proxy>,
     list: List,
 }
@@ -46,7 +25,6 @@ impl Default for Reservations {
     }
 }
 
-/// A proxy with no names, for a daemon part that serves none.
 pub fn no_proxy() -> Arc<jiyu_proxy::Proxy> {
     Arc::new(jiyu_proxy::Proxy::new(jiyu_proxy::routes::shared(
         jiyu_proxy::Routes::default(),
@@ -80,11 +58,6 @@ impl Reservations {
         self.rows.borrow().clone()
     }
 
-    /// The rows with whoever has each port jiyu does not hold looked up
-    /// again, as `jiyu port`, `jiyu ls` and `jiyu doctor` ask: the process
-    /// recorded at the start may have exited or been replaced since. Read
-    /// on request, which is not a poll (requirements: UI の分離), and only
-    /// read: a port found free is still not taken without `--take`.
     pub async fn now(&self) -> Vec<ReservedPort> {
         let mut rows = self.rows();
         let taken = |row: &ReservedPort| matches!(row.standing, Standing::Taken { .. });
@@ -102,13 +75,6 @@ impl Reservations {
         self.rows.subscribe()
     }
 
-    /// `jiyu port --take`: holds a declared port that jiyu does not.
-    ///
-    /// A port nothing listens on is taken at once, since no one's traffic
-    /// goes with it. One a process listens on is taken only when `stop`
-    /// names that process: the user was shown its pid and name and agreed
-    /// to stop it (requirements: 予約ポート). It is sent SIGTERM, as a dev
-    /// server stopped with Ctrl+C would be, and never SIGKILL.
     pub async fn take(&self, port: u16, stop: Option<u32>) -> Taking {
         let Some(row) = self
             .rows()
@@ -164,9 +130,6 @@ impl Reservations {
     }
 }
 
-/// The ports jiyu answers on, with the project each is held for. A listener
-/// on one of them gets no URL, and nothing but a port actually held may
-/// take a URL away (`jiyu_core::judge`).
 pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
     rows.iter()
         .filter(|row| row.standing == Standing::Held)
@@ -174,8 +137,6 @@ pub fn held(rows: &[ReservedPort]) -> BTreeMap<u16, String> {
         .collect()
 }
 
-/// Takes every port the settings and the approved project configs declare
-/// that nothing listens on.
 pub async fn take(
     config: &crate::config::Config,
     configs: &super::projects::Configs,
@@ -189,10 +150,6 @@ pub async fn take(
     reservations
 }
 
-/// Takes the ports a project approved while the daemon runs declares, so
-/// that no dev server started after `jiyu setup` takes one first. A port
-/// stays held once taken, as it does for a config edited later: holding
-/// it takes nothing from anyone.
 pub async fn follow(
     reservations: Reservations,
     mut config: crate::config::Watched,
@@ -222,8 +179,6 @@ pub async fn follow(
     }
 }
 
-/// The user's own declarations first, then the approved project configs in
-/// the order they were approved (requirements: 予約ポート).
 async fn declarations(
     config: &crate::config::Config,
     configs: &super::projects::Configs,
@@ -252,8 +207,6 @@ async fn declarations(
     declared(own.into_iter().chain(approved))
 }
 
-/// The last label of the names the project's dev servers get (ADR 0017),
-/// which is what the settings call a project.
 fn project_name(root: &std::path::Path) -> String {
     jiyu_detect::git::place(root)
         .origin
@@ -317,13 +270,6 @@ impl Reservations {
     }
 }
 
-/// Binds the port unless a process is listening on it, and says who is.
-///
-/// Looked for before binding, not only when the bind fails: macOS lets
-/// jiyu's loopback bind sit beside a dev server listening on every
-/// interface (Node sets `SO_REUSEADDR`), and then every loopback connection
-/// meant for that server would reach jiyu instead — taking its traffic
-/// without the user's word (ADR 0008).
 async fn claim(list: &List, port: u16) -> Result<Vec<TcpListener>, Option<Holder>> {
     let sockets = match listed(list).await {
         Ok(sockets) => sockets,
@@ -366,10 +312,6 @@ fn loopbacks(port: u16) -> [SocketAddr; 2] {
     ]
 }
 
-/// Who has a port jiyu does not, looked up when asked: whoever had it
-/// before may have exited or been replaced since. `addrs` are where to
-/// connect to tell another user's process, which is not listed but
-/// answers, from a port nothing holds.
 pub async fn held_now(port: u16, addrs: &[SocketAddr]) -> Standing {
     standing(&listed(&system()).await, port, addrs).await
 }
@@ -389,9 +331,6 @@ async fn standing(listed: &Listed, port: u16, addrs: &[SocketAddr]) -> Standing 
     }
 }
 
-/// Who has it instead. `None` for a process of another user, whose
-/// sockets macOS says nothing about without privilege, which is why the
-/// report says "could not see" rather than "nobody".
 fn holder(port: u16, sockets: &[ListeningSocket]) -> Option<Holder> {
     listening(port, sockets).next().map(|socket| Holder {
         pid: socket.pid,
@@ -399,8 +338,6 @@ fn holder(port: u16, sockets: &[ListeningSocket]) -> Option<Holder> {
     })
 }
 
-/// Whether `pid` is among the processes on the port, which may be several:
-/// a server that reloads by forking shares its socket with its workers.
 fn listens(port: u16, pid: u32, sockets: &[ListeningSocket]) -> bool {
     listening(port, sockets).any(|socket| socket.pid == pid)
 }
@@ -482,8 +419,6 @@ mod tests {
         let err = bind(port).await.expect_err("jiyu does not take it");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
 
-        // Port 0 is free on both loopbacks without releasing anything
-        // first, so what comes back is the shape of a reservation alone.
         let held = bind(0).await.expect("both loopbacks have a free port");
         let ips: Vec<_> = held.iter().map(|l| l.local_addr().unwrap().ip()).collect();
         assert_eq!(
@@ -498,9 +433,6 @@ mod tests {
         let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
         let port = six.local_addr().unwrap().port();
 
-        // An error, not the v4 half alone: the half this attempt had
-        // already bound stays inside `bind` and is dropped there, so no
-        // reservation that does not exist holds it.
         let err = bind(port).await.expect_err("one loopback is not enough");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
     }
@@ -518,8 +450,6 @@ mod tests {
 
     const HOLD_ENV: &str = "JIYU_TEST_HOLD_PORT";
 
-    /// Not a test: the process `take` is asked to stop, started by the
-    /// tests below from this same binary.
     #[test]
     #[allow(clippy::print_stdout, reason = "the port goes to the test that started it")]
     fn helper_holding_a_port() {
@@ -614,9 +544,6 @@ mod tests {
     async fn the_agreed_holder_is_stopped_and_a_port_still_in_use_is_not_taken() {
         const SIGTERM: i32 = 15;
         let mut holding = Holding::start();
-        // The other loopback, bound while the helper still has its own, so
-        // the port is never one somebody released (docs/design/README.md,
-        // テストの決定性).
         let _six = TcpListener::bind((Ipv6Addr::LOCALHOST, holding.port))
             .await
             .unwrap();
@@ -642,8 +569,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_approved_project_config_declares_its_port_and_the_one_approved_first_has_it() {
-        // Held by the test, so what is checked is the declaration reaching
-        // the rows, and no port is released to be taken again.
         let dev_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = dev_server.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();

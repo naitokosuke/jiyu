@@ -11,9 +11,6 @@ pub fn ls(servers: &Servers, all: bool) -> String {
     ls_numbered(servers, all, None)
 }
 
-/// One line per declared port that is not simply jiyu's. A held one with
-/// nothing beside it says nothing here: it is working, and `jiyu doctor`
-/// is where working things are listed.
 fn reserved_trouble(servers: &Servers) -> Vec<String> {
     servers
         .reserved
@@ -73,9 +70,6 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
         }
         out.push('\n');
     }
-    // Beside the degradation table rather than in it: a unified origin is
-    // one project's own setting, and only the ports jiyu could not hold
-    // are worth a line (ADR 0008).
     let unheld = reserved_trouble(servers);
     for line in &unheld {
         let _ = writeln!(out, "! {line}");
@@ -233,9 +227,6 @@ fn more_processes(server: &RunningServer) -> Option<String> {
     }
 }
 
-/// The list says `(api is taken)` rather than the URL that has it: the rest
-/// of that URL is the same as this line's own, which is a few characters to
-/// the left, and the line is read at a glance (#163).
 fn first_label(url: &str) -> &str {
     let host = url.split_once("://").map_or(url, |(_, host)| host);
     host.split('.').next().unwrap_or(host)
@@ -437,8 +428,6 @@ mod tests {
         assert_eq!(ls(&Servers::default(), false), "No dev servers are running.\n");
     }
 
-    /// The failure ADR 0008 exists to make visible: the dev server bound
-    /// the number anyway, believes it listens, and nothing reaches it.
     #[test]
     fn a_server_beside_a_held_port_is_named_in_the_plain_list() {
         let servers = Servers {
@@ -512,10 +501,6 @@ mod tests {
         assert!(out.contains("The names it has already given are kept"), "{out}");
         assert!(!out.contains("No dev servers are running"), "{out}");
 
-        // Turning the ports down in `jiyu init` keeps the item out of the
-        // problems at the top, but the URLs are gone all the same — and
-        // the cause comes with the consequence, because nothing above it
-        // carries the cause on this screen.
         let declined = ls(
             &Servers {
                 health: vec![broken(Item::StandardPorts, true)],
@@ -546,9 +531,6 @@ mod tests {
             out.contains("Only Chrome, Firefox, and Edge reach these URLs"),
             "{out}"
         );
-        // The row is at the head already, so the consequence does not say
-        // the cause over again: the clients that get nothing are named
-        // once on this screen.
         assert_eq!(out.matches("Safari, curl, and SSR").count(), 1, "{out}");
     }
 
@@ -686,8 +668,6 @@ mod tests {
         assert!(out.contains("https://api-2.main.shop.localhost"), "{out}");
         assert!(out.contains("(api is taken)"), "{out}");
         assert!(!out.contains("renamed"), "{out}");
-        // Only the first label differs, and the rest of the name is on the
-        // same line already.
         assert!(
             !out.contains("(https://api.main.shop.localhost is taken)"),
             "{out}"

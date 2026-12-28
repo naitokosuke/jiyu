@@ -1,6 +1,3 @@
-//! Desktop notifications for new URLs and for parts of jiyu that stopped
-//! working (requirements: URL の受け取り方, 縮退と修復).
-
 use std::path::PathBuf;
 
 use jiyu_api::CorsRefusal;
@@ -16,8 +13,6 @@ pub struct Message {
     pub copy: String,
 }
 
-/// One notification per URL, even when several arrive together, so a click
-/// copies exactly one URL that can be pasted into a browser.
 pub fn for_url(url: &str) -> Message {
     Message {
         title: url.to_owned(),
@@ -53,8 +48,6 @@ pub fn for_refusal(refusal: &CorsRefusal) -> Message {
     }
 }
 
-/// The project and API pairs already told about, kept on disk so that a
-/// restart does not tell them again.
 pub struct Told {
     path: PathBuf,
     notified: Notified,
@@ -88,9 +81,6 @@ impl Told {
     }
 }
 
-/// Sends a notification for each new URL, for each notice, and for each
-/// project and API the proxy first suspects a CORS refusal of, unless the
-/// config turns notifications off.
 pub async fn run(
     mut urls: mpsc::UnboundedReceiver<String>,
     mut notices: mpsc::UnboundedReceiver<Notice>,
@@ -112,7 +102,6 @@ pub async fn run(
         tokio::select! {
             Some(url) = urls.recv() => send(for_url(&url)).await,
             Some(notice) = notices.recv() => {
-                // Nothing can announce that notifications stopped working.
                 if notice.item != Item::Notifications {
                     send(for_notice(&notice)).await;
                 }

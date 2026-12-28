@@ -1,5 +1,3 @@
-//! Keeping the assignment table on disk.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,11 +14,6 @@ struct AssignmentsFile<R = Record> {
     records: Vec<R>,
 }
 
-/// Version 1, where a server's place in its directory was the order it was
-/// first seen in rather than its port.
-///
-/// Read so that the URLs a user already has keep working; each row moves to
-/// its port the next time that server runs.
 mod v1 {
     use std::path::PathBuf;
 
@@ -111,17 +104,12 @@ impl Store {
         Self { path }
     }
 
-    /// Loads the table. A missing file gives an empty table. A file that
-    /// cannot be read as this schema is moved aside so it is not lost, and
-    /// an empty table is used; losing kept names is better than not starting.
     pub fn load(&self) -> anyhow::Result<Table> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
             Err(err) => return Err(err).with_context(|| format!("reading {}", self.path.display())),
         };
-        // An older schema is migrated rather than set aside: these rows are
-        // the URLs the user has in open tabs and in their notes.
         if let Ok(file) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && file.get("version").and_then(serde_json::Value::as_u64) == Some(1)
             && let Ok(old) = serde_json::from_value::<v1::File>(file)
@@ -166,15 +154,6 @@ impl Store {
     }
 }
 
-/// Replaces the file at `path` with `value` as JSON, so that a crash or a
-/// power loss leaves either the old or the new contents, never a partial
-/// file. The directory is made private to the owner.
-///
-/// The daemon and the CLI both write these files, and so do several
-/// threads of the daemon. Each write gets a temporary file of its own:
-/// with one shared name, a second writer truncated the file the first was
-/// about to rename, which published half of it, and the first rename left
-/// the second with nothing to rename (ADR 0044).
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     replace_with_json(path, value)
         .map_err(|err| io::Error::new(err.kind(), format!("writing {}: {err}", path.display())))
@@ -185,8 +164,6 @@ fn replace_with_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     jiyu_platform::private::write(path, &bytes)
 }
 
-/// Reads JSON from `path`, or `T::default()` when the file is missing or
-/// unreadable. For small records where starting over is harmless.
 pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     fs::read(path)
         .ok()

@@ -1,15 +1,3 @@
-//! A project's config as approval sees it, and the file the approvals are
-//! kept in (ADR 0016, ADR 0031).
-//!
-//! The record is `jiyu_core::approval`, which the core owns; this is the
-//! disk around it. The daemon writes the record, and the CLI writes it
-//! itself only when no daemon answers, as `jiyu register` does.
-//!
-//! A feature that needs approval asks [`approved`] for the project's config
-//! and reads its settings from what that returns, so that what it uses is
-//! the content that was approved and not whatever the file says a moment
-//! later.
-
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -20,11 +8,9 @@ pub use settings::{ApprovedSettings, Kind, needs_approval, summary, with_origin}
 use crate::client;
 use crate::store::{read_json_or_default, write_json};
 
-/// A project's config file as it reads now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
     pub path: PathBuf,
-    /// The content `project.digest` is the digest of.
     pub text: String,
     pub project: Project,
 }
@@ -48,14 +34,11 @@ impl ApprovedProjectFile {
     }
 }
 
-/// The directory whose config applies to `dir`: the root of its worktree,
-/// or outside Git the directory itself.
 pub fn root(dir: &Path) -> PathBuf {
     let place = jiyu_detect::git::place(dir);
     place.worktree.unwrap_or(place.dir)
 }
 
-/// `None` when the project has no config file, which asks for no approval.
 pub fn read(root: &Path) -> Option<ProjectFile> {
     let (path, bytes) = crate::projectfile::load(root)?;
     Some(file_of(root, path, &bytes))
@@ -77,7 +60,6 @@ pub(crate) fn file_of(root: &Path, path: PathBuf, bytes: &[u8]) -> ProjectFile {
     }
 }
 
-/// The project's config, when the user approved it as it reads now.
 pub fn approved(approvals: &Approvals, root: &Path) -> Option<ApprovedProjectFile> {
     read(root).and_then(|file| if_approved(approvals, file))
 }
@@ -88,8 +70,6 @@ pub fn if_approved(approvals: &Approvals, file: ProjectFile) -> Option<ApprovedP
         .then_some(ApprovedProjectFile(file))
 }
 
-/// Records the change through the daemon, or in the file when no daemon
-/// answers, and says how the project stands after it.
 pub async fn approve(change: &jiyu_api::Approve) -> anyhow::Result<Standing> {
     approve_at(&jiyu_platform::paths::control_socket()?, &path()?, change).await
 }
@@ -113,15 +93,11 @@ pub async fn approve_at(
     .await
 }
 
-/// The approvals as the daemon holds them, or as the file has them when no
-/// daemon answers.
 pub async fn current() -> anyhow::Result<Approvals> {
     let socket = jiyu_platform::paths::control_socket()?;
     client::or_offline(client::approvals(&socket), || Ok(load())).await
 }
 
-/// A missing or unreadable file means nothing is approved, which asks the
-/// user again rather than trusting a record that cannot be read.
 pub fn load() -> Approvals {
     path().map_or_default(|path| load_from(&path))
 }
@@ -130,8 +106,6 @@ pub fn load_from(path: &Path) -> Approvals {
     read_json_or_default(path)
 }
 
-/// In the data directory, which `jiyu uninstall` removes; never in the
-/// repository (ADR 0016).
 pub fn path() -> anyhow::Result<PathBuf> {
     Ok(jiyu_platform::paths::data_dir()?.join("approvals.json"))
 }

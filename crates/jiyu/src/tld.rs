@@ -1,11 +1,3 @@
-//! Which TLD jiyu assigns names under (ADR 0032).
-//!
-//! The config says which one the user wants, and the CA says which one
-//! jiyu can serve: a name outside the CA's name constraints gets a
-//! certificate no client accepts. So a TLD written into the config takes
-//! effect when `jiyu doctor --fix` makes a CA for it, and until then every
-//! part of jiyu goes on with the one the CA vouches for.
-
 use std::path::Path;
 
 pub use jiyu_core::tld::Tld;
@@ -43,13 +35,10 @@ pub fn in_effect(configured: Tld, ca_dir: &Path) -> Tld {
     }
 }
 
-/// Whether the CA in `ca_dir` can vouch for names under `tld`; true when
-/// there is no CA yet, since the one made next is made for it.
 pub fn covers(ca_dir: &Path, tld: Tld) -> bool {
     vouched_for(ca_dir).is_none() || vouched(ca_dir).iter().any(|t| t == tld.as_str())
 }
 
-/// The TLD jiyu was serving with the CA in `ca_dir`, if there is one.
 pub fn vouched_for(ca_dir: &Path) -> Option<Tld> {
     if !jiyu_pki::ca::exists(ca_dir) {
         return None;
@@ -62,8 +51,6 @@ pub fn vouched_for(ca_dir: &Path) -> Option<Tld> {
     )
 }
 
-/// A CA made before jiyu recorded its scope was made for `.localhost`, the
-/// only TLD jiyu had then.
 fn vouched(ca_dir: &Path) -> Vec<String> {
     jiyu_pki::ca::permitted_tlds(ca_dir).unwrap_or_else(|| vec![Tld::LOCALHOST.to_string()])
 }

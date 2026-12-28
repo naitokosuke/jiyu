@@ -1,13 +1,3 @@
-//! jiyu's own DNS: it answers for the TLD jiyu assigns names under, and
-//! for nothing else (ADR 0003).
-//!
-//! It exists because `/etc/resolver/<tld>` needs somewhere to point on a
-//! machine whose resolver does not turn `*.localhost` into loopback by
-//! itself. It is not a resolver for the machine: every name under the TLD
-//! is loopback and that is the whole zone, so there is nothing to look up
-//! and nothing is ever forwarded. A name outside the TLD is refused, which
-//! is the only honest answer from a server that knows one zone.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
@@ -33,9 +23,6 @@ const FORMERR: u16 = 1;
 const NOTIMP: u16 = 4;
 const REFUSED: u16 = 5;
 
-/// The resolver file names `127.0.0.1`, so that is the only address a
-/// query can arrive on, and binding anything wider would open a port to
-/// the network for a server that answers with loopback addresses.
 pub fn addr() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
 }
@@ -60,8 +47,6 @@ pub async fn start(tld: &'static str) -> Started {
             tracing::info!(addr = %addr(), tld, "jiyu's DNS listening");
             Started::Serving(socket)
         }
-        // The names keep resolving in Chrome, Firefox, and Edge, which do
-        // not ask any resolver, so this is not the end of the daemon.
         Err(err) => {
             tracing::error!(
                 addr = %addr(), %err,
@@ -87,10 +72,6 @@ pub async fn serve(socket: UdpSocket, tld: &str) {
                 return;
             }
         };
-        // The socket is bound to loopback, so this holds already; it is
-        // here because the answer must never leave the machine, and that
-        // is worth stating where the reply is sent rather than inferring
-        // it from the bind above.
         if !from.ip().is_loopback() {
             continue;
         }
@@ -103,28 +84,19 @@ pub async fn serve(socket: UdpSocket, tld: &str) {
     }
 }
 
-/// The reply to one query, or `None` for a datagram that is not a question
-/// jiyu can say anything about — those are dropped rather than answered,
-/// because a reply that names no question tells the asker nothing.
 pub fn answer(query: &[u8], tld: &str) -> Option<Vec<u8>> {
     let header = query.get(..HEADER)?;
     let id = [header[0], header[1]];
     let flags = u16::from_be_bytes([header[2], header[3]]);
-    // Someone else's answer, arriving here by mistake: replying would only
-    // bounce it back and forth.
     if flags & 0x8000 != 0 {
         return None;
     }
     let opcode = (flags >> 11) & 0xF;
-    // Recursion desired is echoed because a resolver reads it back; what
-    // matters is that recursion available stays off in [`reply`].
     let recursion_desired = flags & 0x0100;
     let respond = |rcode, question: &[u8], records: &[Vec<u8>]| {
         Some(reply(id, opcode, recursion_desired, rcode, question, records))
     };
 
-    // An update or a notify is not something a zone of loopback addresses
-    // has any answer for.
     if opcode != 0 {
         return respond(NOTIMP, &[], &[]);
     }
@@ -137,19 +109,11 @@ pub fn answer(query: &[u8], tld: &str) -> Option<Vec<u8>> {
     };
     let asked = &query[HEADER..question.end];
 
-    // Everything jiyu does not answer for is refused here, and this is the
-    // only place a query can leave by: there is no path in this file that
-    // asks anything else, so a name outside the TLD cannot be forwarded
-    // even by accident (ADR 0003).
     let mine = question.class == CLASS_IN || question.class == CLASS_ANY;
     if !mine || !under(&question.labels, tld) {
         return respond(REFUSED, asked, &[]);
     }
 
-    // Every name under the TLD is loopback, whatever is in front of it.
-    // A type jiyu has nothing for — MX, TXT, and the HTTPS record macOS
-    // asks for beside every A — gets an answer with no records, which is
-    // how DNS says "this name exists and has none of those".
     let mut records = Vec::new();
     if question.kind == TYPE_A || question.kind == TYPE_ANY {
         records.push(record(TYPE_A, &Ipv4Addr::LOCALHOST.octets()));
@@ -167,10 +131,6 @@ struct Question<'a> {
     end: usize,
 }
 
-/// The one question of a query. `None` for anything that does not parse,
-/// including a name carrying a compression pointer: a question never does,
-/// and following one from an untrusted datagram is where DNS parsers go
-/// wrong.
 fn parse_question(query: &[u8]) -> Option<Question<'_>> {
     let mut at = HEADER;
     let mut labels = Vec::new();
@@ -198,8 +158,6 @@ fn parse_question(query: &[u8]) -> Option<Question<'_>> {
     })
 }
 
-/// Whether the name is the TLD or lies under it. Names are compared
-/// without regard to case, as DNS requires.
 fn under(labels: &[&[u8]], tld: &str) -> bool {
     let suffix: Vec<&str> = tld.split('.').filter(|label| !label.is_empty()).collect();
     if suffix.is_empty() || labels.len() < suffix.len() {
@@ -221,16 +179,11 @@ fn reply(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + question.len() + records.len() * 16);
     out.extend_from_slice(&id);
-    // An answer, to the question that was asked, authoritative because
-    // jiyu is the only authority this zone has — and with recursion
-    // available off, which is jiyu saying it will not go and ask anyone.
     let authoritative = if rcode == NOERROR { 0x0400 } else { 0 };
     let flags = 0x8000 | (opcode << 11) | authoritative | recursion_desired | rcode;
     out.extend_from_slice(&flags.to_be_bytes());
     out.extend_from_slice(&count(usize::from(!question.is_empty())));
     out.extend_from_slice(&count(records.len()));
-    // No authority and no additional records: the zone is one suffix and
-    // two addresses, and there is nothing else to say about it.
     out.extend_from_slice(&count(0));
     out.extend_from_slice(&count(0));
     out.extend_from_slice(question);
@@ -240,8 +193,6 @@ fn reply(
     out
 }
 
-/// One answer record for the name the question asked about, which is
-/// written as a pointer back to it rather than spelled out again.
 fn record(kind: u16, address: &[u8]) -> Vec<u8> {
     let length = u16::try_from(address.len()).expect("an address is 4 or 16 bytes");
     let mut out = Vec::with_capacity(12 + address.len());
@@ -287,7 +238,6 @@ mod tests {
         let mut at = question.end;
         let mut found = Vec::new();
         for _ in 0..answers(reply) {
-            // name pointer (2), type (2), class (2), ttl (4), length (2)
             let kind = u16::from_be_bytes([reply[at + 2], reply[at + 3]]);
             let length = usize::from(u16::from_be_bytes([reply[at + 10], reply[at + 11]]));
             let data = &reply[at + 12..at + 12 + length];
@@ -341,7 +291,6 @@ mod tests {
             "shop.localhost",
             "main.shop.localhost",
             "src.main.shop.localhost",
-            // DNS names are case-insensitive, and resolvers randomize case.
             "MaIn.ShOp.LocalHost",
         ] {
             let reply = answer(&query(name, TYPE_A), "localhost").expect("an answer");
@@ -360,8 +309,6 @@ mod tests {
             assert_eq!(rcode(&reply), REFUSED, "{name}");
             assert_eq!(answers(&reply), 0, "{name}");
         }
-        // Another TLD is answered for when jiyu assigns names under it,
-        // which the config may one day do (ADR 0002).
         let reply = answer(&query("a.b.test", TYPE_A), "test").expect("an answer");
         assert_eq!(rcode(&reply), NOERROR);
     }
