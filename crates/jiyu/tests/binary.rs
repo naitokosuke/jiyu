@@ -1148,6 +1148,22 @@ async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_told_to_stop_while_it_starts_stops_cleanly() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    let mut daemon = Spawned::start(&machine);
+    let started = Instant::now();
+    while daemon.log().is_empty() {
+        assert!(started.elapsed() < DEADLINE, "the daemon wrote its first line");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let exit = daemon.terminate().await;
+    assert!(exit.success(), "{exit}\n{}", daemon.log());
+    assert!(!machine.socket().exists(), "{}", daemon.log());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn daemons_stopped_on_purpose_are_not_counted_as_crashes() {
     let _one_daemon_at_a_time = DAEMON.lock().await;
     let machine = Machine::new();
