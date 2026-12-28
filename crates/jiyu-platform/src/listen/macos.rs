@@ -13,9 +13,6 @@ const SOCKINFO_TCP: c_int = 2;
 
 const LISTEN: c_int = 1;
 
-/// `insi_vflag`: which slot of `insi_laddr` holds the address. The
-/// family does not say, because an `AF_INET6` socket bound to an
-/// IPv4-mapped address keeps it in the four-byte slot.
 const INI_IPV4: u8 = 0x1;
 const INI_IPV6: u8 = 0x2;
 
@@ -341,7 +338,6 @@ pub(super) fn pids_of_this_user() -> Vec<i32> {
             return Vec::new();
         };
         let count = bytes / size_of::<i32>();
-        // A full buffer may mean there were more processes than it holds.
         if count == pids.len() && pids.len() < 65_536 {
             pids = vec![0i32; pids.len() * 2];
             continue;
@@ -425,8 +421,6 @@ fn record(lineage: &mut Lineage, step: usize, pid: u32, arguments: Arguments) {
                 lineage.command_pids.push(pid);
             }
         }
-        // An ancestor's title is matched as its command line: npm
-        // writes `npm run dev` there, and Puma's title matches nothing.
         Arguments::Renamed { title } if step > 0 => {
             let words: Vec<String> = title.split_whitespace().map(str::to_owned).collect();
             if !words.is_empty() {
@@ -453,9 +447,6 @@ fn arguments(pid: i32) -> Arguments {
     parse_proc_args(&buf)
 }
 
-/// This is not a copy the kernel took at `exec`: it reads the region at
-/// the top of the process's own stack, which is why a process that
-/// writes over it leaves nothing for anyone to read (#127).
 fn proc_args(pid: i32) -> Option<Vec<u8>> {
     let mut max: c_int = 0;
     let mut size = size_of::<c_int>();
@@ -496,23 +487,6 @@ fn proc_args(pid: i32) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// Only the kernel's count of arguments is read, and never a byte past
-/// it. Reading on past it is how the environment came to be printed as
-/// though it were the command line (#127).
-///
-/// A process that writes a title over the region keeps the count and
-/// the first string, and leaves NULs where the rest of the command
-/// line was, so an argument that reads as empty, or a count that is
-/// never met, is the tell. A process that really ran with one argument
-/// and renamed itself cannot be told from one that did not, and jiyu
-/// takes it at its word.
-///
-/// The environment is not part of that judgement, because a missing
-/// environment means nothing: macOS keeps the environment of a binary
-/// Apple signed out of this answer, so `/bin/zsh` has none here while
-/// a Ruby from Nix has its own. That also means the marker `jiyu run`
-/// sets is invisible for such a binary, which is the other reason
-/// `jiyu run` leaves a mark that does not live in the process.
 fn parse_proc_args(buf: &[u8]) -> Arguments {
     let Some((count, rest)) = buf.split_at_checked(size_of::<c_int>()) else {
         return Arguments::Unknown;
@@ -522,15 +496,10 @@ fn parse_proc_args(buf: &[u8]) -> Arguments {
         return Arguments::Unknown;
     };
     let mut strings = rest.split(|byte| *byte == 0);
-    // The path the process was executed from, then the padding that
-    // aligns what follows. This is the only run of NULs jiyu skips:
-    // the arguments and the environment sit one after another.
     if strings.next().is_none() {
         return Arguments::Unknown;
     }
     let mut strings = strings.skip_while(|word| word.is_empty());
-    // Not reserved by `argc`: the count is read out of the answer, and
-    // the loop below is bounded by the answer's own length anyway.
     let mut argv = Vec::new();
     for _ in 0..argc {
         let Some(word) = strings.next() else {
@@ -544,8 +513,6 @@ fn parse_proc_args(buf: &[u8]) -> Arguments {
     if argv.len() < argc || argv.is_empty() {
         return renamed(&argv);
     }
-    // The environment ends at the empty string standing for the NULL
-    // that terminates it; what follows is dyld's own, not the user's.
     let marked = strings
         .take_while(|entry| !entry.is_empty())
         .any(super::is_the_run_marker);
@@ -627,7 +594,6 @@ mod tests {
         let mut buf = argc.to_ne_bytes().to_vec();
         buf.extend_from_slice(exec_path.as_bytes());
         buf.push(0);
-        // The kernel aligns what follows the path.
         buf.resize(buf.len() + padding, 0);
         for word in strings {
             buf.extend_from_slice(word.as_bytes());
@@ -636,7 +602,6 @@ mod tests {
         buf
     }
 
-    /// Taken from a `ruby server.rb` on this Mac.
     #[test]
     fn a_command_line_is_read_up_to_the_count_the_kernel_gives() {
         let buf = answer(
@@ -671,7 +636,6 @@ mod tests {
                 marked: true,
             }
         );
-        // A variable whose name merely begins the same way is not it.
         let buf = answer(1, "/bin/x", &["x", "JIYU_RUNNER=1"], 0);
         assert!(matches!(
             parse_proc_args(&buf),
@@ -679,9 +643,6 @@ mod tests {
         ));
     }
 
-    /// Taken from the playground's Rails server, which runs under Puma:
-    /// the count still says two arguments, and the second of them, and
-    /// the whole environment, are NULs (#127).
     #[test]
     fn a_process_that_wrote_a_title_over_its_command_line_says_nothing_but_the_title() {
         let buf = answer(
@@ -698,11 +659,6 @@ mod tests {
         );
     }
 
-    /// Taken from `npm run dev` on this Mac, under the Vite it started:
-    /// npm writes the command it was given over its command line, and
-    /// for an ancestor that title is the only thing left to match a
-    /// registered command against (#270). The process itself is still
-    /// taken for one that says nothing but its title.
     #[test]
     fn an_ancestor_that_wrote_a_title_over_its_command_line_is_read_by_the_title() {
         let vite = answer(
@@ -730,10 +686,6 @@ mod tests {
         assert_eq!(alone.renamed.as_deref(), Some("npm run dev"));
     }
 
-    /// The region ends part-way through the arguments, with no NUL
-    /// after the last of them, so the loop runs out rather than
-    /// meeting an empty word. What was read is a title, not a command
-    /// line the count says is longer than it is.
     #[test]
     fn a_region_that_ends_before_the_count_is_met_is_a_title() {
         let mut buf = 3i32.to_ne_bytes().to_vec();
@@ -747,8 +699,6 @@ mod tests {
         );
     }
 
-    /// A count of none leaves nothing to read, and nothing read is not
-    /// a command line a dev server can be judged by (ADR 0022).
     #[test]
     fn a_count_of_no_arguments_says_nothing() {
         assert_eq!(parse_proc_args(&answer(0, "/bin/x", &[], 0)), Arguments::Unknown);
@@ -759,8 +709,6 @@ mod tests {
         );
     }
 
-    /// The same process, its title short enough that the region ends
-    /// before the count of arguments is met.
     #[test]
     fn a_command_line_that_runs_out_before_the_count_is_a_title_too() {
         let buf = answer(3, "/bin/x", &["puma 8.0.2 [rails]"], 3);
@@ -772,12 +720,6 @@ mod tests {
         );
     }
 
-    /// Measured on this Mac: macOS answers for `/bin/zsh -l` with its
-    /// two arguments and nothing else, because the environment of a
-    /// binary Apple signed is kept out of this answer. Such a process
-    /// says what it ran perfectly well, and taking a missing
-    /// environment for a rewritten command line would put every
-    /// Apple-signed program in the wrong bucket.
     #[test]
     fn a_binary_whose_environment_macos_hides_still_says_what_it_ran() {
         let buf = answer(2, "/bin/zsh", &["-/bin/zsh", "-l"], 7);
@@ -796,8 +738,6 @@ mod tests {
         assert_eq!(parse_proc_args(&1i32.to_ne_bytes()), Arguments::Unknown);
     }
 
-    /// The reading above against the real thing: this process knows
-    /// what it was run with and when it started.
     #[test]
     fn this_process_reads_as_what_it_was_run_with() {
         let pid = i32::try_from(std::process::id()).unwrap();
@@ -821,12 +761,6 @@ mod tests {
             "a listener this test just opened is found"
         );
 
-        // Dev servers start and stop on a developer's machine while this
-        // runs, and one that began listening after jiyu's listing would
-        // read here as a socket jiyu cannot see. So the reference crate is
-        // asked on either side of jiyu's listing, and only what it found
-        // both times — and which was therefore listening throughout — is
-        // held against it.
         let before = theirs();
         let ours: std::collections::BTreeSet<Socket> = super::super::listening_tcp()
             .unwrap()
@@ -835,7 +769,6 @@ mod tests {
             .collect();
         let after = theirs();
 
-        // Only this user's processes are ours to read at all.
         let uid = crate::current_uid();
         let pids: Vec<u32> = before.iter().map(|(pid, ..)| *pid).collect();
         let mine: std::collections::BTreeSet<u32> = super::super::Processes::new()

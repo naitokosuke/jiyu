@@ -1,13 +1,6 @@
-//! Opening URLs in the user's browser.
-
 use std::io;
 use std::process::{Command, Stdio};
 
-/// Opens `url` in the default browser without bringing it to the front, so
-/// a URL arriving while the user types does not take the focus (ADR 0018).
-///
-/// macOS has `open -g` for this. Linux's `xdg-open` has no equivalent, so
-/// the browser may come forward there.
 pub fn open_in_background(url: &str) -> io::Result<()> {
     first_that_runs(background_commands(url, crate::service::started_by_service()))
 }
@@ -16,8 +9,6 @@ pub fn open(url: &str) -> io::Result<()> {
     run(foreground_command(url))
 }
 
-/// Puts `text` on the clipboard: `pbcopy` on macOS, `wl-copy` or `xclip` on
-/// Linux.
 pub fn copy(text: &str) -> io::Result<()> {
     let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("/usr/bin/pbcopy", &[])]

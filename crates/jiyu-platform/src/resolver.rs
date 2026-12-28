@@ -1,16 +1,3 @@
-//! The supplemental resolver file that sends one domain to jiyu's own DNS
-//! (ADR 0003).
-//!
-//! macOS reads `/etc/resolver/<domain>` and asks the name server it gives
-//! for every name under that domain, and for no other name. The file takes
-//! a port, which is what lets jiyu answer from an unprivileged one.
-//!
-//! Only writing it needs privilege, and only once, so it goes through
-//! `sudo` and only from a command the user just ran — `jiyu init`, `jiyu
-//! doctor --fix`, or `jiyu uninstall` (requirements: 権限境界). Reading it
-//! needs nothing, and the daemon reads it at every start to decide whether
-//! to answer at all.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,21 +39,10 @@ pub fn path(domain: &str) -> PathBuf {
     Path::new(DIR).join(domain)
 }
 
-/// [`path`] joins it onto `/etc/resolver`, and what is written there is
-/// written as root. The caller passes the TLD, which comes from a file the
-/// user edits (ADR 0032); a value that reached this unchecked would choose
-/// a path for a root write: `../../..` and a name of its own is all it
-/// would take. The setting only takes three names, and this is checked
-/// again here, where the path is built. Labels of letters, digits and hyphens,
-/// separated by dots, which is what a resolver file may be named after
-/// (resolver(5)) and which cannot contain a separator or a `..`.
 pub(crate) fn is_domain(domain: &str) -> bool {
     domain.len() <= MAX_DOMAIN_LEN && jiyu_core::label::count_labels(domain).is_some()
 }
 
-/// The comment is for whoever finds the file later — it is under `/etc`,
-/// where nothing else explains itself, and the machine it was written on
-/// is one where the names do not resolve without it.
 pub fn contents(domain: &str, port: u16) -> String {
     format!(
         "# Written by jiyu, so that *.{domain} resolves to loopback on a machine\n\
@@ -79,9 +55,6 @@ pub fn contents(domain: &str, port: u16) -> String {
     )
 }
 
-/// The contents decide, not the file's existence: a resolver file someone
-/// else wrote for the same domain points somewhere else, and jiyu must
-/// neither count it as its own nor answer on a port nothing asks.
 pub fn points_at(domain: &str, port: u16) -> bool {
     std::fs::read(path(domain)).is_ok_and(|text| names_jiyu(&text, domain, port))
 }
@@ -109,14 +82,7 @@ pub fn may_write(domain: &str, port: u16) -> Result<(), ResolverError> {
     Ok(())
 }
 
-/// `tee` rather than a redirection, because a redirection would need a
-/// shell and the domain would travel through it. Nothing here is
-/// interpreted: the contents go over `tee`'s standard input, and the only
-/// argument is a path jiyu built itself.
 pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
-    // Before anything else, including the question of which OS this is: a
-    // name that is not a domain is refused everywhere, so that the refusal
-    // does not depend on where the code happens to be running.
     if !is_domain(domain) {
         return Err(ResolverError::NotADomain(domain.to_owned()));
     }
@@ -132,8 +98,6 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
             return Err(ResolverError::Refused(MKDIR, status));
         }
     }
-    // `tee` writes the file and echoes it; only the writing is wanted, and
-    // `jiyu init` has its own thing to say about what it just did.
     let status = crate::feed(&mut write_command(domain), contents(domain, port).as_bytes())
         .map_err(|err| ResolverError::Spawn(TEE, err))?;
     if status.success() {
@@ -143,12 +107,6 @@ pub fn install(domain: &str, port: u16) -> Result<(), ResolverError> {
     }
 }
 
-/// Takes the resolver file away. `/etc/resolver` itself stays: another
-/// tool may have put its own file there, and an empty directory costs
-/// nothing.
-///
-/// A file that is not there is not a failure, so an uninstall after a
-/// half-finished install still gets to the end.
 pub fn remove(domain: &str) -> Result<(), ResolverError> {
     if !is_domain(domain) {
         return Err(ResolverError::NotADomain(domain.to_owned()));

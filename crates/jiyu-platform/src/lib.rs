@@ -1,5 +1,3 @@
-//! OS-specific boundaries and their macOS and Linux implementations.
-
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -22,7 +20,6 @@ pub mod systemd;
 pub mod trust;
 pub mod usage;
 
-/// Real user ID of the current process.
 pub fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
@@ -118,17 +115,12 @@ pub fn rename_this_process(title: &str) {
     }
 }
 
-/// Escapes text going into one of the property lists jiyu writes, so that
-/// a path holding `&` or `<` stays a path. Quotes need no escaping because
-/// nothing here is written as an attribute.
 pub(crate) fn escape_xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// Reverses [`escape_xml`]. The ampersand is undone last, so that a path
-/// that really holds `&lt;` comes back as it went in.
 pub(crate) fn unescape_xml(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -143,14 +135,8 @@ pub(crate) fn sudo_tee(path: &Path) -> Command {
     command
 }
 
-/// Hands `input` to `command` on its standard input and waits for it.
-/// Standard output goes nowhere: `tee` would only echo the input back.
-/// Standard error is the caller's to decide, because `sudo` asks for the
-/// password there.
 pub(crate) fn feed(command: &mut Command, input: &[u8]) -> io::Result<ExitStatus> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
-    // The pipe closes at the end of this statement, before the wait, or a
-    // child that reads to the end of its input would never get there.
     let written = child
         .stdin
         .take()
