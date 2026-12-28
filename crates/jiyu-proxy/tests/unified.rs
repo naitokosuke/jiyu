@@ -1,6 +1,3 @@
-//! The unified origin's two-way conversion on the path route, with two
-//! worktrees using one API at once (ADR 0008, ADR 0035).
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -25,9 +22,6 @@ const OTHER_PROJECT: &str = "main.blog.localhost";
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// A deployed dev API whose allow-list names the unified origin alone, as
-/// both worktrees' dev servers pass `/api` on to it. It answers with what
-/// it was shown, so a test can tell whose request it saw.
 async fn api() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

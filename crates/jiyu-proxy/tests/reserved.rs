@@ -1,8 +1,3 @@
-//! The listener on a port held for a project's unified origin (ADR 0008).
-//!
-//! The user is sent to this number by an API's allow-list, so what they
-//! meet has to be the list of worktrees rather than a refused connection.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,8 +64,6 @@ async fn the_held_port_names_the_worktrees_whatever_is_asked_of_it() {
         "shop".to_owned(),
     ));
 
-    // With no project declaring the path an auth provider sends the
-    // browser back to, it is as much this port as `/` is.
     for path in ["/", "/callback?code=1", "/api/cart"] {
         let (status, kind, body) = get(addr, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");

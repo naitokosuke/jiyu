@@ -1,6 +1,3 @@
-//! Auth answers to the unified origin reach the worktree that started the
-//! login, with two worktrees logging in close together (ADR 0020).
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -23,9 +20,6 @@ const WORKTREES: [&str; 2] = ["main.shop.localhost", "fix-cart.shop.localhost"];
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// An app whose `/login?s=<state>` sends the browser to the provider with
-/// the unified origin's `/callback` as where to come back, as a server-side
-/// login does. Its pages are what a script-driven login starts from.
 async fn app(unified: String) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -72,8 +66,6 @@ struct Setup {
     reserved: SocketAddr,
 }
 
-/// Both worktrees' names, a proxy for them, and the port of their unified
-/// origin, held by the test for as long as it runs.
 async fn setup() -> Setup {
     let reserved_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let reserved = reserved_listener.local_addr().unwrap();
@@ -129,7 +121,6 @@ async fn send(to: SocketAddr, host: &str, path: &str) -> Response<Incoming> {
     sender.send_request(req).await.unwrap()
 }
 
-/// The provider sending the browser back to the unified origin.
 async fn back(setup: &Setup, path: &str) -> Response<Incoming> {
     let host = format!("localhost:{}", setup.reserved.port());
     send(setup.reserved, &host, path).await
@@ -151,7 +142,6 @@ async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
         assert_eq!(res.status(), StatusCode::FOUND, "the login went to the provider");
     }
 
-    // The provider answers in the other order, as it may.
     for host in WORKTREES.iter().rev() {
         let res = back(&setup, &format!("/callback?code=for-{host}&state={host}-state")).await;
         assert_eq!(res.status(), StatusCode::FOUND, "{host}");

@@ -1,6 +1,3 @@
-//! The listener on port 80, which answers everything with the same name
-//! over HTTPS (requirements: 使用ポート).
-
 use std::time::Duration;
 
 use http_body_util::Empty;

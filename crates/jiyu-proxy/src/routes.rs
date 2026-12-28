@@ -1,9 +1,3 @@
-//! Handing the route snapshot from the core to the proxy.
-//!
-//! The snapshot itself belongs to the core ([`jiyu_core::routes`]), which
-//! builds it. What is here is how a request reads it: a swap the proxy
-//! loads without locking, and a version every reader can wait on.
-
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -11,9 +5,6 @@ use tokio::sync::watch;
 
 pub use jiyu_core::routes::{Route, Routes};
 
-/// Holds the current snapshot and tells waiters when a new one is published,
-/// so the guide page and requests waiting for a restart react at once
-/// instead of polling.
 pub struct RouteHub {
     current: ArcSwap<Routes>,
     version: watch::Sender<u64>,
@@ -35,8 +26,6 @@ impl RouteHub {
         self.version.subscribe()
     }
 
-    /// How many snapshots have been published. A reader that kept this can
-    /// tell whether what it knows has been overtaken.
     pub fn version(&self) -> u64 {
         *self.version.borrow()
     }
