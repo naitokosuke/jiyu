@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use http_body_util::BodyExt;
 use hyper::body::Body as _;
@@ -13,24 +13,21 @@ use jiyu_core::proxy as decide;
 use jiyu_core::server::{Scheme, Upstream};
 
 use super::authority::{Authority, NO_HOST, request_authority};
-use super::body::{Read, empty, full, read_capped, text};
+use super::body::{empty, text};
 use super::headers::{
-    HOPS_HEADER, append_forwarded_for, header_text, hops, join_cookie_crumbs, path_and_query,
-    strip_hop_by_hop, wants_upgrade,
+    HOPS_HEADER, append_forwarded_for, hops, join_cookie_crumbs, path_and_query, strip_hop_by_hop,
+    wants_upgrade,
 };
 use super::listen::Conn;
 use super::log::{Answerer, Asked, Carried, Millis, Outcome};
+use super::origins::Origins;
 use super::rejections::might_be_rejection;
-use super::rewrites::reflect_origin;
 use super::upgrade::splice;
-use super::{Body, Proxy, observed, outside};
-use crate::compat;
+use super::{Body, Proxy, outside};
 use crate::guide::{self, Situation};
 use crate::routes::Route;
 
 const MAX_HOPS: u32 = 5;
-
-const INSPECTION_PATIENCE: Duration = Duration::from_secs(2);
 
 enum Target<'a> {
     Dev {
@@ -41,6 +38,22 @@ enum Target<'a> {
         uri: Uri,
         client: &'a outside::OutsideClient,
     },
+}
+
+impl Target<'_> {
+    fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Dev { pid, .. } => Some(*pid),
+            Self::Outside { .. } => None,
+        }
+    }
+
+    fn answerer(&self) -> Answerer {
+        match self {
+            Self::Dev { upstream, .. } => Answerer::Port(upstream.addr.port()),
+            Self::Outside { uri, .. } => Answerer::Upstream(outside::named(uri)),
+        }
+    }
 }
 
 struct Template {
@@ -55,8 +68,8 @@ impl Template {
         authority: &Authority,
         upgrade: bool,
         conn: &Conn,
-        hops: u32,
     ) -> Self {
+        let hops = hops(&parts.headers);
         strip_hop_by_hop(&mut parts.headers, upgrade);
         append_forwarded_for(&mut parts.headers, conn.peer);
         join_cookie_crumbs(&mut parts.headers);
@@ -134,37 +147,8 @@ async fn forward(
     carried: &mut Option<Carried>,
 ) -> Response<Body> {
     let host = authority.host.as_str();
-    if let Some(sni) = &conn.sni
-        && **sni != *host
-    {
-        return text(
-            StatusCode::MISDIRECTED_REQUEST,
-            "This connection is for another name.\n",
-        );
-    }
-
-    if conn.scheme == "http" && !proxy.answers_for(host) {
-        return text(
-            StatusCode::MISDIRECTED_REQUEST,
-            &format!("This port answers only names under .{}.\n", proxy.tld),
-        );
-    }
-
-    if let Some(res) = asterisk_form(&req) {
+    if let Some(res) = answered_by_jiyu(proxy, &req, &conn, host) {
         return res;
-    }
-
-    let hops = hops(req.headers());
-    if hops >= MAX_HOPS {
-        let body = format!(
-            "This request has passed through jiyu {hops} times.\n\
-             A dev server is probably proxying requests back to jiyu without rewriting the Host header.\n"
-        );
-        return text(StatusCode::LOOP_DETECTED, &body);
-    }
-
-    if req.uri().path().starts_with(guide::RESERVED_PREFIX) {
-        return reserved(proxy, &req, host.to_owned());
     }
 
     let navigation = guide::is_navigation(req.headers());
@@ -172,140 +156,38 @@ async fn forward(
     if navigation && let Some(page) = &page {
         proxy.note_navigation(host, page);
     }
-    let mut target = match proxy.way(host, req.uri()).await {
-        outside::Way::Answer(res) => return res,
-        outside::Way::Outside(uri, client) => Target::Outside { uri, client },
-        outside::Way::DevServer => {
-            let Some((mut upstream, mut pid)) = proxy.current_server(host) else {
-                let situation = match proxy.routes.load().get(host) {
-                    Some(Route::Stopped) => Situation::Stopped,
-                    _ => Situation::Unassigned,
-                };
-                return proxy.unavailable(host, situation, navigation);
-            };
-            if proxy.is_suspect(host, upstream.addr) {
-                match proxy.wait_for_server(host, upstream.addr).await {
-                    Some((server, server_pid)) => {
-                        upstream = server;
-                        pid = server_pid;
-                    }
-                    None => return proxy.unavailable(host, Situation::NotAnswering, navigation),
-                }
-            }
-            Target::Dev { upstream, pid }
-        }
+    let mut target = match proxy.target(host, req.uri(), navigation).await {
+        Ok(target) => target,
+        Err(res) => return res,
     };
 
     let upgrade = wants_upgrade(req.headers());
-    let origin = req.headers().get(header::ORIGIN).cloned();
-    let browser_origin = (!upgrade).then(|| origin.clone()).flatten();
-    let cors = browser_origin
-        .as_ref()
-        .and_then(|origin| crate::cors::Asked::of(&req, origin, |origin| proxy.serves(origin)));
-    let allow_cors = cors
-        .as_ref()
-        .filter(|asked| proxy.approved.load().allows_cors(host, &asked.api(host)));
-    let rewrite = (!upgrade)
-        .then(|| {
-            let provenance = decide::provenance(
-                browser_origin.as_ref().and_then(|v| v.to_str().ok()),
-                header_text(req.headers(), header::REFERER),
-            )?;
-            if !proxy.serves_for(provenance, host) {
-                return None;
-            }
-            if let Some(rewrite) = proxy.rewrites.load().for_host(host) {
-                return Some(rewrite.clone());
-            }
-            let api = jiyu_core::cors::api_of(&decide::origin_host(provenance)?, host, req.uri().path());
-            proxy.approved.load().rewrite_for(host, &api).cloned()
-        })
-        .flatten();
+    let sent_origin = req.headers().get(header::ORIGIN).cloned();
+    let mut origins = Origins::of(proxy, host, &req, upgrade);
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
-    let retryable = req.body().is_end_stream();
     let (mut parts, body) = req.into_parts();
-    let converted = proxy.convert_request(host, &mut parts);
-    let mut origin_presented = false;
-    if converted.is_none()
-        && let Some(rewrite) = &rewrite
-    {
-        let presented = decide::present(
-            rewrite,
-            header_text(&parts.headers, header::ORIGIN),
-            header_text(&parts.headers, header::REFERER),
-        );
-        if let Some(presented) = presented {
-            origin_presented = proxy.present(host, &mut parts.headers, presented);
-        }
-    }
-    let mut template = Template::new(parts, authority, upgrade, &conn, hops);
-    if let Target::Outside { uri, .. } = &target {
-        outside::address(&mut template.headers, uri);
-    } else if let Some(upstream_host) = proxy.upstream_hosts.load().get(host)
-        && let Ok(value) = HeaderValue::from_str(upstream_host)
-    {
-        template.headers.insert(header::HOST, value);
-    }
+    origins.present(proxy, host, &mut parts);
+    let mut template = Template::new(parts, authority, upgrade, &conn);
+    proxy.address(host, &target, &mut template.headers);
 
-    let mut result = proxy.send(&target, template.request(&target, body.boxed())).await;
-    if retryable
-        && let Target::Dev { upstream, pid } = &mut target
-        && matches!(&result, Err(err) if err.is_connect() && !exhausted(err))
-    {
-        proxy.mark_suspect(host, upstream.addr);
-        if let Some((next, next_pid)) = proxy.wait_for_server(host, upstream.addr).await {
-            *upstream = next;
-            *pid = next_pid;
-
-            result = proxy.send(&target, template.request(&target, empty())).await;
-        }
-    }
-    let mut res = match (result, &target) {
-        (Ok(res), _) => res,
-        (Err(err), Target::Outside { uri, .. }) => return outside::not_reached(host, uri, &err),
-        (Err(err), Target::Dev { upstream, .. }) => {
-            return proxy.not_reached(host, upstream.addr, &err, navigation);
-        }
+    let mut res = match proxy.exchange(host, &mut target, &template, body).await {
+        Ok(res) => res,
+        Err(err) => return proxy.failed(host, &target, &err, navigation),
     };
     *carried = Some(Carried {
-        from: match &target {
-            Target::Dev { upstream, .. } => Answerer::Port(upstream.addr.port()),
-            Target::Outside { uri, .. } => Answerer::Upstream(outside::named(uri)),
-        },
+        from: target.answerer(),
         status: res.status(),
     });
     if let Some(page) = &page {
         proxy.note_login(host, page, &res);
     }
-    let dev_pid = match target {
-        Target::Dev { pid, .. } => Some(pid),
-        Target::Outside { .. } => None,
-    };
-    if dev_pid.is_some() {
-        proxy.clear_suspect(host);
-        if !might_be_rejection(&res) {
-            proxy.mark_accepted(host);
+    let dev_pid = target.pid();
+    if let Some(pid) = dev_pid {
+        proxy.note_answer(host, &res);
+        if upgrade {
+            proxy.note_handshake(host, sent_origin.as_ref(), res.status(), pid);
         }
     }
-
-    if upgrade && let Some(pid) = dev_pid {
-        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-            proxy.mark_upgrade_accepted(host);
-        } else if compat::refuses_upgrade(res.status())
-            && origin
-                .as_ref()
-                .and_then(|origin| origin.to_str().ok())
-                .is_some_and(|origin| proxy.serves(origin))
-        {
-            tracing::info!(
-                %host,
-                status = res.status().as_u16(),
-                "the dev server refused a WebSocket handshake for this name"
-            );
-            proxy.mark_upgrade_refused(host, res.status(), pid);
-        }
-    }
-
     if res.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(client_upgrade) = client_upgrade
     {
@@ -315,63 +197,57 @@ async fn forward(
     }
 
     strip_hop_by_hop(res.headers_mut(), false);
-    if dev_pid.is_some()
-        && let Some(value) = decide::revalidation(navigation, res.headers().keys().map(HeaderName::as_str))
+    if dev_pid.is_some() {
+        ask_to_revalidate(res.headers_mut(), navigation);
+    }
+    origins.answer(proxy, host, &mut res);
+    match dev_pid {
+        Some(pid) if might_be_rejection(&res) => proxy.inspect(host, res, pid, navigation).await,
+        _ => res.map(BodyExt::boxed),
+    }
+}
+
+fn answered_by_jiyu(
+    proxy: &Proxy,
+    req: &Request<Incoming>,
+    conn: &Conn,
+    host: &str,
+) -> Option<Response<Body>> {
+    if let Some(sni) = &conn.sni
+        && **sni != *host
     {
-        res.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+        return Some(text(
+            StatusCode::MISDIRECTED_REQUEST,
+            "This connection is for another name.\n",
+        ));
     }
-    if converted.is_none()
-        && let Some(asked) = allow_cors
-    {
-        if asked.preflight().is_some() && !res.status().is_success() {
-            *res.status_mut() = StatusCode::OK;
-        }
-        let granted = decide::allow(asked.origin(), asked.preflight()).apply(|name, value| {
-            if let Ok(value) = HeaderValue::from_str(value) {
-                res.headers_mut().insert(name, value);
-            }
-        });
-        proxy.note_allowance(host, &granted);
+    if conn.scheme == "http" && !proxy.answers_for(host) {
+        return Some(text(
+            StatusCode::MISDIRECTED_REQUEST,
+            &format!("This port answers only names under .{}.\n", proxy.tld),
+        ));
     }
-    if let Some(converted) = &converted {
-        converted.answer(res.headers_mut());
-    } else if (origin_presented || allow_cors.is_some())
-        && let Some(origin) = &browser_origin
-    {
-        reflect_origin(res.headers_mut(), origin);
+    if let Some(res) = asterisk_form(req) {
+        return Some(res);
     }
-    if let Some(asked) = &cors {
-        proxy.cors.judge(host, asked, res.status(), res.headers());
+    let hops = hops(req.headers());
+    if hops >= MAX_HOPS {
+        let body = format!(
+            "This request has passed through jiyu {hops} times.\n\
+             A dev server is probably proxying requests back to jiyu without rewriting the Host header.\n"
+        );
+        return Some(text(StatusCode::LOOP_DETECTED, &body));
     }
-    if let Some(pid) = dev_pid
-        && might_be_rejection(&res)
-    {
-        if !navigation {
-            let plain = !res.headers().contains_key(header::CONTENT_ENCODING);
-            let judge = proxy.judging(host, res.status(), plain, pid);
-            return res.map(|body| observed::Observed::new(body, compat::MAX_BODY, judge).boxed());
-        }
-        let (parts, body) = res.into_parts();
-        let bytes = match read_capped(body, compat::MAX_BODY, INSPECTION_PATIENCE).await {
-            Ok(Read::Whole(bytes)) => bytes,
-            Ok(Read::Streaming { prefix, body }) => {
-                return proxy
-                    .turned_away(host, parts.status, &prefix, pid)
-                    .unwrap_or_else(|| Response::from_parts(parts, body));
-            }
-            Err(err) => {
-                tracing::debug!(%host, %err, "reading the response failed");
-                return proxy.unavailable(host, Situation::AnsweredBadly, navigation);
-            }
-        };
-        if let Some(page) = proxy.turned_away(host, parts.status, &bytes, pid) {
-            return page;
-        }
-        proxy.mark_accepted(host);
-        return Response::from_parts(parts, full(bytes));
+    req.uri()
+        .path()
+        .starts_with(guide::RESERVED_PREFIX)
+        .then(|| reserved(proxy, req, host.to_owned()))
+}
+
+fn ask_to_revalidate(headers: &mut HeaderMap, navigation: bool) {
+    if let Some(value) = decide::revalidation(navigation, headers.keys().map(HeaderName::as_str)) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     }
-    res.map(BodyExt::boxed)
 }
 
 fn exhausted(err: &hyper_util::client::legacy::Error) -> bool {
@@ -415,6 +291,61 @@ pub(super) fn asterisk_form<B>(req: &Request<B>) -> Option<Response<Body>> {
 }
 
 impl Proxy {
+    async fn target(&self, host: &str, uri: &Uri, navigation: bool) -> Result<Target<'_>, Response<Body>> {
+        match self.way(host, uri).await {
+            outside::Way::Answer(res) => return Err(res),
+            outside::Way::Outside(uri, client) => return Ok(Target::Outside { uri, client }),
+            outside::Way::DevServer => {}
+        }
+        let Some((upstream, pid)) = self.current_server(host) else {
+            let situation = match self.routes.load().get(host) {
+                Some(Route::Stopped) => Situation::Stopped,
+                _ => Situation::Unassigned,
+            };
+            return Err(self.unavailable(host, situation, navigation));
+        };
+        if !self.is_suspect(host, upstream.addr) {
+            return Ok(Target::Dev { upstream, pid });
+        }
+        match self.wait_for_server(host, upstream.addr).await {
+            Some((upstream, pid)) => Ok(Target::Dev { upstream, pid }),
+            None => Err(self.unavailable(host, Situation::NotAnswering, navigation)),
+        }
+    }
+
+    fn address(&self, host: &str, target: &Target<'_>, headers: &mut HeaderMap) {
+        if let Target::Outside { uri, .. } = target {
+            outside::address(headers, uri);
+        } else if let Some(upstream_host) = self.upstream_hosts.load().get(host)
+            && let Ok(value) = HeaderValue::from_str(upstream_host)
+        {
+            headers.insert(header::HOST, value);
+        }
+    }
+
+    async fn exchange(
+        &self,
+        host: &str,
+        target: &mut Target<'_>,
+        template: &Template,
+        body: Incoming,
+    ) -> Result<Response<Incoming>, hyper_util::client::legacy::Error> {
+        let retryable = body.is_end_stream();
+        let result = self.send(target, template.request(target, body.boxed())).await;
+        if retryable
+            && let Target::Dev { upstream, pid } = target
+            && matches!(&result, Err(err) if err.is_connect() && !exhausted(err))
+        {
+            self.mark_suspect(host, upstream.addr);
+            if let Some((next, next_pid)) = self.wait_for_server(host, upstream.addr).await {
+                *upstream = next;
+                *pid = next_pid;
+                return self.send(target, template.request(target, empty())).await;
+            }
+        }
+        result
+    }
+
     async fn send(
         &self,
         target: &Target<'_>,
@@ -426,6 +357,19 @@ impl Proxy {
                 Scheme::Https => self.https.request(request).await,
                 Scheme::Http => self.http.request(request).await,
             },
+        }
+    }
+
+    fn failed(
+        &self,
+        host: &str,
+        target: &Target<'_>,
+        err: &hyper_util::client::legacy::Error,
+        navigation: bool,
+    ) -> Response<Body> {
+        match target {
+            Target::Outside { uri, .. } => outside::not_reached(host, uri, err),
+            Target::Dev { upstream, .. } => self.not_reached(host, upstream.addr, err, navigation),
         }
     }
 
@@ -450,7 +394,7 @@ impl Proxy {
         self.unavailable(host, Situation::AnsweredBadly, navigation)
     }
 
-    fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
+    pub(super) fn unavailable(&self, host: &str, situation: Situation, navigation: bool) -> Response<Body> {
         if navigation {
             let routes = self.routes.load();
             return guide::page(host, situation, routes.running_hosts(), self.routes.version());
@@ -478,6 +422,8 @@ impl Proxy {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::forward::{Timeouts, hub};
     use crate::limits::DevConnections;
