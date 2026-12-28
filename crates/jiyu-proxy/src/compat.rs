@@ -1,10 +1,3 @@
-//! What the proxy does about a dev server that turned the request away
-//! because of its host check: it answers with the fix instead of a bare 403,
-//! and it remembers which names were turned away (ADR 0014).
-//!
-//! Recognizing the rejection is [`jiyu_core::compat`], one crate down,
-//! because the page check asks the same question of the same answer (#189).
-
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -18,34 +11,17 @@ pub struct Turned {
     pub pid: u32,
 }
 
-/// A refused WebSocket handshake (#129). No framework, file or diff: a
-/// handshake that fails carries a status and no body anyone sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefusedUpgrade {
     pub status: u16,
     pub pid: u32,
 }
 
-/// Only `403` and `404`, the two an origin check answers with: Action
-/// Cable's `respond_to_invalid_request` is a bare `404` (measured against
-/// Rails 7.2.3 in `playground/rails`), Phoenix's `check_origin` a `403`
-/// (Phoenix 1.8.14). Left out is everything that says the dev server is
-/// unwell rather than unwilling — `5xx`, and `400`, which a handshake
-/// missing `Sec-WebSocket-Key` earns and which would be jiyu's fault.
-///
-/// A `404` for a path that does not exist looks exactly like Action
-/// Cable's, so what jiyu reports is what it saw rather than a cause.
 #[must_use]
 pub fn refuses_upgrade(status: StatusCode) -> bool {
     matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
 }
 
-/// The browser that met the refusal is often not where the user is, so
-/// what the dev server did has to outlive the request for `jiyu doctor` to
-/// name it (#104) — but not by much, because being turned away is a
-/// property of a request rather than a state of the machine. Only the last
-/// word about each name is kept, and the proxy drops it as soon as that
-/// name gets an answer saying it is welcome.
 #[derive(Debug)]
 pub struct Seen<T> {
     seen: Mutex<HashMap<String, T>>,

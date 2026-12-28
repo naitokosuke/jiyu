@@ -1,8 +1,3 @@
-//! A path the approved project config sends to another upstream in place
-//! of the dev server, with the unified origin and the rewrites applied to
-//! it as to what a dev server forwards (ADR 0041). The upstream is a local
-//! HTTPS server with a certificate from a CA of the test's own.
-
 mod common;
 
 use std::collections::{BTreeMap, HashMap};
@@ -35,9 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 const UNIFIED: &str = "http://localhost:3000";
 const PAGE: &str = "main.shop.localhost";
 
-/// A test CA, and a certificate from it for `127.0.0.1`.
 struct Tls {
-    /// The CA, in PEM, as the OS's CAs are handed to the proxy.
     ca: String,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -68,8 +61,6 @@ fn tls() -> Tls {
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// A deployed dev API over HTTPS whose allow-list names one origin. It
-/// answers with what it was shown, and counts the requests that reached it.
 async fn api(tls: &Tls) -> (SocketAddr, Arc<AtomicUsize>) {
     let config =
         rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
@@ -145,8 +136,6 @@ fn answer(req: &Request<Incoming>) -> Response<TestBody> {
     res
 }
 
-/// `hosts` all run on one dev server, and each is approved to send `/api`
-/// to `upstream`, whose certificate is checked against `trusted`'s CA.
 async fn proxy(
     hosts: &[&str],
     upstream: &str,

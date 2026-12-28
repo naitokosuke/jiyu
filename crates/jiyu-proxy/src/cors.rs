@@ -1,9 +1,3 @@
-//! The CORS refusals the proxy suspects, kept for `jiyu cors` and handed to
-//! the daemon once each time one begins (ADR 0037).
-//!
-//! The judgement is [`jiyu_core::cors`]; this is where the request and the
-//! answer are read for it, and where what it said outlives the request.
-
 use std::sync::{Mutex, PoisonError};
 
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -14,14 +8,12 @@ use tokio::sync::mpsc;
 
 use crate::forward::header_text;
 
-/// What the request said, read before it is handed on.
 pub struct Asked {
     origin: String,
     page_host: String,
     method: Method,
     path: String,
     mode: Option<String>,
-    /// For a preflight, the method and the headers it asks to send.
     preflight: Option<(String, Option<String>)>,
     credentials: bool,
 }
@@ -31,7 +23,6 @@ impl Asked {
         &self.origin
     }
 
-    /// The API this request is for, as `jiyu cors` names it.
     pub fn api(&self, host: &str) -> String {
         cors::api_of(&self.page_host, host, &self.path)
     }
@@ -44,7 +35,6 @@ impl Asked {
         })
     }
 
-    /// `None` for a request no page jiyu serves sent with an `Origin`.
     pub fn of<B>(
         req: &hyper::Request<B>,
         origin: &HeaderValue,
@@ -74,7 +64,6 @@ impl Asked {
     }
 }
 
-/// How many project and API pairs are kept at once.
 const KEPT: usize = 64;
 
 #[derive(Default)]
@@ -84,10 +73,6 @@ pub struct Refusals {
 }
 
 impl Refusals {
-    /// Where a refusal goes when one begins for a pair that had none.
-    /// Bounded, and a full channel drops it: the daemon tells each pair
-    /// once in all, so a refusal missed now is told the next time it
-    /// begins.
     pub fn tell(&self, began: mpsc::Sender<Refusal>) {
         *self.began.lock().unwrap_or_else(PoisonError::into_inner) = Some(began);
     }
@@ -100,8 +85,6 @@ impl Refusals {
         self.judged(host, asked, status, answer, false);
     }
 
-    /// The same for a request carried to an API's own domain in the
-    /// browser `jiyu browser` starts (ADR 0039).
     pub fn judge_intercepted(&self, host: &str, asked: &Asked, status: StatusCode, answer: &HeaderMap) {
         self.judged(host, asked, status, answer, true);
     }
@@ -155,7 +138,6 @@ impl Refusals {
         }
     }
 
-    /// Whether the pair had no refusal kept before this one.
     fn keep(&self, refusal: Refusal) -> bool {
         let mut kept = self.lock();
         let before = kept.iter().position(|held| held.key() == refusal.key());

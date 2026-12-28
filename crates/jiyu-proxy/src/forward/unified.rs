@@ -1,8 +1,3 @@
-//! The unified origin's two-way conversion on the path route (ADR 0008,
-//! ADR 0035), and the auth answers it receives (ADR 0020). What to do is
-//! `jiyu_core::unified`'s and `jiyu_core::login`'s to decide; this applies
-//! it to hyper's requests and answers.
-
 use std::time::Instant;
 
 use hyper::Response;
@@ -13,9 +8,6 @@ use jiyu_core::unified::{self, UnifiedOrigin};
 use super::{Authority, Proxy, header_text, reflect_origin};
 
 impl Proxy {
-    /// The origin of the page a request to `host` is for, when the
-    /// project behind it declares a unified origin: what an auth answer
-    /// is sent back to.
     pub(super) fn page_of(&self, host: &str, authority: &Authority, scheme: &str) -> Option<String> {
         if !self.unified.load().contains_key(host) {
             return None;
@@ -23,14 +15,10 @@ impl Proxy {
         Some(format!("{scheme}://{authority}"))
     }
 
-    /// A page of the worktree was opened, which makes it a candidate for an
-    /// auth answer that names no login it started.
     pub(super) fn note_navigation(&self, host: &str, page: &str) {
         self.logins().navigated(host, page, Instant::now());
     }
 
-    /// The dev server sent the browser to an auth provider that is to send
-    /// it back to the unified origin.
     pub(super) fn note_login<B>(&self, host: &str, page: &str, res: &Response<B>) {
         if !res.status().is_redirection() {
             return;
@@ -48,7 +36,6 @@ impl Proxy {
         }
     }
 
-    /// Where a request to the reserved `port` goes.
     pub(super) fn deliver(&self, port: u16, path_and_query: &str, form: Option<&str>) -> Delivery {
         let by_host = self.unified.load();
         let routes = self.routes.load();
@@ -75,7 +62,6 @@ impl Proxy {
     }
 }
 
-/// A request the conversion changed, and what its answer needs.
 pub(super) struct Converted {
     browser_origin: Option<HeaderValue>,
 }

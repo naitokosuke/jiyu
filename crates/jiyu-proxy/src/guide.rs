@@ -1,10 +1,3 @@
-//! The guide page: what the browser gets for a name whose dev server is
-//! stopped, still starting, or not assigned at all.
-//!
-//! The page listens on `/__jiyu/events` on its own origin and reloads as
-//! soon as the dev server answers, instead of polling on a fixed interval,
-//! which would add up to one interval to the 3-second target.
-
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -17,13 +10,9 @@ use hyper::{Response, StatusCode};
 use crate::forward::{Body, full, header_text};
 use crate::routes::SharedRoutes;
 
-/// Path prefix jiyu answers on every name. Apps rarely use paths starting
-/// with `__jiyu`, so the collision is accepted (docs/design/README.md).
 pub const RESERVED_PREFIX: &str = "/__jiyu/";
 pub const EVENTS_PATH: &str = "/__jiyu/events";
 
-/// How often an idle event stream sends a comment, so proxies and the
-/// browser keep the connection open.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 const PROBE_EVERY: Duration = Duration::from_millis(500);
@@ -66,8 +55,6 @@ impl Waiting {
     }
 }
 
-/// Whether the request is a page navigation, the only kind that gets the
-/// guide page (`jiyu_core::proxy::is_navigation`).
 pub fn is_navigation(headers: &HeaderMap) -> bool {
     jiyu_core::proxy::is_navigation(
         header_text(headers, "sec-fetch-mode"),
@@ -75,8 +62,6 @@ pub fn is_navigation(headers: &HeaderMap) -> bool {
     )
 }
 
-/// Whether a request to the reserved path came from another site. The page
-/// itself is same-origin; nothing else has a reason to read these.
 pub fn is_cross_site(headers: &HeaderMap) -> bool {
     headers
         .get("sec-fetch-site")
@@ -147,12 +132,6 @@ pub fn page(host: &str, situation: Situation, running: &[String], version: u64) 
     res
 }
 
-/// What the browser gets on a port held for a project's unified origin
-/// (ADR 0008). Nothing is served there: the number exists so that no dev
-/// server takes it, and the page says where the worktrees are instead.
-///
-/// `200`, not an error: the user opened a URL an API's allow-list told
-/// them to, and reached what jiyu meant them to reach.
 pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<Body> {
     let html = fill(
         RESERVED_TEMPLATE,
@@ -178,9 +157,6 @@ pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<B
     res
 }
 
-/// What the browser gets for an auth provider's answer that cannot be told
-/// apart: the worktrees it could be for, each link carrying the path and
-/// query the provider sent (ADR 0020).
 pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, String)]>) -> Response<Body> {
     let list = if urls.is_empty() {
         "<p class=\"none\">No dev servers are running.</p>".to_owned()
@@ -254,8 +230,6 @@ fn list_of(running: &[String]) -> String {
     format!("<ul>{items}</ul>")
 }
 
-/// The page shown instead of a dev server's host check rejection: which
-/// setting turned the name away, and the change that lets it through.
 pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
     let mut res = Response::new(full(rejected_html(host, rejection)));
     *res.status_mut() = StatusCode::FORBIDDEN;
