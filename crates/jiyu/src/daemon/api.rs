@@ -539,8 +539,15 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
         reply,
     });
     match asked.await {
-        Ok(Some(reserved)) => json(&reserved),
-        Ok(None) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        Ok(Ok(reserved)) => json(&reserved),
+        Ok(Err(why)) => {
+            let mut refused = json(&why);
+            *refused.status_mut() = match why {
+                jiyu_api::NotReserved::NoStandardPorts => StatusCode::SERVICE_UNAVAILABLE,
+                jiyu_api::NotReserved::TableFull => StatusCode::INSUFFICIENT_STORAGE,
+            };
+            refused
+        }
         Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

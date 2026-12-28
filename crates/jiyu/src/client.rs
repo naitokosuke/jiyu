@@ -54,7 +54,17 @@ pub async fn approve(
 }
 
 pub async fn reserve(socket: &Path, asked: &jiyu_api::Reserve) -> anyhow::Result<jiyu_api::Reserved> {
-    post_json(socket, jiyu_api::RESERVE_PATH, asked).await
+    let path = jiyu_api::RESERVE_PATH;
+    let answer = send(socket, post(path, asked)?).await?;
+    let status = answer.status();
+    let body = answer.into_body().collect().await?.to_bytes();
+    if status.is_success() {
+        return decode(&body, path);
+    }
+    match serde_json::from_slice::<jiyu_api::NotReserved>(&body) {
+        Ok(why) => anyhow::bail!("{why}"),
+        Err(_) => Err(answered(status, path)),
+    }
 }
 
 pub async fn take(socket: &Path, take: &jiyu_api::Take) -> anyhow::Result<jiyu_api::Taking> {

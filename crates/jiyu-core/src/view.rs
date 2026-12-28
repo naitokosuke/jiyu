@@ -12,6 +12,22 @@ pub struct Reserved {
     pub host: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReserved {
+    NoStandardPorts,
+    TableFull,
+}
+
+impl std::fmt::Display for NotReserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoStandardPorts => f.write_str("jiyu does not have ports 80 and 443"),
+            Self::TableFull => crate::table::Full.fmt(f),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum PortChange {

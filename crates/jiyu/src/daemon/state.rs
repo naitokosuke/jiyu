@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use jiyu_api::{Event, PortChange, Reserved, Servers, TiedPort};
+use jiyu_api::{Event, NotReserved, PortChange, Reserved, Servers, TiedPort};
 use jiyu_core::approval::{Approvals, Project, Standing};
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
@@ -43,7 +43,7 @@ pub enum Incoming {
         mark: Process,
         command: String,
         placement: Box<Placement>,
-        reply: oneshot::Sender<Option<Reserved>>,
+        reply: oneshot::Sender<Result<Reserved, NotReserved>>,
     },
 }
 
