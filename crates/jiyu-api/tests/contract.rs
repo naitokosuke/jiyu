@@ -654,11 +654,13 @@ fn the_log_is_pinned() {
             path: Some("/state/jiyu/daemon.log".to_owned()),
             lines: vec!["one".to_owned(), "two".to_owned()],
             previous: Some("/state/jiyu/daemon.log.1".to_owned()),
+            end: Some(8),
         },
         &json!({
             "path": "/state/jiyu/daemon.log",
             "lines": ["one", "two"],
-            "previous": "/state/jiyu/daemon.log.1"
+            "previous": "/state/jiyu/daemon.log.1",
+            "end": 8
         }),
     );
     pinned(
@@ -666,8 +668,9 @@ fn the_log_is_pinned() {
             path: None,
             lines: Vec::new(),
             previous: None,
+            end: None,
         },
-        &json!({"path": null, "lines": [], "previous": null}),
+        &json!({"path": null, "lines": [], "previous": null, "end": null}),
     );
 }
 

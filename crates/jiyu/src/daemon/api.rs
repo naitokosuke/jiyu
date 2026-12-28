@@ -246,7 +246,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
             _ => not_allowed(),
         },
         LOG_FOLLOW_PATH => match method {
-            Method::GET => follow_log(api),
+            Method::GET => follow_log(api, req.uri().query()),
             _ => not_allowed(),
         },
         CHOICES_PATH => match method {
@@ -297,16 +297,13 @@ async fn ports_explanation(api: &Api) -> Option<String> {
 const LAST_LINES: usize = 200;
 
 async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
-    let lines = query
-        .into_iter()
-        .flat_map(|query| query.split('&'))
-        .find_map(|pair| pair.strip_prefix("lines=")?.parse::<usize>().ok())
-        .unwrap_or(LAST_LINES);
+    let lines = asked(query, "lines").unwrap_or(LAST_LINES);
     let Some(path) = api.own.log.clone() else {
         return json(&jiyu_api::Log {
             path: None,
             lines: Vec::new(),
             previous: None,
+            end: None,
         });
     };
     let read = tokio::task::spawn_blocking({
@@ -314,7 +311,7 @@ async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
         move || super::logfile::tail(&path, lines)
     })
     .await;
-    let (shown, _) = match read {
+    let (shown, end) = match read {
         Ok(Ok(read)) => read,
         Ok(Err(err)) => {
             tracing::warn!(%err, path = %path.display(), "the log could not be read");
@@ -327,14 +324,22 @@ async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
         path: Some(path.display().to_string()),
         previous: (shown.len() < lines && previous.exists()).then(|| previous.display().to_string()),
         lines: shown,
+        end: Some(end),
     })
 }
 
-fn follow_log(api: &Api) -> Response<Body> {
+fn asked<T: std::str::FromStr>(query: Option<&str>, name: &str) -> Option<T> {
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(key, value)| (key == name).then(|| value.parse().ok())?)
+}
+
+fn follow_log(api: &Api, query: Option<&str>) -> Response<Body> {
     let Some(path) = api.own.log.clone() else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let from = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let from = asked(query, "from").unwrap_or_else(|| std::fs::metadata(&path).map_or(0, |meta| meta.len()));
     let lines = super::logfile::follow(path, from).filter_map(|line| {
         let json = serde_json::to_string(&line).ok()?;
         Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
