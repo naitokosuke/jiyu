@@ -1105,6 +1105,43 @@ mod tests {
     }
 
     #[test]
+    fn a_key_of_the_other_kind_that_cannot_be_taken_away_is_named_and_leaves_no_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join(INTERMEDIATE_ENCLAVE_FILE);
+        fs::create_dir(&stuck).unwrap();
+
+        let err = generate_with_the_key_in_a_file(dir.path(), &["localhost"]).unwrap_err();
+        assert!(
+            matches!(&err, CaError::Io { path, .. } if *path == stuck),
+            "{err}"
+        );
+        assert!(!exists(dir.path()));
+    }
+
+    #[test]
+    fn a_ca_that_differs_in_either_certificate_is_another_ca() {
+        let dir = file_key_ca(&["localhost"]);
+        let other = file_key_ca(&["localhost"]);
+        let load = || Authority::load(dir.path()).unwrap();
+        let other = Authority::load(other.path()).unwrap();
+        let resolver = crate::resolver::Resolver::new(load(), "localhost", |_| true);
+        assert!(!resolver.adopt(load()));
+
+        let another_root = Authority {
+            root: other.root.clone(),
+            ..load()
+        };
+        assert!(resolver.adopt(another_root));
+        assert!(resolver.adopt(load()));
+
+        let another_intermediate = Authority {
+            intermediate: other.intermediate.clone(),
+            ..load()
+        };
+        assert!(resolver.adopt(another_intermediate));
+    }
+
+    #[test]
     fn renewing_replaces_the_ca_as_a_whole() {
         let dir = file_key_ca(&["localhost"]);
         let before = Authority::load(dir.path()).unwrap();
