@@ -32,12 +32,6 @@ pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 /// exited zero would leave nothing running — and zero is already spoken
 /// for, as what a daemon says when it has found itself in a crash loop and
 /// wants launchd to stop.
-/// cannot otherwise tell a handover from a panic, and reports it as `last
-/// exit code` for as long as the job is loaded. What keeps the handover
-/// out of jiyu's own count of crashes is not this, though — that count is
-/// of starts, not exits, and the daemon marks the start it is about to
-/// cause (`jiyu::daemon::starts::note_handover`). This is what anyone
-/// reading launchd rather than jiyu has to go on.
 ///
 /// A handover cannot be the crash loop it might be mistaken for: it
 /// happens only after the bundle has been rebuilt from the binary that

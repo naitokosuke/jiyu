@@ -1146,3 +1146,16 @@ async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
     second.answering(&machine).await;
     second.terminate().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_stopped_on_purpose_are_not_counted_as_crashes() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    for _ in 0..3 {
+        let mut daemon = Spawned::start(&machine);
+        daemon.answering(&machine).await;
+        let exit = daemon.terminate().await;
+        assert!(exit.success(), "{exit}\n{}", daemon.log());
+        assert!(!daemon.log().contains("jiyu crashed"), "{}", daemon.log());
+    }
+}
