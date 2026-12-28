@@ -797,11 +797,22 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
     assert_eq!(short.lines.len(), 3);
     assert!(short.previous.is_some_and(|p| p.ends_with("daemon.log.1")));
 
+    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(b"between\n").unwrap();
+    let mut got = Vec::new();
+    client::follow_log(&path, tail.end, |line| {
+        got.push(line);
+        false
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, ["between"], "written between the two requests");
+
     let follower = tokio::spawn({
         let path = path.clone();
         async move {
             let mut got = Vec::new();
-            client::follow_log(&path, |line| {
+            client::follow_log(&path, None, |line| {
                 got.push(line);
                 got.len() < 2
             })
@@ -810,7 +821,6 @@ async fn the_log_is_read_and_followed_through_the_daemon() {
             got
         }
     });
-    let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
     while !follower.is_finished() {
         file.write_all(b"four\nfive\n").unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -829,7 +839,7 @@ async fn a_daemon_without_a_log_file_says_so() {
     let log = client::log(&path, 10).await.unwrap();
     assert_eq!(log.path, None);
     assert!(log.lines.is_empty());
-    assert!(client::follow_log(&path, |_| true).await.is_err());
+    assert!(client::follow_log(&path, None, |_| true).await.is_err());
 
     daemon.stop().await;
 }

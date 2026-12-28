@@ -77,8 +77,14 @@ pub async fn log(socket: &Path, lines: usize) -> anyhow::Result<jiyu_api::Log> {
     get_json(socket, &format!("{}?lines={lines}", jiyu_api::LOG_PATH)).await
 }
 
-pub async fn follow_log(socket: &Path, on_line: impl FnMut(String) -> bool) -> anyhow::Result<()> {
-    stream(socket, jiyu_api::LOG_FOLLOW_PATH, parse_sse_block, on_line).await
+pub async fn follow_log(
+    socket: &Path,
+    from: Option<u64>,
+    on_line: impl FnMut(String) -> bool,
+) -> anyhow::Result<()> {
+    let path = jiyu_api::LOG_FOLLOW_PATH;
+    let path = from.map_or_else(|| path.to_owned(), |from| format!("{path}?from={from}"));
+    stream(socket, &path, parse_sse_block, on_line).await
 }
 
 async fn stream<T>(
@@ -325,7 +331,7 @@ mod tests {
         });
 
         let mut lines = Vec::new();
-        follow_log(&socket, |line| {
+        follow_log(&socket, None, |line| {
             lines.push(line);
             true
         })

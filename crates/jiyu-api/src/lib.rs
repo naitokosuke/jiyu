@@ -35,6 +35,7 @@ pub struct Log {
     pub path: Option<String>,
     pub lines: Vec<String>,
     pub previous: Option<String>,
+    pub end: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

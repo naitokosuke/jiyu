@@ -62,7 +62,7 @@ pub async fn run(follow: bool, lines: Option<usize>) -> anyhow::Result<ExitCode>
         eprintln!("{note}");
     }
     if follow {
-        crate::client::follow_log(&socket, |line| {
+        crate::client::follow_log(&socket, log.end, |line| {
             println!("{}", plain(&line));
             true
         })
