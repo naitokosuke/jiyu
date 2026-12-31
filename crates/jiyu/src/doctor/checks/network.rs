@@ -50,7 +50,7 @@ pub fn network_finding(lan: Option<bool>, servers: Option<&jiyu_api::Servers>) -
     }
     let mut detail = servers.network.as_ref().map_or_else(
         || "shared on the local network".to_owned(),
-        |network| crate::cli::shared_line(network, crate::daemon::starts::now()),
+        |network| crate::cli::shared_line(network, crate::elapsed::now()),
     );
     for server in &servers.running {
         if let Some(url) = &server.network_url {
