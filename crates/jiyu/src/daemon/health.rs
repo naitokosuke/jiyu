@@ -46,16 +46,30 @@ async fn watch_trust(
                 }
             }
         }
-        let root = root.clone();
-        let check = match tokio::task::spawn_blocking(move || ask(&root)).await {
+        let asked = root.clone();
+        let check = match tokio::task::spawn_blocking(move || ask(&asked)).await {
             Ok(Ok(true)) => Check::Ok,
-            Ok(Ok(false)) => failing("browsers do not trust jiyu's root CA and will warn"),
+            Ok(Ok(false)) => not_trusted(jiyu_platform::trust::is_supported(), &root),
             Ok(Err(err)) => failing(&format!("checking trust failed: {err}")),
             Err(err) => failing(&format!("checking trust failed: {err}")),
         };
         let registers = config.borrow().trust;
         if !report_trust(&core, registers, check).await {
             return;
+        }
+    }
+}
+
+fn not_trusted(supported: bool, root: &Path) -> Check {
+    if supported {
+        failing("browsers do not trust jiyu's root CA and will warn")
+    } else {
+        Check::TurnedOff {
+            cause: format!(
+                "this OS has no trust store jiyu can register with; {} is the root to take to the \
+                 clients that need it",
+                root.display()
+            ),
         }
     }
 }
@@ -288,6 +302,16 @@ mod tests {
             "checked after {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn an_os_without_a_trust_store_is_not_sent_to_jiyu_trust() {
+        let root = Path::new("/data/ca/root.pem");
+        assert!(matches!(not_trusted(true, root), Check::Failing { .. }));
+        let Check::TurnedOff { cause } = not_trusted(false, root) else {
+            panic!("nothing jiyu can fix is not a failure");
+        };
+        assert!(cause.contains("/data/ca/root.pem"), "{cause}");
     }
 
     #[tokio::test]
