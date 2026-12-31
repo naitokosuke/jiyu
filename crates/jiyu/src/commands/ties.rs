@@ -111,9 +111,7 @@ async fn ties() -> anyhow::Result<crate::registered::Ports> {
     let socket = jiyu_platform::paths::control_socket()?;
     let asked = async {
         let ports = client::ports(&socket).await?;
-        Ok(crate::registered::Ports {
-            ports: ports.into_iter().map(Into::into).collect(),
-        })
+        Ok(crate::registered::Ports { ports })
     };
     client::or_offline(asked, || Ok(crate::registered::load())).await
 }
@@ -124,7 +122,7 @@ async fn change_ties(change: jiyu_api::PortChange) -> anyhow::Result<Vec<jiyu_ap
         let mut ports = crate::registered::load();
         ports.apply(change.clone());
         crate::registered::save(&ports)?;
-        Ok(jiyu_core::state::tied(&ports))
+        Ok(ports.ports)
     })
     .await
 }
