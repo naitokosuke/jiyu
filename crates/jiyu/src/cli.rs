@@ -39,7 +39,7 @@ pub fn shared_line(network: &jiyu_api::Network, now: u64) -> String {
             line,
             " (the address was {} until {})",
             changed.from.join(", "),
-            crate::daemon::starts::ago(now.saturating_sub(changed.at))
+            crate::elapsed::ago(now.saturating_sub(changed.at))
         );
     }
     line

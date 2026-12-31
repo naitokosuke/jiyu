@@ -11,7 +11,7 @@ pub mod runtimes;
 
 pub use hook::{
     Installed, Removed, install, is_installed, managed, not_sourced, shells_in_use, startup_file,
-    startup_line, uninstall,
+    startup_line, uninstall, without_hook,
 };
 pub use runtimes::{Runtime, runtimes};
 
@@ -238,7 +238,7 @@ pub fn repo_roots(records: &[Record]) -> Vec<PathBuf> {
                 .clone()
                 .unwrap_or_else(|| r.key.place.dir.clone())
         })
-        .filter(|root| root.parent().is_some())
+        .filter(|root| root.parent().is_some() && !root.as_os_str().as_encoded_bytes().contains(&b'\n'))
         .collect();
     roots.sort();
     roots.dedup();
@@ -637,6 +637,21 @@ mod tests {
     }
 
     #[test]
+    fn a_root_that_would_be_read_back_as_two_lines_is_left_out() {
+        let data = tempfile::tempdir().unwrap();
+        let files = Files::new(data.path());
+        files
+            .write_repos(&[
+                record(None, "/tmp/site\n/Users"),
+                record(Some("/src/shop"), "/src/shop/apps/web"),
+            ])
+            .unwrap();
+        assert_eq!(fs::read_to_string(&files.repos).unwrap(), "/src/shop\n");
+        assert!(!files.assigned_url_in(Path::new("/Users/someone/work")));
+        assert!(!files.assigned_url_in(Path::new("/tmp/site")));
+    }
+
+    #[test]
     fn the_repositories_written_are_the_ones_a_shell_finds_itself_in() {
         let data = tempfile::tempdir().unwrap();
         let files = Files::new(data.path());
@@ -740,7 +755,7 @@ mod tests {
         let files = Files::new(tmp.path());
         assert!(!files.assigned_url_in(Path::new("/src/shop")));
         fs::create_dir_all(&files.dir).unwrap();
-        fs::write(&files.repos, "/src/shop\n/tmp/site\n").unwrap();
+        fs::write(&files.repos, "  \n/src/shop\n\n/tmp/site\n").unwrap();
         assert!(files.assigned_url_in(Path::new("/src/shop")));
         assert!(files.assigned_url_in(Path::new("/src/shop/apps/web")));
         assert!(files.assigned_url_in(Path::new("/tmp/site")));

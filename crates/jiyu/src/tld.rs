@@ -1,6 +1,20 @@
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
 
 pub use jiyu_core::tld::Tld;
+
+pub const DNS_PORT: u16 = 8453;
+
+pub fn resolves(tld: &str) -> bool {
+    let resolved: Vec<_> = (format!("jiyu-doctor.{tld}"), 443)
+        .to_socket_addrs()
+        .map_or_default(std::iter::Iterator::collect);
+    this_machine_alone(&resolved)
+}
+
+fn this_machine_alone(addrs: &[SocketAddr]) -> bool {
+    !addrs.is_empty() && addrs.iter().all(|addr| addr.ip().is_loopback())
+}
 
 pub fn configured() -> Tld {
     let Ok(dir) = crate::config::dir() else {
@@ -61,6 +75,17 @@ mod tests {
 
     fn test() -> Tld {
         "test".parse().unwrap()
+    }
+
+    #[test]
+    fn names_resolve_only_when_every_address_is_this_machine() {
+        let addrs = |ips: &[&str]| -> Vec<SocketAddr> {
+            let addr = |ip: &&str| SocketAddr::new(ip.parse().unwrap(), 443);
+            ips.iter().map(addr).collect()
+        };
+        assert!(this_machine_alone(&addrs(&["127.0.0.1", "::1"])));
+        assert!(!this_machine_alone(&addrs(&["127.0.0.1", "192.0.2.1"])));
+        assert!(!this_machine_alone(&[]));
     }
 
     #[test]
