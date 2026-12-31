@@ -285,6 +285,14 @@ pub fn is_installed(home: &Path, shell: Shell) -> bool {
     read(&startup_file(home, shell)).is_ok_and(|bytes| bytes.is_some_and(|b| holds_marker(&b)))
 }
 
+pub fn without_hook(home: &Path, shells: &[Shell]) -> Vec<Shell> {
+    shells
+        .iter()
+        .copied()
+        .filter(|shell| !is_installed(home, *shell))
+        .collect()
+}
+
 pub fn install(files: &Files, home: &Path, shell: Shell) -> anyhow::Result<Installed> {
     let path = startup_file(home, shell);
     let mut bytes = read(&path)

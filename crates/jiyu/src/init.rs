@@ -296,11 +296,7 @@ fn shell_hook_step(ask: &Asker, home: &Path) -> anyhow::Result<bool> {
         );
         return Ok(false);
     }
-    let missing: Vec<_> = shells
-        .iter()
-        .copied()
-        .filter(|s| !ssr::is_installed(home, *s))
-        .collect();
+    let missing = ssr::without_hook(home, &shells);
     if missing.is_empty() {
         Choices::set(&[Item::ShellHook], false)?;
         println!("✓ Dev servers started from your shells trust jiyu's CA for SSR.");
