@@ -759,7 +759,11 @@ fn doctor_says_a_ca_turned_off_in_the_config_is_not_registered() {
             .unwrap_or_else(|| panic!("{ran:?}"))
     };
     let said = trust();
-    assert_ne!(said["state"], "declined", "{said}");
+    assert_eq!(
+        said["state"] == "declined",
+        !jiyu_platform::trust::is_supported(),
+        "{said}"
+    );
 
     let config = machine.home.join(".config/jiyu");
     std::fs::create_dir_all(&config).unwrap();

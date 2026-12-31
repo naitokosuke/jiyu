@@ -123,6 +123,12 @@ mod tests {
         assert!(!finding.detail.contains("sudo"), "{}", finding.detail);
         assert!(finding.detail.contains("no trust store"), "{}", finding.detail);
         assert!(finding.detail.contains("/data/ca/root.pem"), "{}", finding.detail);
+
+        let unfixable = trust_finding(false, None, None, false, root, State::Declined);
+        let said = crate::doctor::report(&[unfixable]);
+        assert!(said.starts_with("- Trust"), "{said}");
+        assert!(said.contains("no trust store"), "{said}");
+        assert!(!said.contains("turned this down"), "{said}");
     }
 
     #[test]
