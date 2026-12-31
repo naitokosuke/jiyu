@@ -27,6 +27,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - The fallback HTTP port and the ports held for a unified origin answer a `Host` outside jiyu's TLD without listing the running names ([#506](https://github.com/naitokosuke/jiyu/pull/506)).
 - On Linux, `jiyu init` runs `setcap` from a fixed system path instead of whichever `setcap` the `PATH` names first, and says where it looked when there is none ([#1070](https://github.com/naitokosuke/jiyu/issues/1070)).
 - Turning LAN sharing off closes the connections other devices already had open ([#486](https://github.com/naitokosuke/jiyu/pull/486)).
+- `jiyu port` and the notes of `jiyu ls` escape control and hidden characters in process names and command lines, as the rest of the output does ([#1074](https://github.com/naitokosuke/jiyu/issues/1074)).
 - On Linux, where jiyu has no trust store to register with, `jiyu ls` no longer starts with a hint to run `jiyu trust` ([#1033](https://github.com/naitokosuke/jiyu/issues/1033)).
 - A directory whose path contains a line break is left out of the list the shell hook reads, instead of being read back as two directories ([#1075](https://github.com/naitokosuke/jiyu/issues/1075)).
 - On Linux, `jiyu doctor` no longer exits 1 only because the OS has no trust store jiyu can register with; the `Trust` and `Clients` rows are shown as not jiyu's to fix ([#1039](https://github.com/naitokosuke/jiyu/issues/1039)).

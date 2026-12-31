@@ -82,7 +82,7 @@ pub fn actor(
     tld: jiyu_core::tld::Tld,
 ) -> (Handles, impl Future<Output = ()> + Send + 'static) {
     let (tx, rx) = mpsc::channel(256);
-    let state = State::new(registry, health, ports, approvals, alive).with_tld(tld);
+    let state = State::new(registry, health, ports, approvals, crate::runmark::alive).with_tld(tld);
     let routes = jiyu_proxy::routes::shared(state.routes());
     let (view_tx, view) = watch::channel(Arc::new(state.view()));
     let (records_tx, records) = watch::channel(state.registry().table().kept_records());
@@ -204,10 +204,6 @@ impl Publish {
     }
 }
 
-pub(super) fn alive(process: Process) -> bool {
-    jiyu_platform::listen::started_at(process.pid) == Some(process.started_at)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -258,18 +254,6 @@ mod tests {
             }),
             announce: true,
         }
-    }
-
-    #[test]
-    fn a_process_is_alive_only_while_its_own_start_time_answers() {
-        let pid = std::process::id();
-        let started_at = jiyu_platform::listen::started_at(pid).expect("this process runs");
-        assert!(alive(Process { pid, started_at }));
-        let before = Process {
-            pid,
-            started_at: started_at - 1,
-        };
-        assert!(!alive(before), "another process has the pid now");
     }
 
     #[test]
