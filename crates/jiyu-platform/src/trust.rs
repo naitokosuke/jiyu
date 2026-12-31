@@ -333,7 +333,7 @@ fn verify_command(root: &Path) -> Command {
 }
 
 fn register_command(root: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(crate::SUDO);
     command
         .arg("/usr/bin/security")
         .arg("add-trusted-cert")
@@ -343,7 +343,7 @@ fn register_command(root: &Path) -> Command {
 }
 
 fn untrust_command() -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(crate::SUDO);
     command
         .arg("/usr/bin/security")
         .arg("remove-trusted-cert")
@@ -353,7 +353,7 @@ fn untrust_command() -> Command {
 }
 
 fn delete_command(hash: &str) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(crate::SUDO);
     command
         .arg("/usr/bin/security")
         .arg(DELETE)

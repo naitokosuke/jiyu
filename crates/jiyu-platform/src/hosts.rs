@@ -3,6 +3,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::SUDO;
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostsError {
     #[error("reading {0}: {1}")]
@@ -32,8 +34,6 @@ pub const PATH: &str = "/etc/hosts";
 pub const MARK: &str = "# added by jiyu hosts add";
 
 const ADDRESSES: [&str; 2] = ["127.0.0.1", "::1"];
-
-const SUDO: &str = "/usr/bin/sudo";
 
 const SH: &str = "/bin/sh";
 

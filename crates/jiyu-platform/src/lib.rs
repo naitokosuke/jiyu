@@ -134,10 +134,12 @@ pub(crate) fn unescape_xml(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+pub(crate) const SUDO: &str = "/usr/bin/sudo";
+
 pub(crate) const TEE: &str = "/usr/bin/tee";
 
 pub(crate) fn sudo_tee(path: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(SUDO);
     command.arg(TEE).arg(path);
     command
 }
