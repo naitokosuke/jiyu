@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::UdpSocket;
 
-pub const PORT: u16 = 8453;
+use crate::tld::DNS_PORT;
 
 const TTL: u32 = 60;
 
@@ -24,7 +24,7 @@ const NOTIMP: u16 = 4;
 const REFUSED: u16 = 5;
 
 pub fn addr() -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT)
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DNS_PORT)
 }
 
 pub enum Started {
@@ -34,7 +34,7 @@ pub enum Started {
 }
 
 pub async fn start(tld: &'static str) -> Started {
-    if !jiyu_platform::resolver::points_at(tld, PORT) {
+    if !jiyu_platform::resolver::points_at(tld, DNS_PORT) {
         tracing::debug!(
             tld,
             file = %jiyu_platform::resolver::path(tld).display(),
@@ -51,7 +51,7 @@ pub async fn start(tld: &'static str) -> Started {
             tracing::error!(
                 addr = %addr(), %err,
                 "jiyu's DNS could not listen, so *.{tld} resolves only in browsers that do it themselves; \
-                 `lsof -nP -iUDP:{PORT}` names a program that holds the port, and `jiyu doctor` checks name resolution"
+                 `lsof -nP -iUDP:{DNS_PORT}` names a program that holds the port, and `jiyu doctor` checks name resolution"
             );
             Started::Failed(err.to_string())
         }
@@ -385,8 +385,8 @@ mod tests {
     #[test]
     fn it_answers_on_loopback_at_the_port_the_resolver_file_names() {
         assert!(addr().ip().is_loopback());
-        assert_eq!(addr().port(), PORT);
-        assert!(jiyu_platform::resolver::contents("localhost", PORT).contains(&PORT.to_string()));
+        assert_eq!(addr().port(), DNS_PORT);
+        assert!(jiyu_platform::resolver::contents("localhost", DNS_PORT).contains(&DNS_PORT.to_string()));
     }
 }
 

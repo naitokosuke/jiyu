@@ -114,6 +114,16 @@ pub fn page(host: &str, situation: Situation, running: &[String], version: u64) 
         ],
     );
 
+    document(
+        status,
+        html,
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+    )
+}
+
+const WITHOUT_SCRIPTS: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+
+fn document(status: StatusCode, html: String, content_security_policy: &'static str) -> Response<Body> {
     let mut res = Response::new(full(html));
     *res.status_mut() = status;
     let headers = res.headers_mut();
@@ -125,9 +135,7 @@ pub fn page(host: &str, situation: Situation, running: &[String], version: u64) 
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
-        ),
+        HeaderValue::from_static(content_security_policy),
     );
     res
 }
@@ -142,19 +150,7 @@ pub fn reserved_port(port: u16, project: &str, running: &[String]) -> Response<B
             ("{list}", &list_of(running)),
         ],
     );
-    let mut res = Response::new(full(html));
-    let headers = res.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
-    );
-    res
+    document(StatusCode::OK, html, WITHOUT_SCRIPTS)
 }
 
 pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, String)]>) -> Response<Body> {
@@ -190,19 +186,9 @@ pub fn choose_worktree(port: u16, urls: &[String], posted: Option<&[(String, Str
             ("{list}", &list),
         ],
     );
-    let mut res = Response::new(full(html));
-    let headers = res.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
-    );
+    let mut res = document(StatusCode::OK, html, WITHOUT_SCRIPTS);
+    res.headers_mut()
+        .insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     res
 }
 
@@ -231,20 +217,11 @@ fn list_of(running: &[String]) -> String {
 }
 
 pub fn rejected(host: &str, rejection: crate::compat::Rejection) -> Response<Body> {
-    let mut res = Response::new(full(rejected_html(host, rejection)));
-    *res.status_mut() = StatusCode::FORBIDDEN;
-    let headers = res.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
-    );
-    res
+    document(
+        StatusCode::FORBIDDEN,
+        rejected_html(host, rejection),
+        WITHOUT_SCRIPTS,
+    )
 }
 
 pub fn events(routes: SharedRoutes, host: String, waiting: Waiting) -> Response<Body> {

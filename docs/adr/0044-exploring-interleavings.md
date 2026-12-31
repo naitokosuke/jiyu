@@ -139,7 +139,7 @@ TLA+ の TLC や Apalache が持つ時相論理の検査は失います。
 * `jiyu run` に約束した行は、`Reclaim` と `make_room` が回収するおそれがあります (`crates/jiyu-core/src/registry.rs` の `reclaim`、`crates/jiyu-core/src/table.rs` の `make_room`)。
   `Reclaim` の側は、探索が反例を出し、直しました (下の「コアの探索の実装」)。
   `make_room` は名前表が 500 行で埋まるまで動かないため、この範囲では届きません。
-* 入れ替えと取り直しが同じデーモンで重なると、計画した起動の印が一つしかないため、一方が計画していない起動に数えられます (`crates/jiyu/src/daemon/starts.rs`)。
+* 入れ替えと取り直しが同じデーモンで重なると、計画した起動の印が一つしかないため、一方が計画していない起動に数えられます (`crates/jiyu/src/starts.rs`)。
 
 ## コアの探索の実装
 

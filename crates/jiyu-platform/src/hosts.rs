@@ -44,6 +44,8 @@ const LINK: i32 = 4;
 const ATTEMPTS: usize = 5;
 
 const REPLACE: &str = r#"set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 hosts=$1
 expected=$2
 tmp=$(mktemp "$hosts.jiyu.XXXXXX")
@@ -471,6 +473,35 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o640);
+        assert_eq!(entries(dir.path()), ["hosts"]);
+    }
+
+    #[test]
+    fn replacing_runs_the_systems_tools_whatever_the_callers_path_holds() {
+        let (dir, hosts) = file(THEIRS);
+        let planted = tempfile::tempdir().expect("a temporary directory");
+        let ran = planted.path().join("ran");
+        for tool in ["mktemp", "cp", "chmod", "cat", "sync", "cmp", "mv", "rm"] {
+            let path = planted.path().join(tool);
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\necho {tool} >> \"{}\"\n", ran.display()),
+            )
+            .expect("planting a tool");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("making it executable");
+        }
+        let mut expected = tempfile::NamedTempFile::new().expect("a temporary file");
+        expected
+            .write_all(THEIRS.as_bytes())
+            .expect("writing what was read");
+        let mut command = hosts.replace_command(expected.path());
+        command.env("PATH", planted.path());
+
+        let status = crate::feed(&mut command, b"new\n").expect("running the script");
+        assert_eq!(hosts.replaced(status).expect("replacing"), Replaced::Done);
+        assert_eq!(text(&hosts), "new\n");
+        assert!(!ran.exists(), "{:?}", std::fs::read_to_string(&ran));
         assert_eq!(entries(dir.path()), ["hosts"]);
     }
 

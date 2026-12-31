@@ -21,7 +21,6 @@ pub mod records;
 pub mod reserve;
 pub mod retake;
 pub mod rotate;
-pub mod starts;
 pub mod state;
 pub mod tasks;
 pub mod upgrade;
@@ -36,14 +35,14 @@ pub async fn run() -> anyhow::Result<u8> {
         Err(err) if err.is::<api::AlreadyRunning>() => return Err(err),
         bound => bound,
     };
-    if let Some(crashing) = starts::record() {
+    if let Some(crashing) = crate::starts::record() {
         tracing::error!(
             starts = crashing.starts,
             within_seconds = crashing.within,
             "jiyu crashed {} times in {}, so it is not starting again; what went wrong is above \
              in this log, `jiyu doctor` says the same, and `jiyu daemon start` tries again",
             crashing.starts,
-            starts::seconds(crashing.within),
+            crate::elapsed::seconds(crashing.within),
         );
         return Ok(0);
     }
@@ -307,7 +306,7 @@ pub async fn run() -> anyhow::Result<u8> {
             own: Own {
                 log: started_at_login.then(crate::logs::path).transpose()?,
                 ports_explanation: (started_at_login && cfg!(target_os = "macos"))
-                    .then_some(crate::doctor::ports::explanation),
+                    .then_some(crate::standard_ports::explanation),
                 reserved,
                 network: Some(network),
                 browser_proxy: Some(browser_proxy),
@@ -335,7 +334,7 @@ pub async fn run() -> anyhow::Result<u8> {
         anyhow::bail!("the daemon's task {:?} {how}", ended.name);
     }
     served?;
-    starts::note_planned_exit();
+    crate::starts::note_planned_exit();
     if !handover.wanted() {
         return Ok(0);
     }
@@ -410,7 +409,7 @@ fn ports_cause(taken: &listeners::Taken, ports: &crate::config::Ports, by_servic
         None
     };
     let holders = if kind == Some(std::io::ErrorKind::AddrInUse) {
-        crate::doctor::ports::held_by_this_user()
+        crate::standard_ports::held_by_this_user()
     } else {
         None
     };
