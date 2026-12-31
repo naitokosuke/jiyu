@@ -27,6 +27,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - On Linux, where jiyu has no trust store to register with, `jiyu ls` no longer starts with a hint to run `jiyu trust` ([#1033](https://github.com/naitokosuke/jiyu/issues/1033)).
 - On Linux, `jiyu doctor` no longer exits 1 only because the OS has no trust store jiyu can register with; the `Trust` and `Clients` rows are shown as not jiyu's to fix ([#1039](https://github.com/naitokosuke/jiyu/issues/1039)).
 - A dev server that serves HTTPS with an X.509 v1 certificate, which `openssl req -x509` on macOS makes when no extension is asked for, gets a URL instead of being listed as not answering with HTTP ([#1041](https://github.com/naitokosuke/jiyu/issues/1041)).
+- `jiyu init` lists the dev servers that were already running even when it asks nothing after it starts the daemon, as with `--yes`; it gives the daemon three seconds for its first look ([#1043](https://github.com/naitokosuke/jiyu/issues/1043)).
 - Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).
 - The daemon no longer exits right after it starts because the interception task returned once it was listening ([#645](https://github.com/naitokosuke/jiyu/pull/645)).
 
