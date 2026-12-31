@@ -25,7 +25,7 @@ OS との接点のうち、次のものだけは OS に標準で入っている�
 
 `jiyu browser` は、利用者の手元にある Chrome とその派生を起動します ([ADR 0013](0013-browser-scoped-proxy-intercept.md)、[ADR 0039](0039-chromium-profile-for-interception.md))。
 
-Git 情報の取得には、libgit2 バインディングの git2 ではなく、純 Rust の gix を使用します。
+Git 情報は、libgit2 のバインディングの git2 も純 Rust の gix も使わず、`.git` の中のファイルを直接読みます ([依存の見直し](../tech-notes/dependencies-2026-09.md))。
 
 ## 帰結
 

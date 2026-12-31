@@ -1,5 +1,3 @@
-//! What one round of detection costs, and what the table costs, at the
-//! sizes the requirements name: 50 dev servers running and 500 URLs kept.
 #![allow(clippy::print_stdout, reason = "the timings are the point")]
 
 use std::net::TcpListener;

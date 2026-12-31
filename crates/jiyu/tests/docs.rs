@@ -1,23 +1,10 @@
-//! The documents and the code are one list (docs/design/README.md,
-//! 文書とコードの一致).
-//!
-//! What the requirements and the guide say the user can type, can write
-//! in a settings file, can run in the playground, and can run jiyu on is
-//! read out of clap, out of the settings types, out of `playground/` and
-//! out of the verification records, and the two sides are compared. A
-//! change to one side alone fails here, which is the point: a flag that
-//! reached the binary and not the guide, or a guide that promised a
-//! command the binary turned away, is what this replaces.
-//!
-//! Each test says every mismatch it found, not the first, so that one run
-//! is enough to see what to change.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use clap::CommandFactory;
+use jiyu::approval::{self, Approvals};
 use jiyu::args::Cli;
-use jiyu::config::{Config, Project, ProjectConfig};
+use jiyu::config::{Config, Project};
 use jiyu_core::rewrite::Rewrite;
 use jiyu_core::unknown::Unknown;
 
@@ -77,9 +64,6 @@ fn assert_none(what: &str, mismatches: &[String]) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The CLI
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Documented {
     path: Vec<String>,
@@ -130,7 +114,6 @@ fn parse_heading(heading: &str, built: bool) -> Vec<Documented> {
         let path = if let Some(("jiyu", rest)) = words.split_first().map(|(w, r)| (w.as_str(), r)) {
             rest.iter().filter(|w| !w.starts_with('<')).cloned().collect()
         } else {
-            // An alternative for the last word of the previous command.
             let previous = commands.last().expect("an alternative before any command");
             let mut path = previous.path.clone();
             path.pop();
@@ -226,7 +209,6 @@ impl BuiltFlag {
 fn built() -> Vec<Built> {
     fn walk(command: &clap::Command, path: &[String], out: &mut Vec<Built>) {
         for sub in command.get_subcommands() {
-            // `help` is clap's own, added to every level.
             if sub.is_hide_set() || sub.get_name() == "help" {
                 continue;
             }
@@ -613,17 +595,14 @@ fn a_readme_command_is_checked_against_clap() {
 fn the_readme_installs_jiyu_before_it_runs_jiyu_init() {
     let readme = read(README);
     let install = readme
-        .find("install.sh | sh")
-        .expect("README.md shows the install script");
+        .find("cargo install --locked --path crates/jiyu")
+        .expect("README.md shows how to build jiyu from source");
     let init = readme.find("jiyu init").expect("README.md names `jiyu init`");
     assert!(
         install < init,
         "README.md names `jiyu init` before it shows how to install jiyu"
     );
 }
-
-// ---------------------------------------------------------------------------
-// The settings files
 
 fn key_paths(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
     match value {
@@ -725,6 +704,23 @@ fn the_global_settings_are_what_the_guide_writes() {
     assert_none("the global settings and the guide", &mismatches);
 }
 
+fn project_value(text: &str) -> toml::Value {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("jiyu.toml"), text).unwrap();
+    let mut approvals = Approvals::default();
+    approvals.approve(approval::read(dir.path()).expect("a project file").project, 1);
+    let approved = approval::approved(&approvals, dir.path()).expect("approved as it reads");
+    let mut value = toml::Value::try_from(jiyu::config::project_config(dir.path()))
+        .expect("the project settings serialize");
+    let toml::Value::Table(gated) =
+        toml::Value::try_from(approved.settings()).expect("the approved settings serialize")
+    else {
+        panic!("the approved settings are a table");
+    };
+    value.as_table_mut().expect("a table").extend(gated);
+    value
+}
+
 #[test]
 fn the_project_settings_are_what_the_guide_lists() {
     let guide = read(PROJECT_CONFIG_GUIDE);
@@ -734,7 +730,7 @@ fn the_project_settings_are_what_the_guide_lists() {
         .step_by(2)
         .map(|code| code.trim_matches(|c| c == '[' || c == ']').to_owned())
         .collect();
-    let value = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let value = project_value("");
     let read: BTreeSet<String> = value.as_table().expect("a table").keys().cloned().collect();
     let mut mismatches = Vec::new();
     for key in read.difference(&listed) {
@@ -865,7 +861,10 @@ fn the_ports_left_out_without_a_setting_are_the_code() {
     }
     let written = numbers_after(&guide, "OS が選んだポート (");
     let ephemeral = jiyu_core::judge::EPHEMERAL_PORTS;
-    if written != [*ephemeral.start(), *ephemeral.end()] {
+    if !written
+        .windows(2)
+        .any(|pair| pair == [*ephemeral.start(), *ephemeral.end()])
+    {
         mismatches.push(format!(
             "{CONFIG_GUIDE} writes the ports the OS picks as {written:?}, and the code has {ephemeral:?}"
         ));
@@ -890,7 +889,7 @@ fn project_sample(key: &str) -> Option<&'static str> {
 #[test]
 fn the_project_settings_that_need_approval_are_what_the_guide_says() {
     let guide = read(PROJECT_CONFIG_GUIDE);
-    let default = toml::Value::try_from(ProjectConfig::default()).expect("the project settings serialize");
+    let default = project_value("");
     let mut mismatches = Vec::new();
     for line in section(&guide, 2, "いま書ける項目")
         .lines()
@@ -908,15 +907,14 @@ fn the_project_settings_that_need_approval_are_what_the_guide_says() {
             ));
             continue;
         };
-        let project: ProjectConfig = toml::from_str(sample).expect("a sample reads as a project file");
-        let value = toml::Value::try_from(&project).expect("the project settings serialize");
+        let value = project_value(sample);
         assert_ne!(
             value.get(&key),
             default.get(&key),
             "the sample of `{key}` sets nothing"
         );
         let said = line.contains("承認が要る");
-        if project.needs_approval() != said {
+        if approval::needs_approval(Path::new("jiyu.toml"), sample) != said {
             mismatches.push(format!(
                 "{PROJECT_CONFIG_GUIDE} says `{key}` {} approval, and it {}",
                 if said { "needs" } else { "needs no" },
@@ -929,9 +927,6 @@ fn the_project_settings_that_need_approval_are_what_the_guide_says() {
         &mismatches,
     );
 }
-
-// ---------------------------------------------------------------------------
-// The frameworks
 
 const VERIFIED: &[(&str, &[&str])] = &[
     ("Vite", &["node/apps/web"]),
@@ -982,8 +977,6 @@ fn the_verified_frameworks_are_the_playground() {
         .lines()
         .filter_map(|line| line.strip_prefix("* "))
         .map(|item| {
-            // An item is a sentence that names what was verified first: "Nuxt (4.5.2) では、…",
-            // "Rust、Go、Ruby、Python の標準的な HTTP サーバーでは、…", "…の読み込み直しも確認しました。"
             let end = [" (", "では", "は、", "も確認"]
                 .iter()
                 .filter_map(|mark| item.find(mark))
@@ -1023,9 +1016,6 @@ fn the_verified_frameworks_are_the_playground() {
     }
     assert_none("the verified frameworks and the playground", &mismatches);
 }
-
-// ---------------------------------------------------------------------------
-// Compatibility
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Machine {

@@ -1,10 +1,3 @@
-//! The route snapshot: which host goes to which dev server.
-//!
-//! This is state the core owns and the proxy reads, so it lives with the
-//! rest of the state rather than in the crate that reads it. How the
-//! snapshot is handed over — the swap and the waking of waiters — belongs
-//! to the proxy, which does it on every request.
-
 use std::collections::HashMap;
 
 use crate::server::Upstream;
@@ -15,9 +8,6 @@ pub enum Route {
     Stopped,
 }
 
-/// An immutable table from host name to route. The core builds a new one on
-/// every change and publishes it whole; the proxy reads it without locking
-/// on every request (docs/design/README.md).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
     hosts: HashMap<String, Route>,
@@ -40,7 +30,6 @@ impl Routes {
         &self.running
     }
 
-    /// Running and stopped alike, in no order.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         self.hosts.keys().map(String::as_str)
     }

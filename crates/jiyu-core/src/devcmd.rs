@@ -1,14 +1,3 @@
-//! Registered dev server commands (ADR 0023).
-//!
-//! A listening process is a dev server when it, or one of its ancestors,
-//! was started by a registered command. The registered commands are the
-//! presets jiyu ships, less the ones turned off, plus the user's own.
-
-/// Commands jiyu registers from the start. Each is verified by starting a
-/// real dev server with it through jiyu (ADR 0014).
-/// A preset is jiyu deciding for everyone that a command means "this is a
-/// dev server", so it holds only commands that are the standard way to run
-/// a dev server in their ecosystem and are not plausibly anything else.
 pub const PRESETS: &[&str] = &[
     "vp run dev",
     "pnpm dev",
@@ -34,13 +23,25 @@ pub const PRESETS: &[&str] = &[
     "php artisan serve",
 ];
 
-/// Commands that are a dev server only when nothing but options follow:
-/// `vite` and `vite --port 5174` are, `vite build` and `vite preview` are not.
 const ONLY_OPTIONS_FOLLOW: &[&str] = &["vite"];
 
 const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "deno", "python"];
 
 const NOT_FOLLOWED_BY_A_SCRIPT: &[&str] = &["-m", "-c"];
+
+const NODE_OPTIONS_WITH_A_VALUE: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+];
+
+const BUN_OPTIONS_WITH_A_VALUE: &[&str] = &["-r", "--preload", "--require", "--import"];
+
+const PYTHON_OPTIONS_WITH_A_VALUE: &[&str] = &["-W", "-X"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Command {
@@ -79,10 +80,6 @@ impl DevCommands {
         self.find_at(lineage).map(|(_, text)| text)
     }
 
-    /// Which process it was is what says where the user started this server:
-    /// `php artisan serve` runs in the project and puts the process that
-    /// listens in `public/`, and only the ancestor that matched knows the
-    /// directory the user chose (#147).
     pub fn find_at<'a>(&'a self, lineage: &[Vec<String>]) -> Option<(usize, &'a str)> {
         lineage.iter().enumerate().find_map(|(step, argv)| {
             let argv = normalize(argv);
@@ -144,31 +141,57 @@ fn normalize(argv: &[String]) -> Vec<String> {
     let Some((first, rest)) = argv.split_first() else {
         return Vec::new();
     };
-    std::iter::once(program_name(first))
-        .chain(rest.iter().cloned())
-        .collect()
+    let program = program_name(first);
+    let after = after_runtime_options(&program, rest);
+    let rest = if SCRIPT_RUNTIMES.contains(&program.as_str())
+        && after
+            .first()
+            .is_some_and(|word| NOT_FOLLOWED_BY_A_SCRIPT.contains(&word.as_str()))
+    {
+        after
+    } else {
+        rest
+    };
+    std::iter::once(program).chain(rest.iter().cloned()).collect()
 }
 
-/// `node /path/to/pnpm.cjs dev` is `pnpm dev` and
-/// `python /path/to/bin/uvicorn main:app` is `uvicorn main:app`. `None`
-/// when the command line is not that, so the caller keeps what it had.
 pub fn folded_script(argv: &[String]) -> Option<Vec<String>> {
     let (first, rest) = argv.split_first()?;
-    if !SCRIPT_RUNTIMES.contains(&program_name(first).as_str()) {
+    let runtime = program_name(first);
+    if !SCRIPT_RUNTIMES.contains(&runtime.as_str()) {
         return None;
     }
-    let mut rest = rest.iter().skip_while(|word| is_runtime_option(word));
-    let script = rest.next().filter(|word| is_script(word))?;
+    let (script, rest) = after_runtime_options(&runtime, rest).split_first()?;
+    if !is_script(script) {
+        return None;
+    }
     Some(
         std::iter::once(script_name(script))
-            .chain(rest.cloned())
+            .chain(rest.iter().cloned())
             .collect(),
     )
 }
 
-/// A command line as `jiyu ls --all` shows it, which is also what an ignore
-/// pattern is looked for in (ADR 0028): the program by its file name, and a
-/// script a runtime runs by the script's name.
+fn after_runtime_options<'a>(runtime: &str, words: &'a [String]) -> &'a [String] {
+    let mut at = 0;
+    while let Some(word) = words.get(at)
+        && is_runtime_option(word)
+    {
+        at += if takes_a_value(runtime, word) { 2 } else { 1 };
+    }
+    words.get(at..).unwrap_or_default()
+}
+
+fn takes_a_value(runtime: &str, option: &str) -> bool {
+    let with_a_value = match runtime {
+        "node" => NODE_OPTIONS_WITH_A_VALUE,
+        "bun" => BUN_OPTIONS_WITH_A_VALUE,
+        "python" => PYTHON_OPTIONS_WITH_A_VALUE,
+        _ => &[],
+    };
+    with_a_value.contains(&option)
+}
+
 pub fn shown(argv: &[String]) -> Vec<String> {
     let mut words = folded_script(argv).unwrap_or_else(|| argv.to_vec());
     if let Some(program) = words.first_mut() {
@@ -191,12 +214,10 @@ fn is_runtime_option(word: &str) -> bool {
     word.starts_with('-') && !NOT_FOLLOWED_BY_A_SCRIPT.contains(&word)
 }
 
+const SCRIPT_EXTENSIONS: [&str; 4] = [".js", ".cjs", ".mjs", ".ts"];
+
 fn is_script(word: &str) -> bool {
-    word.contains('/')
-        || is_python_script(word)
-        || [".js", ".cjs", ".mjs", ".ts"]
-            .iter()
-            .any(|ext| word.ends_with(ext))
+    word.contains('/') || is_python_script(word) || SCRIPT_EXTENSIONS.iter().any(|ext| word.ends_with(ext))
 }
 
 fn is_python_script(file: &str) -> bool {
@@ -205,21 +226,16 @@ fn is_python_script(file: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
 }
 
-/// `/lib/node_modules/npm/bin/npm-cli.js` → `npm`, `pnpm.cjs` → `pnpm`,
-/// `/src/shop/manage.py` → `manage.py`.
 fn script_name(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
-    // Nix puts the real program behind a wrapper and names it
-    // `.uvicorn-wrapped`; the leading dot and the suffix only keep it out
-    // of the way, and the command the user knows is `uvicorn`.
     let file = file.strip_prefix('.').unwrap_or(file);
-    // A Python script is known by its file name — Django's is `manage.py`
-    // and never `manage` — while a script a runtime runs stands for a
-    // command whose name carries no extension (`pnpm.cjs` is `pnpm`).
     if is_python_script(file) {
         return file.to_owned();
     }
-    let stem = file.split('.').next().unwrap_or(file);
+    let stem = SCRIPT_EXTENSIONS
+        .iter()
+        .find_map(|ext| file.strip_suffix(ext))
+        .unwrap_or(file);
     let stem = stem.strip_suffix("-cli").unwrap_or(stem);
     stem.strip_suffix("-wrapped").unwrap_or(stem).to_owned()
 }
@@ -245,8 +261,6 @@ mod tests {
             argv("-zsh"),
         ];
         assert_eq!(presets().find(&lineage), Some("vp run dev"));
-        // The closest process that matches is the one found, so a Vite
-        // under the same command is found as itself.
         let vite = [
             argv("/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js"),
             argv("sh -c vite"),
@@ -304,6 +318,79 @@ mod tests {
     }
 
     #[test]
+    fn an_option_that_takes_a_value_does_not_hide_the_script_after_it() {
+        assert_eq!(
+            presets().find(&[argv(
+                "/usr/bin/node -r dotenv/config /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv(
+                "node --import tsx -C development --require ./env.cjs /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -W ignore manage.py runserver")]),
+            Some("manage.py runserver")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -X dev -m uvicorn main:app")]),
+            Some("python -m uvicorn")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -X dev -W ignore -m http.server 8000")]),
+            Some("python -m http.server")
+        );
+        assert_eq!(
+            presets().find(&[argv("bun -r ./preload.ts /src/app/node_modules/.bin/next dev")]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv(
+                "/opt/bun --preload a.ts --require b.ts --import c.ts /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+    }
+
+    #[test]
+    fn an_option_without_a_value_leaves_the_next_word_to_be_the_script() {
+        assert_eq!(
+            presets().find(&[argv(
+                "node --inspect --import=tsx /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -u -B manage.py runserver")]),
+            Some("manage.py runserver")
+        );
+        assert_eq!(
+            presets().find(&[argv(
+                "bun --hot --preload=./a.ts /src/app/node_modules/.bin/next dev"
+            )]),
+            Some("next dev")
+        );
+        assert_eq!(
+            presets().find(&[argv("python3 -r manage.py runserver")]),
+            Some("manage.py runserver"),
+            "-r takes a value for node, not for python"
+        );
+        assert_eq!(presets().find(&[argv("node -r")]), None);
+        let hot = DevCommands::new(&[], &["bun --hot".to_owned()]);
+        assert_eq!(hot.find(&[argv("/opt/bun --hot")]), Some("bun --hot"));
+        assert_eq!(hot.find(&[argv("/opt/bun run build")]), None);
+        assert_eq!(
+            presets().find(&[argv("deno -X dev -m uvicorn main:app")]),
+            None,
+            "-X takes a value for python only"
+        );
+        assert_eq!(presets().find(&[argv("python3 -X")]), None);
+    }
+
+    #[test]
     fn a_command_line_is_shown_by_its_program_and_script_names() {
         assert_eq!(
             shown(&argv(
@@ -320,6 +407,26 @@ mod tests {
             ["manage.py", "runserver"]
         );
         assert!(shown(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_scripts_own_extension_is_left_out_of_its_name() {
+        assert_eq!(shown(&argv("node api.server.js")), ["api.server"]);
+        assert_eq!(shown(&argv("node /src/api.worker.mjs")), ["api.worker"]);
+        assert_eq!(shown(&argv("node /opt/pnpm/bin/pnpm.cjs dev")), ["pnpm", "dev"]);
+        assert_eq!(shown(&argv("node server.ts")), ["server"]);
+        assert_eq!(
+            shown(&argv("python3 /nix/store/x/bin/.uvicorn-wrapped main:app")),
+            ["uvicorn", "main:app"]
+        );
+
+        let commands = DevCommands::new(&[], &["node server.dev.js".to_owned()]);
+        assert_eq!(
+            commands.find(&[argv("/usr/local/bin/node server.dev.js")]),
+            Some("node server.dev.js")
+        );
+        assert_eq!(commands.find(&[argv("node server.prod.js")]), None);
+        assert_eq!(commands.find(&[argv("node server.js")]), None);
     }
 
     #[test]
@@ -347,8 +454,6 @@ mod tests {
             "/src/shop/.venv/bin/python /src/shop/.venv/bin/uvicorn main:app --reload",
         )];
         assert_eq!(presets().find(&venv), Some("uvicorn"));
-        // The module spelling is its own command line, since `-m` names a
-        // module rather than a script, so it is its own preset.
         let module = [argv(
             "/nix/store/x-python3-3.14.7-env/bin/python -m uvicorn main:app --reload --port 8102",
         )];
@@ -413,10 +518,6 @@ mod tests {
             commands.find(&[argv("/usr/bin/python3.12 /src/shop/manage.py runserver 8000")]),
             Some("manage.py runserver")
         );
-        // Written with the interpreter, the way Django's own documentation
-        // does, the registered command folds the same way and still matches.
-        // The preset is turned off here so that it is this line being
-        // compared rather than the one jiyu ships.
         let spelled_out = DevCommands::new(
             &["manage.py runserver".to_owned()],
             &["python manage.py runserver".to_owned()],
@@ -451,9 +552,6 @@ mod tests {
             argv("-zsh"),
         ];
         assert_eq!(presets().find_at(&lineage), Some((1, "php artisan serve")));
-        // The built-in server on its own is not a dev server: `php -S` is
-        // how anything serves anything, and what makes this one Laravel's
-        // is the `artisan serve` above it.
         assert_eq!(presets().find(&lineage[..1]), None);
         assert_eq!(presets().find(&[argv("php artisan migrate")]), None);
     }
@@ -522,8 +620,6 @@ mod tests {
             ("pnpm dev", "pnpm start"),
             ("npm run dev", "npm run api"),
             ("ruby server.rb", "ruby worker.rb"),
-            // `-m` names what is being run, which is why two of the presets
-            // differ in nothing else.
             ("python -m http.server", "python -m uvicorn"),
         ] {
             assert_ne!(identity(one), identity(other), "{one} / {other}");
@@ -537,11 +633,6 @@ mod tests {
             identity("pnpm --filter api dev")
         );
         assert_eq!(identity("cargo run -p web"), identity("cargo run -p api"));
-        // Two shards, told apart by a number that is not a port. This is what
-        // dropping every bare number costs, and it is the cheaper of the two
-        // mistakes: the port separates them once they listen, while counting
-        // the number would have cost the presets above their URL at every
-        // port change.
         assert_eq!(identity("node app.js 1"), identity("node app.js 2"));
     }
 
@@ -558,11 +649,6 @@ mod tests {
         }
     }
 
-    /// Each read from a real process on this Mac (#270): pnpm 12 and Bun
-    /// are binaries of their own, and Yarn, classic and Berry alike, is a
-    /// script Nix gives a shebang to. npm writes `npm run dev` over its
-    /// command line as its title, which is what an ancestor that did so is
-    /// read as.
     #[test]
     fn the_package_manager_scripts_people_type_match() {
         for (line, preset) in [
@@ -622,9 +708,6 @@ mod tests {
             let lineage = [command, argv("/nix/store/x-pnpm-12.9.0/bin/pnpm exec x")];
             assert_eq!(presets().find(&lineage), Some(preset), "{:?}", lineage[0]);
         }
-        // Wrangler starts a second Node with its real entry point, which
-        // names itself `cli`, and leaves `workerd` to listen; it is the
-        // grandparent that says `wrangler dev`.
         let wrangler = [
             argv(
                 "/src/shop/node_modules/.pnpm/@cloudflare+workerd-darwin-arm64@1.20261023.1/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary --experimental --socket-addr=entry=localhost:8799 --control-fd=3 -",

@@ -1,9 +1,3 @@
-//! The command line, as clap parses it.
-//!
-//! In the library rather than in `main.rs` so that `tests/docs.rs` can ask
-//! clap for the commands and hold the requirements and the guide to them
-//! (docs/design/README.md, 文書とコードの一致).
-
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -41,6 +35,14 @@ pub enum Command {
         /// Print every running URL in the current worktree
         #[arg(long)]
         all: bool,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            num_args = 0..=1,
+            default_missing_value = "10",
+            help = "Wait for a running URL here, 10 seconds unless given"
+        )]
+        wait: Option<u64>,
     },
     /// Check what works and what does not, and how to fix it
     Doctor {
@@ -50,6 +52,9 @@ pub enum Command {
         /// With --fix, accept every recommended fix without asking
         #[arg(long, requires = "fix")]
         yes: bool,
+        /// Print JSON
+        #[arg(long, conflicts_with = "fix")]
+        json: bool,
     },
     /// Set up this machine once: trust the CA and start jiyu at login
     Init {
@@ -64,6 +69,9 @@ pub enum Command {
         /// The port; without it, the ties made so far are listed
         #[arg(value_parser = dev_server_port())]
         port: Option<u16>,
+        /// Print the list as JSON
+        #[arg(long, conflicts_with = "port")]
+        json: bool,
     },
     /// Untie a port from this directory
     Unregister {
@@ -105,6 +113,15 @@ pub enum Command {
     },
     #[command(about = "Update jiyu to the latest release, when the install script put it here")]
     SelfUpdate,
+    #[command(
+        hide = true,
+        about = "Check a release archive against its Sigstore bundle as `jiyu self-update` does; run by the release workflow"
+    )]
+    VerifyRelease {
+        tag: String,
+        archive: std::path::PathBuf,
+        bundle: std::path::PathBuf,
+    },
     /// Trust jiyu's root CA in the OS trust store
     Trust {
         /// Make a new CA first, for one made by an older jiyu that vouches

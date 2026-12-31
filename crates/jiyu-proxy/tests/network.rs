@@ -1,8 +1,3 @@
-//! A URL shared on the local network (ADR 0012, ADR 0034): its `.local`
-//! name reaches the same dev server, under a certificate that a device
-//! trusting only the network CA accepts, while the root in this machine's
-//! trust store vouches for none of it.
-
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,8 +109,6 @@ async fn the_shared_name_reaches_the_dev_server_under_the_network_ca() {
     let res = sender.send_request(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_text(res).await;
-    // The dev server's host check already lets the `.localhost` name
-    // through; the name the device opened travels beside it.
     assert!(
         body.contains(&format!("host={HOST_NAME} xfh={SHARED_NAME}")),
         "{body}"

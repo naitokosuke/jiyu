@@ -1,23 +1,3 @@
-//! Every order the core's messages can arrive in, within a small bound,
-//! driven through the real `State::step` (ADR 0044).
-//!
-//! The bound:
-//!
-//! * two places, the same repository and branch at two worktree paths (a
-//!   moved worktree), and the second can be deleted
-//! * two ports
-//! * three processes, the third wearing the first one's pid after it ended
-//! * two `jiyu run` marks, one command
-//! * messages: `Up` with and without a mark, `Down`, `Excluded`, `Reserve`,
-//!   `Reclaim`, `Health` for ports 80 and 443 failing and recovering, and a
-//!   daemon restart (`forget_ended`, then `stop_all`)
-//! * the world changing beside them: a process ends, the reused pid starts,
-//!   the second place is deleted
-//! * depth 4 here, 6 behind `--ignored`
-//!
-//! The breadth-first search skips states it has already seen and, when an
-//! invariant breaks, prints the steps that led there from the start.
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -36,7 +16,6 @@ use jiyu_core::table::{Entry, Key, Place, Process, Slot, Table};
 
 const WORKTREES: [&str; 2] = ["/src/shop", "/work/shop"];
 const PORTS: [u16; 2] = [5173, 5174];
-/// The third is the first one's pid, started again after it ended.
 const PROCESSES: [Process; 3] = [
     Process {
         pid: 1,
@@ -70,22 +49,14 @@ enum Life {
     Ended,
 }
 
-/// What is true outside the core: which processes live, where each runs,
-/// whether the second place is there, and what the core has been told.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct World {
     processes: [Life; 3],
     marks: [Life; 2],
-    /// Where each process and mark runs, fixed the first time it is used.
     place_of: [Option<usize>; 5],
     gone: bool,
-    /// Whether ports 80 and 443 are someone else's, which the health check
-    /// tells the core.
     ports_lost: bool,
-    /// (process, port, mark): what the detector has reported listening,
-    /// excluded listeners among them.
     listening: Vec<(usize, usize, Option<usize>)>,
-    /// The host each run was told it would answer on.
     told: [Option<String>; 2],
 }
 
@@ -105,7 +76,6 @@ enum Action {
         mark: usize,
         place: usize,
     },
-    /// Judged not to be a dev server (a database, a non-HTTP service).
     Exclude {
         process: usize,
         port: usize,
@@ -125,8 +95,6 @@ enum Action {
 }
 
 thread_local! {
-    /// What `presence` and `alive` answer, which are plain functions in
-    /// the core and so read the world of the step being taken from here.
     static NOW: RefCell<World> = RefCell::new(World::start());
 }
 
@@ -168,7 +136,6 @@ impl World {
         place == 0 || !self.gone
     }
 
-    /// The places one can run in: where it already runs, or any that is there.
     fn places(&self, who: usize) -> Vec<usize> {
         match self.place_of[who] {
             Some(place) => vec![place],
@@ -186,8 +153,6 @@ impl World {
                 if self.listening.iter().any(|l| (l.0, l.1) == (process, port)) {
                     continue;
                 }
-                // An excluded server gets no name, so one of them, on one
-                // port, is as good as any: more would only cost time.
                 if (process, port) == (2, 1) {
                     actions.push(Action::Exclude { process, port });
                 }
@@ -199,9 +164,6 @@ impl World {
                         mark: None,
                     });
                     for mark in 0..2 {
-                        // `jiyu run` asks for its name before it starts the
-                        // command, so a server under a mark comes after the
-                        // mark's `Reserve`, in the place it was made in.
                         let with = self.place_of[3 + mark] == Some(place);
                         if self.marks[mark] == Life::Alive && with {
                             actions.push(Action::Up {
@@ -244,11 +206,6 @@ impl World {
                 actions.push(Action::EndMark { mark });
             }
         }
-        // A server is known by its pid and port, so a new process wearing
-        // an old pid on the old port before the detector saw the old one
-        // go would be taken for it. The OS hands a pid out again only
-        // after it has gone round every other one, far longer than the
-        // detector's 2.5 seconds, so the bound leaves that order out.
         let reported = self.listening.iter().any(|l| l.0 == 0);
         if self.processes[0] == Life::Ended && self.processes[2] == Life::NotStarted && !reported {
             actions.push(Action::StartReused);
@@ -260,7 +217,6 @@ impl World {
     }
 }
 
-/// What `jiyu::daemon::records` sends: the rows whose place is gone.
 fn gone_keys(world: &World, state: &State) -> Vec<Key> {
     if !world.gone {
         return Vec::new();
@@ -299,7 +255,6 @@ fn fresh(table: Table) -> State {
     )
 }
 
-/// Takes one action. A broken invariant comes back as what broke.
 fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Result<(), String> {
     NOW.with(|w| *w.borrow_mut() = world.clone());
     match *action {
@@ -313,9 +268,6 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                 pid: PROCESSES[process].pid,
                 port: PORTS[port],
             };
-            // Without ports 80 and 443 a URL reaches nothing, so none is
-            // given (ADR 0006): the server waits for the ports instead, and
-            // what it is told is checked when they come back.
             let withheld = state.health().is_ok(Item::StandardPorts) == Some(false);
             let promised = mark.filter(|&m| !withheld && takes_promise(state, m, process, port, place));
             let seen = Seen {
@@ -347,8 +299,6 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                     "{id:?} was given a URL while jiyu has no ports 80 and 443"
                 ));
             }
-            // ADR 0017: the name a run was told is the name its server
-            // answers on, unless the port already had a row of its own.
             if let Some(m) = promised {
                 let host = state
                     .registry()
@@ -374,7 +324,7 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
         Action::Reserve { mark, place } => {
             let (reserved, _) = caught(|| state.reserve(MARKS[mark], COMMAND.into(), placement(place), now))?;
             world.place_of[3 + mark] = Some(place);
-            if let Some(reserved) = reserved {
+            if let Ok(reserved) = reserved {
                 world.told[mark] = Some(reserved.host);
             }
         }
@@ -389,6 +339,7 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
                     id,
                     process_name: "postgres".into(),
                     reason: "known non-HTTP service".into(),
+                    whose: jiyu_core::view::Whose::User,
                 },
                 now,
             )?;
@@ -400,12 +351,6 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
         }
         Action::LosePorts | Action::RegainPorts => {
             let lost = matches!(action, Action::LosePorts);
-            // The runs whose servers waited for the ports while their
-            // promise stood untaken: one of those servers is to answer on
-            // the name the run was told, as it would have on listening. Not
-            // when another waiting server on the same port and place comes
-            // first and makes the port's own row, which the run's server
-            // then joins, as it would had the ports never gone (#322).
             let waited: Vec<usize> = (0..2)
                 .filter(|&m| {
                     !lost
@@ -465,7 +410,6 @@ fn take(state: &mut State, world: &mut World, action: &Action, now: u64) -> Resu
             let mut table = state.registry().table().clone();
             table.forget_ended(alive);
             *state = fresh(table);
-            // The new daemon is told again about whatever still listens.
             world.listening.clear();
         }
         Action::End { process } => world.processes[process] = Life::Ended,
@@ -513,8 +457,6 @@ fn check(state: &State, world: &World) -> Result<(), String> {
         }
     }
     for (mark, key) in registry.promised() {
-        // The server of the row's own port coming back to it takes it
-        // back: the promise was made over a row nobody was running (#322).
         let other = |(id, server): &&(&ServerId, &_)| {
             let server: &jiyu_core::registry::Running = server;
             &server.key == key && key.slot != Slot::Port(id.port)
@@ -526,8 +468,6 @@ fn check(state: &State, world: &World) -> Result<(), String> {
             .iter()
             .position(|p| *p == mark)
             .expect("a mark of the bound");
-        // A run whose own directory was deleted under it has nowhere to
-        // listen that the name could follow, so its row may go with it.
         let here = world.place_of[3 + m].is_some_and(|p| world.present(p));
         if world.marks[m] == Life::Alive && here && table.get(key).is_none() {
             return Err(format!(
@@ -537,8 +477,6 @@ fn check(state: &State, world: &World) -> Result<(), String> {
     }
     let view = catch_unwind(AssertUnwindSafe(|| state.view()))
         .map_err(|panic| format!("the view panicked: {}", said(&*panic)))?;
-    // Once the ports are back, every server that waited for them has its
-    // URL: none is left listed as waiting.
     let ports_fine = state.health().is_ok(Item::StandardPorts) != Some(false);
     if ports_fine && let Some(waiting) = view.excluded.iter().find(|e| e.reason == NO_STANDARD_PORTS) {
         return Err(format!(
@@ -549,10 +487,6 @@ fn check(state: &State, world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a server of run `m` listening now takes the row the run was
-/// promised: the promise stands and no server runs on it yet. Not when the
-/// port already has a row of its own at that place, or one held for this
-/// process: the row is that server's then (#322).
 fn takes_promise(state: &State, m: usize, process: usize, port: usize, place: usize) -> bool {
     let registry = state.registry();
     let own_row = Key {
@@ -573,9 +507,6 @@ fn takes_promise(state: &State, m: usize, process: usize, port: usize, place: us
             .is_none()
 }
 
-/// What tells two states apart: the rows, what runs on them, what is
-/// promised, and the world. The table's empty slots and the fixed parts of
-/// the state say nothing.
 fn fingerprint(state: &State, world: &World) -> u64 {
     let registry = state.registry();
     let mut text = String::new();
@@ -588,7 +519,6 @@ fn fingerprint(state: &State, world: &World) -> u64 {
     for promised in registry.promised() {
         let _ = write!(text, "{promised:?}");
     }
-    // Waiting for the ports and excluded, which live outside the registry.
     let _ = write!(
         text,
         "{:?}{:?}",
@@ -601,14 +531,8 @@ fn fingerprint(state: &State, world: &World) -> u64 {
     hasher.finish()
 }
 
-/// Each node is the node it came from and the action that made it; node 0
-/// is the start.
 type Path = Vec<(usize, Option<Action>)>;
 
-/// Breadth first, one level at a time, the level's nodes shared out over
-/// the cores. A state holds the whole name table, five hundred rows wide,
-/// so only the way to each state is kept, and a state is rebuilt by taking
-/// its actions again when its turn comes.
 fn explore(depth: usize) {
     let start = (fresh(Table::new()), World::start());
     let mut path: Path = vec![(usize::MAX, None)];

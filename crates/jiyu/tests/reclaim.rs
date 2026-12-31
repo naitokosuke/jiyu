@@ -1,10 +1,3 @@
-//! Reclaiming the names of worktrees that were deleted.
-//!
-//! A place that is only out of reach — a drive unplugged — is not deleted,
-//! and its names stay until it comes back (ADR 0017). What is checked here
-//! is the round that asks: that it asks at all, that it asks only about
-//! names it would take away, and that it says nothing when there are none.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -65,8 +58,6 @@ async fn a_deleted_worktree_has_its_name_asked_for() {
     let kept = stopped_row(&dir);
     let key = kept[0].key.clone();
 
-    // Deleted, with the temporary directory it was under still mounted:
-    // gone, not out of reach.
     std::fs::remove_dir(&dir).unwrap();
 
     let (tx, mut rx) = mpsc::channel(8);
@@ -94,7 +85,6 @@ async fn a_worktree_that_is_still_there_is_not_asked_about() {
     let (_records_tx, records_rx) = watch::channel(kept);
     tokio::spawn(records::reclaim_deleted(tx, records_rx));
 
-    // Two rounds' worth of the clock, with nothing to find in either.
     tokio::time::sleep(Duration::from_mins(11)).await;
     assert!(
         rx.try_recv().is_err(),

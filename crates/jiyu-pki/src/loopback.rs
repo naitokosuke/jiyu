@@ -1,11 +1,3 @@
-//! TLS client settings for talking to dev servers on loopback.
-//!
-//! Dev servers that listen with HTTPS usually present a self-signed
-//! certificate, so these settings accept any certificate. That is safe only
-//! because the other end is a loopback listener that detection confirmed to
-//! belong to the current user (docs/design/README.md); never use them for
-//! anything else.
-
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -39,7 +31,6 @@ impl ServerCertVerifier for AcceptAnyCertificate {
         Ok(ServerCertVerified::assertion())
     }
 
-    // Signatures are still checked, so the handshake is a real one.
     fn verify_tls12_signature(
         &self,
         message: &[u8],

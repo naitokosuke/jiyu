@@ -1,11 +1,8 @@
-//! The proxy the browser `jiyu browser` starts sends its HTTPS through
-//! (ADR 0013, ADR 0039), driven the way that browser drives it: a
-//! `CONNECT`, then TLS, then requests.
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -18,21 +15,20 @@ use jiyu_core::rewrite::{Rewrite, Rewrites};
 use jiyu_core::server::{Scheme, Upstream};
 use jiyu_core::unified::{Route as UnifiedRoute, UnifiedOrigin};
 use jiyu_pki::{Authority, ca};
+use jiyu_proxy::owner::OwnerCheck;
 use jiyu_proxy::routes::shared;
 use jiyu_proxy::{Intercept, Proxy, Route, Routes};
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 
 const PAGE: &str = "main.shop.localhost";
 const PINNED: &str = "http://localhost:3000";
 const API_ALLOWS: &str = "http://localhost:3000";
 
-/// The API on the internet, played by a server for `localhost` under a
-/// certificate of its own, the one the intercepting proxy is told to trust
-/// as the OS's CAs.
 async fn api() -> (u16, CertificateDer<'static>, String) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = cert.cert.der().clone();
@@ -56,7 +52,28 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                 let Ok(tls) = acceptor.accept(stream).await else {
                     return;
                 };
-                let service = service_fn(|req: Request<Incoming>| async move {
+                let service = service_fn(|mut req: Request<Incoming>| async move {
+                    if req.uri().path() == "/switch" {
+                        let on_upgrade = hyper::upgrade::on(&mut req);
+                        tokio::spawn(async move {
+                            let mut io = TokioIo::new(on_upgrade.await.unwrap());
+                            let mut buf = [0u8; 64];
+                            let n = io.read(&mut buf).await.unwrap_or(0);
+                            io.write_all(&buf[..n]).await.unwrap();
+                        });
+                        let mut res = Response::new(Full::new(Bytes::new()));
+                        *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                        let headers = res.headers_mut();
+                        headers.insert("connection", "upgrade, x-api-hop".parse().unwrap());
+                        headers.insert("upgrade", "websocket".parse().unwrap());
+                        headers.insert("x-api-hop", "1".parse().unwrap());
+                        headers.insert("keep-alive", "timeout=5".parse().unwrap());
+                        headers.insert(
+                            "sec-websocket-accept",
+                            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".parse().unwrap(),
+                        );
+                        return Ok::<_, Infallible>(res);
+                    }
                     let shown = |name| {
                         req.headers()
                             .get(name)
@@ -67,10 +84,19 @@ async fn api() -> (u16, CertificateDer<'static>, String) {
                     let mut res = Response::new(Full::new(Bytes::from(body)));
                     res.headers_mut()
                         .insert(ACCESS_CONTROL_ALLOW_ORIGIN, API_ALLOWS.parse().unwrap());
+                    if req.uri().path() == "/many" {
+                        for i in 0..1500 {
+                            res.headers_mut().append(
+                                "link",
+                                format!("</chunk-{i}.js>; rel=modulepreload").parse().unwrap(),
+                            );
+                        }
+                    }
                     Ok::<_, Infallible>(res)
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), service)
+                    .with_upgrades()
                     .await;
             });
         }
@@ -128,6 +154,7 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
             is_target: Box::new(move |host| intercepted && host == "localhost"),
             ca_dir: dir.path().to_owned(),
             upstream_roots: Arc::new(move || Ok(pem.clone())),
+            is_own_client: Arc::new(|_, _| true),
         },
     ));
     Setup {
@@ -140,7 +167,6 @@ async fn setup_with(intercepted: bool, pin: impl FnOnce(&Proxy)) -> Setup {
     }
 }
 
-/// Asks for a tunnel the way a browser does and answers what came back.
 async fn connect(setup: &Setup) -> (TcpStream, String) {
     let mut stream = TcpStream::connect(setup.intercept).await.unwrap();
     let target = format!("localhost:{}", setup.api_port);
@@ -213,6 +239,40 @@ async fn a_websocket_the_domain_does_not_switch_to_gets_its_ordinary_answer() {
 }
 
 #[tokio::test]
+async fn a_switching_protocols_answer_reaches_the_browser_without_hop_by_hop_headers() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn.with_upgrades());
+
+    let handshake = Request::get("/switch")
+        .header("host", "localhost")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = sender.send_request(handshake).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(res.headers()["connection"], "upgrade");
+    assert_eq!(res.headers()["upgrade"], "websocket");
+    assert_eq!(
+        res.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    assert!(res.headers().get("x-api-hop").is_none());
+    assert!(res.headers().get("keep-alive").is_none());
+
+    let mut io = TokioIo::new(hyper::upgrade::on(res).await.unwrap());
+    io.write_all(b"frame").await.unwrap();
+    let mut buf = [0u8; 5];
+    io.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"frame");
+}
+
+#[tokio::test]
 async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinned_origin() {
     let setup = setup(true).await;
     let (stream, head) = connect(&setup).await;
@@ -242,7 +302,6 @@ async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinne
         format!("origin={PINNED}\nreferer=https://{PAGE}/cart\n")
     );
 
-    // Another site's page, on the same connection, is carried as it is.
     let res = get(&mut sender, "https://elsewhere.example").await;
     assert_eq!(res.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], API_ALLOWS);
     assert_eq!(
@@ -251,9 +310,6 @@ async fn a_declared_domain_is_answered_under_the_browsers_ca_and_shown_the_pinne
     );
 }
 
-/// The domain route of a unified origin (ADR 0035): the page's project
-/// declares it, and the API is shown the unified origin in `Origin` and in
-/// front of the `Referer`'s path.
 #[tokio::test]
 async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
     let unified = |route| UnifiedOrigin {
@@ -292,9 +348,6 @@ async fn a_unified_origin_on_the_domain_route_is_what_the_api_sees() {
     }
 }
 
-/// The rules and the bookkeeping of ADR 0037, for a request jiyu carried to
-/// the API's own domain: nothing pins the origin, so the API's answer
-/// allows another one than the page's.
 #[tokio::test]
 async fn a_refusal_on_an_intercepted_domain_is_diagnosed_and_begins_once() {
     let setup = setup_with(true, |_| {}).await;
@@ -322,7 +375,6 @@ async fn a_refusal_on_an_intercepted_domain_is_diagnosed_and_begins_once() {
     assert_eq!(beginnings.try_recv().ok().as_ref(), Some(refusal));
     assert!(beginnings.try_recv().is_err(), "the pair began once");
 
-    // Another site's page is none of jiyu's business.
     let res = get(&mut sender, "https://elsewhere.example").await;
     text(res).await;
     assert_eq!(setup.proxy.cors().now().len(), 1);
@@ -413,4 +465,115 @@ async fn a_declared_domain_is_left_to_a_tunnel_while_the_browsers_ca_cannot_be_r
             format!("origin=https://{PAGE}\nreferer=https://{PAGE}/cart\n")
         );
     }
+}
+
+#[tokio::test]
+async fn an_answer_with_as_many_headers_as_node_sends_is_carried_from_a_declared_domain() {
+    let setup = setup(true).await;
+    let (stream, _) = connect(&setup).await;
+    let tls = tls_trusting(stream, &setup.browser_root).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .max_headers(2000)
+        .handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get("/many")
+        .header("host", "localhost")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), sender.send_request(req))
+        .await
+        .expect("the declared domain answered")
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all("link").iter().count(), 1500);
+}
+
+async fn intercept_checking(is_own_client: OwnerCheck) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(jiyu_proxy::serve_intercept(
+        listener,
+        Arc::new(Proxy::new(shared(Routes::default()))),
+        Intercept {
+            is_target: Box::new(|_| false),
+            ca_dir: std::env::temp_dir(),
+            upstream_roots: Arc::new(|| Ok(String::new())),
+            is_own_client,
+        },
+    ));
+    addr
+}
+
+async fn upstream_telling_dials() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (dialled, dials) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let _ = dialled.send(());
+            drop(stream);
+        }
+    });
+    (addr, dials)
+}
+
+async fn ask_for_tunnel(stream: &mut TcpStream, target: SocketAddr) {
+    let _ = stream
+        .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+        .await;
+}
+
+#[tokio::test]
+async fn a_client_of_another_user_is_closed_unread_and_nothing_is_dialled() {
+    let (upstream, mut dials) = upstream_telling_dials().await;
+    let intercept = intercept_checking(Arc::new(|_, _| false)).await;
+
+    let mut stream = TcpStream::connect(intercept).await.unwrap();
+    ask_for_tunnel(&mut stream, upstream).await;
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
+        .await
+        .expect("the connection is closed");
+
+    assert!(
+        read.is_err() || answer.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&answer)
+    );
+    assert!(dials.try_recv().is_err(), "an upstream was dialled");
+}
+
+#[tokio::test]
+async fn each_client_is_checked_by_its_own_address_and_a_client_of_this_user_gets_its_tunnel() {
+    let (upstream, mut dials) = upstream_telling_dials().await;
+    let seen: Arc<Mutex<Vec<(SocketAddr, SocketAddr)>>> = Arc::default();
+    let recorder = seen.clone();
+    let intercept = intercept_checking(Arc::new(move |local, peer| {
+        recorder.lock().unwrap().push((local, peer));
+        true
+    }))
+    .await;
+
+    let mut stream = TcpStream::connect(intercept).await.unwrap();
+    let client = stream.local_addr().unwrap();
+    ask_for_tunnel(&mut stream, upstream).await;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+    }
+
+    assert!(
+        head.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    assert_eq!(*seen.lock().unwrap(), [(intercept, client)]);
+    tokio::time::timeout(Duration::from_secs(5), dials.recv())
+        .await
+        .expect("the upstream is dialled")
+        .unwrap();
 }

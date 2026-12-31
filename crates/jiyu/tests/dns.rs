@@ -1,15 +1,3 @@
-//! jiyu's DNS over a real socket (ADR 0003).
-//!
-//! The machine jiyu is developed on resolves `*.localhost` natively, so
-//! `/etc/resolver` is never written here and the path this test covers is
-//! never walked by hand. What can be proved without touching the machine
-//! is the part that matters: bind the server, ask it over UDP exactly as
-//! macOS's resolver would, and read the datagram that comes back.
-//!
-//! The queries are built and the answers parsed here by hand rather than
-//! through the server's own encoder, so that this says what is on the
-//! wire and not merely that jiyu agrees with itself.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -51,7 +39,6 @@ fn parse(reply: &[u8]) -> Reply {
     assert_eq!(flags & 0x8000, 0x8000, "a response");
     assert_eq!(flags & 0x0080, 0, "recursion is not available: jiyu asks nobody");
     let answers = u16::from_be_bytes([reply[6], reply[7]]);
-    // Past the question, whose name is spelled out in full.
     let mut at = 12;
     while reply[at] != 0 {
         at += 1 + usize::from(reply[at]);

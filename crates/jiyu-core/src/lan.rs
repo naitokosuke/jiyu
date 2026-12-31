@@ -1,11 +1,3 @@
-//! The names a URL is shared under on the local network (ADR 0012).
-//!
-//! `api.main.shop.localhost` is shared as `api-main-shop.local`: one label,
-//! since that is the form every mDNS implementation answers for. Joining
-//! the labels can make two hosts one name, and another machine on the
-//! network can already hold a name; both are settled the way the URLs
-//! themselves are (ADR 0017), with a suffix on the label.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::label;
@@ -13,12 +5,6 @@ use crate::routes::Routes;
 
 pub const TLD: &str = "local";
 
-/// The shared name of every one of `hosts` (names under `tld`).
-///
-/// A host keeps the name `previous` gave it unless the network `refused`
-/// it, so that a name another device has open does not move because a new
-/// host joined the table. The rest take, in order, the first name nothing
-/// holds.
 pub fn assign(
     previous: &BTreeMap<String, String>,
     hosts: &BTreeSet<String>,
@@ -40,7 +26,6 @@ pub fn assign(
             continue;
         }
         let base = joined(host, tld);
-        // One candidate more than there are names taken, so one is free.
         let candidates = u32::try_from(taken.len() + 1).unwrap_or(u32::MAX);
         let name = (1..=candidates)
             .map(|n| {
@@ -67,8 +52,6 @@ fn joined(host: &str, tld: &str) -> String {
     label::normalize(&labels.replace('.', "-"))
 }
 
-/// The same routes under their shared names. A host without one is not
-/// shared.
 pub fn routes(routes: &Routes, names: &BTreeMap<String, String>) -> Routes {
     names
         .iter()
@@ -76,9 +59,6 @@ pub fn routes(routes: &Routes, names: &BTreeMap<String, String>) -> Routes {
         .collect()
 }
 
-/// From each shared name to the name it shares, which is the `Host` its
-/// dev server is sent: a dev server's host check already lets jiyu's own
-/// names through, and has never heard of the shared ones (ADR 0034).
 pub fn upstream_hosts(names: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
     names
         .iter()
@@ -124,6 +104,17 @@ mod tests {
         let names = fresh(&["a-b.c.localhost", "a.b-c.localhost"]);
         assert_eq!(names["a-b.c.localhost"], "a-b-c.local");
         assert_eq!(names["a.b-c.localhost"], "a-b-c-2.local");
+    }
+
+    #[test]
+    fn a_long_name_ending_in_its_own_suffix_still_gets_a_second_name() {
+        let base = format!("{}-2", "a".repeat(61));
+        let first = format!("{base}.localhost");
+        let second = format!("{}.2.localhost", "a".repeat(61));
+        let names = fresh(&[&first, &second]);
+        let given: BTreeSet<&String> = names.values().collect();
+        assert_eq!(given.len(), 2, "{names:?}");
+        assert!(given.contains(&format!("{base}.local")));
     }
 
     #[test]

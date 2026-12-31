@@ -1,17 +1,7 @@
-//! The loop around the core, and the only part of it that touches the
-//! world (docs/design/README.md, コアの一歩).
-//!
-//! The core itself is [`jiyu_core::state`]: a step is a function of the
-//! state and the message, and it returns what it decided as values. What
-//! is here is a thin interpreter — the channel a message arrives on, the
-//! clock, the read that says whether a process still wears its pid, and
-//! the publishing of the snapshot, the view, the events and the records.
-//! Nothing here decides anything.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use jiyu_api::{Event, PortChange, Reserved, Servers, TiedPort};
+use jiyu_api::{Event, NotReserved, PortChange, Reserved, Servers, TiedPort};
 use jiyu_core::approval::{Approvals, Project, Standing};
 use jiyu_core::health::{Health, History, Item, Notice};
 use jiyu_core::ports::Ports;
@@ -22,11 +12,6 @@ use jiyu_core::table::{Process, Record};
 use jiyu_proxy::SharedRoutes;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-/// A message on its way to the core, carrying the way back for an answer
-/// where one is waited for.
-///
-/// The channel is here rather than in [`Msg`] so that the core holds none:
-/// the loop unwraps this and hands the step the message alone.
 #[derive(Debug)]
 pub enum Incoming {
     Plain(Msg),
@@ -43,7 +28,7 @@ pub enum Incoming {
         mark: Process,
         command: String,
         placement: Box<Placement>,
-        reply: oneshot::Sender<Option<Reserved>>,
+        reply: oneshot::Sender<Result<Reserved, NotReserved>>,
     },
 }
 
@@ -62,8 +47,6 @@ pub struct Handles {
     pub tied_ports: watch::Receiver<Arc<Ports>>,
     pub approvals: watch::Receiver<Arc<Approvals>>,
     pub choices: watch::Receiver<std::collections::BTreeSet<Item>>,
-    /// Everything that happens, for `jiyu watch`. A slow subscriber may miss
-    /// events and should read the view again (docs/design/README.md).
     pub events: broadcast::Sender<Event>,
     pub announcements: mpsc::UnboundedReceiver<Announcement>,
     pub notices: mpsc::UnboundedReceiver<Notice>,
@@ -86,6 +69,18 @@ pub fn spawn_with(
     approvals: Approvals,
     tld: jiyu_core::tld::Tld,
 ) -> Handles {
+    let (handles, actor) = actor(registry, health, ports, approvals, tld);
+    tokio::spawn(actor);
+    handles
+}
+
+pub fn actor(
+    registry: Registry,
+    health: Health,
+    ports: Ports,
+    approvals: Approvals,
+    tld: jiyu_core::tld::Tld,
+) -> (Handles, impl Future<Output = ()> + Send + 'static) {
     let (tx, rx) = mpsc::channel(256);
     let state = State::new(registry, health, ports, approvals, alive).with_tld(tld);
     let routes = jiyu_proxy::routes::shared(state.routes());
@@ -110,8 +105,7 @@ pub fn spawn_with(
         announcements: announce_tx,
         notices: notice_tx,
     };
-    tokio::spawn(run(state, rx, publish));
-    Handles {
+    let handles = Handles {
         tx,
         routes,
         view,
@@ -123,7 +117,8 @@ pub fn spawn_with(
         events,
         announcements,
         notices,
-    }
+    };
+    (handles, run(state, rx, publish))
 }
 
 struct Publish {
@@ -139,8 +134,6 @@ struct Publish {
     notices: mpsc::UnboundedSender<Notice>,
 }
 
-/// The loop around the step: takes a message, lets the step decide, and
-/// carries out what it decided. Nothing here decides anything.
 async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publish) {
     while let Some(incoming) = rx.recv().await {
         let now = super::starts::now();
@@ -184,7 +177,6 @@ async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publis
 
 impl Publish {
     fn after(&self, state: &State, effects: Effects, health_changed: bool) {
-        // Routing first; saving to disk must not delay it.
         self.routes.publish(state.routes());
         self.view.send_replace(Arc::new(state.view()));
         for announcement in effects.announcements {
@@ -212,10 +204,6 @@ impl Publish {
     }
 }
 
-/// Whether the process a name is being held for is still the one wearing
-/// that pid. The microsecond it started is what makes the pair name one
-/// process and no other, exactly as it does for the marks themselves
-/// (ADR 0025).
 pub(super) fn alive(process: Process) -> bool {
     jiyu_platform::listen::started_at(process.pid) == Some(process.started_at)
 }
@@ -273,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_alive_only_while_its_own_start_time_answers() {
+        let pid = std::process::id();
+        let started_at = jiyu_platform::listen::started_at(pid).expect("this process runs");
+        assert!(alive(Process { pid, started_at }));
+        let before = Process {
+            pid,
+            started_at: started_at - 1,
+        };
+        assert!(!alive(before), "another process has the pid now");
+    }
+
+    #[test]
     fn a_suffixed_url_says_what_is_taken_and_a_url_that_moves_claims_no_history() {
         let mut state = state();
         state.step(up_on(1, 5173, "main"), 1);
@@ -289,7 +289,7 @@ mod tests {
             Some("https://main.shop.localhost"),
             "the plain name is the other server's, and was before this row existed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(
             out.contains("https://main-2.shop.localhost  shop  main  port 5174  pid 2  (main is taken)\n"),
             "{out}"
@@ -321,7 +321,7 @@ mod tests {
             view.stopped[0].url, "https://main.shop.localhost",
             "the other row kept its name; nothing was renamed"
         );
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(out.contains("port 5175  pid 3  (main is taken)\n"), "{out}");
         assert!(!out.contains("renamed"), "{out}");
     }
@@ -354,7 +354,7 @@ mod tests {
             "the URL keeps the suffix it was given"
         );
         assert_eq!(view.running[0].collides_with, None);
-        let out = crate::cli::ls(&view, false);
+        let out = crate::ls::ls(&view, false);
         assert!(!out.contains("is taken"), "{out}");
     }
 }

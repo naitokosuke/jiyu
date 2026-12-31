@@ -1,5 +1,3 @@
-//! Keeping the assignment table on disk.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,16 +9,11 @@ use serde::{Deserialize, Serialize};
 const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
-struct AssignmentsFile {
+struct AssignmentsFile<R = Record> {
     version: u32,
-    records: Vec<Record>,
+    records: Vec<R>,
 }
 
-/// Version 1, where a server's place in its directory was the order it was
-/// first seen in rather than its port.
-///
-/// Read so that the URLs a user already has keep working; each row moves to
-/// its port the next time that server runs.
 mod v1 {
     use std::path::PathBuf;
 
@@ -29,7 +22,7 @@ mod v1 {
 
     #[derive(Deserialize)]
     pub(super) struct File {
-        pub records: Vec<Row>,
+        pub records: Vec<serde_json::Value>,
     }
 
     #[derive(Deserialize)]
@@ -68,44 +61,75 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let first = path.with_extension("json.unreadable");
+    for n in 0..1000 {
+        let aside = if n == 0 {
+            first.clone()
+        } else {
+            let mut name = first.clone().into_os_string();
+            name.push(format!(".{n}"));
+            PathBuf::from(name)
+        };
+        match fs::hard_link(path, &aside) {
+            Ok(()) => {
+                fs::remove_file(path)?;
+                return Ok(aside);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Unsupported
+                        | io::ErrorKind::CrossesDevices
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if !aside.try_exists()? {
+                    fs::rename(path, &aside)?;
+                    return Ok(aside);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} and the 999 names after it are all taken", first.display()),
+    ))
+}
+
 impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
-    /// Loads the table. A missing file gives an empty table. A file that
-    /// cannot be read as this schema is moved aside so it is not lost, and
-    /// an empty table is used; losing kept names is better than not starting.
     pub fn load(&self) -> anyhow::Result<Table> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
             Err(err) => return Err(err).with_context(|| format!("reading {}", self.path.display())),
         };
-        // An older schema is migrated rather than set aside: these rows are
-        // the URLs the user has in open tabs and in their notes.
         if let Ok(file) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && file.get("version").and_then(serde_json::Value::as_u64) == Some(1)
             && let Ok(old) = serde_json::from_value::<v1::File>(file)
         {
-            let records: Vec<Record> = old.records.into_iter().map(Record::from).collect();
+            let records: Vec<Record> = known_entries::<v1::Row>(&self.path, old.records)
+                .map(Record::from)
+                .collect();
             tracing::info!(
                 names = records.len(),
                 "read the assignments written by an older jiyu"
             );
             return Ok(Table::from_records(records));
         }
-        match serde_json::from_slice::<AssignmentsFile>(&bytes) {
-            Ok(file) if file.version == SCHEMA_VERSION => Ok(Table::from_records(file.records)),
+        match serde_json::from_slice::<AssignmentsFile<serde_json::Value>>(&bytes) {
+            Ok(file) if file.version == SCHEMA_VERSION => {
+                Ok(Table::from_records(known_entries(&self.path, file.records)))
+            }
             outcome => {
-                let aside = self.path.with_extension("json.unreadable");
-                fs::rename(&self.path, &aside).with_context(|| {
-                    format!(
-                        "moving the unreadable {} aside to {}",
-                        self.path.display(),
-                        aside.display()
-                    )
-                })?;
+                let aside = move_aside(&self.path)
+                    .with_context(|| format!("moving the unreadable {} aside", self.path.display()))?;
                 let reason = match outcome {
                     Ok(file) => format!("unknown schema version {}", file.version),
                     Err(err) => err.to_string(),
@@ -130,15 +154,6 @@ impl Store {
     }
 }
 
-/// Replaces the file at `path` with `value` as JSON, so that a crash or a
-/// power loss leaves either the old or the new contents, never a partial
-/// file. The directory is made private to the owner.
-///
-/// The daemon and the CLI both write these files, and so do several
-/// threads of the daemon. Each write gets a temporary file of its own:
-/// with one shared name, a second writer truncated the file the first was
-/// about to rename, which published half of it, and the first rename left
-/// the second with nothing to rename (ADR 0044).
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     replace_with_json(path, value)
         .map_err(|err| io::Error::new(err.kind(), format!("writing {}: {err}", path.display())))
@@ -149,8 +164,6 @@ fn replace_with_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     jiyu_platform::private::write(path, &bytes)
 }
 
-/// Reads JSON from `path`, or `T::default()` when the file is missing or
-/// unreadable. For small records where starting over is harmless.
 pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     fs::read(path)
         .ok()
@@ -341,6 +354,77 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_name_that_is_not_a_label_is_dropped_and_the_others_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":2,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":[],"running":false,"last_used":7}},
+               {"key":{"worktree":"/src/cart","branch":"fix","dir":"/src/cart","slot":{"port":8933}},
+                "entry":{"base":["fix","cart"],"name":["fix--cart","shop"],"running":false,"last_used":8}},
+               {"key":{"worktree":"/src/blog","branch":"main","dir":"/src/blog","slot":{"port":8934}},
+                "entry":{"base":["main","blog"],"name":["main","blog"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
+        assert_eq!(hosts, ["main.blog.localhost"]);
+        assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    #[test]
+    fn a_row_an_older_jiyu_wrote_with_a_name_that_is_not_a_label_is_dropped_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":1,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","ordinal":0},
+                "entry":{"base":["main","shop"],"name":["Main","shop"],"running":false,"last_used":7}},
+               {"key":{"worktree":"/src/blog","branch":"main","dir":"/src/blog","ordinal":0},
+                "entry":{"base":["main","blog"],"name":["main","blog"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        let hosts: Vec<_> = table
+            .iter()
+            .map(|(_, entry)| entry.name.host("localhost"))
+            .collect();
+        assert_eq!(hosts, ["main.blog.localhost"]);
+        assert!(!store.path.with_extension("json.unreadable").exists());
+    }
+
+    #[test]
+    fn a_file_repeating_a_name_reads_back_as_one_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(
+            &store.path,
+            r#"{"version":2,"records":[
+               {"key":{"worktree":"/src/shop","branch":"main","dir":"/src/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":7}},
+               {"key":{"worktree":"/work/shop","branch":"main","dir":"/work/shop","slot":{"port":8932}},
+                "entry":{"base":["main","shop"],"name":["main","shop"],"running":false,"last_used":9}}]}"#,
+        )
+        .unwrap();
+
+        let table = store.load().unwrap();
+        assert!(table.invariant());
+        let dirs: Vec<_> = table.iter().map(|(key, _)| key.place.dir.clone()).collect();
+        assert_eq!(dirs, [std::path::PathBuf::from("/work/shop")]);
+    }
+
+    #[test]
     fn unreadable_file_is_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
@@ -350,5 +434,65 @@ mod tests {
         assert!(store.load().unwrap().is_empty());
         let aside = dir.path().join("jiyu/assignments.json.unreadable");
         assert_eq!(fs::read(aside).unwrap(), b"{ not json");
+    }
+
+    #[test]
+    fn assignments_a_newer_jiyu_wrote_are_kept_aside_rather_than_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        store.save(table_with_one_name().records()).unwrap();
+        let path = dir.path().join("jiyu/assignments.json");
+        let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        newer["version"] = (SCHEMA_VERSION + 1).into();
+        let newer = newer.to_string();
+        fs::write(&path, &newer).unwrap();
+
+        assert!(store.load().unwrap().is_empty());
+        let aside = dir.path().join("jiyu/assignments.json.unreadable");
+        assert_eq!(fs::read_to_string(aside).unwrap(), newer);
+    }
+
+    #[test]
+    fn assignments_that_cannot_be_read_are_an_error_and_not_an_empty_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let path = dir.path().join("jiyu/assignments.json");
+        fs::create_dir_all(&path).unwrap();
+        let err = store.load().unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn moving_aside_what_is_not_there_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = move_aside(&dir.path().join("assignments.json")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_second_unreadable_file_does_not_replace_the_one_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        fs::create_dir_all(dir.path().join("jiyu")).unwrap();
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ first").unwrap();
+        assert!(store.load().unwrap().is_empty());
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ second").unwrap();
+        assert!(store.load().unwrap().is_empty());
+        fs::write(dir.path().join("jiyu/assignments.json"), b"{ third").unwrap();
+        assert!(store.load().unwrap().is_empty());
+
+        assert!(!dir.path().join("jiyu/assignments.json").exists());
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable")).unwrap(),
+            b"{ first"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable.1")).unwrap(),
+            b"{ second"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("jiyu/assignments.json.unreadable.2")).unwrap(),
+            b"{ third"
+        );
     }
 }

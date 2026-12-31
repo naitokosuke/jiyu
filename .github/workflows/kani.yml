@@ -1,16 +1,23 @@
 name: Kani
 
-# The harnesses are split into groups of a few minutes each and run side
-# by side, so that the wall-clock time is the slowest group's rather than
-# the sum. The times are in docs/tech-notes/verification-tools-2026-09.md.
 on:
   pull_request:
     paths:
       - "crates/jiyu-core/src/label.rs"
       - "crates/jiyu-core/src/table.rs"
+      - "crates/jiyu-core/src/unified.rs"
+      - "crates/jiyu-core/src/forward.rs"
+      - "crates/jiyu-core/src/approval.rs"
+      - "crates/jiyu-core/src/view.rs"
+      - "crates/jiyu-core/src/tld.rs"
       - "crates/jiyu-core/src/health.rs"
       - "crates/jiyu-core/src/judge.rs"
       - "crates/jiyu-core/src/probe.rs"
+      - "crates/jiyu-core/src/name.rs"
+      - "crates/jiyu-core/src/rewrite.rs"
+      - "crates/jiyu-platform/src/resolver.rs"
+      - "crates/jiyu-core/src/reserve.rs"
+      - "crates/jiyu-core/src/ports.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/kani.yml"
@@ -29,8 +36,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # The slowest harness, stop_all, took 27 minutes on the runner. The cap
-    # is for a proof that hangs, not for one that is merely slow.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -41,8 +46,9 @@ jobs:
               --harness label::verification::normalize_yields_a_label
               --harness label::verification::normalize_cuts_at_the_limit
               --harness label::verification::with_suffix_fits_and_keeps_the_suffix
-          # One job per table harness. Each takes minutes on the runner, and
-          # two of them in one job ran past the thirty-minute cap.
+          - group: tld
+            harnesses: >-
+              --harness tld::verification::every_tld_is_a_label_that_parses_back
           - group: table-stop
             harnesses: --harness table::verification::stop_keeps_the_invariant
           - group: table-stop-all
@@ -61,6 +67,26 @@ jobs:
           - group: table-reserve
             harnesses: >-
               --harness table::verification::reserve_keeps_the_invariant
+          - group: path-under
+            harnesses: >-
+              --harness unified::verification::under_matches_whole_segments_only
+              --harness unified::verification::applies_is_any_prefix_covering_the_path
+          - group: path-longest
+            harnesses: --harness forward::verification::the_longest_whole_segment_prefix_wins
+          - group: path-forward
+            harnesses: >-
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_with_a_path
+              --harness forward::verification::the_rest_and_the_query_follow_a_base_without_a_path
+          - group: approval
+            harnesses: >-
+              --harness approval::verification::standing_answers_as_the_record_says
+              --harness approval::verification::a_rewrite_carries_only_approved_content
+              --harness view::verification::root_is_the_worktree_or_else_the_dir
+          - group: approval-approve
+            harnesses: >-
+              --harness approval::verification::approve_over_one_record_replaces_it_only_at_its_root
+              --harness approval::verification::approve_over_two_records_keeps_the_other_root_in_place
+              --harness approval::verification::approve_over_three_records_keeps_the_others_in_order
           - group: health
             harnesses: >-
               --harness health::verification::report_moves_only_along_the_designed_transitions
@@ -77,25 +103,36 @@ jobs:
               --harness probe::verification::an_answer_decides_by_its_kind_alone
               --harness probe::verification::not_yet_known_is_never_terminal
               --harness probe::verification::the_interval_never_shrinks
+          - group: name-gate
+            harnesses: >-
+              --harness name::verification::a_host_is_within_the_tld_exactly_when_up_to_four_labels_come_before_it
+              --harness rewrite::verification::a_name_is_handed_only_its_own_config
+          - group: resolver
+            package: jiyu-platform
+            harnesses: --harness resolver::verification::a_domain_is_one_path_component_that_is_not_a_dot
+          - group: reserve
+            harnesses: >-
+              --harness reserve::verification::the_first_declaration_holds_its_port
+              --harness reserve::verification::a_second_declaration_names_the_holder_of_its_port
+              --harness reserve::verification::a_third_declaration_names_the_first_holder_of_its_port
+              --harness reserve::verification::a_third_project_on_a_held_port_names_the_first_holder
+          - group: ports-add
+            harnesses: >-
+              --harness ports::verification::add_to_a_table_of_one_ties_the_port_in_order
+              --harness ports::verification::add_to_a_table_of_two_ties_the_port_in_order
+          - group: ports-remove
+            harnesses: >-
+              --harness ports::verification::remove_from_a_table_of_two_frees_only_that_port
+              --harness ports::verification::remove_all_in_keeps_the_invariant_and_frees_what_it_held
     name: prove (${{ matrix.group }})
     steps:
       - uses: actions/checkout@v7.0.1
-      # The Rust in rust-toolchain.toml builds cargo-kani; Kani then brings
-      # its own Rust for the proofs. Nothing here is worth caching: the
-      # install is not in the target directory, and the proofs are rebuilt
-      # from scratch each run anyway.
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
           rustflags: ""
           cache: false
-      # The same two commands as flake.nix's dev shell. Kani's own action
-      # (model-checking/kani-github-action) ran them too, but it installs
-      # Rust through dtolnay/rust-toolchain@stable, a branch its maintainer
-      # regenerates on every Rust release, and actions.lock pins that
-      # transitive ref to a commit that then no longer exists; the weekly
-      # run of 2026-11-16 was refused for it (#311).
       - name: Install Kani
         run: |
           cargo install --locked kani-verifier
           cargo kani setup
-      - run: cargo kani -p jiyu-core ${{ matrix.harnesses }}
+      - run: cargo kani -p ${{ matrix.package || 'jiyu-core' }} ${{ matrix.harnesses }}

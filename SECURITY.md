@@ -18,11 +18,15 @@ Only the latest release receives security fixes.
 
 ## Verifying a release
 
-Releases from v0.2.0 on are immutable, record the build provenance of `jiyu-aarch64-apple-darwin.tar.gz` as a GitHub attestation, and attach its Sigstore bundle as `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json`
-To check that an archive you downloaded was built by this repository's release workflow, run:
+Distribution is paused, and the existing releases are pre-releases kept for reference.
+Releases from v0.2.0 on are immutable, record the build provenance of `jiyu-aarch64-apple-darwin.tar.gz` as a GitHub attestation, and attach its Sigstore bundle as `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` and a CycloneDX SBOM as `jiyu-aarch64-apple-darwin.cdx.json`.
+v0.1.0 and v0.1.1 have neither an attestation nor an SBOM.
+
+To check that an archive you downloaded was built by this repository's release workflow for its tag, download the archive and its bundle from the release and run, with the tag in place of `v0.2.0`:
 
 ```sh
-gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu
+gh attestation verify jiyu-aarch64-apple-darwin.tar.gz --bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json --repo naitokosuke/jiyu --signer-workflow naitokosuke/jiyu/.github/workflows/release.yml --source-ref refs/tags/v0.2.0 --deny-self-hosted-runners
 ```
 
-The install script and `jiyu self-update` check only the SHA-256 over TLS, not the attestation
+With `--bundle`, the check runs offline against Sigstore and needs no `gh` login.
+The install script runs the same check when `gh` is installed, and `jiyu self-update` verifies the bundle itself before it replaces the binary ([ADR 0050](docs/adr/0050-self-update-keyless-signing.md)).

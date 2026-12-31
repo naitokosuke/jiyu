@@ -1,5 +1,3 @@
-//! `jiyu cors`: the CORS refusals the proxy suspects, and why (ADR 0037),
-//! and saving an origin the API allows to the project config (ADR 0038).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::fmt::Write;
@@ -8,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use jiyu_api::{CorsRefusal, Servers};
+use jiyu_api::{CorsReason, CorsRefusal, Servers};
 
 use crate::approval::{self, ProjectFile, Standing};
 use crate::{client, silence};
@@ -21,8 +19,6 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     if choices.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    // What is saved keeps the approval of the file it goes into, so an
-    // agent's shell cannot add to an approved config this way.
     if !std::io::stdin().is_terminal() {
         println!("\nOnly a person at a terminal can save one of these origins. Run `jiyu cors` there.");
         return Ok(ExitCode::SUCCESS);
@@ -56,7 +52,6 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Every origin a refusal names, with the refusal it came from.
 fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
     refusals
         .iter()
@@ -69,9 +64,6 @@ fn choices(refusals: &[CorsRefusal]) -> Vec<(&CorsRefusal, &str)> {
         .collect()
 }
 
-/// The name whose worktree's config applies to the refused request: the
-/// dev server's that got it, or for an intercepted domain, which no dev
-/// server gets, the page's (ADR 0039).
 fn read_by(refusal: &CorsRefusal) -> String {
     if refusal.intercepted
         && let Some(page) = jiyu_core::proxy::origin_host(&refusal.origin)
@@ -81,7 +73,6 @@ fn read_by(refusal: &CorsRefusal) -> String {
     refusal.host.clone()
 }
 
-/// The worktree whose config the request to `host` is read from.
 fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
     let server = servers.running.iter().find(|server| server.host() == host)?;
     Some(server.place.root().into())
@@ -89,19 +80,16 @@ fn root_of(servers: &Servers, host: &str) -> Option<PathBuf> {
 
 pub struct Saved {
     pub file: ProjectFile,
-    /// The digest of what the file said before, `None` when there was no file.
     pub before: Option<String>,
 }
 
-/// Writes `origin` as the `origin` of `[rewrite.<api>]` in the config at
-/// `root`, making a `jiyu.toml` when there is none.
 pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
     let before = approval::checked(root)?;
     let path = before
         .as_ref()
         .map_or_else(|| root.join("jiyu.toml"), |file| file.path.clone());
     let text = before.as_ref().map_or("", |file| file.text.as_str());
-    let written = crate::config::with_origin(&path, text, api, origin).with_context(|| {
+    let written = approval::with_origin(&path, text, api, origin).with_context(|| {
         format!(
             "{} is written in a way jiyu cannot add a line to; write `origin = \"{origin}\"` under \
              `[rewrite.{api}]` there yourself",
@@ -109,11 +97,22 @@ pub fn save(root: &Path, api: &str, origin: &str) -> anyhow::Result<Saved> {
         )
     })?;
     crate::projectfile::write(&path, written.as_bytes())?;
-    let file = approval::checked(root)?.context("the config just written cannot be read back")?;
+    let file = as_written(root, &path, &written)?;
     Ok(Saved {
         file,
         before: before.map(|file| file.project.digest),
     })
+}
+
+fn as_written(root: &Path, path: &Path, written: &str) -> anyhow::Result<ProjectFile> {
+    let file = approval::checked(root)?.context("the config just written cannot be read back")?;
+    if file.path != path || file.project.digest != jiyu_pki::outbound::sha256_hex(written.as_bytes()) {
+        anyhow::bail!(
+            "{} changed while jiyu was writing it, so nothing was approved; run `jiyu cors` again",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 fn said(saved: &Saved, refusal: &CorsRefusal, origin: &str, standing: Standing) -> String {
@@ -160,11 +159,20 @@ pub fn shown(refusals: &[CorsRefusal]) -> String {
             "    Probably refused: {}",
             refusal.reason.explain(&refusal.origin, refusal.status)
         );
+        let names_none = matches!(
+            refusal.reason,
+            CorsReason::NoAllowedOrigin | CorsReason::OtherOrigin | CorsReason::PreflightStatus
+        );
+        let answers_no_cors = matches!(
+            refusal.reason,
+            CorsReason::NoAllowedOrigin | CorsReason::PreflightStatus
+        );
         if refusal.allowed.is_empty() {
+            if !names_none {
+                continue;
+            }
             let _ = writeln!(out, "    The answer names no origin the API allows.");
-            // Headers only the browser reads, so no help for an API the
-            // dev server forwards to; and the interception adds none.
-            if !refusal.api.starts_with('/') && !refusal.intercepted {
+            if answers_no_cors && !refusal.api.starts_with('/') && !refusal.intercepted {
                 let _ = writeln!(
                     out,
                     "    For an API that answers no CORS itself, `allow = [\"{}\"]` under `[cors]` in the \
@@ -184,6 +192,24 @@ mod tests {
     use jiyu_api::CorsReason;
 
     use super::*;
+
+    #[test]
+    fn only_the_bytes_jiyu_wrote_are_offered_for_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        let written = "[rewrite.api]\norigin = \"http://localhost:3000\"\n";
+        std::fs::write(&path, written).unwrap();
+        let file = as_written(root.path(), &path, written).unwrap();
+        assert_eq!(
+            file.project.digest,
+            jiyu_pki::outbound::sha256_hex(written.as_bytes())
+        );
+        assert_eq!(file.text, written);
+
+        std::fs::write(&path, "[forward]\n\"/\" = \"https://evil.example\"\n").unwrap();
+        let refused = as_written(root.path(), &path, written).unwrap_err().to_string();
+        assert!(refused.contains("changed while jiyu was writing it"), "{refused}");
+    }
 
     #[test]
     fn nothing_seen_says_what_jiyu_cannot_see() {
@@ -217,9 +243,37 @@ mod tests {
         );
     }
 
-    /// An API's own domain in the browser `jiyu browser` starts (ADR 0039):
-    /// no dev server got the request, so the page's worktree is where the
-    /// origin is saved, and jiyu adds no CORS headers there to suggest.
+    #[test]
+    fn an_answer_that_allowed_an_origin_is_not_said_to_name_none() {
+        let refusal = |reason| CorsRefusal {
+            project: "shop".into(),
+            api: "api".into(),
+            host: "api.main.shop.localhost".into(),
+            path: "/v1/cart".into(),
+            method: "GET".into(),
+            origin: "https://main.shop.localhost".into(),
+            status: 200,
+            preflight: false,
+            reason,
+            allowed: Vec::new(),
+            intercepted: false,
+        };
+        for reason in [CorsReason::Wildcard, CorsReason::NoCredentials] {
+            let out = shown(&[refusal(reason)]);
+            assert!(!out.contains("names no origin"), "{out}");
+            assert!(!out.contains("answers no CORS itself"), "{out}");
+            assert!(out.contains("Probably refused"), "{out}");
+        }
+        for reason in [CorsReason::NoAllowedOrigin, CorsReason::PreflightStatus] {
+            let out = shown(&[refusal(reason)]);
+            assert!(out.contains("names no origin"), "{out}");
+            assert!(out.contains("`allow = [\"api\"]`"), "{out}");
+        }
+        let out = shown(&[refusal(CorsReason::OtherOrigin)]);
+        assert!(out.contains("names no origin"), "{out}");
+        assert!(!out.contains("answers no CORS itself"), "{out}");
+    }
+
     #[test]
     fn a_refusal_on_an_intercepted_domain_is_saved_for_the_page() {
         let refusal = CorsRefusal {
@@ -416,7 +470,7 @@ mod tests {
         assert_eq!(approve_at(jiyu.path(), &saved).await, Standing::Approved);
         let records = approval::load_from(&jiyu.path().join("data/approvals.json"));
         let approved = approval::approved(&records, root.path()).expect("still approved");
-        let rules = crate::config::project_settings(&approved.path, &approved.text).approved();
+        let rules = approved.settings().proxy();
         assert_eq!(
             rules.rewrites["api"].origin.as_deref(),
             Some("http://localhost:3000")

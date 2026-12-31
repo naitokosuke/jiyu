@@ -1,13 +1,3 @@
-//! The name table's promise, tried over sequences of operations on the
-//! real types (docs/design/README.md, 検証の方針): paths for places, labels
-//! for names, and command lines for runs. The proofs in `table.rs` cover
-//! every three-row table of bytes; this covers the string collisions and
-//! the registry above the table, which the proofs do not reach.
-//!
-//! Every property here is one of ADR 0017's 不変条件, checked after each
-//! step of a generated sequence, and the sequences always include the
-//! empty operation and the repeated one.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -346,9 +336,6 @@ proptest! {
                         .reserve(self::process(mark), command.to_owned(), placement(worktree, branch, subdir), now)
                         .expect("room");
                     let id = devcmd::identity(command);
-                    // The name is this run's own row, made by an earlier
-                    // reservation under the same mark; or a row this place's
-                    // same command answered on before; or new.
                     prop_assert!(
                         before.iter().all(|(key, entry)| {
                             entry.name != told.name
@@ -364,9 +351,6 @@ proptest! {
                     registry.sweep_reserved(|_| false);
                 }
                 RegistryOp::Restart => {
-                    // The daemon is replaced: the table is read back from what
-                    // was written, and every server still running is seen
-                    // again, on whatever branch its worktree is on now.
                     let mut next = Registry::new(Table::from_records(registry.table().kept_records()));
                     for (id, server) in &live {
                         let (worktree, _, subdir) = server.placement;

@@ -1,24 +1,3 @@
-//! Recognizing a dev server that turned a request away because of its host
-//! check (ADR 0014).
-//!
-//! Frameworks check the Host header against a list of allowed names to
-//! guard against DNS rebinding. `.localhost` names pass the defaults of
-//! Vite, Rails, and Django, but a project that set its own list rejects
-//! them. jiyu never edits the project; it shows the change to make.
-//!
-//! The rule lives here, below the proxy, because two parts ask it. The
-//! proxy asks in order to answer with a page of its own instead of the
-//! refusal (`jiyu_proxy::guide::rejected`), and the page check asks
-//! because that page is a page: a name its dev server turns away still
-//! opens onto something for a person to read (#189).
-
-/// How much of a response has to be read to recognize a rejection.
-///
-/// A longer body is still handed on as it comes; what the cap bounds is
-/// how much is held in memory to look at. A framework names itself at the
-/// top of its answer, and the answer's length says nothing about the
-/// message: Django's rejection is one line inside its technical error
-/// page, which came to 74,501 bytes for the smallest project there is.
 pub const MAX_BODY: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +10,6 @@ pub struct Rejection {
 }
 
 impl Rejection {
-    /// The change, for the TLD `host` is under: the diffs are written for
-    /// `.localhost`.
     #[must_use]
     pub fn diff_for(&self, host: &str) -> String {
         in_tld(self.diff, host)
@@ -90,13 +67,6 @@ const WEBPACK: Rejection = Rejection {
  },",
 };
 
-/// Rails already holds `".localhost"` in its development default, so
-/// adding it again — which is what jiyu suggested until this was tried
-/// against a real Rails — changes nothing. A leading dot becomes
-/// `/\A(?:[a-z0-9-]+\.)?localhost\z/` (`HostAuthorization::Permissions`),
-/// which is one label and no more, while every jiyu name has at least two.
-/// A regexp is wrapped in `\A...\z` by the same code, so it must carry no
-/// anchors of its own. Checked against Rails 7.2.3.
 const RAILS: Rejection = Rejection {
     framework: "Rails",
     file: "config/environments/development.rb",
@@ -107,15 +77,6 @@ const RAILS: Rejection = Rejection {
  end",
 };
 
-/// Django's leading dot is a suffix test — `is_same_domain` ends in
-/// `host.endswith(pattern)` — so `".localhost"` covers a jiyu name whatever
-/// its number of labels, which is the opposite of Rails above. Checked
-/// against Django 5.2.17: with `ALLOWED_HOSTS = ["127.0.0.1"]` the name was
-/// turned away, and adding this line let it through.
-///
-/// What Django says it in is its technical error page, which is why
-/// [`MAX_BODY`] is a cap on reading rather than a reason to pass an answer
-/// over: a real one came to 74,501 bytes.
 const DJANGO: Rejection = Rejection {
     framework: "Django",
     file: "settings.py",
@@ -125,13 +86,6 @@ const DJANGO: Rejection = Rejection {
 +ALLOWED_HOSTS = [..., \".localhost\"]",
 };
 
-/// Whether a status is one a host check answers with at all: `403` from
-/// Vite, webpack-dev-server, and Rails, `400` from Django.
-///
-/// The status arrives before the body does, so this is what says whether
-/// the body is worth reading. The proxy holds the answer back for these
-/// and passes every other one straight through, and the page check stops
-/// at the head of every other one (#189).
 #[must_use]
 pub fn could_be_a_rejection(status: u16) -> bool {
     matches!(status, 400 | 403)
@@ -144,12 +98,9 @@ pub fn detect(status: u16, body: &[u8]) -> Option<Rejection> {
     }
     let body = String::from_utf8_lossy(body);
     let signatures: [(u16, &str, Rejection); 4] = [
-        // Vite 6.0.9 and later.
         (403, "server.allowedHosts", VITE),
         (403, "Invalid Host header", WEBPACK),
-        // ActionDispatch::HostAuthorization.
         (403, "Blocked hosts:", RAILS),
-        // DisallowedHost with DEBUG on.
         (400, "ALLOWED_HOSTS", DJANGO),
     ];
     signatures

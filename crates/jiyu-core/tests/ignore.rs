@@ -1,10 +1,6 @@
-//! What an ignore pattern matches (ADR 0028), against a matcher that is
-//! plainly right: try every way each `*` could stretch.
-
 use jiyu_core::ignore::matches;
 use proptest::prelude::*;
 
-/// Whether all of `line` matches all of `pattern`, `*` standing for any run.
 fn whole(pattern: &[u8], line: &[u8]) -> bool {
     match pattern.split_first() {
         None => line.is_empty(),

@@ -1,26 +1,5 @@
-//! The port a project's unified origin is declared on, which the daemon
-//! holds for as long as it runs (ADR 0008).
-//!
-//! The declaration is the project's `rewrite.origin` in the user's own
-//! settings, or the `unified_origin.origin` of an approved project config.
-//! That value is already the one the API's allow-list names — it is what
-//! jiyu presents upstream — so holding its number asks the user for
-//! nothing they have not written.
-//!
-//! Holding it is what makes the rewrite reliable rather than usually in
-//! effect: a dev server that took the number first serves the browser
-//! directly, and no header of jiyu's is on that path.
-
-use std::collections::BTreeMap;
-
 use crate::rewrite::Rewrites;
 
-/// The port a unified origin names, when it is one jiyu can hold.
-///
-/// Only a loopback host with a port of its own: those are the origins a
-/// dev server could take from jiyu. An origin naming a deployed API's
-/// domain is a rewrite and nothing more, and one with no port is port 80,
-/// which jiyu already holds for every name it serves (ADR 0006).
 #[must_use]
 pub fn port_of(origin: &str) -> Option<u16> {
     let rest = origin
@@ -35,60 +14,180 @@ pub fn port_of(origin: &str) -> Option<u16> {
     port.parse().ok().filter(|port| *port != 0)
 }
 
-fn is_loopback(host: &str) -> bool {
+#[must_use]
+pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-/// One project's declaration, with a number another project took already
-/// settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Declaration {
+pub struct Declaration<P = String> {
     pub port: u16,
-    pub project: String,
-    /// The project holding the number instead, when more than one declared
-    /// it.
-    pub lost_to: Option<String>,
+    pub project: P,
+    pub lost_to: Option<P>,
 }
 
-/// The user's own declarations, by project name: the order the user can
-/// see in their own file, rather than one that turns on which key the
-/// parser reached first.
 pub fn own(rewrites: &Rewrites) -> impl Iterator<Item = (String, String)> + '_ {
     rewrites
         .iter()
         .filter_map(|(project, rewrite)| Some((project.to_owned(), rewrite.origin.clone()?)))
 }
 
-/// Every declaration of `(project, origin)` there is, first come first
-/// served.
-///
-/// Two projects may name one number, and only one of them can have it.
-/// The requirements give it to the project approved first, so the caller
-/// passes the user's own declarations, which need no approval, and then
-/// the approved project configs in the order they were approved. The
-/// worktrees of one project declare its number once between them.
 #[must_use]
 pub fn declared(origins: impl IntoIterator<Item = (String, String)>) -> Vec<Declaration> {
-    let mut holder: BTreeMap<u16, String> = BTreeMap::new();
     let mut declarations: Vec<Declaration> = Vec::new();
     for (project, origin) in origins {
-        let Some(port) = port_of(&origin) else {
-            continue;
-        };
-        if declarations
-            .iter()
-            .any(|d| d.port == port && d.project == project)
-        {
-            continue;
+        if let Some(port) = port_of(&origin) {
+            settle(&mut declarations, project, port);
         }
-        let held_by = holder.entry(port).or_insert_with(|| project.clone());
-        declarations.push(Declaration {
-            port,
-            lost_to: (*held_by != project).then(|| held_by.clone()),
-            project,
-        });
     }
     declarations
+}
+
+fn settle<P: Clone + PartialEq>(declarations: &mut Vec<Declaration<P>>, project: P, port: u16) {
+    if declarations
+        .iter()
+        .any(|d| d.port == port && d.project == project)
+    {
+        return;
+    }
+    let lost_to = declarations
+        .iter()
+        .find(|d| d.port == port)
+        .map(|first| first.project.clone());
+    declarations.push(Declaration {
+        port,
+        project,
+        lost_to,
+    });
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    type Proved = Declaration<bool>;
+
+    fn any_port() -> u16 {
+        if kani::any() { 3000 } else { 4000 }
+    }
+
+    fn holding(port: u16, project: bool) -> Proved {
+        Declaration {
+            port,
+            project,
+            lost_to: None,
+        }
+    }
+
+    fn settled(before: &[Proved]) -> (Vec<Proved>, bool, u16) {
+        let mut declarations = Vec::with_capacity(before.len() + 1);
+        declarations.extend_from_slice(before);
+        let project = kani::any();
+        let port = any_port();
+        settle(&mut declarations, project, port);
+        (declarations, project, port)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    #[kani::solver(minisat)]
+    fn the_first_declaration_holds_its_port() {
+        let (declarations, project, port) = settled(&[]);
+
+        assert!(declarations == [holding(port, project)]);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    #[kani::solver(minisat)]
+    fn a_second_declaration_names_the_holder_of_its_port() {
+        let first = holding(3000, false);
+
+        let (declarations, project, port) = settled(&[first.clone()]);
+
+        if (port, project) == (first.port, first.project) {
+            assert!(declarations == [first]);
+        } else {
+            let lost_to = (port == first.port).then_some(first.project);
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_declaration_names_the_first_holder_of_its_port() {
+        let first = holding(3000, false);
+        let second = if kani::any() {
+            Declaration {
+                port: 3000,
+                project: true,
+                lost_to: Some(false),
+            }
+        } else {
+            holding(4000, kani::any())
+        };
+
+        let (declarations, project, port) = settled(&[first.clone(), second.clone()]);
+
+        let had = (port, project) == (first.port, first.project)
+            || (port, project) == (second.port, second.project);
+        if had {
+            assert!(declarations == [first, second]);
+        } else {
+            let lost_to = if port == first.port {
+                Some(first.project)
+            } else if port == second.port {
+                Some(second.project)
+            } else {
+                None
+            };
+            let added = Declaration {
+                port,
+                project,
+                lost_to,
+            };
+            assert!(declarations == [first, second, added]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(minisat)]
+    fn a_third_project_on_a_held_port_names_the_first_holder() {
+        let first: Declaration<u8> = Declaration {
+            port: 3000,
+            project: 0,
+            lost_to: None,
+        };
+        let second = Declaration {
+            port: 3000,
+            project: 1,
+            lost_to: Some(0),
+        };
+        let mut declarations = Vec::with_capacity(3);
+        declarations.extend_from_slice(&[first.clone(), second.clone()]);
+        let project: u8 = kani::any();
+        kani::assume(project < 3);
+
+        settle(&mut declarations, project, 3000);
+
+        if project < 2 {
+            assert!(declarations == [first, second]);
+        } else {
+            let added = Declaration {
+                port: 3000,
+                project,
+                lost_to: Some(0),
+            };
+            assert!(declarations == [first, second, added]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -123,13 +222,9 @@ mod tests {
 
     #[test]
     fn nothing_else_is() {
-        // The deployed API's own domain: a rewrite, and no port of jiyu's
-        // to hold.
         assert_eq!(port_of("https://api.example.com"), None);
         assert_eq!(port_of("https://api.example.com:443"), None);
-        // Port 80 on loopback, which jiyu serves every name on already.
         assert_eq!(port_of("http://localhost"), None);
-        // Not an origin at all.
         assert_eq!(port_of("localhost:3000"), None);
         assert_eq!(port_of("http://localhost:0"), None);
         assert_eq!(port_of("http://localhost:https"), None);

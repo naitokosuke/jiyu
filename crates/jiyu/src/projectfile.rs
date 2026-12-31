@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const LIMIT: u64 = 64 * 1024;
@@ -56,6 +56,20 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+#[derive(Debug)]
+pub struct NotWritten {
+    pub path: PathBuf,
+    pub reason: Reason,
+}
+
+impl std::fmt::Display for NotWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "jiyu did not write {}: {}", self.path.display(), self.reason)
+    }
+}
+
+impl std::error::Error for NotWritten {}
+
 pub fn path(root: &Path) -> Option<PathBuf> {
     NAMES
         .iter()
@@ -96,16 +110,58 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Reason> {
     Ok(bytes)
 }
 
-pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Refused> {
-    let written = open(path, OpenOptions::new().write(true).create(true)).and_then(|mut file| {
-        file.set_len(0)?;
-        file.write_all(bytes)?;
-        Ok(())
-    });
-    written.map_err(|reason| Refused {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), NotWritten> {
+    if bytes.len() as u64 > LIMIT {
+        return Err(NotWritten {
+            path: path.to_owned(),
+            reason: Reason::TooLarge,
+        });
+    }
+    replace(path, bytes).map_err(|reason| NotWritten {
         path: path.to_owned(),
         reason,
     })
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), Reason> {
+    let kept = match open(path, OpenOptions::new().read(true)) {
+        Ok(file) => Some(file.metadata()?.permissions().mode() & 0o7777),
+        Err(Reason::Io(err)) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(reason) => return Err(reason),
+    };
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = path.file_name().ok_or(Reason::NotRegular)?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".jiyu-{}", std::process::id()));
+    let temporary = dir.join(temporary_name);
+    match std::fs::remove_file(&temporary) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
+    let written = fill(&temporary, kept, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn fill(temporary: &Path, mode: Option<u32>, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(temporary)?;
+    if let Some(mode) = mode {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
@@ -125,6 +181,30 @@ fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Reason> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_at_the_limit_is_read_to_its_last_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu.toml");
+        let mut whole = vec![b'#'; usize::try_from(LIMIT).unwrap()];
+        *whole.last_mut().unwrap() = b'\n';
+        std::fs::write(&path, &whole).unwrap();
+        assert!(read_file(&path).unwrap() == whole);
+    }
+
+    #[test]
+    fn a_temporary_file_that_cannot_be_taken_away_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jiyu.toml");
+        std::fs::write(&path, "kept").unwrap();
+        std::fs::create_dir(dir.path().join(format!(".jiyu.toml.jiyu-{}", std::process::id()))).unwrap();
+
+        let Err(Reason::Io(err)) = replace(&path, b"new") else {
+            panic!("a directory is in the way");
+        };
+        assert_ne!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+    }
 
     pub(crate) fn outside_secret() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -211,6 +291,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn writing_more_than_the_limit_is_refused_and_keeps_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "[services]\n").unwrap();
+        let too_much = "#".repeat(usize::try_from(LIMIT).unwrap() + 1);
+        let refused = write(&path, too_much.as_bytes()).unwrap_err();
+        assert!(matches!(refused.reason, Reason::TooLarge));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[services]\n");
+
+        let at_the_limit = "#".repeat(usize::try_from(LIMIT).unwrap());
+        write(&path, at_the_limit.as_bytes()).unwrap();
+        assert!(read(root.path()).is_ok(), "what is written can be read back");
+    }
+
+    #[test]
     fn writing_never_follows_a_symlink() {
         let root = tempfile::tempdir().unwrap();
         let home = outside_secret();
@@ -231,5 +326,67 @@ pub(crate) mod tests {
         std::fs::write(&path, "a much longer old content\n").unwrap();
         write(&path, b"new\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn a_failed_write_says_it_did_not_write() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::create_dir(&path).unwrap();
+        let said = write(&path, b"new\n").unwrap_err().to_string();
+        assert!(
+            said.starts_with(&format!("jiyu did not write {}: ", path.display())),
+            "{said}"
+        );
+        assert!(!said.contains("does not read"), "{said}");
+    }
+
+    #[test]
+    fn writing_replaces_the_file_rather_than_rewriting_it_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        let old = root.path().join("old");
+        std::fs::write(&path, "[services]\n").unwrap();
+        std::fs::hard_link(&path, &old).unwrap();
+        write(&path, b"[rewrite]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[rewrite]\n");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "[services]\n");
+        let mut left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["jiyu.toml", "old"]);
+    }
+
+    #[test]
+    fn writing_keeps_the_permissions_of_the_file_it_replaces() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::write(&path, "[services]\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write(&path, b"[rewrite]\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn writing_makes_a_file_where_there_was_none() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        write(&path, b"[rewrite]\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[rewrite]\n");
+        assert!(std::fs::metadata(&path).unwrap().is_file());
+    }
+
+    #[test]
+    fn writing_over_something_that_is_not_a_file_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jiyu.toml");
+        std::fs::create_dir(&path).unwrap();
+        let refused = write(&path, b"[rewrite]\n").unwrap_err();
+        assert!(matches!(refused.reason, Reason::NotRegular), "{refused}");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
