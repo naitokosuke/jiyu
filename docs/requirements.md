@@ -424,8 +424,9 @@ Linux で標準ポートを取得する経路は、次のとおりです。
 * `jiyu uninstall` は、サービスとユニットファイルと複製を取り除きます。
   capability は複製とともに消えるため、sudo は要りません。
 
-この経路は、Linux の実機ではまだ確かめていません ([実装時に確認する事項](tech-notes/implementation-checks.md))。
-CI は root を持たないため、capability を付けたバイナリの起動は CI でも確かめていません。
+この経路は、Ubuntu 24.04 と Fedora 45 の仮想マシンで確かめました ([実機検証の記録](tech-notes/verification-2026-12.md))。
+実機の Linux では、まだ確かめていません ([実装時に確認する事項](tech-notes/implementation-checks.md))。
+CI は root を持たないため、capability を付けたバイナリの起動は CI では確かめていません。
 
 標準ポートのほかに、次のものは Linux では成り立ちません。
 
@@ -809,9 +810,9 @@ macOS 26 以降は、追加設定なしで任意の深さの `*.localhost` を�
 下限をこの版に置くのは、名前解決の補助設定を要さなくなるのがこの版だからです。
 macOS 26.5.2 と 27.0 で解決することを確認しています。
 
-確かめた範囲は、macOS 27.0 (ビルド 26A428) の 1 台だけです ([実機検証の記録](tech-notes/verification-2026-09.md))。
-launchd のソケット渡しは標準ポートを sudo なしに取得する唯一の経路であり、これを通したのはこの版だけです。
-信頼ストアへの登録、app bundle からのデスクトップ通知、割り当てた URL への macOS 同梱の curl の接続も、同じ 1 台で確認したものです。
+確かめた範囲は、macOS 27.0 (ビルド 26A428) と macOS 27.2.1 (ビルド 26B131) の 2 台だけです ([2026 年 9 月の記録](tech-notes/verification-2026-09.md)、[2026 年 12 月の記録](tech-notes/verification-2026-12.md))。
+launchd のソケット渡しは標準ポートを sudo なしに取得する唯一の経路であり、これを通したのはこの二つの版だけです。
+信頼ストアへの登録、app bundle からのデスクトップ通知、割り当てた URL への macOS 同梱の curl の接続も、この範囲で確認したものです。
 
 macOS 26 は動く見込みの範囲であり、確かめた範囲ではありません。
 OS が名前を解決することは確認しています。
@@ -830,7 +831,7 @@ jiyu はその経路を採らず、利用者の操作の直後に OS の認可�
 
 #### アーキテクチャ
 
-確かめた範囲は、Apple Silicon (`aarch64-darwin`) だけです ([実機検証の記録](tech-notes/verification-2026-09.md))。
+確かめた範囲は、Apple Silicon (`aarch64-darwin`) だけです ([2026 年 9 月の記録](tech-notes/verification-2026-09.md)、[2026 年 12 月の記録](tech-notes/verification-2026-12.md))。
 
 Intel の Mac (`x86_64-darwin`) でも動く見込みですが、確認していません。
 コードにアーキテクチャごとの分岐はなく、`target_arch` を見る箇所は一つもありません。

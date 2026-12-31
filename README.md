@@ -33,8 +33,8 @@ jiyu notices the server, names it after the repository and branch, and serves it
 
 ## Install
 
-jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 / Apple Silicon
-On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has not yet been exercised on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
+jiyu runs on macOS 26 and later, and has been exercised on macOS 27.0 and 27.2.1 / Apple Silicon
+On Linux with a systemd user session, setting jiyu up lets a copy of jiyu bind ports 80 and 443 (setcap, once, with sudo) and hands out URLs; this route has been exercised in Ubuntu 24.04 and Fedora 45 virtual machines and not yet on a real Linux machine, and the trust store, resolver and notifications are not supported there ([ADR 0049](docs/adr/0049-linux-standard-ports.md))
 
 Distribution is paused until jiyu is finished, so no binaries are published and there is no install script or Homebrew formula to use
 To try it, build it from source with the Rust pinned in `rust-toolchain.toml`, on Apple Silicon or Intel alike:
