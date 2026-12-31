@@ -128,7 +128,7 @@ impl State {
 
     pub fn change_ports(&mut self, change: PortChange) -> Vec<TiedPort> {
         self.ports.apply(change);
-        tied(&self.ports)
+        self.ports.ports.clone()
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
@@ -456,26 +456,6 @@ impl State {
     }
 }
 
-pub fn tied(ports: &Ports) -> Vec<TiedPort> {
-    ports
-        .ports
-        .iter()
-        .map(|entry| TiedPort {
-            port: entry.port,
-            dir: entry.dir.clone(),
-        })
-        .collect()
-}
-
-impl From<TiedPort> for crate::ports::Entry {
-    fn from(tied: TiedPort) -> Self {
-        Self {
-            port: tied.port,
-            dir: tied.dir,
-        }
-    }
-}
-
 pub fn url(tld: Tld, name: &Name) -> String {
     let mut url = String::from("https://");
     name.push_host(&mut url, tld.as_str());
@@ -548,16 +528,6 @@ mod tests {
             self.announcements.extend(effects.announcements.iter().cloned());
             effects
         }
-    }
-
-    #[test]
-    fn ties_sent_over_the_api_come_back_as_the_same_entries() {
-        let mut ports = Ports::default();
-        ports.add(3000, PathBuf::from("/src/shop"));
-        ports.add(8080, PathBuf::from("/src/blog"));
-
-        let back: Vec<crate::ports::Entry> = tied(&ports).into_iter().map(Into::into).collect();
-        assert_eq!(back, ports.ports);
     }
 
     #[test]

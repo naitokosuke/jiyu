@@ -209,7 +209,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
             _ => not_allowed(),
         },
         PORTS_PATH => match method {
-            Method::GET => json(&jiyu_core::state::tied(&api.ports.borrow())),
+            Method::GET => json(&api.ports.borrow().ports),
             Method::POST => tie_ports(api, req).await,
             _ => not_allowed(),
         },

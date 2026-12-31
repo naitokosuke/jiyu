@@ -30,11 +30,7 @@ pub enum PortChange {
     UntieAll { dir: std::path::PathBuf },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TiedPort {
-    pub port: u16,
-    pub dir: std::path::PathBuf,
-}
+pub type TiedPort = crate::ports::Entry;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceChange {
