@@ -230,10 +230,11 @@ mod tests {
         .unwrap();
         assert!(before.elapsed() < std::time::Duration::from_secs(5));
         let deadline = before + std::time::Duration::from_secs(10);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        let written = || std::fs::read_to_string(&marker).unwrap_or_default();
+        while written().is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "--x\n");
+        assert_eq!(written(), "--x\n");
         child.kill().unwrap();
         child.wait().unwrap();
     }
