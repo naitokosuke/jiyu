@@ -705,6 +705,24 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
 }
 
 #[test]
+fn a_reader_that_hangs_up_ends_the_command_without_a_panic() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let machine = Machine::new();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = machine
+        .command(&["doctor"])
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(output.status.signal(), Some(libc::SIGPIPE), "{stderr}");
+}
+
+#[test]
 fn doctor_json_prints_every_line_and_exits_as_the_report_does() {
     let machine = Machine::new();
     let ran = machine.jiyu(&["doctor", "--json"]);

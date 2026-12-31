@@ -25,6 +25,13 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+pub fn end_on_a_closed_pipe() {
+    // SAFETY: SIG_DFL is a valid disposition for SIGPIPE, and no handler of ours is replaced.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 pub fn limit_open_files(limit: u64) -> io::Result<()> {
     let mut rlimit = open_files()?;
     rlimit.rlim_cur = limit;
