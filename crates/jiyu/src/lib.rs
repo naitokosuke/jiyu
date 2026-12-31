@@ -15,6 +15,7 @@ pub mod daemon;
 pub mod daemon_status;
 pub mod doctor;
 pub mod elapsed;
+mod escape;
 pub mod hosts;
 pub mod init;
 pub mod listening;

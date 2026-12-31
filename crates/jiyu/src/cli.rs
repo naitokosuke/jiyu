@@ -4,7 +4,7 @@ use jiyu_api::{Place, Servers};
 use jiyu_core::health::{Item, Reach};
 use unicode_width::UnicodeWidthStr;
 
-use crate::setup::printable;
+use crate::escape::printable;
 
 pub fn coresident(servers: &Servers, port: u16) -> Option<&jiyu_api::ExcludedServer> {
     servers.excluded.iter().find(|server| server.port == port)
