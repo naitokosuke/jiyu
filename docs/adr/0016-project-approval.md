@@ -53,6 +53,8 @@ Worktree の `.git` が指すだけでは足りません。
 Git ディレクトリが Worktree の中にあるか、Git ディレクトリの `gitdir` ファイルがその Worktree の `.git` を指しているか、`core.worktree` がその Worktree を指していることを確かめます。
 共有の Git ディレクトリと異なる Git ディレクトリは、共有の Git ディレクトリの `worktrees` の下にあることも確かめます。
 確かめられないディレクトリには、ルートのパスによる承認だけが効きます。
+`git init --separate-git-dir` で作った Git ディレクトリは、`core.worktree` を書かず、Worktree を記録しません (Git 2.56.1 で確かめました)。
+この配置の Worktree も、確かめられないディレクトリとして扱います。
 
 ## 参照
 

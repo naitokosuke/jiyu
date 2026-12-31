@@ -137,13 +137,19 @@ impl Sandbox {
     }
 
     fn agrees_with_git(&self, placement: &Placement) {
+        let git = self.placed_as_git_does(placement);
+        let worktree = placement.worktree.as_deref().expect("a worktree");
+        assert_eq!(repository(worktree), Some(git.common_dir), "common git dir");
+    }
+
+    fn placed_as_git_does(&self, placement: &Placement) -> Git {
         let git = self
             .rev_parse(&placement.dir)
             .unwrap_or_else(|| panic!("git sees no repository at {}", placement.dir.display()));
         let worktree = placement.worktree.as_deref().expect("a worktree");
         assert_eq!(worktree, git.toplevel, "worktree root");
-        assert_eq!(repository(worktree), Some(git.common_dir), "common git dir");
         assert_eq!(placement.branch, git.branch, "checked-out branch");
+        git
     }
 
     fn not_a_repository_to_git(&self, dir: &Path) {
@@ -600,7 +606,14 @@ fn a_separate_git_dir_names_the_repository_after_the_git_dir_as_git_worktree_lis
             host: "api.feat-hero.blob.localhost",
         },
     );
-    sb.agrees_with_git(&placement);
+    sb.placed_as_git_does(&placement);
+    assert_eq!(
+        repository(&work),
+        None,
+        "a separate git dir keeps no record of its worktree to check the gitfile against"
+    );
+    sb.git(&work, &["config", "core.worktree", work.to_str().unwrap()]);
+    assert_eq!(repository(&work), Some(store.clone()));
     let listed = sb.git(&work, &["worktree", "list", "--porcelain"]);
     assert_eq!(
         listed.lines().next(),
