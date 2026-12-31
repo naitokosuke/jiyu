@@ -8,7 +8,7 @@ use jiyu_core::registry::Registry;
 use jiyu_core::server::{Placement, ServerId, Upstream};
 use jiyu_core::table::{Process, Table};
 use jiyu_detect::candidate;
-use jiyu_platform::listen::{self, Processes};
+use jiyu_platform::listen;
 
 fn no_marks() -> jiyu::runmark::Marks {
     jiyu::runmark::Marks::in_dir(std::path::PathBuf::from("/nonexistent/jiyu-run-marks"))
@@ -80,20 +80,19 @@ fn looked_up(key: &jiyu_core::table::Key, entry: &jiyu_core::table::Entry) -> ji
 fn fifty_listeners_add_little_to_a_round_of_detection() {
     let _alone = alone();
     let own_uid = jiyu_platform::current_uid();
-    let mut processes = Processes::new();
-    let _ = round(&mut processes, 0, own_uid);
-    let without = rounds(&mut processes, own_uid);
+    let _ = round(0, own_uid);
+    let without = rounds(own_uid);
     let before = listening();
 
     let listeners: Vec<TcpListener> = (0..SERVERS)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
-    let (_, candidates) = round(&mut processes, 0, own_uid);
+    let (_, candidates) = round(0, own_uid);
     assert!(
         candidates >= SERVERS,
         "the listeners of this test are candidates: {candidates}"
     );
-    let with = rounds(&mut processes, own_uid);
+    let with = rounds(own_uid);
     let after = listening();
     println!(
         "detection: {without:?} of processor time for {before} listening sockets, {with:?} for {after} with {SERVERS} of this test's"
@@ -112,17 +111,17 @@ fn listening() -> u32 {
     u32::try_from(sockets.max(1)).expect("a count of sockets")
 }
 
-fn rounds(processes: &mut Processes, own_uid: u32) -> Duration {
-    cheapest(|| round(processes, 0, own_uid).0)
+fn rounds(own_uid: u32) -> Duration {
+    cheapest(|| round(0, own_uid).0)
 }
 
-fn round(processes: &mut Processes, own_pid: u32, own_uid: u32) -> (Duration, usize) {
+fn round(own_pid: u32, own_uid: u32) -> (Duration, usize) {
     let started = Cpu::now();
     let sockets = listen::listening_tcp().expect("listing listeners");
     let mut pids: Vec<u32> = sockets.iter().map(|s| s.pid).collect();
     pids.sort_unstable();
     pids.dedup();
-    let infos = processes.inspect(&pids).into_iter().collect();
+    let infos = listen::inspect(&pids).into_iter().collect();
     let (candidates, _excluded) = candidate::sort(
         &sockets,
         &infos,
@@ -297,12 +296,8 @@ fn the_sizes_the_requirements_name_take_little_processor_time() {
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
     let own_uid = jiyu_platform::current_uid();
-    let mut processes = Processes::new();
-    let _ = round(&mut processes, 0, own_uid);
-    let detection = (0..5)
-        .map(|_| round(&mut processes, 0, own_uid).0)
-        .max()
-        .expect("rounds");
+    let _ = round(0, own_uid);
+    let detection = (0..5).map(|_| round(0, own_uid).0).max().expect("rounds");
     drop(listeners);
 
     let (filled, repeat) = keep();
@@ -473,8 +468,7 @@ fn where_a_round_spends_its_time() {
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
     let own_uid = jiyu_platform::current_uid();
-    let mut processes = Processes::new();
-    let _ = round(&mut processes, 0, own_uid);
+    let _ = round(0, own_uid);
 
     let rounds = 5;
     let (mut listing, mut inspecting, mut sorting) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -487,7 +481,7 @@ fn where_a_round_spends_its_time() {
         pids.sort_unstable();
         pids.dedup();
         let started = Instant::now();
-        let infos: std::collections::BTreeMap<_, _> = processes.inspect(&pids).into_iter().collect();
+        let infos: std::collections::BTreeMap<_, _> = listen::inspect(&pids).into_iter().collect();
         inspecting += started.elapsed();
 
         let started = Instant::now();
@@ -727,8 +721,7 @@ async fn the_state_at_size_stays_within_the_memory_target() {
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port"))
         .collect();
     let own_uid = jiyu_platform::current_uid();
-    let mut processes = Processes::new();
-    let _ = round(&mut processes, 0, own_uid);
+    let _ = round(0, own_uid);
 
     let mut registry = Registry::new(Table::new());
     fill(&mut registry);
@@ -785,7 +778,7 @@ async fn the_state_at_size_stays_within_the_memory_target() {
         names.len(),
     );
 
-    drop((listeners, processes, proxy, resolver, handles));
+    drop((listeners, proxy, resolver, handles));
 }
 
 const TARGET_MEMORY_MB: u64 = 50;
