@@ -711,15 +711,21 @@ fn still_loaded(loaded: impl Fn() -> bool, patience: Duration) -> bool {
 }
 
 fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result<()> {
-    if let Err(err) = refused
-        && still_loaded
-    {
-        anyhow::bail!(
+    if !still_loaded {
+        return Ok(());
+    }
+    match refused {
+        Err(err) => anyhow::bail!(
             "{} refused to stop jiyu: {err}; `jiyu doctor` shows the state of its job",
             service::MANAGER
-        );
+        ),
+        Ok(()) => anyhow::bail!(
+            "{} still holds jiyu's job {} seconds after it was asked to stop it; `jiyu doctor` shows \
+             the state of its job",
+            service::MANAGER,
+            LETTING_GO.as_secs()
+        ),
     }
-    Ok(())
 }
 
 async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
@@ -1038,6 +1044,9 @@ mod tests {
         assert!(err.to_string().contains("No such process"), "{err}");
 
         assert!(booted_out(Ok(()), false).is_ok());
+
+        let err = booted_out(Ok(()), true).expect_err("a job that is still loaded is not stopped");
+        assert!(err.to_string().contains("still holds"), "{err}");
 
         let asked = std::cell::Cell::new(0);
         let going = || {

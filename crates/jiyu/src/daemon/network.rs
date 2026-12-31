@@ -27,7 +27,7 @@ const UNSUPPORTED: &str =
     "jiyu cannot share on the local network on this OS, so `lan = true` in the config does nothing here";
 
 const NOT_HANDED: &str = "launchd did not hand over ports 80 and 443 on every address, so no device can \
-     open the shared names; stop jiyu with `jiyu daemon stop` and start it with `jiyu daemon start`";
+     open the shared names; they are shared once jiyu has the standard ports again, which `jiyu doctor` follows";
 
 pub struct Handed {
     pub asked: bool,
