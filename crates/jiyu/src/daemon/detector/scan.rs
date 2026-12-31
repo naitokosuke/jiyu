@@ -193,7 +193,7 @@ pub(super) fn scan(
         })
         .collect();
     if !unknown.is_empty() {
-        known.extend(processes.inspect(&unknown));
+        known.extend(listen::inspect(&unknown));
     }
     known.retain(|pid, _| pids.binary_search(pid).is_ok());
     let held = super::super::reserve::held(&listing.reserved.borrow());
@@ -265,14 +265,14 @@ fn changed_ports(before: &registered::Ports, now: &registered::Ports) -> Vec<u16
     ports
 }
 
-fn name_as_started(place: &mut Placement, started_by: Option<u32>, processes: &mut Processes) {
+fn name_as_started(place: &mut Placement, started_by: Option<u32>) {
     if !git::in_serving_dir(place) {
         return;
     }
     let Some(pid) = started_by else {
         return;
     };
-    let Some(dir) = processes.inspect(&[pid]).remove(&pid).and_then(|info| info.cwd) else {
+    let Some(dir) = listen::inspect(&[pid]).remove(&pid).and_then(|info| info.cwd) else {
         return;
     };
     git::skip_serving_dir(place, &dir);
@@ -357,7 +357,7 @@ fn registration(
         .map(|mark| mark.pid)
         .or_else(|| matched.and_then(|(step, _)| lineage.command_pids.get(step).copied()));
     if let Some(place) = &mut placement {
-        name_as_started(place, started_by, processes);
+        name_as_started(place, started_by);
         name_as_declared(place, &project, candidate.id.port);
     }
     let commands: Vec<String> = lineage

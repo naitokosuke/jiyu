@@ -771,8 +771,7 @@ mod tests {
 
         let uid = crate::current_uid();
         let pids: Vec<u32> = before.iter().map(|(pid, ..)| *pid).collect();
-        let mine: std::collections::BTreeSet<u32> = super::super::Processes::new()
-            .inspect(&pids)
+        let mine: std::collections::BTreeSet<u32> = super::super::inspect(&pids)
             .into_iter()
             .filter(|(_, info)| info.uid == Some(uid))
             .map(|(pid, _)| pid)
