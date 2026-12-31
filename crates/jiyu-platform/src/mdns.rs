@@ -190,6 +190,7 @@ mod bonjour {
         wanted: mpsc::Sender<BTreeSet<Record>>,
         sent: Option<BTreeSet<Record>>,
         heard: Arc<Mutex<Heard>>,
+        silent: Arc<AtomicBool>,
     }
 
     impl Bonjour {
@@ -197,14 +198,17 @@ mod bonjour {
             let (wanted, rx) = mpsc::channel();
             let heard = Arc::new(Mutex::new(Heard::default()));
             let shared = heard.clone();
+            let silent = Arc::new(AtomicBool::new(false));
+            let unanswered = silent.clone();
             std::thread::Builder::new()
                 .name("jiyu-mdns".to_owned())
-                .spawn(move || run(&rx, &shared))
+                .spawn(move || run(&rx, &shared, &unanswered))
                 .expect("a thread can be started");
             Self {
                 wanted,
                 sent: None,
                 heard,
+                silent,
             }
         }
     }
@@ -218,12 +222,16 @@ mod bonjour {
             let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
             Heard {
                 conflicts: std::mem::take(&mut heard.conflicts),
-                refusal: heard.refusal.clone(),
+                refusal: heard.refusal.clone().or_else(|| {
+                    self.silent
+                        .load(Ordering::Relaxed)
+                        .then_some(Refusal::NoPermission)
+                }),
             }
         }
     }
 
-    fn run(rx: &mpsc::Receiver<BTreeSet<Record>>, heard: &Arc<Mutex<Heard>>) {
+    fn run(rx: &mpsc::Receiver<BTreeSet<Record>>, heard: &Arc<Mutex<Heard>>, silent: &AtomicBool) {
         let mut wanted = BTreeSet::new();
         let mut connection: Option<Connection> = None;
         loop {
@@ -239,6 +247,7 @@ mod bonjour {
             }
             if wanted.is_empty() {
                 connection = None;
+                silent.store(false, Ordering::Relaxed);
                 heard.lock().unwrap_or_else(PoisonError::into_inner).refusal = None;
                 continue;
             }
@@ -246,13 +255,15 @@ mod bonjour {
                 connection = Connection::open(heard);
             }
             let Some(open) = connection.as_mut() else {
+                silent.store(false, Ordering::Relaxed);
                 continue;
             };
             open.sync(&wanted);
-            if !open.read_replies() {
+            if open.read_replies() {
+                silent.store(open.silent(UNANSWERED), Ordering::Relaxed);
+            } else {
                 connection = None;
-            } else if open.unanswered(UNANSWERED) {
-                set_refusal(heard, Refusal::NoPermission);
+                silent.store(false, Ordering::Relaxed);
             }
         }
     }
@@ -371,10 +382,13 @@ mod bonjour {
                 .insert(record.clone(), (reference, slot, Instant::now()));
         }
 
-        fn unanswered(&self, patience: Duration) -> bool {
-            self.records
-                .values()
-                .any(|(_, slot, since)| !slot.answered() && since.elapsed() >= patience)
+        fn silent(&self, patience: Duration) -> bool {
+            none_answered(
+                self.records
+                    .values()
+                    .map(|(_, slot, since)| (slot.answered(), since.elapsed())),
+                patience,
+            )
         }
 
         fn read_replies(&mut self) -> bool {
@@ -409,6 +423,17 @@ mod bonjour {
         }
     }
 
+    fn none_answered(records: impl Iterator<Item = (bool, Duration)>, patience: Duration) -> bool {
+        let mut waited_long = false;
+        for (answered, waited) in records {
+            if answered {
+                return false;
+            }
+            waited_long |= waited >= patience;
+        }
+        waited_long
+    }
+
     extern "C" fn replied(_sd: ServiceRef, _record: RecordRef, _flags: u32, err: i32, context: *mut c_void) {
         // SAFETY: the context is the `Owned` slot registered with this
         // record, which is freed only after the record is withdrawn, and
@@ -440,6 +465,18 @@ mod bonjour {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn names_are_unanswered_only_while_none_has_a_reply_and_one_has_waited_long() {
+            let (short, long) = (Duration::from_secs(1), Duration::from_secs(6));
+            let judged = |records: &[(bool, Duration)]| none_answered(records.iter().copied(), UNANSWERED);
+            assert!(!judged(&[]));
+            assert!(!judged(&[(false, short)]));
+            assert!(judged(&[(false, long)]));
+            assert!(judged(&[(false, long), (false, short)]));
+            assert!(!judged(&[(false, long), (true, long)]));
+            assert!(!judged(&[(true, short)]));
+        }
 
         #[test]
         fn a_reply_reaches_the_slot_it_was_registered_with() {

@@ -31,6 +31,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - On macOS, switching `lan` on or off could leave launchd without jiyu's job, so that no daemon ran until `jiyu daemon start`: the reload now waits until launchd has let go of the old job before it loads the new one, and a daemon that launchd hands no ports does not ask for the reload again ([#1046](https://github.com/naitokosuke/jiyu/issues/1046)).
 - On macOS, jiyu no longer says the URLs are shared while macOS drops the names it announces: when jiyu is not allowed under Local Network, macOS accepts the names and never confirms them, and names that stay unconfirmed for 5 seconds are now reported with that reason ([#1048](https://github.com/naitokosuke/jiyu/issues/1048)).
 - On macOS, a reload for `lan` that launchd refuses is reported when sharing is switched off too, and a reload that has not replaced the daemon after 30 seconds is reported instead of staying silent ([#1051](https://github.com/naitokosuke/jiyu/issues/1051)).
+- On macOS, the missing Local Network permission is reported only while none of the shared names is confirmed, and no longer stays after the names that had no answer are withdrawn ([#1052](https://github.com/naitokosuke/jiyu/issues/1052)).
 - Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).
 - The daemon no longer exits right after it starts because the interception task returned once it was listening ([#645](https://github.com/naitokosuke/jiyu/pull/645)).
 
