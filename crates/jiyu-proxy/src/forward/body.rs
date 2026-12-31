@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use tokio_stream::StreamExt as _;
 
 use super::Body;
-use crate::guide;
 
 pub(super) enum Read {
     Whole(Bytes),
@@ -59,7 +59,13 @@ fn streaming(frames: Vec<Frame<Bytes>>, read: usize, rest: http_body_util::BodyS
 }
 
 pub(crate) fn text(status: StatusCode, body: &str) -> Response<Body> {
-    guide::text(status, body)
+    let mut res = Response::new(full(body.to_owned()));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    res
 }
 
 pub(crate) fn empty() -> Body {
