@@ -116,7 +116,10 @@ fn child() {
         .await;
         let redirect = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let redirect_addr = redirect.local_addr().unwrap();
-        tokio::spawn(jiyu_proxy::serve_redirect(redirect));
+        tokio::spawn(jiyu_proxy::serve_redirect(
+            redirect,
+            jiyu_proxy::Limits::default(),
+        ));
         std::thread::spawn(|| {
             for line in std::io::stdin().lines() {
                 if line.is_err() {

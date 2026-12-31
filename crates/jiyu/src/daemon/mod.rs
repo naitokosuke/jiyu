@@ -47,7 +47,9 @@ pub async fn run() -> anyhow::Result<u8> {
         return Ok(0);
     }
     let server = bound?;
-    let dev_connections = dev_connections(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
+    let open_files = open_files(jiyu_platform::raise_open_files(jiyu_proxy::OPEN_FILES));
+    let dev_connections = jiyu_proxy::DevConnections::within(open_files);
+    let limits = jiyu_proxy::Limits::within(open_files);
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
@@ -121,6 +123,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let proxy = Arc::new(
         jiyu_proxy::Proxy::new(routes.clone())
             .sharing(dev_connections.clone())
+            .limited(limits)
             .under(tld)
             .trusting(Arc::new(jiyu_platform::trust::system_certificates))
             .checking_owners(owner_check()),
@@ -225,6 +228,7 @@ pub async fn run() -> anyhow::Result<u8> {
             interfaces: jiyu_platform::mdns::interfaces,
             publish: publish_network,
             dev_connections,
+            limits,
         }),
     );
 
@@ -350,8 +354,8 @@ async fn stop(told_to_stop: impl Future<Output = ()>, handover: upgrade::Handove
 
 const UNRAISED_OPEN_FILES: u64 = 256;
 
-fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
-    let open_files = match raised {
+fn open_files(raised: std::io::Result<u64>) -> u64 {
+    match raised {
         Ok(open_files) => {
             tracing::info!(
                 open_files,
@@ -368,8 +372,7 @@ fn dev_connections(raised: std::io::Result<u64>) -> jiyu_proxy::DevConnections {
             );
             UNRAISED_OPEN_FILES
         }
-    };
-    jiyu_proxy::DevConnections::within(open_files)
+    }
 }
 
 async fn start_notifications(
@@ -441,7 +444,10 @@ async fn serve_http(
     .await;
     for listener in http {
         if standard {
-            tasks.spawn("redirecting HTTP", jiyu_proxy::serve_redirect(listener));
+            tasks.spawn(
+                "redirecting HTTP",
+                jiyu_proxy::serve_redirect(listener, proxy.limits()),
+            );
         } else {
             tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
         }
@@ -622,12 +628,15 @@ mod tests {
     #[test]
     fn the_start_log_names_the_open_files_the_daemon_runs_with() {
         let written = written_while(|| {
-            let _ = super::dev_connections(Ok(10_240));
+            assert_eq!(super::open_files(Ok(10_240)), 10_240);
         });
         assert!(written.contains("open_files=10240"), "{written}");
 
         let written = written_while(|| {
-            let _ = super::dev_connections(Err(std::io::Error::from_raw_os_error(libc::EINVAL)));
+            assert_eq!(
+                super::open_files(Err(std::io::Error::from_raw_os_error(libc::EINVAL))),
+                super::UNRAISED_OPEN_FILES
+            );
         });
         assert!(written.contains("WARN"), "{written}");
         assert!(written.contains("open_files=256"), "{written}");
