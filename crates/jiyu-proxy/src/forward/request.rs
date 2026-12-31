@@ -152,7 +152,7 @@ async fn forward(
     }
 
     let navigation = guide::is_navigation(req.headers());
-    let page = proxy.page_of(host, authority, conn.scheme);
+    let page = proxy.page_of(host, authority, &conn);
     if navigation && let Some(page) = &page {
         proxy.note_navigation(host, page);
     }

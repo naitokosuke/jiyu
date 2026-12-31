@@ -5,14 +5,19 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use jiyu_core::login::{self, Delivery, Logins};
 use jiyu_core::unified::{self, UnifiedOrigin};
 
+use super::listen::Conn;
 use super::{Authority, Proxy, header_text, reflect_origin};
 
 impl Proxy {
-    pub(super) fn page_of(&self, host: &str, authority: &Authority, scheme: &str) -> Option<String> {
+    pub(super) fn page_of(&self, host: &str, authority: &Authority, conn: &Conn) -> Option<String> {
         if !self.unified.load().contains_key(host) {
             return None;
         }
-        Some(format!("{scheme}://{authority}"))
+        let default = if conn.scheme == "https" { 443 } else { 80 };
+        if authority.port.unwrap_or(default) != conn.port {
+            return None;
+        }
+        Some(format!("{}://{authority}", conn.scheme))
     }
 
     pub(super) fn note_navigation(&self, host: &str, page: &str) {

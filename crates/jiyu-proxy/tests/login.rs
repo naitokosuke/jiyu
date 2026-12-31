@@ -121,6 +121,18 @@ async fn send(to: SocketAddr, host: &str, path: &str) -> Response<Incoming> {
     sender.send_request(req).await.unwrap()
 }
 
+fn at(setup: &Setup, host: &str) -> String {
+    format!("{host}:{}", setup.proxy.port())
+}
+
+fn home(setup: &Setup, host: &str) -> String {
+    format!("http://{}", at(setup, host))
+}
+
+async fn visit(setup: &Setup, host: &str, path: &str) -> Response<Incoming> {
+    send(setup.proxy, &at(setup, host), path).await
+}
+
 async fn back(setup: &Setup, path: &str) -> Response<Incoming> {
     let host = format!("localhost:{}", setup.reserved.port());
     send(setup.reserved, &host, path).await
@@ -135,7 +147,9 @@ async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
     let setup = setup().await;
     let started = WORKTREES.map(|host| {
         let proxy = setup.proxy;
-        tokio::spawn(async move { send(proxy, host, &format!("/login?s={host}-state")).await })
+        let path = format!("/login?s={host}-state");
+        let host = at(&setup, host);
+        tokio::spawn(async move { send(proxy, &host, &path).await })
     });
     for started in started {
         let res = started.await.unwrap();
@@ -147,7 +161,13 @@ async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
         assert_eq!(res.status(), StatusCode::FOUND, "{host}");
         assert_eq!(
             location(&res),
-            Some(format!("http://{host}/callback?code=for-{host}&state={host}-state").as_str()),
+            Some(
+                format!(
+                    "{}/callback?code=for-{host}&state={host}-state",
+                    home(&setup, host)
+                )
+                .as_str()
+            ),
             "the answer reaches the worktree that started the login, path and query kept"
         );
     }
@@ -157,7 +177,7 @@ async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
 async fn an_answer_no_login_was_seen_for_lets_the_user_pick_between_worktrees_in_use() {
     let setup = setup().await;
     for host in WORKTREES {
-        assert_eq!(send(setup.proxy, host, "/").await.status(), StatusCode::OK);
+        assert_eq!(visit(&setup, host, "/").await.status(), StatusCode::OK);
     }
 
     let res = back(&setup, "/callback?code=1&state=from-a-script").await;
@@ -166,7 +186,8 @@ async fn an_answer_no_login_was_seen_for_lets_the_user_pick_between_worktrees_in
     for host in WORKTREES {
         assert!(
             body.contains(&format!(
-                "href=\"http://{host}/callback?code=1&amp;state=from-a-script\""
+                "href=\"{}/callback?code=1&amp;state=from-a-script\"",
+                home(&setup, host)
             )),
             "{host} is a choice, with what the provider sent: {body}"
         );
@@ -176,13 +197,13 @@ async fn an_answer_no_login_was_seen_for_lets_the_user_pick_between_worktrees_in
 #[tokio::test]
 async fn an_answer_no_login_was_seen_for_goes_to_the_one_worktree_in_use() {
     let setup = setup().await;
-    send(setup.proxy, WORKTREES[1], "/account").await;
+    visit(&setup, WORKTREES[1], "/account").await;
 
     let res = back(&setup, "/callback?code=1").await;
     assert_eq!(res.status(), StatusCode::FOUND);
     assert_eq!(
         location(&res),
-        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+        Some(format!("{}/callback?code=1", home(&setup, WORKTREES[1])).as_str())
     );
 
     let res = back(&setup, "/").await;
@@ -212,7 +233,7 @@ async fn post_back(setup: &Setup, path: &str, content_type: &str, form: &'static
 async fn an_answer_posted_back_as_a_form_reaches_the_worktree_its_state_names_with_its_body_kept() {
     let setup = setup().await;
     for host in WORKTREES {
-        let res = send(setup.proxy, host, &format!("/login?s={host}-state")).await;
+        let res = visit(&setup, host, &format!("/login?s={host}-state")).await;
         assert_eq!(res.status(), StatusCode::FOUND);
     }
 
@@ -233,7 +254,10 @@ async fn an_answer_posted_back_as_a_form_reaches_the_worktree_its_state_names_wi
             StatusCode::TEMPORARY_REDIRECT,
             "a 307 has the browser post the same form again: {host}"
         );
-        assert_eq!(location(&res), Some(format!("http://{host}/callback").as_str()));
+        assert_eq!(
+            location(&res),
+            Some(format!("{}/callback", home(&setup, host)).as_str())
+        );
     }
 }
 
@@ -241,7 +265,7 @@ async fn an_answer_posted_back_as_a_form_reaches_the_worktree_its_state_names_wi
 async fn an_answer_as_long_as_a_real_id_token_reaches_the_worktree_its_state_names() {
     let setup = setup().await;
     for host in WORKTREES {
-        send(setup.proxy, host, &format!("/login?s={host}-state")).await;
+        visit(&setup, host, &format!("/login?s={host}-state")).await;
     }
 
     let host = WORKTREES[0];
@@ -253,14 +277,17 @@ async fn an_answer_as_long_as_a_real_id_token_reaches_the_worktree_its_state_nam
     )
     .await;
     assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
-    assert_eq!(location(&res), Some(format!("http://{host}/callback").as_str()));
+    assert_eq!(
+        location(&res),
+        Some(format!("{}/callback", home(&setup, host)).as_str())
+    );
 }
 
 #[tokio::test]
 async fn a_posted_answer_no_login_was_seen_for_offers_each_worktree_a_form_carrying_the_same_fields() {
     let setup = setup().await;
     for host in WORKTREES {
-        assert_eq!(send(setup.proxy, host, "/").await.status(), StatusCode::OK);
+        assert_eq!(visit(&setup, host, "/").await.status(), StatusCode::OK);
     }
 
     let res = post_back(
@@ -275,7 +302,8 @@ async fn a_posted_answer_no_login_was_seen_for_offers_each_worktree_a_form_carry
     for host in WORKTREES {
         assert!(
             body.contains(&format!(
-                "<form method=\"post\" action=\"http://{host}/callback\">"
+                "<form method=\"post\" action=\"{}/callback\">",
+                home(&setup, host)
             )),
             "{host} is a choice that posts: {body}"
         );
@@ -300,7 +328,7 @@ async fn a_posted_answer_no_login_was_seen_for_offers_each_worktree_a_form_carry
 #[tokio::test]
 async fn a_post_that_is_not_a_form_still_keeps_its_method_and_body() {
     let setup = setup().await;
-    send(setup.proxy, WORKTREES[1], "/account").await;
+    visit(&setup, WORKTREES[1], "/account").await;
 
     let res = post_back(
         &setup,
@@ -312,19 +340,36 @@ async fn a_post_that_is_not_a_form_still_keeps_its_method_and_body() {
     assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(
         location(&res),
-        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+        Some(format!("{}/callback?code=1", home(&setup, WORKTREES[1])).as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_host_naming_a_port_the_request_did_not_arrive_on_is_not_where_an_answer_goes() {
+    let setup = setup().await;
+    visit(&setup, WORKTREES[1], "/account").await;
+    for elsewhere in ["fix-cart.shop.localhost:9", "fix-cart.shop.localhost"] {
+        send(setup.proxy, elsewhere, "/account").await;
+    }
+    send(setup.proxy, "main.shop.localhost:9", "/account").await;
+
+    let res = back(&setup, "/callback?code=1").await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&res),
+        Some(format!("{}/callback?code=1", home(&setup, WORKTREES[1])).as_str())
     );
 }
 
 #[tokio::test]
 async fn a_page_opened_by_a_host_with_capitals_and_a_trailing_dot_is_answered_at_its_canonical_name() {
     let setup = setup().await;
-    send(setup.proxy, "Fix-Cart.Shop.Localhost.", "/account").await;
+    visit(&setup, "Fix-Cart.Shop.Localhost.", "/account").await;
 
     let res = back(&setup, "/callback?code=1").await;
     assert_eq!(res.status(), StatusCode::FOUND);
     assert_eq!(
         location(&res),
-        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+        Some(format!("{}/callback?code=1", home(&setup, WORKTREES[1])).as_str())
     );
 }
