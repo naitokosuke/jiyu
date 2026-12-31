@@ -21,7 +21,8 @@ use checks::diagnose;
 
 use jiyu_platform::service::Ports;
 
-use crate::init::{Asker, install_agent};
+use crate::agent::install_agent;
+use crate::init::Asker;
 use crate::{ca, notifications, ssr};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -160,8 +161,8 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             restart_daemon("the daemon uses the new TLD once it starts").await?;
         }
         Fix::RestartDaemon => {
-            let _ = crate::init::stop()?;
-            let _ = crate::init::start().await?;
+            let _ = crate::agent::stop()?;
+            let _ = crate::agent::start().await?;
         }
         Fix::LocalNetwork => {
             println!(
@@ -198,8 +199,8 @@ fn checked_and_registered(
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
     match running().await {
         Running::AtLogin => {
-            let _ = crate::init::stop()?;
-            let _ = crate::init::start().await?;
+            let _ = crate::agent::stop()?;
+            let _ = crate::agent::start().await?;
         }
         Running::ByHand => {
             println!("  {otherwise}; stop the one `jiyu daemon run` started with Ctrl-C and start it again.");
