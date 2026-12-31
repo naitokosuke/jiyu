@@ -163,6 +163,30 @@ mod tests {
         assert_eq!(approved(&approvals, dir.path()), None, "an edit turns it off");
     }
 
+    #[test]
+    fn a_directory_that_points_at_an_approved_repository_is_not_approved_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let shop = home.join("shop");
+        std::fs::create_dir_all(shop.join(".git")).unwrap();
+        std::fs::write(shop.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(shop.join("jiyu.toml"), EVERY_GATED_SETTING).unwrap();
+        let mut approvals = Approvals::default();
+        approvals.approve(read(&shop).unwrap().project, 1);
+        assert!(approved(&approvals, &shop).is_some());
+
+        let copy = home.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(
+            copy.join(".git"),
+            format!("gitdir: {}\n", shop.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(copy.join("jiyu.toml"), EVERY_GATED_SETTING).unwrap();
+        assert_eq!(read(&copy).unwrap().project.repository, None);
+        assert_eq!(approved(&approvals, &copy), None);
+    }
+
     const EVERY_GATED_SETTING: &str = "intercept = [\"api.dev.example.com\"]\n\
          [services]\nweb = 5173\n\
          [unified_origin]\norigin = \"http://localhost:3000\"\n\

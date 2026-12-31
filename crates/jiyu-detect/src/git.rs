@@ -301,7 +301,30 @@ pub fn missing(recorded: Option<u64>, now: Option<u64>) -> Presence {
 }
 
 pub fn repository(worktree: &Path) -> Option<PathBuf> {
-    common_git_dir(worktree).map(|common| canonical(&common))
+    let git_dir = canonical(&git_dir(worktree)?);
+    let common = canonical(&common_git_dir(worktree)?);
+    let linked = git_dir == common || git_dir.starts_with(common.join("worktrees"));
+    (linked && points_back(&git_dir, &canonical(worktree))).then_some(common)
+}
+
+fn points_back(git_dir: &Path, worktree: &Path) -> bool {
+    if git_dir.starts_with(worktree) {
+        return true;
+    }
+    let names = |target: Option<String>, wanted: &Path| {
+        target.is_some_and(|target| canonical(&git_dir.join(target.trim())) == wanted)
+    };
+    names(
+        read_bounded(&git_dir.join("gitdir"), POINTER_LIMIT).ok(),
+        &worktree.join(".git"),
+    ) || names(
+        config_value(
+            git_dir,
+            |section| section.eq_ignore_ascii_case("core"),
+            "worktree",
+        ),
+        worktree,
+    )
 }
 
 fn common_git_dir(worktree: &Path) -> Option<PathBuf> {

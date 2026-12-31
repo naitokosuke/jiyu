@@ -331,6 +331,43 @@ fn a_gwq_style_sibling_worktree() {
 }
 
 #[test]
+fn a_directory_that_only_claims_another_repository_has_none() {
+    let Some(sb) = Sandbox::new() else { return };
+    let shop = sb.repo("src/shop");
+    let sibling = sb.worktree_add(&shop, "src/shop---fix", &["-b", "fix"]);
+    let git_dir = shop.join(".git");
+    assert_eq!(repository(&sibling), Some(git_dir.clone()));
+
+    let pointed = sb.path("downloads/pointed");
+    fs::create_dir_all(&pointed).unwrap();
+    fs::write(pointed.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+    assert_eq!(repository(&pointed), None, "a gitfile naming the main git dir");
+
+    let as_linked = sb.path("downloads/as-linked");
+    fs::create_dir_all(&as_linked).unwrap();
+    let linked = fs::read_to_string(sibling.join(".git")).unwrap();
+    fs::write(as_linked.join(".git"), linked).unwrap();
+    assert_eq!(
+        repository(&as_linked),
+        None,
+        "a copy of a linked worktree's gitfile"
+    );
+
+    let shared = sb.path("downloads/shared");
+    fs::create_dir_all(shared.join(".git")).unwrap();
+    fs::write(shared.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(shared.join(".git/commondir"), format!("{}\n", git_dir.display())).unwrap();
+    assert_eq!(
+        repository(&shared),
+        None,
+        "a git dir of its own naming another as its common dir"
+    );
+
+    assert_eq!(repository(&shop), Some(git_dir.clone()));
+    assert_eq!(repository(&sibling), Some(git_dir));
+}
+
+#[test]
 fn a_gwq_style_sibling_without_a_remote_is_named_after_the_main_checkout() {
     let Some(sb) = Sandbox::new() else { return };
     let shop = sb.repo("src/shop");
