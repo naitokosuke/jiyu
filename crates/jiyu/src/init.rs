@@ -694,7 +694,20 @@ pub fn stop() -> anyhow::Result<ExitCode> {
 
 fn stop_agent() -> anyhow::Result<()> {
     let refused = service::bootout()?;
-    booted_out(refused, service::is_loaded())
+    booted_out(refused, still_loaded(service::is_loaded, LETTING_GO))
+}
+
+const LETTING_GO: Duration = Duration::from_secs(10);
+
+fn still_loaded(loaded: impl Fn() -> bool, patience: Duration) -> bool {
+    let until = Instant::now() + patience;
+    while loaded() {
+        if Instant::now() >= until {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 fn booted_out(refused: Result<(), String>, still_loaded: bool) -> anyhow::Result<()> {
@@ -1025,6 +1038,15 @@ mod tests {
         assert!(err.to_string().contains("No such process"), "{err}");
 
         assert!(booted_out(Ok(()), false).is_ok());
+
+        let asked = std::cell::Cell::new(0);
+        let going = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        };
+        assert!(!still_loaded(going, Duration::from_secs(5)));
+        assert_eq!(asked.get(), 3);
+        assert!(still_loaded(|| true, Duration::ZERO));
     }
 
     #[test]

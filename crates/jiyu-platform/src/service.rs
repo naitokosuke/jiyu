@@ -134,7 +134,7 @@ impl Agent {
     pub fn plist(&self) -> String {
         let lan = self.lan && self.ports != Ports::None;
         let mut environment = self.environment.clone();
-        if lan {
+        if self.lan {
             environment.push((LAN_MARK.to_owned(), "1".to_owned()));
         }
         job(&Job {
@@ -496,7 +496,8 @@ mod tests {
             ..agent(Ports::None)
         }
         .plist();
-        assert!(!without_ports.contains("<key>Sockets</key>") && !without_ports.contains(LAN_MARK));
+        assert!(!without_ports.contains("<key>Sockets</key>"));
+        assert!(without_ports.contains(&format!("<key>{LAN_MARK}</key><string>1</string>")));
     }
 
     #[test]
