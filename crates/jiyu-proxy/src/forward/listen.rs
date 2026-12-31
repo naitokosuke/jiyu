@@ -99,10 +99,10 @@ impl Drop for PlainPages {
     }
 }
 
-pub async fn serve_redirect(listener: TcpListener) {
+pub async fn serve_redirect(listener: TcpListener, limits: Limits) {
     answer_each(
         listener,
-        Limits::default(),
+        limits,
         watch::channel(false).1,
         |_| true,
         |req| std::future::ready(redirect_to_https(&req)),
