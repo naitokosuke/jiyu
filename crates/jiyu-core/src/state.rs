@@ -11,8 +11,8 @@ use crate::server::{Placement, ServerId, Upstream};
 use crate::table::{Key, Process, Record};
 use crate::tld::Tld;
 use crate::view::{
-    Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
-    Whose,
+    Event, ExcludedServer, HealthStatus, Place, PortChange, Reclaim, RunningServer, Servers, StoppedName,
+    TiedPort, Whose,
 };
 
 #[derive(Debug)]
@@ -168,7 +168,7 @@ impl State {
         let url = url(tld, &reserved.name);
         tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
         effects.persist = !reserved.reclaimed.is_empty();
-        announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
+        announce_reclaimed(tld, &reserved.reclaimed, Reclaim::OverTheLimit, &mut effects);
         let answer = crate::view::Reserved {
             host: reserved.name.host(tld.as_str()),
             url,
@@ -257,7 +257,7 @@ impl State {
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
-                announce_reclaimed(tld, &reclaimed, Reclaimed::PlaceGone, &mut effects);
+                announce_reclaimed(tld, &reclaimed, Reclaim::PlaceGone, &mut effects);
                 effects.persist = !reclaimed.is_empty();
             }
         }
@@ -311,7 +311,7 @@ impl State {
         } else {
             tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
         }
-        announce_reclaimed(tld, &assigned.reclaimed, Reclaimed::OverTheLimit, effects);
+        announce_reclaimed(tld, &assigned.reclaimed, Reclaim::OverTheLimit, effects);
         effects.events.push(Event::Assigned {
             url,
             first: assigned.first,
@@ -486,25 +486,15 @@ fn url_of(tld: Tld, record: &Record) -> String {
     url(tld, &record.entry.name)
 }
 
-#[derive(Clone, Copy)]
-enum Reclaimed {
-    OverTheLimit,
-    PlaceGone,
-}
-
-fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mut Effects) {
+fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaim, effects: &mut Effects) {
     for record in records {
         let url = url_of(tld, record);
         match why {
-            Reclaimed::OverTheLimit => tracing::info!(%url, "reclaimed a stopped URL over the limit"),
-            Reclaimed::PlaceGone => {
+            Reclaim::OverTheLimit => tracing::info!(%url, "reclaimed a stopped URL over the limit"),
+            Reclaim::PlaceGone => {
                 tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
             }
         }
-        let why = match why {
-            Reclaimed::OverTheLimit => crate::view::Reclaim::OverTheLimit,
-            Reclaimed::PlaceGone => crate::view::Reclaim::PlaceGone,
-        };
         effects.events.push(Event::Reclaimed { url, why: Some(why) });
     }
 }
