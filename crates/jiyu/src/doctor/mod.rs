@@ -15,13 +15,13 @@ use jiyu_platform::notify::Permission;
 
 pub mod checks;
 pub mod clients;
-pub mod ports;
 
 use checks::diagnose;
 
 use jiyu_platform::service::Ports;
 
-use crate::init::{Asker, install_agent};
+use crate::agent::install_agent;
+use crate::ask::Asker;
 use crate::{ca, notifications, ssr};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             if opened == Ports::None && cfg!(target_os = "macos") {
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
-                    ports::explanation()
+                    crate::standard_ports::explanation()
                 );
             }
             agent_done.set(true);
@@ -136,16 +136,13 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         Fix::ShellHook => {
             crate::choices::record(&[Item::ShellHook], false).await?;
             let home = crate::home()?;
-            let missing: Vec<_> = ssr::shells_in_use(&home)
-                .into_iter()
-                .filter(|s| !ssr::is_installed(&home, *s))
-                .collect();
+            let missing = ssr::without_hook(&home, &ssr::shells_in_use(&home));
             crate::init::install_shell_hooks(&home, &missing)?;
         }
         Fix::NameResolution => {
             crate::choices::record(&[Item::NameResolution], false).await?;
             let tld = crate::tld::configured();
-            let port = crate::daemon::dns::PORT;
+            let port = crate::tld::DNS_PORT;
             jiyu_platform::resolver::may_write(tld.as_str(), port)?;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
@@ -160,8 +157,8 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             restart_daemon("the daemon uses the new TLD once it starts").await?;
         }
         Fix::RestartDaemon => {
-            let _ = crate::init::stop()?;
-            let _ = crate::init::start().await?;
+            let _ = crate::agent::stop()?;
+            let _ = crate::agent::start().await?;
         }
         Fix::LocalNetwork => {
             println!(
@@ -198,8 +195,8 @@ fn checked_and_registered(
 async fn restart_daemon(otherwise: &str) -> anyhow::Result<()> {
     match running().await {
         Running::AtLogin => {
-            let _ = crate::init::stop()?;
-            let _ = crate::init::start().await?;
+            let _ = crate::agent::stop()?;
+            let _ = crate::agent::start().await?;
         }
         Running::ByHand => {
             println!("  {otherwise}; stop the one `jiyu daemon run` started with Ctrl-C and start it again.");
@@ -252,7 +249,7 @@ fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
         let root = jiyu_pki::ca::root_path(&dir);
         print!("{}", ca::report(&checked_and_registered(&dir, tld, &root), &root));
     }
-    let port = crate::daemon::dns::PORT;
+    let port = crate::tld::DNS_PORT;
     if jiyu_platform::resolver::points_at(old.as_str(), port) {
         println!(
             "  removing {}, which sent *.{old} to jiyu's DNS; sudo will ask for your password.",

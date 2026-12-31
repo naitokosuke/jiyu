@@ -11,7 +11,7 @@ pub mod runtimes;
 
 pub use hook::{
     Installed, Removed, install, is_installed, managed, not_sourced, shells_in_use, startup_file,
-    startup_line, uninstall,
+    startup_line, uninstall, without_hook,
 };
 pub use runtimes::{Runtime, runtimes};
 
@@ -740,7 +740,7 @@ mod tests {
         let files = Files::new(tmp.path());
         assert!(!files.assigned_url_in(Path::new("/src/shop")));
         fs::create_dir_all(&files.dir).unwrap();
-        fs::write(&files.repos, "/src/shop\n/tmp/site\n").unwrap();
+        fs::write(&files.repos, "  \n/src/shop\n\n/tmp/site\n").unwrap();
         assert!(files.assigned_url_in(Path::new("/src/shop")));
         assert!(files.assigned_url_in(Path::new("/src/shop/apps/web")));
         assert!(files.assigned_url_in(Path::new("/tmp/site")));

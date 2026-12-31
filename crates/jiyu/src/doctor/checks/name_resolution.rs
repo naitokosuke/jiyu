@@ -1,23 +1,11 @@
 use jiyu_core::health::Item;
 use std::collections::BTreeSet;
-use std::net::{SocketAddr, ToSocketAddrs};
 
 use crate::doctor::{Finding, Fix, State};
-use crate::tld::Tld;
-
-pub fn resolves(tld: &str) -> bool {
-    let resolved: Vec<_> = (format!("jiyu-doctor.{tld}"), 443)
-        .to_socket_addrs()
-        .map_or_default(std::iter::Iterator::collect);
-    this_machine_alone(&resolved)
-}
-
-fn this_machine_alone(addrs: &[SocketAddr]) -> bool {
-    !addrs.is_empty() && addrs.iter().all(|addr| addr.ip().is_loopback())
-}
+use crate::tld::{Tld, resolves};
 
 pub fn name_resolution(tld: Tld, declined: bool, assigned: Option<&BTreeSet<String>>) -> Finding {
-    let ours = jiyu_platform::resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
+    let ours = jiyu_platform::resolver::points_at(tld.as_str(), crate::tld::DNS_PORT);
     let registered = jiyu_platform::hosts::HostsFile::system()
         .registered()
         .unwrap_or_default();
@@ -118,17 +106,6 @@ pub(super) fn name_resolution_finding(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_resolve_only_when_every_address_is_this_machine() {
-        let addrs = |ips: &[&str]| -> Vec<SocketAddr> {
-            let addr = |ip: &&str| SocketAddr::new(ip.parse().unwrap(), 443);
-            ips.iter().map(addr).collect()
-        };
-        assert!(this_machine_alone(&addrs(&["127.0.0.1", "::1"])));
-        assert!(!this_machine_alone(&addrs(&["127.0.0.1", "192.0.2.1"])));
-        assert!(!this_machine_alone(&[]));
-    }
 
     #[test]
     fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {

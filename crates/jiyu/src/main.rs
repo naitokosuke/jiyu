@@ -80,10 +80,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         },
         Command::Daemon { command } => match command {
             DaemonCommand::Run => Ok(ExitCode::from(jiyu::daemon::run().await?)),
-            DaemonCommand::Start => jiyu::init::start().await,
-            DaemonCommand::Stop => jiyu::init::stop(),
+            DaemonCommand::Start => jiyu::agent::start().await,
+            DaemonCommand::Stop => jiyu::agent::stop(),
             DaemonCommand::Status => jiyu::daemon_status::run().await,
-            DaemonCommand::Reload => jiyu::init::reload().await,
+            DaemonCommand::Reload => jiyu::agent::reload().await,
         },
         Command::NotificationPermission { request } => jiyu::notifications::permission_command(request),
     }

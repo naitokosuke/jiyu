@@ -110,7 +110,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
     }
     let shared = sharing(servers);
     if let Some(network) = shared {
-        let _ = writeln!(out, "{}", shared_line(network, crate::daemon::starts::now()));
+        let _ = writeln!(out, "{}", shared_line(network, crate::elapsed::now()));
         out.push('\n');
     }
     if blocked.as_ref().is_none_or(|b| b.reach != Reach::Nobody) {
