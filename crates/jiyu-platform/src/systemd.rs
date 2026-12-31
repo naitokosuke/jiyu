@@ -17,6 +17,13 @@ const PRIVATE: u32 = 0o700;
 
 const SUDO: [&str; 2] = ["/usr/bin/sudo", "/run/wrappers/bin/sudo"];
 
+const SETCAP: [&str; 4] = [
+    "/usr/sbin/setcap",
+    "/sbin/setcap",
+    "/usr/bin/setcap",
+    "/run/current-system/sw/bin/setcap",
+];
+
 const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
 const CAP_NET_BIND_SERVICE: u32 = 10;
@@ -247,10 +254,10 @@ fn first_present<'a>(candidates: &[&'a str]) -> Option<&'a str> {
     candidates.iter().copied().find(|path| Path::new(path).is_file())
 }
 
-fn setcap(sudo: &str, real: &Path) -> Command {
+fn setcap(sudo: &str, setcap: &str, real: &Path) -> Command {
     let mut command = Command::new(sudo);
     command
-        .arg("setcap")
+        .arg(setcap)
         .arg(CAPABILITY)
         .arg(real)
         .stdin(Stdio::inherit());
@@ -258,17 +265,23 @@ fn setcap(sudo: &str, real: &Path) -> Command {
 }
 
 pub fn grant_low_ports(copy: &Path) -> io::Result<Result<(), String>> {
-    grant(copy, first_present(&SUDO), |sudo, real| {
-        setcap(sudo, real)
-            .status()
-            .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))
-    })
+    grant(
+        copy,
+        first_present(&SUDO),
+        first_present(&SETCAP),
+        |sudo, program, real| {
+            setcap(sudo, program, real)
+                .status()
+                .map_err(|err| io::Error::new(err.kind(), format!("running sudo setcap: {err}")))
+        },
+    )
 }
 
 fn grant(
     copy: &Path,
     sudo: Option<&str>,
-    run: impl FnOnce(&str, &Path) -> io::Result<ExitStatus>,
+    setcap: Option<&str>,
+    run: impl FnOnce(&str, &str, &Path) -> io::Result<ExitStatus>,
 ) -> io::Result<Result<(), String>> {
     let file = match open_copy(copy) {
         Ok(file) => file,
@@ -288,7 +301,14 @@ fn grant(
             real.display()
         )));
     };
-    let status = run(sudo, &real)?;
+    let Some(setcap) = setcap else {
+        return Ok(Err(format!(
+            "no setcap at {}; install libcap, or run `setcap {CAPABILITY} {}` as root, then `jiyu init` again",
+            SETCAP.join(" or "),
+            real.display()
+        )));
+    };
+    let status = run(sudo, setcap, &real)?;
     if !still_at(&file, &real)? {
         return Ok(Err(format!(
             "{shown} was replaced while sudo ran, so the capability may be on another file; check it with `getcap {shown}`",
@@ -514,12 +534,20 @@ mod tests {
         let real = fs::canonicalize(&copy).unwrap();
         let mut handed = None;
 
-        let granted = grant(&copy, Some("/usr/bin/sudo"), |sudo, path| {
-            let args: Vec<_> = setcap(sudo, path).get_args().map(ToOwned::to_owned).collect();
-            handed = Some((path.to_path_buf(), args));
-            let meta = fs::symlink_metadata(path)?;
-            Ok(exited(i32::from(!meta.file_type().is_file())))
-        });
+        let granted = grant(
+            &copy,
+            Some("/usr/bin/sudo"),
+            Some(SETCAP[0]),
+            |sudo, program, path| {
+                let args: Vec<_> = setcap(sudo, program, path)
+                    .get_args()
+                    .map(ToOwned::to_owned)
+                    .collect();
+                handed = Some((path.to_path_buf(), args));
+                let meta = fs::symlink_metadata(path)?;
+                Ok(exited(i32::from(!meta.file_type().is_file())))
+            },
+        );
 
         assert_eq!(
             granted.unwrap(),
@@ -528,7 +556,7 @@ mod tests {
         );
         let (path, args) = handed.unwrap();
         assert_eq!(path, real);
-        assert_eq!(args, ["setcap", CAPABILITY, real.to_str().unwrap()]);
+        assert_eq!(args, ["/usr/sbin/setcap", CAPABILITY, real.to_str().unwrap()]);
     }
 
     #[test]
@@ -538,7 +566,7 @@ mod tests {
         let other = dir.path().join("other");
         fs::write(&other, b"other").unwrap();
 
-        let granted = grant(&copy, Some("/usr/bin/sudo"), |_, path| {
+        let granted = grant(&copy, Some("/usr/bin/sudo"), Some(SETCAP[0]), |_, _, path| {
             fs::rename(&other, path)?;
             Ok(exited(0))
         });
@@ -552,11 +580,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let copy = private_copy(dir.path());
 
-        let failed = grant(&copy, Some("/usr/bin/sudo"), |_, _| Ok(exited(1)));
+        let failed = grant(&copy, Some("/usr/bin/sudo"), Some(SETCAP[0]), |_, _, _| {
+            Ok(exited(1))
+        });
         assert!(failed.unwrap().unwrap_err().contains("did not succeed"));
 
-        let missing = grant(&copy, None, |_, _| unreachable!("there is no sudo to run"));
+        let missing = grant(&copy, None, Some(SETCAP[0]), |_, _, _| {
+            unreachable!("there is no sudo to run")
+        });
         assert!(missing.unwrap().unwrap_err().contains("no sudo"));
+    }
+
+    #[test]
+    fn setcap_is_named_by_a_fixed_absolute_path_and_never_looked_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = private_copy(dir.path());
+
+        assert!(SETCAP.iter().all(|path| Path::new(path).is_absolute()));
+        let missing = grant(&copy, Some("/usr/bin/sudo"), None, |_, _, _| {
+            unreachable!("there is no setcap to run")
+        });
+        assert!(
+            missing
+                .unwrap()
+                .unwrap_err()
+                .contains("no setcap at /usr/sbin/setcap")
+        );
     }
 
     #[test]
