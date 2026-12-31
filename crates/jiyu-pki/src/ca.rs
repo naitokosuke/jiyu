@@ -371,8 +371,14 @@ pub struct Leaf {
 
 impl Leaf {
     pub fn still_good(&self) -> bool {
-        crate::resolver::still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
+        still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
     }
+}
+
+const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
+
+fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+    not_before <= now && now + RENEW_BEFORE < not_after
 }
 
 fn ca_params(
@@ -1222,5 +1228,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let leaf = authority(&dir).issue("main.shop.localhost").unwrap();
         assert!(leaf.still_good());
+    }
+
+    #[test]
+    fn a_leaf_is_not_kept_once_the_clock_is_before_its_start() {
+        let now = OffsetDateTime::now_utc();
+        let expiry = now + time::Duration::days(7);
+        assert!(still_good(now, expiry, now));
+        assert!(!still_good(now + time::Duration::seconds(1), expiry, now));
+        assert!(!still_good(now + time::Duration::days(1), expiry, now));
+    }
+
+    #[test]
+    fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
+        let now = OffsetDateTime::now_utc();
+        let issued = now - time::Duration::hours(1);
+        assert!(still_good(issued, now + time::Duration::days(7), now));
+        assert!(still_good(issued, now + time::Duration::hours(2), now));
+        assert!(!still_good(issued, now + time::Duration::minutes(30), now));
+        assert!(!still_good(issued, now - time::Duration::days(1), now));
+
+        assert!(!still_good(issued, now + RENEW_BEFORE, now));
+        assert!(still_good(
+            issued,
+            now + RENEW_BEFORE + time::Duration::seconds(1),
+            now
+        ));
+
+        let issued_expiry = now + LEAF_LIFETIME;
+        assert!(!still_good(issued, issued_expiry, now + time::Duration::days(8)));
     }
 }
