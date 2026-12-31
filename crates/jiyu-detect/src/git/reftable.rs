@@ -309,10 +309,7 @@ mod tests {
         let fits = super::super::REFTABLE_LIMIT / BLOCK;
 
         assert_eq!(stack(fits).unwrap(), Some(Record::Absent));
-        assert_eq!(
-            stack(fits + 1).unwrap_err().kind(),
-            io::ErrorKind::FileTooLarge
-        );
+        assert_eq!(stack(fits + 1).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
     }
 
     #[test]
