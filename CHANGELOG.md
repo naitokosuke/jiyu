@@ -20,7 +20,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 
 ### Fixed
 
-- Sharing on the local network works on a Mac set up with `jiyu init`: the daemon takes ports 80 and 443 on every address from launchd instead of binding them beside launchd's loopback sockets, which macOS refuses. Turning `lan` on or off now restarts the daemon by itself ([#1035](https://github.com/naitokosuke/jiyu/issues/1035)).
+- Sharing on the local network can take its ports on a Mac set up with `jiyu init`: the daemon takes ports 80 and 443 on every address from launchd instead of binding them beside launchd's loopback sockets, which macOS refuses. Turning `lan` on or off now restarts the daemon by itself ([#1035](https://github.com/naitokosuke/jiyu/issues/1035)).
 - A command whose output is piped to a reader that stops early, as in `jiyu doctor | head -3`, ends quietly instead of panicking ([#1032](https://github.com/naitokosuke/jiyu/issues/1032)).
 - The fallback HTTP port and the ports held for a unified origin answer a `Host` outside jiyu's TLD without listing the running names ([#506](https://github.com/naitokosuke/jiyu/pull/506)).
 - Turning LAN sharing off closes the connections other devices already had open ([#486](https://github.com/naitokosuke/jiyu/pull/486)).
@@ -28,7 +28,6 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - On Linux, `jiyu doctor` no longer exits 1 only because the OS has no trust store jiyu can register with; the `Trust` and `Clients` rows are shown as not jiyu's to fix ([#1039](https://github.com/naitokosuke/jiyu/issues/1039)).
 - A dev server that serves HTTPS with an X.509 v1 certificate, which `openssl req -x509` on macOS makes when no extension is asked for, gets a URL instead of being listed as not answering with HTTP ([#1041](https://github.com/naitokosuke/jiyu/issues/1041)).
 - `jiyu init` lists the dev servers that were already running even when it asks nothing after it starts the daemon, as with `--yes`; it gives the daemon three seconds for its first look ([#1043](https://github.com/naitokosuke/jiyu/issues/1043)).
-||||||| parent of 2925c77f (fix: keep the jiyu daemon loaded when lan is switched on macOS)
 - On macOS, switching `lan` on or off could leave launchd without jiyu's job, so that no daemon ran until `jiyu daemon start`: the reload now waits until launchd has let go of the old job before it loads the new one, and a daemon that launchd hands no ports does not ask for the reload again ([#1046](https://github.com/naitokosuke/jiyu/issues/1046)).
 - On macOS, jiyu no longer says the URLs are shared while macOS drops the names it announces: when jiyu is not allowed under Local Network, macOS accepts the names and never confirms them, and names that stay unconfirmed for 5 seconds are now reported with that reason ([#1048](https://github.com/naitokosuke/jiyu/issues/1048)).
 - Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).
