@@ -11,7 +11,10 @@ use tokio::net::{TcpListener, TcpStream};
 async fn http_is_answered_with_the_same_name_over_https() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(jiyu_proxy::serve_redirect(listener));
+    tokio::spawn(jiyu_proxy::serve_redirect(
+        listener,
+        jiyu_proxy::Limits::default(),
+    ));
 
     for (method, path, expected) in [
         ("GET", "/", "https://main.shop.localhost/"),

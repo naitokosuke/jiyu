@@ -40,6 +40,17 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    #[must_use]
+    pub fn within(open_files: u64) -> Self {
+        let fewest = Self::default().connections;
+        Self {
+            connections: usize::try_from(open_files / 32).map_or(fewest, |share| share.max(fewest)),
+            ..Self::default()
+        }
+    }
+}
+
 pub(crate) struct Slots(Arc<Semaphore>);
 
 impl Slots {
@@ -394,6 +405,18 @@ mod tests {
             preface.shutdown().await.unwrap();
             assert!(preface.io.shut);
         }
+    }
+
+    #[test]
+    fn a_listener_takes_a_share_of_the_open_files_and_never_fewer_than_a_hundred_connections() {
+        assert_eq!(Limits::within(OPEN_FILES).connections, 320);
+        assert_eq!(Limits::within(3232).connections, 101);
+        assert_eq!(Limits::within(256).connections, 100);
+        assert_eq!(Limits::within(0).connections, 100);
+        assert_eq!(
+            Limits::within(OPEN_FILES).header_read,
+            Limits::default().header_read
+        );
     }
 
     #[tokio::test(start_paused = true)]

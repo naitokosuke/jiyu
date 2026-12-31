@@ -83,6 +83,7 @@ pub struct Parts {
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
     pub dev_connections: jiyu_proxy::DevConnections,
+    pub limits: jiyu_proxy::Limits,
 }
 
 pub async fn run(parts: Parts) {
@@ -98,6 +99,7 @@ pub async fn run(parts: Parts) {
         interfaces,
         publish,
         dev_connections,
+        limits,
     } = parts;
     let mut sharing = Sharing {
         tld,
@@ -138,7 +140,7 @@ pub async fn run(parts: Parts) {
                     "launchd would not load jiyu again to hand over ports 80 and 443 on every address \
                      ({err}), so no device can open the shared names; `jiyu init` registers jiyu with launchd again"
                 )),
-                (None, None) => start(handed.as_ref(), &ca_dir, &addrs, &dev_connections).await,
+                (None, None) => start(handed.as_ref(), &ca_dir, &addrs, &dev_connections, limits).await,
             };
             match started {
                 Ok(started) => {
@@ -192,6 +194,7 @@ async fn start(
     ca_dir: &Path,
     addrs: &[String; 2],
     dev_connections: &jiyu_proxy::DevConnections,
+    limits: jiyu_proxy::Limits,
 ) -> Result<Serving, String> {
     let ports = match handed {
         Some(Handed { sockets: None, .. }) => return Err(NOT_HANDED.to_owned()),
@@ -201,7 +204,7 @@ async fn start(
         }) => Ports::Handed(sockets),
         None => Ports::Bound(addrs),
     };
-    Serving::start(ca_dir, ports, dev_connections.clone()).await
+    Serving::start(ca_dir, ports, dev_connections.clone(), limits).await
 }
 
 fn cause_of(refusal: &Refusal) -> String {
@@ -335,6 +338,7 @@ impl Serving {
         ca_dir: &Path,
         ports: Ports<'_>,
         dev_connections: jiyu_proxy::DevConnections,
+        limits: jiyu_proxy::Limits,
     ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
         let authority = tokio::task::spawn_blocking(move || {
@@ -354,6 +358,7 @@ impl Serving {
         let proxy = Arc::new(
             jiyu_proxy::Proxy::new(routes.clone())
                 .sharing(dev_connections)
+                .limited(limits)
                 .checking_owners(super::owner_check()),
         );
         proxy.answer_only_on(Vec::new());
@@ -478,6 +483,7 @@ mod tests {
                 dir.path(),
                 Ports::Bound(&addrs),
                 jiyu_proxy::DevConnections::default(),
+                jiyu_proxy::Limits::default(),
             )
             .await
             .unwrap(),
@@ -614,6 +620,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -664,6 +671,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -738,6 +746,7 @@ mod tests {
                 interfaces: || wifi(5),
                 publish,
                 dev_connections: jiyu_proxy::DevConnections::default(),
+                limits: jiyu_proxy::Limits::default(),
             },
             set,
             health,
@@ -914,6 +923,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         rx.recv().await.expect("the first look reports");
         assert_eq!(names(&network.lock().unwrap().announced), ["main-shop.local"]);

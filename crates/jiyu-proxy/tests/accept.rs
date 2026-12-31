@@ -153,7 +153,7 @@ fn child() {
         });
         lower_descriptor_limit();
         println!("addr={addr}");
-        jiyu_proxy::serve_redirect(listener).await;
+        jiyu_proxy::serve_redirect(listener, jiyu_proxy::Limits::default()).await;
     });
 }
 
