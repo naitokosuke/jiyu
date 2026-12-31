@@ -64,6 +64,16 @@ pub async fn take(http_fallback: u16, https_fallback: u16) -> Taken {
     }
 }
 
+pub fn for_the_network() -> Option<[std::net::TcpListener; 2]> {
+    let mut sockets = jiyu_platform::service::LAN_SOCKETS.map(|name| {
+        jiyu_platform::launchd::activate_sockets(name)
+            .inspect_err(|err| tracing::error!(%name, %err, "taking the socket for the local network from launchd failed"))
+            .ok()
+            .and_then(|sockets| sockets.into_iter().next())
+    });
+    Some([sockets[0].take()?, sockets[1].take()?])
+}
+
 fn from_launchd(name: &str) -> Vec<TcpListener> {
     let sockets = match jiyu_platform::launchd::activate_sockets(name) {
         Ok(sockets) => sockets,

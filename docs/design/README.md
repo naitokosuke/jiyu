@@ -310,6 +310,7 @@ Linux では、`cap_net_bind_service` を付けた jiyu の複製が、通常の
   承認済みの外部 API のドメインだけを、インターセプト用の CA の証明書で終端します。
   ほかの `CONNECT` は、中身を見ずに中継します ([ADR 0013](../adr/0013-browser-scoped-proxy-intercept.md)、[ADR 0039](../adr/0039-chromium-profile-for-interception.md))。
 * 公開は、同一ネットワークへの公開を有効にしている間、全インターフェースの 80 と 443 で公開用の名前だけを受けます。
+  macOS では、このソケットも launchd から受け取ります。
   ネットワーク用の CA のリーフで終端し、開発サーバーへは `Host` を `.localhost` の名前に置き換えて渡します ([ADR 0034](../adr/0034-network-ca.md))。
 
 役割ごとに、どの CA のどの名前の証明書を返してよいかが決まっています。

@@ -96,6 +96,19 @@ jiyu は、次の連番の名前で広告し直します。
 そこで、広告は OS との境界のトレイトの裏に置き、偽の実装で確かめます。
 二台目の端末での確認は、[人が確かめる層](../design/README.md#人が確かめる層)に置きます。
 
+## 改定 (2026-12)
+
+macOS では、launchd が作ったループバックの 80 番と 443 番を持つデーモンは、全インターフェースの同じ番号を自分では bind できません。
+macOS 27.2.1 で、`0.0.0.0:80` の bind が `Address already in use` で拒否されることを確かめました ([#1035](https://github.com/naitokosuke/jiyu/issues/1035))。
+launchd のソケットは root の所有で、カーネルは、別の利用者が具体的なアドレスで持つポートへのワイルドカードの bind を、`SO_REUSEADDR` があっても許さないためです。
+
+そこで、`lan` が `true` のときは、LaunchAgent がアドレスを指定しない IPv4 のソケットも求め、デーモンはそれを launchd から受け取って待ち受けます。
+launchd がそのソケットを持つのは、公開している間だけです。
+設定が LaunchAgent の求めた内容と食い違ったとき、launchd が起動したデーモンは LaunchAgent を自分で読み込み直します。
+読み込み直しは設定の変更一回につき一度だけで、失敗した場合は理由を `jiyu ls` の先頭と `jiyu doctor` に示します。
+このため、公開を始めるときと止めるときに、デーモンは一度起動し直します。
+手で起動したデーモンは launchd のソケットを持たないため、これまでどおり自分で bind します。
+
 ## 参照
 
 [ADR 0012](0012-lan-mdns.md)、[ADR 0015](0015-ca-name-constraints.md)、[証明書と信頼ストア](../tech-notes/certificates.md)。
