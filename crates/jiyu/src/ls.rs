@@ -4,7 +4,7 @@ use jiyu_api::{ExcludedServer, RunningServer, Servers, Whose};
 use jiyu_core::health::Reach;
 
 use crate::cli::{Row, coresident, place_cells, shared_line, sharing, table, title_of, unreachable};
-use crate::setup::printable;
+use crate::escape::printable;
 use crate::watch::Picks;
 
 pub fn ls(servers: &Servers, all: bool) -> String {
