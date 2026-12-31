@@ -10,7 +10,7 @@ use jiyu_core::tld::Tld;
 use jiyu_platform::service;
 use jiyu_platform::{resolver, trust};
 
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{ca, client, ssr};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);

@@ -22,7 +22,7 @@ use checks::diagnose;
 use jiyu_platform::service::Ports;
 
 use crate::agent::install_agent;
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{ca, notifications, ssr};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,10 +137,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         Fix::ShellHook => {
             crate::choices::record(&[Item::ShellHook], false).await?;
             let home = crate::home()?;
-            let missing: Vec<_> = ssr::shells_in_use(&home)
-                .into_iter()
-                .filter(|s| !ssr::is_installed(&home, *s))
-                .collect();
+            let missing = ssr::without_hook(&home, &ssr::shells_in_use(&home));
             crate::init::install_shell_hooks(&home, &missing)?;
         }
         Fix::NameResolution => {
