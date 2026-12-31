@@ -35,14 +35,19 @@ pub struct Handed {
     pub reload: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
 }
 
-type Tried = Option<(bool, Result<(), String>)>;
+type Tried = Option<(bool, Result<(), String>, tokio::time::Instant)>;
+
+const OVERDUE: std::time::Duration = std::time::Duration::from_secs(30);
+
+const NOT_REPLACED: &str =
+    "launchd took the job that loads jiyu again, and 30 seconds later this daemon is still the one running";
 
 async fn reloaded(tried: &mut Tried, lan: bool, handed: &Handed) -> Option<Result<(), String>> {
     if lan == handed.asked {
         *tried = None;
         return None;
     }
-    if tried.as_ref().map(|(lan, _)| *lan) != Some(lan) {
+    if tried.as_ref().map(|(lan, _, _)| *lan) != Some(lan) {
         tracing::info!(
             lan,
             "the sharing on the local network changed; loading jiyu's LaunchAgent again so that launchd \
@@ -56,9 +61,12 @@ async fn reloaded(tried: &mut Tried, lan: bool, handed: &Handed) -> Option<Resul
         if let Err(err) = &outcome {
             tracing::error!(%err, "loading jiyu's LaunchAgent again failed");
         }
-        *tried = Some((lan, outcome));
+        *tried = Some((lan, outcome, tokio::time::Instant::now()));
     }
-    tried.as_ref().map(|(_, outcome)| outcome.clone())
+    tried.as_ref().map(|(_, outcome, at)| match outcome {
+        Ok(()) if at.elapsed() >= OVERDUE => Err(NOT_REPLACED.to_owned()),
+        outcome => outcome.clone(),
+    })
 }
 
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
@@ -121,8 +129,16 @@ pub async fn run(parts: Parts) {
                 advertiser.advertise(&BTreeSet::new());
             }
             publish.send_replace(None);
-            Check::TurnedOff {
-                cause: OFF.to_owned(),
+            match reloaded {
+                Some(Err(err)) => Check::Failing {
+                    cause: format!(
+                        "launchd would not load jiyu again to stop holding ports 80 and 443 on every \
+                         address ({err}); nothing answers there, and `jiyu init` registers jiyu with launchd again"
+                    ),
+                },
+                _ => Check::TurnedOff {
+                    cause: OFF.to_owned(),
+                },
             }
         } else if let Some(advertiser) = advertiser.as_deref_mut() {
             let started = match (serving.take(), reloaded) {
@@ -130,8 +146,7 @@ pub async fn run(parts: Parts) {
                 (None, Some(Ok(()))) => continue,
                 (None, Some(Err(err))) => Err(format!(
                     "launchd would not load jiyu again to hand over ports 80 and 443 on every address \
-                     ({err}), so no device can open the shared names; stop jiyu with `jiyu daemon stop` \
-                     and start it with `jiyu daemon start`"
+                     ({err}), so no device can open the shared names; `jiyu init` registers jiyu with launchd again"
                 )),
                 (None, None) => match &handed {
                     Some(Handed { sockets: None, .. }) => Err(NOT_HANDED.to_owned()),
@@ -771,9 +786,8 @@ mod tests {
             panic!("a refused reload is a failure");
         };
         assert!(cause.contains("launchd said no"), "{cause}");
-        assert!(cause.contains("`jiyu daemon start`"), "{cause}");
+        assert!(cause.contains("`jiyu init`"), "{cause}");
 
-        set.send_replace(config(true));
         set.send_replace(config(false));
         assert!(matches!(next_check(&mut health).await, Check::TurnedOff { .. }));
         assert_eq!(
@@ -781,6 +795,47 @@ mod tests {
             1,
             "one try for one change, and none once the config matches the LaunchAgent again"
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_reload_is_a_failure_when_sharing_is_turned_off_too() {
+        let Launchd {
+            parts,
+            set,
+            mut health,
+            _ca,
+            ..
+        } = launchd(true, true, Err("launchd said no".to_owned()));
+        let task = tokio::spawn(run(parts));
+        assert_eq!(next_check(&mut health).await, Check::Ok);
+
+        set.send_replace(config(false));
+        let Check::Failing { cause } = next_check(&mut health).await else {
+            panic!("the ports launchd still holds on every address are a failure");
+        };
+        assert!(cause.contains("launchd said no"), "{cause}");
+        assert!(cause.contains("`jiyu init`"), "{cause}");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reload_that_never_replaces_the_daemon_is_a_failure_after_a_while() {
+        let Launchd {
+            parts,
+            mut health,
+            reloads,
+            _ca,
+            ..
+        } = launchd(false, false, Ok(()));
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(run(parts));
+        let Check::Failing { cause } = next_check(&mut health).await else {
+            panic!("a daemon that is still running long after the reload says so");
+        };
+        assert!(cause.contains(NOT_REPLACED), "{cause}");
+        assert!(started.elapsed() >= OVERDUE);
+        assert_eq!(reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
         task.abort();
     }
 
