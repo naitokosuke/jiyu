@@ -5,13 +5,13 @@ use std::process::ExitCode;
 
 use jiyu_platform::hosts::HostsFile;
 
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{client, silence};
 
 pub async fn add() -> anyhow::Result<ExitCode> {
     let tld = crate::tld::current();
     let hosts = HostsFile::system();
-    if crate::doctor::checks::resolves(tld.as_str()) {
+    if crate::tld::resolves(tld.as_str()) {
         println!(
             "*.{tld} already resolves to loopback here, so {} needs none of jiyu's names.",
             hosts.path().display()

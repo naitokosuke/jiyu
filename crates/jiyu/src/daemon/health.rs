@@ -103,7 +103,7 @@ pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     let mut tick = tokio::time::interval(interval);
     loop {
         tick.tick().await;
-        for (item, check) in super::tasks::off_the_runtime(setup_checks).await {
+        for (item, check) in crate::blocking::off_the_runtime(setup_checks).await {
             if !send(&core, item, check).await {
                 return;
             }
@@ -122,10 +122,9 @@ fn setup_checks() -> Vec<(Item, Check)> {
     )];
     if let Some(home) = std::env::home_dir() {
         let shells = crate::ssr::shells_in_use(&home);
-        let missing: Vec<&'static str> = shells
-            .iter()
-            .filter(|shell| !crate::ssr::is_installed(&home, **shell))
-            .map(|shell| shell.name())
+        let missing: Vec<&'static str> = crate::ssr::without_hook(&home, &shells)
+            .into_iter()
+            .map(crate::ssr::Shell::name)
             .collect();
         let check = if shells.is_empty() || missing.is_empty() {
             Check::Ok
@@ -155,7 +154,7 @@ pub async fn watch_name_resolution(
 type Ask = fn(Tld) -> bool;
 
 fn ask_the_machine(tld: Tld) -> bool {
-    crate::doctor::checks::resolves(tld.as_str())
+    crate::tld::resolves(tld.as_str())
 }
 
 async fn watch_resolution(
@@ -184,9 +183,9 @@ async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: A
     if resolves(ask, tld).await {
         return Check::Ok;
     }
-    let (ours, registered) = super::tasks::off_the_runtime(move || {
+    let (ours, registered) = crate::blocking::off_the_runtime(move || {
         (
-            jiyu_platform::resolver::points_at(tld.as_str(), super::dns::PORT),
+            jiyu_platform::resolver::points_at(tld.as_str(), crate::tld::DNS_PORT),
             HostsFile::system().registered().unwrap_or_default(),
         )
     })
@@ -203,7 +202,7 @@ async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: A
 }
 
 async fn resolves(ask: Ask, tld: Tld) -> bool {
-    super::tasks::off_the_runtime(move || ask(tld)).await
+    crate::blocking::off_the_runtime(move || ask(tld)).await
 }
 
 fn resolution_check(
@@ -227,7 +226,7 @@ fn resolution_check(
         return failing(&format!(
             "{lost}; {} sends those names to jiyu's DNS, which could not take port {} ({err})",
             file.display(),
-            super::dns::PORT,
+            crate::tld::DNS_PORT,
         ));
     }
     if ours {
@@ -480,7 +479,7 @@ mod tests {
         else {
             panic!("a failing check");
         };
-        assert!(cause.contains(&super::super::dns::PORT.to_string()), "{cause}");
+        assert!(cause.contains(&crate::tld::DNS_PORT.to_string()), "{cause}");
         assert!(cause.contains("Address already in use"), "{cause}");
     }
 

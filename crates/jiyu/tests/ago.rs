@@ -1,4 +1,4 @@
-use jiyu::daemon::starts::ago;
+use jiyu::elapsed::ago;
 
 #[test]
 fn how_long_ago_turns_to_minutes_at_ninety_seconds_and_to_hours_at_ninety_minutes() {

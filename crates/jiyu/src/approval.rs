@@ -84,7 +84,7 @@ pub async fn approve_at(
         if approvals.apply(
             change.project.clone(),
             change.rewritten_from.clone(),
-            crate::daemon::starts::now(),
+            crate::elapsed::now(),
         ) {
             write_json(record, &approvals)?;
         }

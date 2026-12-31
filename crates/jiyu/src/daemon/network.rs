@@ -129,17 +129,7 @@ pub async fn run(parts: Parts) {
                 advertiser.advertise(&BTreeSet::new());
             }
             publish.send_replace(None);
-            match reloaded {
-                Some(Err(err)) => Check::Failing {
-                    cause: format!(
-                        "launchd would not load jiyu again to stop holding ports 80 and 443 on every \
-                         address ({err}); nothing answers there, and `jiyu init` registers jiyu with launchd again"
-                    ),
-                },
-                _ => Check::TurnedOff {
-                    cause: OFF.to_owned(),
-                },
-            }
+            not_shared(reloaded)
         } else if let Some(advertiser) = advertiser.as_deref_mut() {
             let started = match (serving.take(), reloaded) {
                 (Some(serving), _) => Ok(serving),
@@ -148,14 +138,7 @@ pub async fn run(parts: Parts) {
                     "launchd would not load jiyu again to hand over ports 80 and 443 on every address \
                      ({err}), so no device can open the shared names; `jiyu init` registers jiyu with launchd again"
                 )),
-                (None, None) => match &handed {
-                    Some(Handed { sockets: None, .. }) => Err(NOT_HANDED.to_owned()),
-                    Some(Handed {
-                        sockets: Some(sockets),
-                        ..
-                    }) => Serving::start(&ca_dir, Ports::Handed(sockets), dev_connections.clone()).await,
-                    None => Serving::start(&ca_dir, Ports::Bound(&addrs), dev_connections.clone()).await,
-                },
+                (None, None) => start(handed.as_ref(), &ca_dir, &addrs, &dev_connections).await,
             };
             match started {
                 Ok(started) => {
@@ -188,6 +171,37 @@ pub async fn run(parts: Parts) {
             reported = Some(check);
         }
     }
+}
+
+fn not_shared(reloaded: Option<Result<(), String>>) -> Check {
+    match reloaded {
+        Some(Err(err)) => Check::Failing {
+            cause: format!(
+                "launchd would not load jiyu again to stop holding ports 80 and 443 on every address \
+                 ({err}); nothing answers there, and `jiyu init` registers jiyu with launchd again"
+            ),
+        },
+        _ => Check::TurnedOff {
+            cause: OFF.to_owned(),
+        },
+    }
+}
+
+async fn start(
+    handed: Option<&Handed>,
+    ca_dir: &Path,
+    addrs: &[String; 2],
+    dev_connections: &jiyu_proxy::DevConnections,
+) -> Result<Serving, String> {
+    let ports = match handed {
+        Some(Handed { sockets: None, .. }) => return Err(NOT_HANDED.to_owned()),
+        Some(Handed {
+            sockets: Some(sockets),
+            ..
+        }) => Ports::Handed(sockets),
+        None => Ports::Bound(addrs),
+    };
+    Serving::start(ca_dir, ports, dev_connections.clone()).await
 }
 
 fn cause_of(refusal: &Refusal) -> String {
@@ -246,7 +260,7 @@ impl Sharing {
             tracing::info!(from = ?self.last_on, to = ?now, "the address on the local network changed");
             self.changed = Some(AddressChange {
                 from: std::mem::take(&mut self.last_on),
-                at: super::starts::now(),
+                at: crate::elapsed::now(),
             });
         }
         self.last_on.clone_from(&now);

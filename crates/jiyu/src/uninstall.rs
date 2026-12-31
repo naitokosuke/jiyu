@@ -10,7 +10,7 @@ use jiyu_core::tld::Tld;
 use jiyu_platform::service;
 use jiyu_platform::{resolver, trust};
 
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{ca, client, ssr};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,7 +242,7 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
 }
 
 fn resolver_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
+    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::tld::DNS_PORT);
     take_resolver_files(ask, failed, ours, |tld| resolver::remove(tld.as_str()))
 }
 

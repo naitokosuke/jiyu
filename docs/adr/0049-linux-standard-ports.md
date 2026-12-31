@@ -27,6 +27,8 @@ Linux には標準ポートを取得する経路が無く、Linux では URL を
 `jiyu init` は、jiyu のバイナリを jiyu のデータディレクトリ (`~/.local/share/jiyu/bin/jiyu`) へ複製します。
 その複製にだけ、`sudo setcap cap_net_bind_service=+ep` で capability を付けます。
 sudo がパスワードを求めるのは、この一度だけです。
+`sudo` と同じく `setcap` も、決まった場所 (`/usr/sbin`、`/sbin`、`/usr/bin`、`/run/current-system/sw/bin`) にあるものを絶対パスで呼びます。
+`secure_path` を設定していない sudo は、呼び出した利用者の `PATH` からコマンドを探すためです。
 複製のモードは 0700 にします。
 ホームディレクトリを辿れる他のアカウントが複製を実行すると、利用者のデーモンより先に 80 と 443 を取り、利用者の `*.localhost` への通信を受け取れてしまうからです。
 `setcap` の直前には、複製を `O_NOFOLLOW` で開き、利用者が所有する通常のファイルでモードが 0700 であることを確かめてから、複製の実際のパスを `setcap` に渡します。

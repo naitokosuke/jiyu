@@ -25,7 +25,7 @@ use config::{config_finding, rewrite_finding};
 use daemon::{crash_loop_finding, daemon_binary_finding, daemon_finding};
 use dev_servers::{host_check_findings, upgrade_findings};
 pub use interception::interception_finding;
-pub use name_resolution::{name_resolution, resolves};
+pub use name_resolution::name_resolution;
 pub use network::network_finding;
 use notifications::notifications_finding;
 use ports::{ports_finding, reserved_findings};
@@ -54,10 +54,10 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
 
     let crashing = match daemon {
         Some(_) => None,
-        None => crate::daemon::starts::recorded(),
+        None => crate::starts::recorded(),
     };
     findings.push(if let Some(crashing) = crashing {
-        crash_loop_finding(&crashing, crate::daemon::starts::now())
+        crash_loop_finding(&crashing, crate::elapsed::now())
     } else {
         daemon_finding(
             daemon.as_ref(),
@@ -152,7 +152,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         let now = match row {
             Some(row) if !row.ok => {
                 let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, crate::browser::PORT));
-                Some(crate::daemon::reserve::held_now(crate::browser::PORT, &[addr]).await)
+                Some(crate::listening::held_now(crate::browser::PORT, &[addr]).await)
             }
             _ => None,
         };

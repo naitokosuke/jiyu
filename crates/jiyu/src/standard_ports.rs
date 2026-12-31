@@ -39,7 +39,7 @@ pub(crate) fn record(refusal: Option<&str>) -> anyhow::Result<()> {
 
 pub(crate) fn note_ask() -> anyhow::Result<()> {
     let mut kept = load();
-    kept.asked_at = crate::daemon::starts::now();
+    kept.asked_at = crate::elapsed::now();
     write_json(&path()?, &kept)?;
     Ok(())
 }
