@@ -113,6 +113,15 @@ pub enum Command {
     },
     #[command(about = "Update jiyu to the latest release, when the install script put it here")]
     SelfUpdate,
+    #[command(
+        hide = true,
+        about = "Check a release archive against its Sigstore bundle as `jiyu self-update` does; run by the release workflow"
+    )]
+    VerifyRelease {
+        tag: String,
+        archive: std::path::PathBuf,
+        bundle: std::path::PathBuf,
+    },
     /// Trust jiyu's root CA in the OS trust store
     Trust {
         /// Make a new CA first, for one made by an older jiyu that vouches
