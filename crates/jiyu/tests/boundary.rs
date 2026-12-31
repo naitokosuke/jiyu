@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
-const SHARED_WITH_THE_DAEMON: [&str; 20] = [
-    "agent",
+const SHARED_WITH_THE_DAEMON: [&str; 19] = [
     "approval",
     "blocking",
     "browser",
