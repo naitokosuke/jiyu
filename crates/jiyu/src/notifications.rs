@@ -20,62 +20,6 @@ pub fn bundle_path() -> anyhow::Result<PathBuf> {
     Ok(bundle::path(&jiyu_platform::paths::data_dir()?))
 }
 
-fn source_binary() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe().context("finding the running jiyu binary")?;
-    Ok(if exe.is_absolute() {
-        exe
-    } else {
-        exe.canonicalize()
-            .with_context(|| format!("resolving {}", exe.display()))?
-    })
-}
-
-fn binary_and_bundle() -> anyhow::Result<(PathBuf, PathBuf)> {
-    let path = bundle_path()?;
-    let apps = path.parent().expect("the bundle has a directory");
-    std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
-    Ok((source_binary()?, path))
-}
-
-pub fn install_bundle() -> anyhow::Result<PathBuf> {
-    let (binary, path) = binary_and_bundle()?;
-    bundle::install(&binary, &path, env!("CARGO_PKG_VERSION"))
-        .with_context(|| format!("building {}", path.display()))?;
-    Ok(bundle::executable(&path))
-}
-
-pub fn refresh_bundle() -> anyhow::Result<bool> {
-    let (binary, path) = binary_and_bundle()?;
-    bundle::install_if_stale(&binary, &path, env!("CARGO_PKG_VERSION"))
-        .with_context(|| format!("building {}", path.display()))
-}
-
-pub fn bundle_is_current() -> anyhow::Result<Option<bool>> {
-    #[cfg(target_os = "linux")]
-    {
-        let copy = jiyu_platform::systemd::binary_path(&jiyu_platform::paths::data_dir()?);
-        if !copy.is_file() {
-            return Ok(None);
-        }
-        Ok(Some(jiyu_platform::systemd::is_copy_of(
-            &copy,
-            &source_binary()?,
-        )?))
-    }
-    #[cfg(not(target_os = "linux"))]
-    bundle_in_jiyu_app_is_current()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn bundle_in_jiyu_app_is_current() -> anyhow::Result<Option<bool>> {
-    let path = bundle_path()?;
-    if !bundle::executable(&path).is_file() {
-        return Ok(None);
-    }
-    let binary = source_binary()?;
-    Ok(Some(bundle::is_built_from(&path, &binary)?))
-}
-
 pub fn query(request: bool) -> anyhow::Result<Option<Permission>> {
     let exe = bundle::executable(&bundle_path()?);
     if !exe.is_file() {
