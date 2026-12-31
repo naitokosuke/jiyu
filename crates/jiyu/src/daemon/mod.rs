@@ -201,10 +201,7 @@ pub async fn run() -> anyhow::Result<u8> {
     }
 
     let handed = if cfg!(target_os = "macos") && started_at_login {
-        let (plist, log) = (
-            jiyu_platform::paths::state_dir()?.join("reload.plist"),
-            crate::logs::path()?,
-        );
+        let (plist, log) = (retake::plist()?, crate::logs::path()?);
         Some(network::Handed {
             asked: std::env::var_os(jiyu_platform::service::LAN_MARK).is_some(),
             sockets: listeners::for_the_network(),
@@ -248,11 +245,7 @@ pub async fn run() -> anyhow::Result<u8> {
     if retake::wanted(started_at_login, standard, others_hold_the_ports) {
         tasks.spawn_may_finish(
             "retaking the standard ports",
-            retake::watch(
-                jiyu_platform::paths::state_dir()?.join("reload.plist"),
-                crate::logs::path()?,
-                handover.clone(),
-            ),
+            retake::watch(retake::plist()?, crate::logs::path()?, handover.clone()),
         );
     }
 

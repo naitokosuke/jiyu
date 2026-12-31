@@ -30,21 +30,22 @@ fn source_binary() -> anyhow::Result<PathBuf> {
     })
 }
 
-pub fn install_bundle() -> anyhow::Result<PathBuf> {
-    let binary = source_binary()?;
+fn binary_and_bundle() -> anyhow::Result<(PathBuf, PathBuf)> {
     let path = bundle_path()?;
     let apps = path.parent().expect("the bundle has a directory");
     std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
+    Ok((source_binary()?, path))
+}
+
+pub fn install_bundle() -> anyhow::Result<PathBuf> {
+    let (binary, path) = binary_and_bundle()?;
     bundle::install(&binary, &path, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("building {}", path.display()))?;
     Ok(bundle::executable(&path))
 }
 
 pub fn refresh_bundle() -> anyhow::Result<bool> {
-    let binary = source_binary()?;
-    let path = bundle_path()?;
-    let apps = path.parent().expect("the bundle has a directory");
-    std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
+    let (binary, path) = binary_and_bundle()?;
     bundle::install_if_stale(&binary, &path, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("building {}", path.display()))
 }

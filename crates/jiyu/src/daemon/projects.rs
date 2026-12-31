@@ -180,11 +180,9 @@ async fn read_off_the_runtime(
 }
 
 fn roots(servers: &Servers, approvals: &Approvals) -> BTreeSet<PathBuf> {
-    let running = servers.running.iter().map(|server| &server.place);
-    let stopped = servers.stopped.iter().map(|name| &name.place);
-    running
-        .chain(stopped)
-        .map(|place| PathBuf::from(place.root()))
+    servers
+        .roots()
+        .map(PathBuf::from)
         .chain(
             approvals
                 .approvals
