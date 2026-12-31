@@ -53,7 +53,7 @@ pub async fn run() -> anyhow::Result<u8> {
     let data_dir = jiyu_platform::paths::data_dir()?;
     let store = Store::new(data_dir.join("assignments.json"));
     let mut table = store.load()?;
-    table.forget_ended(state::alive);
+    table.forget_ended(crate::runmark::alive);
     let choices = crate::choices::Choices::load()?;
     let (config, following_config) = crate::config::follow(crate::config::dir()?).await?;
     let tld = crate::tld::in_effect_now(config.borrow().tld);
