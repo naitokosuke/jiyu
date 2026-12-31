@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 
-use super::authority::request_authority;
+use super::authority::{INVALID_HOST, request_authority};
 use super::body::{empty, text};
 use super::headers::path_and_query;
 use super::request::{asterisk_form, handle};
@@ -169,10 +169,7 @@ fn redirect_to_https<B>(req: &Request<B>) -> Response<Body> {
     }
     let path = path_and_query(req.uri());
     let Ok(location) = HeaderValue::try_from(format!("https://{host}{path}")) else {
-        return text(
-            StatusCode::BAD_REQUEST,
-            "The request has an invalid Host header.\n",
-        );
+        return text(StatusCode::BAD_REQUEST, INVALID_HOST);
     };
     let mut res = Response::new(empty());
     *res.status_mut() = StatusCode::TEMPORARY_REDIRECT;
