@@ -3,7 +3,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Arc;
 
+use jiyu_core::health::{Check, Item};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 pub fn fallback_addrs(port: u16) -> [String; 2] {
     [format!("127.0.0.1:{port}"), format!("[::1]:{port}")]
@@ -217,9 +219,190 @@ fn cannot_listen(addr: &str, err: &std::io::Error) -> String {
     }
 }
 
+pub(super) fn ports_cause(taken: &Taken, ports: &crate::config::Ports, by_service: bool) -> String {
+    let refused = taken.refused.as_ref();
+    let kind = refused.map(std::io::Error::kind);
+    let capable = if kind == Some(std::io::ErrorKind::PermissionDenied) {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| jiyu_platform::service::binary_binds_low_ports(&exe))
+    } else {
+        None
+    };
+    let holders = if kind == Some(std::io::ErrorKind::AddrInUse) {
+        crate::standard_ports::held_by_this_user()
+    } else {
+        None
+    };
+    missing_cause(&Missing {
+        refused,
+        fallback: &format!("{} and {}", ports.http, ports.https),
+        by_service,
+        capable,
+        holders,
+    })
+}
+
+pub(super) async fn serve_http(
+    core: &mpsc::Sender<super::state::Incoming>,
+    proxy: &Arc<jiyu_proxy::Proxy>,
+    http: Vec<tokio::net::TcpListener>,
+    missing: Option<String>,
+    tasks: &mut super::tasks::Tasks,
+) {
+    let standard = missing.is_none();
+    super::health::report(
+        core,
+        Item::StandardPorts,
+        match &missing {
+            None => Check::Ok,
+            Some(cause) => super::health::failing(cause),
+        },
+    )
+    .await;
+    for listener in http {
+        if standard {
+            tasks.spawn(
+                "redirecting HTTP",
+                jiyu_proxy::serve_redirect(listener, proxy.limits()),
+            );
+        } else {
+            tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
+        }
+    }
+}
+
+pub(super) fn serve_https(
+    routes: &jiyu_proxy::SharedRoutes,
+    proxy: &Arc<jiyu_proxy::Proxy>,
+    https: Vec<tokio::net::TcpListener>,
+    data_dir: &Path,
+    ssr: crate::ssr::Files,
+    tld: crate::tld::Tld,
+    tasks: &mut super::tasks::Tasks,
+) -> bool {
+    let ca_dir = data_dir.join("ca");
+    let (config, resolver) = match tls_config(&ca_dir, routes.clone(), tld) {
+        Ok(tls) => tls,
+        Err(err) => {
+            tracing::error!(
+                dir = %ca_dir.display(),
+                err = format!("{err:#}"),
+                "HTTPS is unavailable, because jiyu could not load its CA; `jiyu trust --renew` makes a new one, which the next daemon that starts uses"
+            );
+            return false;
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = ssr.write_hooks() {
+            tracing::error!(err = format!("{err:#}"), "writing the shell hooks failed");
+        }
+        if let Err(err) = ssr.write_bundle() {
+            tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
+        }
+    });
+    for listener in https {
+        tasks.spawn(
+            "serving HTTPS",
+            jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
+        );
+    }
+    tasks.spawn("following the CA", follow_ca(resolver, ca_dir, tld));
+    true
+}
+
+async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, tld: crate::tld::Tld) {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+    let mut warned = false;
+    loop {
+        tokio::time::sleep(EVERY).await;
+        match follow_ca_once(&resolver, &dir, tld) {
+            Ok(Followed::Same) => warned = false,
+            Ok(Followed::Adopted) => {
+                warned = false;
+                tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
+            }
+            Ok(Followed::ForAnotherTld) => {
+                if !warned {
+                    warned = true;
+                    tracing::warn!(
+                        dir = %dir.display(),
+                        tld = %tld,
+                        "the CA on disk was made for another TLD, so this daemon keeps issuing from the CA it has; \
+                         `jiyu daemon stop` and `jiyu daemon start` move it onto the new TLD and CA"
+                    );
+                }
+            }
+            Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    Same,
+    Adopted,
+    ForAnotherTld,
+}
+
+fn follow_ca_once(
+    resolver: &jiyu_pki::Resolver,
+    dir: &Path,
+    tld: crate::tld::Tld,
+) -> Result<Followed, jiyu_pki::CaError> {
+    let authority = jiyu_pki::Authority::load(dir)?;
+    if !crate::tld::covers(dir, tld) {
+        return Ok(Followed::ForAnotherTld);
+    }
+    Ok(if resolver.adopt(authority) {
+        Followed::Adopted
+    } else {
+        Followed::Same
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ca_is_followed_only_while_it_vouches_for_the_daemons_tld() {
+        let dir = tempfile::tempdir().unwrap();
+        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
+        let resolver = jiyu_pki::Resolver::new(
+            jiyu_pki::Authority::load(dir.path()).unwrap(),
+            "localhost",
+            |_| true,
+        );
+        let tld = crate::tld::Tld::LOCALHOST;
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Adopted
+        );
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::Same
+        );
+
+        jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
+        assert_eq!(
+            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
+            Followed::ForAnotherTld
+        );
+        let test: crate::tld::Tld = "test".parse().unwrap();
+        let restarted =
+            jiyu_pki::Resolver::new(jiyu_pki::Authority::load(dir.path()).unwrap(), "test", |_| true);
+        assert_eq!(
+            follow_ca_once(&restarted, dir.path(), test).unwrap(),
+            Followed::Same
+        );
+    }
 
     fn cause(
         refused: Option<io::ErrorKind>,
