@@ -32,11 +32,14 @@ fn ref_in_stack(dir: &Path, name: &str) -> io::Result<Option<bool>> {
     })
 }
 
+const BLOCK: u64 = 4096;
+
 fn in_stack(dir: &Path, key: &[u8]) -> io::Result<Option<Record>> {
     if !super::owned(dir) {
         return Ok(None);
     }
     let list = super::read_bounded(&dir.join("tables.list"), super::CONFIG_LIMIT)?;
+    let mut left = super::REFTABLE_LIMIT;
     for name in list.lines().rev() {
         if name.is_empty() || name.starts_with('.') || name.contains('/') {
             return Err(io::Error::new(
@@ -44,7 +47,10 @@ fn in_stack(dir: &Path, key: &[u8]) -> io::Result<Option<Record>> {
                 "table name outside the stack",
             ));
         }
-        let table = super::read_bounded_bytes(&dir.join(name), super::REFTABLE_LIMIT)?;
+        let table = super::read_bounded_bytes(&dir.join(name), left)?;
+        left = left
+            .checked_sub((table.len() as u64).max(BLOCK))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::FileTooLarge, "the stack is too large"))?;
         match lookup(&table, key) {
             Some(Record::Absent) => {}
             found => return Ok(found),
@@ -287,6 +293,26 @@ mod tests {
         }
         fs::write(reftable.join("tables.list"), escaped.join("\n")).unwrap();
         assert_eq!(head(&reftable), None);
+    }
+
+    #[test]
+    fn a_stack_is_read_only_up_to_the_size_allowed_for_one_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut empty = b"REFT\x01".to_vec();
+        empty.resize(24 + 68, 0);
+        fs::write(tmp.path().join("empty.ref"), &empty).unwrap();
+        let stack = |tables: u64| {
+            let list: String = (0..tables).map(|_| "empty.ref\n").collect();
+            fs::write(tmp.path().join("tables.list"), list).unwrap();
+            in_stack(tmp.path(), b"HEAD")
+        };
+        let fits = super::super::REFTABLE_LIMIT / BLOCK;
+
+        assert_eq!(stack(fits).unwrap(), Some(Record::Absent));
+        assert_eq!(
+            stack(fits + 1).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
     }
 
     #[test]
