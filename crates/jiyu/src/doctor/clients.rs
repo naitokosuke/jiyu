@@ -243,15 +243,6 @@ fn browsers_at(home: &Path, configured: Option<&Path>) -> bool {
     }
 }
 
-pub fn inside_a_repo_with_a_url(repos: &Path, dir: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(repos) else {
-        return false;
-    };
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .any(|root| dir == Path::new(root) || dir.starts_with(root))
-}
-
 pub fn not_running(url: &str) -> Finding {
     Finding {
         title: "Clients",
@@ -1054,20 +1045,6 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_list_is_read_as_the_hook_reads_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let repos = dir.path().join("repos");
-        std::fs::write(&repos, "/src/shop\n/src/blog\n\n").unwrap();
-        assert!(inside_a_repo_with_a_url(&repos, Path::new("/src/shop")));
-        assert!(inside_a_repo_with_a_url(&repos, Path::new("/src/shop/apps/web")));
-        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src/other")));
-        assert!(!inside_a_repo_with_a_url(
-            &dir.path().join("missing"),
-            Path::new("/src/shop")
-        ));
-    }
-
-    #[test]
     fn every_probe_runs_from_the_root_directory_and_is_stopped_when_dropped() {
         for client in CLIENTS {
             let command = probe(client, "https://example.localhost/", None);
@@ -1107,15 +1084,5 @@ mod tests {
             reach(output.status.code(), &String::from_utf8_lossy(&output.stderr)),
             Reach::Trusted
         );
-    }
-
-    #[test]
-    fn a_sibling_that_shares_a_prefix_is_not_inside_and_a_blank_line_names_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let repos = dir.path().join("repos");
-        std::fs::write(&repos, "  \n/src/shop\n").unwrap();
-        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src/shop-2")));
-        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src")));
-        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/elsewhere")));
     }
 }

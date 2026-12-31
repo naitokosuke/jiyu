@@ -5,16 +5,15 @@ use std::time::Duration;
 use anyhow::Context as _;
 use jiyu_platform::service;
 
-use super::starts;
 use super::upgrade::Handover;
+use crate::listening::nothing_listens;
+use crate::starts;
 
 const EVERY: Duration = Duration::from_secs(10);
 
 const SETTLED: u32 = 3;
 
 const COOLDOWN: u64 = 15 * 60;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn wanted(started_at_login: bool, has_standard_ports: bool, others_hold_the_ports: bool) -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
@@ -25,12 +24,12 @@ pub fn wanted(started_at_login: bool, has_standard_ports: bool, others_hold_the_
 
 pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
     let addrs = standard_addrs();
-    let mut asked_at = crate::doctor::ports::asked_at();
+    let mut asked_at = crate::standard_ports::asked_at();
     let mut rounds = Rounds::default();
     tracing::debug!("watching for ports 80 and 443 to be free");
     loop {
         tokio::time::sleep(EVERY).await;
-        if rounds.round(nothing_listens(&addrs).await, asked_at, starts::now()) == Step::Wait {
+        if rounds.round(nothing_listens(&addrs).await, asked_at, crate::elapsed::now()) == Step::Wait {
             continue;
         }
         if cfg!(target_os = "linux") {
@@ -39,7 +38,7 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
                  starts one that binds them",
                 EVERY.as_secs() * u64::from(SETTLED),
             );
-            if let Err(err) = crate::doctor::ports::note_ask() {
+            if let Err(err) = crate::standard_ports::note_ask() {
                 tracing::warn!(err = format!("{err:#}"), "noting the asking for the ports failed");
             }
             handover.ask();
@@ -62,13 +61,13 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
                 return;
             }
         }
-        asked_at = crate::doctor::ports::asked_at();
+        asked_at = crate::standard_ports::asked_at();
         rounds = Rounds::default();
     }
 }
 
 fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
-    crate::doctor::ports::note_ask()?;
+    crate::standard_ports::note_ask()?;
     reload(plist, log)
 }
 
@@ -76,7 +75,7 @@ pub(super) fn reload(plist: &Path, log: &Path) -> anyhow::Result<()> {
     let job = service::Reload {
         program: std::env::current_exe().context("finding the binary this daemon runs from")?,
         log: log.to_path_buf(),
-        environment: crate::init::environment(),
+        environment: crate::agent::environment(),
     };
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -106,23 +105,6 @@ fn standard_addrs() -> [SocketAddr; 4] {
         SocketAddr::new(V4, 80),
         SocketAddr::new(V6, 80),
     ]
-}
-
-pub(super) async fn nothing_listens(addrs: &[SocketAddr]) -> bool {
-    for addr in addrs {
-        match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
-            Ok(Ok(_)) => {
-                tracing::trace!(%addr, "something still holds a standard port");
-                return false;
-            }
-            Ok(Err(_)) => {}
-            Err(_) => {
-                tracing::debug!(%addr, "a standard port did not answer or refuse; counting it held");
-                return false;
-            }
-        }
-    }
-    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,32 +137,6 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_780_000_000;
-
-    const ATTEMPTS: u32 = 10;
-
-    #[tokio::test]
-    async fn a_port_is_held_while_something_listens_on_it_and_free_after() {
-        for _ in 0..ATTEMPTS {
-            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .await
-                .expect("a port to stand in for 443");
-            let addr = listener.local_addr().unwrap();
-            assert!(
-                !nothing_listens(&[addr]).await,
-                "something is listening on {addr}"
-            );
-
-            drop(listener);
-            if nothing_listens(&[addr]).await {
-                return;
-            }
-        }
-        panic!(
-            "each of {ATTEMPTS} ports this test let go of was still answering when it asked; \
-             either jiyu never finds a port free, or this machine hands every released port \
-             straight to something else"
-        );
-    }
 
     #[test]
     fn ports_that_stay_free_are_asked_for() {

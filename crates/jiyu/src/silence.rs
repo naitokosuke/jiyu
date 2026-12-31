@@ -1,6 +1,6 @@
 use jiyu_platform::service;
 
-use crate::daemon::starts::{self, Crashing};
+use crate::starts::{self, Crashing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -28,7 +28,7 @@ impl Cause {
                 "The daemon started {} times in {} and {} has stopped restarting it; \
                  `jiyu logs` has what it wrote before each. `jiyu doctor --fix` starts it again.",
                 crashing.starts,
-                starts::seconds(crashing.within),
+                crate::elapsed::seconds(crashing.within),
                 service::MANAGER,
             ),
             Self::NeverInstalled => NOT_SET_UP.to_owned(),

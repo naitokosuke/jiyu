@@ -172,7 +172,7 @@ pub fn system_certificates() -> std::io::Result<String> {
             anchors.add(root);
         }
         for candidate in certificates(&find_certificates(&[])?) {
-            if anchors.holds(candidate) || trusted_as_tls_root(candidate) {
+            if anchors.holds(candidate) || (is_root(candidate) && trusted_as_tls_root(candidate)) {
                 anchors.add(candidate);
             }
         }
@@ -295,6 +295,14 @@ impl Anchors {
             self.add(certificate);
         }
     }
+}
+
+fn is_root(certificate: &str) -> bool {
+    x509_parser::pem::parse_x509_pem(certificate.as_bytes()).is_ok_and(|(_, pem)| {
+        pem.parse_x509().is_ok_and(|certificate| {
+            certificate.is_ca() && certificate.subject().as_raw() == certificate.issuer().as_raw()
+        })
+    })
 }
 
 fn trusted_as_tls_root(certificate: &str) -> bool {
@@ -692,6 +700,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_self_signed_ca_certificate_is_a_root() {
+        assert!(is_root(include_str!("../testdata/root.pem").trim()));
+        assert!(!is_root(include_str!("../testdata/intermediate.pem").trim()));
+        assert!(!is_root(include_str!("../testdata/leaf.pem").trim()));
+        assert!(!is_root(include_str!("../testdata/ours.pem").trim()));
+        assert!(!is_root(ONE));
+    }
+
+    #[test]
     fn the_same_certificate_counts_once_however_it_is_wrapped() {
         let mut anchors = Anchors::default();
         anchors.extend(&format!("{ONE}\n{TWO}\n"));
@@ -784,7 +801,7 @@ mod tests {
         for candidate in certificates(&search).filter(|c| !store_anchors.holds(c)) {
             assert_eq!(
                 anchors.holds(candidate),
-                trusted_as_tls_root(candidate),
+                is_root(candidate) && trusted_as_tls_root(candidate),
                 "the bundle and the OS disagree about a certificate in the search list"
             );
         }

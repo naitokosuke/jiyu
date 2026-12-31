@@ -83,6 +83,7 @@ pub struct Parts {
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
     pub dev_connections: jiyu_proxy::DevConnections,
+    pub limits: jiyu_proxy::Limits,
 }
 
 pub async fn run(parts: Parts) {
@@ -98,6 +99,7 @@ pub async fn run(parts: Parts) {
         interfaces,
         publish,
         dev_connections,
+        limits,
     } = parts;
     let mut sharing = Sharing {
         tld,
@@ -129,17 +131,7 @@ pub async fn run(parts: Parts) {
                 advertiser.advertise(&BTreeSet::new());
             }
             publish.send_replace(None);
-            match reloaded {
-                Some(Err(err)) => Check::Failing {
-                    cause: format!(
-                        "launchd would not load jiyu again to stop holding ports 80 and 443 on every \
-                         address ({err}); nothing answers there, and `jiyu init` registers jiyu with launchd again"
-                    ),
-                },
-                _ => Check::TurnedOff {
-                    cause: OFF.to_owned(),
-                },
-            }
+            not_shared(reloaded)
         } else if let Some(advertiser) = advertiser.as_deref_mut() {
             let started = match (serving.take(), reloaded) {
                 (Some(serving), _) => Ok(serving),
@@ -148,14 +140,7 @@ pub async fn run(parts: Parts) {
                     "launchd would not load jiyu again to hand over ports 80 and 443 on every address \
                      ({err}), so no device can open the shared names; `jiyu init` registers jiyu with launchd again"
                 )),
-                (None, None) => match &handed {
-                    Some(Handed { sockets: None, .. }) => Err(NOT_HANDED.to_owned()),
-                    Some(Handed {
-                        sockets: Some(sockets),
-                        ..
-                    }) => Serving::start(&ca_dir, Ports::Handed(sockets), dev_connections.clone()).await,
-                    None => Serving::start(&ca_dir, Ports::Bound(&addrs), dev_connections.clone()).await,
-                },
+                (None, None) => start(handed.as_ref(), &ca_dir, &addrs, &dev_connections, limits).await,
             };
             match started {
                 Ok(started) => {
@@ -188,6 +173,38 @@ pub async fn run(parts: Parts) {
             reported = Some(check);
         }
     }
+}
+
+fn not_shared(reloaded: Option<Result<(), String>>) -> Check {
+    match reloaded {
+        Some(Err(err)) => Check::Failing {
+            cause: format!(
+                "launchd would not load jiyu again to stop holding ports 80 and 443 on every address \
+                 ({err}); nothing answers there, and `jiyu init` registers jiyu with launchd again"
+            ),
+        },
+        _ => Check::TurnedOff {
+            cause: OFF.to_owned(),
+        },
+    }
+}
+
+async fn start(
+    handed: Option<&Handed>,
+    ca_dir: &Path,
+    addrs: &[String; 2],
+    dev_connections: &jiyu_proxy::DevConnections,
+    limits: jiyu_proxy::Limits,
+) -> Result<Serving, String> {
+    let ports = match handed {
+        Some(Handed { sockets: None, .. }) => return Err(NOT_HANDED.to_owned()),
+        Some(Handed {
+            sockets: Some(sockets),
+            ..
+        }) => Ports::Handed(sockets),
+        None => Ports::Bound(addrs),
+    };
+    Serving::start(ca_dir, ports, dev_connections.clone(), limits).await
 }
 
 fn cause_of(refusal: &Refusal) -> String {
@@ -246,7 +263,7 @@ impl Sharing {
             tracing::info!(from = ?self.last_on, to = ?now, "the address on the local network changed");
             self.changed = Some(AddressChange {
                 from: std::mem::take(&mut self.last_on),
-                at: super::starts::now(),
+                at: crate::elapsed::now(),
             });
         }
         self.last_on.clone_from(&now);
@@ -321,6 +338,7 @@ impl Serving {
         ca_dir: &Path,
         ports: Ports<'_>,
         dev_connections: jiyu_proxy::DevConnections,
+        limits: jiyu_proxy::Limits,
     ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
         let authority = tokio::task::spawn_blocking(move || {
@@ -340,6 +358,7 @@ impl Serving {
         let proxy = Arc::new(
             jiyu_proxy::Proxy::new(routes.clone())
                 .sharing(dev_connections)
+                .limited(limits)
                 .checking_owners(super::owner_check()),
         );
         proxy.answer_only_on(Vec::new());
@@ -464,6 +483,7 @@ mod tests {
                 dir.path(),
                 Ports::Bound(&addrs),
                 jiyu_proxy::DevConnections::default(),
+                jiyu_proxy::Limits::default(),
             )
             .await
             .unwrap(),
@@ -600,6 +620,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -650,6 +671,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the first look reports");
@@ -724,6 +746,7 @@ mod tests {
                 interfaces: || wifi(5),
                 publish,
                 dev_connections: jiyu_proxy::DevConnections::default(),
+                limits: jiyu_proxy::Limits::default(),
             },
             set,
             health,
@@ -900,6 +923,7 @@ mod tests {
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
+            limits: jiyu_proxy::Limits::default(),
         }));
         rx.recv().await.expect("the first look reports");
         assert_eq!(names(&network.lock().unwrap().announced), ["main-shop.local"]);

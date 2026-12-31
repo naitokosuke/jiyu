@@ -195,6 +195,11 @@ impl Proxy {
     }
 
     #[must_use]
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    #[must_use]
     pub fn limited(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
