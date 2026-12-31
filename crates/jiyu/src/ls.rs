@@ -185,7 +185,7 @@ pub(crate) fn ls_numbered(servers: &Servers, all: bool, mut picks: Option<&mut P
                     format!("pid {}", server.pid),
                     printable(&server.process_name),
                 ]);
-                row.notes.push(server.reason.clone());
+                row.notes.push(printable(&server.reason));
                 row
             })
             .collect();
@@ -788,7 +788,7 @@ mod tests {
             },
             last_used: 0,
         }];
-        servers.excluded = vec![excluded(9, 3001, odd, "x", Whose::User)];
+        servers.excluded = vec![excluded(9, 3001, odd, odd, Whose::User)];
         servers.reserved = vec![
             reserved(
                 4000,

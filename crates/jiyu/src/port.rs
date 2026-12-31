@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use jiyu_api::{Holder, ReservedPort, Servers, Standing, Take, Taking};
 
 use crate::ask::Asker;
+use crate::setup::printable;
 use crate::{client, silence};
 
 pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
@@ -24,9 +25,17 @@ pub async fn run(take: Option<u16>) -> anyhow::Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
         println!("{}", before_asking(&servers, port, by));
-        let question = format!("Stop {} (pid {}) and take port {port}?", by.process_name, by.pid);
+        let question = format!(
+            "Stop {} (pid {}) and take port {port}?",
+            printable(&by.process_name),
+            by.pid
+        );
         if !Asker::new(false).explicit_yes(&question)? {
-            println!("Port {port} is left to {} (pid {}).", by.process_name, by.pid);
+            println!(
+                "Port {port} is left to {} (pid {}).",
+                printable(&by.process_name),
+                by.pid
+            );
             return Ok(ExitCode::FAILURE);
         }
         asked = Some(by.clone());
@@ -76,12 +85,15 @@ fn standing(servers: &Servers, row: &ReservedPort) -> String {
             None => "held by jiyu".to_owned(),
             Some(other) => format!(
                 "held by jiyu; {} (pid {}) listens on every interface beside it, and nothing reaches it",
-                other.process_name, other.pid
+                printable(&other.process_name),
+                other.pid
             ),
         },
         Standing::Taken { by: Some(by) } => format!(
             "used by {} (pid {}), not by jiyu  → run `jiyu port --take {}`",
-            by.process_name, by.pid, row.port
+            printable(&by.process_name),
+            by.pid,
+            row.port
         ),
         Standing::Taken { by: None } => "used by a process of another user, not by jiyu".to_owned(),
         Standing::Free => format!(
@@ -103,7 +115,11 @@ fn the_daemons_own(port: u16) -> String {
 }
 
 fn before_asking(servers: &Servers, port: u16, by: &Holder) -> String {
-    let mut said = format!("Port {port} is used by {} (pid {}).", by.process_name, by.pid);
+    let mut said = format!(
+        "Port {port} is used by {} (pid {}).",
+        printable(&by.process_name),
+        by.pid
+    );
     if let Some(server) = servers
         .running
         .iter()
@@ -123,7 +139,8 @@ fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String)
             format!(
                 "{} (pid {}) stopped, and jiyu holds port {port} now. \
                  Start that dev server again if you need it; it keeps its URL.",
-                stopped.process_name, stopped.pid
+                printable(&stopped.process_name),
+                stopped.pid
             ),
         ),
         (Taking::InUse { by: Some(by) }, Some(stopped)) if by.pid == stopped.pid => (
@@ -131,7 +148,8 @@ fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String)
             format!(
                 "{} (pid {}) was asked to stop and is still listening, so port {port} is left to it. \
                  Stop it, then run `jiyu port --take {port}` again.",
-                by.process_name, by.pid
+                printable(&by.process_name),
+                by.pid
             ),
         ),
         (Taking::InUse { by: Some(by) }, _) => (
@@ -139,7 +157,8 @@ fn outcome(port: u16, taking: &Taking, asked: Option<&Holder>) -> (bool, String)
             format!(
                 "Port {port} is used by {} (pid {}), so jiyu did not take it. \
                  Run `jiyu port --take {port}` again to be asked about it.",
-                by.process_name, by.pid
+                printable(&by.process_name),
+                by.pid
             ),
         ),
         (Taking::InUse { by: None }, _) => (
@@ -326,6 +345,48 @@ mod tests {
         );
         assert!(said.contains("https://main.docs.localhost"), "{said}");
         assert!(said.contains("cut off"), "{said}");
+    }
+
+    #[test]
+    fn a_process_name_cannot_move_the_cursor_or_hide_what_is_said() {
+        let odd = Holder {
+            pid: 9,
+            process_name: "x\u{1b}[2J\ry".into(),
+        };
+        let said = [
+            before_asking(&Servers::default(), 4000, &odd),
+            outcome(4000, &Taking::Held, Some(&odd)).1,
+            outcome(
+                4000,
+                &Taking::InUse {
+                    by: Some(odd.clone()),
+                },
+                Some(&odd),
+            )
+            .1,
+            outcome(
+                4000,
+                &Taking::InUse {
+                    by: Some(odd.clone()),
+                },
+                None,
+            )
+            .1,
+            standing(
+                &Servers::default(),
+                &row(
+                    4000,
+                    "docs",
+                    Standing::Taken {
+                        by: Some(odd.clone()),
+                    },
+                ),
+            ),
+        ];
+        for said in said {
+            assert!(!said.contains('\u{1b}') && !said.contains('\r'), "{said:?}");
+            assert!(said.contains("x\\u{1b}[2J\\u{d}y (pid 9)"), "{said:?}");
+        }
     }
 
     #[test]
