@@ -1,7 +1,6 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -21,9 +20,8 @@ use super::headers::path_and_query;
 use super::request::{asterisk_form, handle};
 use super::{Body, Proxy};
 use crate::accept::Patience;
+use crate::intercept::HANDSHAKE_TIMEOUT;
 use crate::limits::{Idle, Limits, Preface, Slots, accept, http1_builder, http2_builder, until_idle};
-
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn tls_config(resolver: Arc<dyn ResolvesServerCert>) -> Arc<ServerConfig> {
     server_config(resolver, &[b"h2", b"http/1.1"])

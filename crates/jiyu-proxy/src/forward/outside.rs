@@ -20,9 +20,7 @@ use crate::intercept::{self, Roots};
 
 pub(super) type OutsideClient = Client<Bounded, Body>;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-
-const CONNECT_LIMIT: Duration = intercept::CONNECT_TIMEOUT.saturating_add(HANDSHAKE_TIMEOUT);
+const CONNECT_LIMIT: Duration = intercept::CONNECT_TIMEOUT.saturating_add(intercept::HANDSHAKE_TIMEOUT);
 
 #[derive(Default)]
 pub(super) struct Outside {
