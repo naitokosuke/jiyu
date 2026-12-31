@@ -22,42 +22,33 @@ pub(super) fn name_resolution_finding(
     lacking: Option<&[String]>,
 ) -> Finding {
     let helper = jiyu_platform::resolver::path(tld.as_str());
+    let found = |state, detail, fix| Finding {
+        title: Item::NameResolution.title(),
+        state,
+        detail,
+        fix,
+    };
     if resolves {
-        return Finding {
-            title: Item::NameResolution.title(),
-            state: State::Ok,
-            detail: if ours {
-                format!(
-                    "*.{tld} resolves to loopback, and {} sends those names to jiyu's own DNS",
-                    helper.display()
-                )
-            } else {
-                format!("*.{tld} resolves to loopback")
-            },
-            fix: None,
+        let detail = if ours {
+            format!(
+                "*.{tld} resolves to loopback, and {} sends those names to jiyu's own DNS",
+                helper.display()
+            )
+        } else {
+            format!("*.{tld} resolves to loopback")
         };
+        return found(State::Ok, detail, None);
     }
     match lacking {
         Some([]) => {
-            return Finding {
-                title: Item::NameResolution.title(),
-                state: State::Ok,
-                detail: format!(
-                    "*.{tld} does not resolve to loopback by itself, and {} has every name jiyu \
-                     has given out",
-                    jiyu_platform::hosts::PATH
-                ),
-                fix: None,
-            };
+            let detail = format!(
+                "*.{tld} does not resolve to loopback by itself, and {} has every name jiyu \
+                 has given out",
+                jiyu_platform::hosts::PATH
+            );
+            return found(State::Ok, detail, None);
         }
-        Some(lacking) => {
-            return Finding {
-                title: Item::NameResolution.title(),
-                state: State::Failing,
-                detail: crate::hosts::lacking_cause(tld, lacking),
-                fix: None,
-            };
-        }
+        Some(lacking) => return found(State::Failing, crate::hosts::lacking_cause(tld, lacking), None),
         None => {}
     }
     let lost = format!(
@@ -65,20 +56,16 @@ pub(super) fn name_resolution_finding(
         crate::hosts::left_out(tld)
     );
     if !jiyu_platform::resolver::is_supported() {
-        return Finding {
-            title: Item::NameResolution.title(),
-            state: State::Failing,
-            detail: if tld.browsers_resolve() {
-                format!(
-                    "{lost}. Chrome, Firefox, and Edge resolve them on their own; for the rest, \
-                     this OS needs systemd-resolved, or `jiyu hosts add` to write the names into \
-                     /etc/hosts"
-                )
-            } else {
-                format!("{lost}. `jiyu hosts add` writes the names into /etc/hosts")
-            },
-            fix: None,
+        let detail = if tld.browsers_resolve() {
+            format!(
+                "{lost}. Chrome, Firefox, and Edge resolve them on their own; for the rest, \
+                 this OS needs systemd-resolved, or `jiyu hosts add` to write the names into \
+                 /etc/hosts"
+            )
+        } else {
+            format!("{lost}. `jiyu hosts add` writes the names into /etc/hosts")
         };
+        return found(State::Failing, detail, None);
     }
     let detail = if ours {
         format!(
@@ -95,12 +82,8 @@ pub(super) fn name_resolution_finding(
     } else {
         format!("{lost}; {} would send them to jiyu's own DNS", helper.display())
     };
-    Finding {
-        title: Item::NameResolution.title(),
-        state: if declined { State::Declined } else { State::Failing },
-        detail,
-        fix: Some(Fix::NameResolution),
-    }
+    let state = if declined { State::Declined } else { State::Failing };
+    found(state, detail, Some(Fix::NameResolution))
 }
 
 #[cfg(test)]

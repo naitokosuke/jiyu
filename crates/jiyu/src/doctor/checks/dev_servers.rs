@@ -6,7 +6,7 @@ pub(super) fn host_check_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
         .iter()
         .filter_map(|server| {
             let check = server.rejected.as_ref()?;
-            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            let host = server.host();
             let change = jiyu_core::compat::by_framework(&check.framework).map_or_else(
                 || format!("change {}", check.file),
                 |known| known.change_for(host),
@@ -30,7 +30,7 @@ pub(super) fn upgrade_findings(servers: &jiyu_api::Servers) -> Vec<Finding> {
         .iter()
         .filter_map(|server| {
             let refused = server.refused_upgrade?;
-            let host = server.url.strip_prefix("https://").unwrap_or(&server.url);
+            let host = server.host();
             let tld = host.trim_end_matches('.').rsplit('.').next().unwrap_or_default();
             Some(Finding {
                 title: "WebSocket",
