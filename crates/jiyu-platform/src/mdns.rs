@@ -141,9 +141,10 @@ mod bonjour {
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::{CString, c_char, c_int, c_void};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{Advertiser, Heard, Record, Refusal};
 
@@ -183,6 +184,7 @@ mod bonjour {
     const ERR_POLICY_DENIED: i32 = -65570;
 
     const TICK: Duration = Duration::from_millis(250);
+    const UNANSWERED: Duration = Duration::from_secs(5);
 
     pub(super) struct Bonjour {
         wanted: mpsc::Sender<BTreeSet<Record>>,
@@ -249,19 +251,22 @@ mod bonjour {
             open.sync(&wanted);
             if !open.read_replies() {
                 connection = None;
+            } else if open.unanswered(UNANSWERED) {
+                set_refusal(heard, Refusal::NoPermission);
             }
         }
     }
 
     struct Connection {
         sd: ServiceRef,
-        records: BTreeMap<Record, (RecordRef, Owned)>,
+        records: BTreeMap<Record, (RecordRef, Owned, Instant)>,
         heard: Arc<Mutex<Heard>>,
     }
 
     struct Slot {
         name: String,
         heard: Arc<Mutex<Heard>>,
+        answered: AtomicBool,
     }
 
     struct Owned(*mut Slot);
@@ -273,6 +278,12 @@ mod bonjour {
 
         fn context(&self) -> *mut c_void {
             self.0.cast()
+        }
+
+        fn answered(&self) -> bool {
+            // SAFETY: the pointer came from `Box::into_raw` in `new` and is
+            // freed only when this value is dropped.
+            unsafe { &*self.0 }.answered.load(Ordering::Relaxed)
         }
     }
 
@@ -308,7 +319,7 @@ mod bonjour {
                 .cloned()
                 .collect();
             for record in gone {
-                if let Some((reference, _slot)) = self.records.remove(&record) {
+                if let Some((reference, _slot, _since)) = self.records.remove(&record) {
                     // SAFETY: `reference` was registered on this connection
                     // and is removed once; the slot is dropped after it, so
                     // no reply can reach a freed slot.
@@ -330,6 +341,7 @@ mod bonjour {
             let slot = Owned::new(Slot {
                 name: record.name.clone(),
                 heard: self.heard.clone(),
+                answered: AtomicBool::new(false),
             });
             let mut reference: RecordRef = std::ptr::null_mut();
             // SAFETY: every pointer is valid for the call, and the name and
@@ -355,7 +367,14 @@ mod bonjour {
                 set_refusal(&self.heard, refusal(err));
                 return;
             }
-            self.records.insert(record.clone(), (reference, slot));
+            self.records
+                .insert(record.clone(), (reference, slot, Instant::now()));
+        }
+
+        fn unanswered(&self, patience: Duration) -> bool {
+            self.records
+                .values()
+                .any(|(_, slot, since)| !slot.answered() && since.elapsed() >= patience)
         }
 
         fn read_replies(&mut self) -> bool {
@@ -395,6 +414,7 @@ mod bonjour {
         // record, which is freed only after the record is withdrawn, and
         // is only read here.
         let slot = unsafe { &*context.cast::<Slot>() };
+        slot.answered.store(true, Ordering::Relaxed);
         let mut heard = slot.heard.lock().unwrap_or_else(PoisonError::into_inner);
         match err {
             0 => heard.refusal = None,
@@ -427,9 +447,12 @@ mod bonjour {
             let slot = Owned::new(Slot {
                 name: "main-shop.local".to_owned(),
                 heard: heard.clone(),
+                answered: AtomicBool::new(false),
             });
             let none = std::ptr::null_mut();
+            assert!(!slot.answered());
             replied(none, none, 0, ERR_POLICY_DENIED, slot.context());
+            assert!(slot.answered());
             assert_eq!(heard.lock().unwrap().refusal, Some(Refusal::NoPermission));
             replied(none, none, 0, 0, slot.context());
             assert_eq!(heard.lock().unwrap().refusal, None);
@@ -448,6 +471,7 @@ mod bonjour {
             let slot = Owned::new(Slot {
                 name: "main-shop.local".to_owned(),
                 heard: heard.clone(),
+                answered: AtomicBool::new(false),
             });
             let none = std::ptr::null_mut();
             replied(none, none, 0, -65537, slot.context());
