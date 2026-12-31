@@ -71,6 +71,10 @@ fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     reload(plist, log)
 }
 
+pub(super) fn plist() -> anyhow::Result<PathBuf> {
+    Ok(jiyu_platform::paths::state_dir()?.join("reload.plist"))
+}
+
 pub(super) fn reload(plist: &Path, log: &Path) -> anyhow::Result<()> {
     let job = service::Reload {
         program: std::env::current_exe().context("finding the binary this daemon runs from")?,

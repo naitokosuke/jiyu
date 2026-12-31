@@ -118,12 +118,7 @@ impl Targets {
 }
 
 fn roots(servers: &Servers) -> BTreeSet<&Path> {
-    let running = servers.running.iter().map(|server| &server.place);
-    let stopped = servers.stopped.iter().map(|name| &name.place);
-    running
-        .chain(stopped)
-        .map(|place| Path::new(place.root()))
-        .collect()
+    servers.roots().map(Path::new).collect()
 }
 
 pub fn targets<'a>(

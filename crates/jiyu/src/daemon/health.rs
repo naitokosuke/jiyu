@@ -7,10 +7,11 @@ use jiyu_core::tld::Tld;
 use tokio::sync::{mpsc, watch};
 
 use jiyu_platform::hosts::HostsFile;
+use jiyu_platform::notify::Permission;
 use jiyu_proxy::SharedRoutes;
 use jiyu_proxy::routes::RouteHub;
 
-use super::{notifier, state};
+use super::state;
 
 pub(super) fn every(item: Item) -> Duration {
     item.watch()
@@ -89,7 +90,7 @@ pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
     loop {
         tick.tick().await;
         let check = match tokio::task::spawn_blocking(jiyu_platform::notify::permission).await {
-            Ok(permission) => notifier::check(permission),
+            Ok(permission) => notifications(permission),
             Err(err) => failing(&format!("checking the notification permission failed: {err}")),
         };
         if !send(&core, Item::Notifications, check).await {
@@ -256,6 +257,15 @@ pub async fn report(core: &mpsc::Sender<state::Incoming>, item: Item, check: Che
     send(core, item, check).await;
 }
 
+fn notifications(permission: std::io::Result<Permission>) -> Check {
+    match permission {
+        Ok(Permission::Allowed) => Check::Ok,
+        Ok(Permission::Denied) => failing("notifications from jiyu are turned off in System Settings"),
+        Ok(Permission::NotDetermined) => failing("jiyu has not asked to show notifications yet"),
+        Err(err) => failing(&format!("checking the notification permission failed: {err}")),
+    }
+}
+
 pub fn failing(cause: &str) -> Check {
     Check::Failing {
         cause: cause.to_owned(),
@@ -269,6 +279,27 @@ pub(super) async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_allowed_permission_makes_the_notifications_row_work() {
+        assert_eq!(notifications(Ok(Permission::Allowed)), Check::Ok);
+        let cause = |permission| match notifications(permission) {
+            Check::Failing { cause } => cause,
+            other => panic!("not a failure: {other:?}"),
+        };
+        assert_eq!(
+            cause(Ok(Permission::Denied)),
+            "notifications from jiyu are turned off in System Settings"
+        );
+        assert_eq!(
+            cause(Ok(Permission::NotDetermined)),
+            "jiyu has not asked to show notifications yet"
+        );
+        assert_eq!(
+            cause(Err(std::io::Error::other("osascript exited with 1"))),
+            "checking the notification permission failed: osascript exited with 1"
+        );
+    }
 
     #[allow(clippy::unnecessary_wraps, reason = "it stands in for the OS's answer")]
     fn untrusted(_: &Path) -> Result<bool, jiyu_platform::trust::TrustError> {
