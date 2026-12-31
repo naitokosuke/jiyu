@@ -13,7 +13,7 @@ pub async fn watch(path: PathBuf, config: crate::config::Watched) {
         tick.tick().await;
         let limit = config.borrow().logs.max_size.bytes();
         let log = path.clone();
-        match super::tasks::off_the_runtime(move || rotate_if_large(&log, limit)).await {
+        match crate::blocking::off_the_runtime(move || rotate_if_large(&log, limit)).await {
             Ok(Some(bytes)) => tracing::info!(bytes, "rotated the daemon's log"),
             Ok(None) => {}
             Err(err) => tracing::warn!(

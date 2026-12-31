@@ -136,7 +136,7 @@ struct Publish {
 
 async fn run(mut state: State, mut rx: mpsc::Receiver<Incoming>, publish: Publish) {
     while let Some(incoming) = rx.recv().await {
-        let now = super::starts::now();
+        let now = crate::elapsed::now();
         match incoming {
             Incoming::Plain(msg) => {
                 let health_changed = matches!(msg, Msg::Health { .. });

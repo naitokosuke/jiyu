@@ -242,7 +242,7 @@ fn ca_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
 }
 
 fn resolver_step(ask: &Asker, failed: &mut bool) -> anyhow::Result<()> {
-    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
+    let ours = |tld: Tld| resolver::points_at(tld.as_str(), crate::tld::DNS_PORT);
     take_resolver_files(ask, failed, ours, |tld| resolver::remove(tld.as_str()))
 }
 

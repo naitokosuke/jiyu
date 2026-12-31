@@ -15,7 +15,6 @@ use jiyu_platform::notify::Permission;
 
 pub mod checks;
 pub mod clients;
-pub mod ports;
 
 use checks::diagnose;
 
@@ -128,7 +127,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
             if opened == Ports::None && cfg!(target_os = "macos") {
                 println!(
                     "  launchd could not open ports 80 and 443: {}",
-                    ports::explanation()
+                    crate::standard_ports::explanation()
                 );
             }
             agent_done.set(true);
@@ -143,7 +142,7 @@ async fn apply(what: Fix, agent_done: &Cell<bool>) -> anyhow::Result<()> {
         Fix::NameResolution => {
             crate::choices::record(&[Item::NameResolution], false).await?;
             let tld = crate::tld::configured();
-            let port = crate::daemon::dns::PORT;
+            let port = crate::tld::DNS_PORT;
             jiyu_platform::resolver::may_write(tld.as_str(), port)?;
             println!(
                 "  writing {} so *.{tld} goes to jiyu's own DNS on 127.0.0.1 port {port}; \
@@ -250,7 +249,7 @@ fn switch_tld(tld: crate::tld::Tld) -> anyhow::Result<()> {
         let root = jiyu_pki::ca::root_path(&dir);
         print!("{}", ca::report(&checked_and_registered(&dir, tld, &root), &root));
     }
-    let port = crate::daemon::dns::PORT;
+    let port = crate::tld::DNS_PORT;
     if jiyu_platform::resolver::points_at(old.as_str(), port) {
         println!(
             "  removing {}, which sent *.{old} to jiyu's DNS; sudo will ask for your password.",

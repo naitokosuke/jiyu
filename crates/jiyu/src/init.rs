@@ -78,7 +78,7 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
             Ports::None => println!(
                 "! jiyu starts at login, but launchd could not open ports 80 and 443: {}.\n  \
                  It serves on 8480 and 8443 for now; `jiyu doctor` says this again at any time.",
-                crate::doctor::ports::explanation()
+                crate::standard_ports::explanation()
             ),
         }
         if ports == Ports::Ipv4Only {
@@ -234,8 +234,8 @@ fn trust_question(scope: &str) -> String {
 
 fn name_resolution_step(ask: &Asker) -> anyhow::Result<()> {
     let tld = crate::tld::current().as_str();
-    let port = crate::daemon::dns::PORT;
-    if crate::doctor::checks::resolves(tld) {
+    let port = crate::tld::DNS_PORT;
+    if crate::tld::resolves(tld) {
         Choices::set(&[Item::NameResolution], false)?;
         println!("✓ This machine resolves *.{tld} to loopback by itself; nothing to set up.");
         return Ok(());
