@@ -25,7 +25,7 @@ const LOCK_FILE: &str = "lock";
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
 pub const NETWORK_ROOT_NAME: &str = "jiyu Network Root CA";
 pub const BROWSER_ROOT_NAME: &str = "jiyu Browser Root CA";
-const NETWORK_TLD: &str = "local";
+pub(crate) const ORGANIZATION: &str = "jiyu";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
 const CA_LIFETIME: Duration = Duration::days(3650);
@@ -99,7 +99,7 @@ fn make_network(dir: &Path) -> Result<(), CaError> {
     make(
         dir,
         NETWORK_ROOT_NAME,
-        &format!("dns:{NETWORK_TLD}\n"),
+        &format!("dns:{}\n", jiyu_core::lan::TLD),
         &CaKey::generate()?,
     )
 }
@@ -390,7 +390,7 @@ fn ca_params(
     let mut params = CertificateParams::default();
     let mut name = DistinguishedName::new();
     name.push(DnType::CommonName, common_name);
-    name.push(DnType::OrganizationName, "jiyu");
+    name.push(DnType::OrganizationName, ORGANIZATION);
     params.distinguished_name = name;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(path_len));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];

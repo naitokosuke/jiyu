@@ -7,9 +7,8 @@ use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::FromDer as _;
 
-use crate::ca::{CaError, ROOT_NAME, permitted_scope, root_path};
+use crate::ca::{CaError, ORGANIZATION, ROOT_NAME, permitted_scope, root_path};
 
-const ORGANIZATION: &str = "jiyu";
 const LOOPBACK: [&str; 2] = ["127.0.0.1/32", "::1/128"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
