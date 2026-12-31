@@ -271,6 +271,54 @@ mod tests {
         tokio_rustls::TlsAcceptor::from(Arc::new(config))
     }
 
+    #[derive(Debug)]
+    struct Always(Arc<rustls::sign::CertifiedKey>);
+
+    impl rustls::server::ResolvesServerCert for Always {
+        fn resolve(
+            &self,
+            _hello: rustls::server::ClientHello<'_>,
+        ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn x509_v1_acceptor() -> tokio_rustls::TlsAcceptor {
+        use rustls::pki_types::pem::PemObject as _;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let cert =
+            CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/x509-v1.cert.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/x509-v1.key.pem")).unwrap();
+        let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Always(Arc::new(rustls::sign::CertifiedKey::new(
+            vec![cert],
+            key,
+        )))));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    #[tokio::test]
+    async fn https_with_the_version_1_certificate_libressl_makes_is_https() {
+        let acceptor = x509_v1_acceptor();
+        let addr = serve(move |s| {
+            let acceptor = acceptor.clone();
+            async move {
+                if let Ok(tls) = acceptor.accept(s).await {
+                    answer_http(tls).await;
+                }
+            }
+        })
+        .await;
+        assert_eq!(classify(addr, FAST).await, Classification::Web(Scheme::Https));
+    }
+
     #[tokio::test]
     async fn https() {
         let acceptor = tls_acceptor();
