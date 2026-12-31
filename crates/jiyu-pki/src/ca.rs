@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,13 +46,7 @@ pub enum CaError {
 
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
     unless_there(dir, || {
-        make(
-            dir,
-            ROOT_NAME,
-            name_constraints(tlds),
-            &permitted_list(tlds),
-            &CaKey::generate()?,
-        )
+        make(dir, ROOT_NAME, &permitted_list(tlds), &CaKey::generate()?)
     })
 }
 
@@ -62,26 +56,14 @@ pub fn renew(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
         path: dir.join(file),
         source,
     })?;
-    make(
-        dir,
-        ROOT_NAME,
-        name_constraints(tlds),
-        &permitted_list(tlds),
-        &CaKey::generate()?,
-    )
+    make(dir, ROOT_NAME, &permitted_list(tlds), &CaKey::generate()?)
 }
 
 #[cfg(test)]
 pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
     unless_there(dir, || {
         let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
-        make(
-            dir,
-            ROOT_NAME,
-            name_constraints(tlds),
-            &permitted_list(tlds),
-            &key,
-        )
+        make(dir, ROOT_NAME, &permitted_list(tlds), &key)
     })
 }
 
@@ -114,40 +96,21 @@ pub fn generate_network(dir: &Path) -> Result<bool, CaError> {
 }
 
 fn make_network(dir: &Path) -> Result<(), CaError> {
-    let constraints = NameConstraints {
-        permitted_subtrees: vec![GeneralSubtree::DnsName(NETWORK_TLD.to_owned())],
-        excluded_subtrees: vec![
-            GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
-            GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
-        ],
-    };
     make(
         dir,
         NETWORK_ROOT_NAME,
-        constraints,
         &format!("dns:{NETWORK_TLD}\n"),
         &CaKey::generate()?,
     )
 }
 
 pub fn generate_browser(dir: &Path) -> Result<bool, CaError> {
-    unless_there(dir, || {
-        let none = NameConstraints {
-            permitted_subtrees: Vec::new(),
-            excluded_subtrees: Vec::new(),
-        };
-        make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
-    })
+    unless_there(dir, || make(dir, BROWSER_ROOT_NAME, "", &CaKey::generate()?))
 }
 
-fn make(
-    dir: &Path,
-    root_name: &str,
-    constraints: NameConstraints,
-    permitted: &str,
-    intermediate_key: &CaKey,
-) -> Result<(), CaError> {
+fn make(dir: &Path, root_name: &str, permitted: &str, intermediate_key: &CaKey) -> Result<(), CaError> {
     let now = OffsetDateTime::now_utc();
+    let constraints = constraints_for(permitted);
 
     let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
@@ -433,25 +396,6 @@ fn ca_params(
     params
 }
 
-fn name_constraints(tlds: &[&str]) -> NameConstraints {
-    let mut permitted: Vec<GeneralSubtree> = tlds
-        .iter()
-        .map(|name| GeneralSubtree::DnsName((*name).to_owned()))
-        .collect();
-    permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(
-        Ipv4Addr::LOCALHOST.octets(),
-        32,
-    )));
-    permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix(
-        Ipv6Addr::LOCALHOST.octets(),
-        128,
-    )));
-    NameConstraints {
-        permitted_subtrees: permitted,
-        excluded_subtrees: Vec::new(),
-    }
-}
-
 fn belong_together(
     intermediate: &Parts<'_>,
     root: &CertificateDer<'_>,
@@ -617,6 +561,8 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use rustls::RootCertStore;
     use rustls::client::WebPkiServerVerifier;
     use rustls::client::danger::ServerCertVerifier;
@@ -957,7 +903,7 @@ mod tests {
         let root = ca_params(
             ROOT_NAME,
             1,
-            name_constraints(&["localhost"]),
+            constraints_for(&permitted_list(&["localhost"])),
             OffsetDateTime::now_utc(),
         )
         .self_signed(&key)
