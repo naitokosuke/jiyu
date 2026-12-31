@@ -47,29 +47,14 @@ pub trait Advertiser: Send {
 pub const PERMISSION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 
-pub fn advertiser() -> Box<dyn Advertiser> {
+pub fn advertiser() -> Option<Box<dyn Advertiser>> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(bonjour::Bonjour::start())
+        Some(Box::new(bonjour::Bonjour::start()))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Box::new(Unsupported)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-struct Unsupported;
-
-#[cfg(not(target_os = "macos"))]
-impl Advertiser for Unsupported {
-    fn advertise(&mut self, _records: &BTreeSet<Record>) -> Heard {
-        Heard {
-            conflicts: BTreeSet::new(),
-            refusal: Some(Refusal::Failed(
-                "sharing on the local network is built for macOS only; Avahi is not asked yet".to_owned(),
-            )),
-        }
+        None
     }
 }
 

@@ -23,6 +23,9 @@ pub type Published = watch::Receiver<Option<Arc<Shared>>>;
 
 pub const ADDRS: [&str; 2] = ["0.0.0.0:80", "0.0.0.0:443"];
 
+const UNSUPPORTED: &str =
+    "jiyu cannot share on the local network on this OS, so `lan = true` in the config does nothing here";
+
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
 
 pub struct Parts {
@@ -32,7 +35,7 @@ pub struct Parts {
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
     pub addrs: [String; 2],
-    pub advertiser: Box<dyn Advertiser>,
+    pub advertiser: Option<Box<dyn Advertiser>>,
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
     pub dev_connections: jiyu_proxy::DevConnections,
@@ -70,7 +73,16 @@ pub async fn run(parts: Parts) {
             Ok(()) = config.changed() => {}
         }
         let lan = config.borrow_and_update().lan;
-        let check = if lan {
+        let check = if !lan {
+            serving = None;
+            if let Some(advertiser) = advertiser.as_deref_mut() {
+                advertiser.advertise(&BTreeSet::new());
+            }
+            publish.send_replace(None);
+            Check::TurnedOff {
+                cause: OFF.to_owned(),
+            }
+        } else if let Some(advertiser) = advertiser.as_deref_mut() {
             let started = match serving.take() {
                 Some(serving) => Ok(serving),
                 None => Serving::start(&ca_dir, &addrs, dev_connections.clone()).await,
@@ -79,7 +91,7 @@ pub async fn run(parts: Parts) {
                 Ok(started) => {
                     let found = interfaces();
                     started.answer_on(&found);
-                    let heard = sharing.share(&routes.load(), &found, &mut *advertiser, &started);
+                    let heard = sharing.share(&routes.load(), &found, advertiser, &started);
                     serving = Some(started);
                     publish.send_replace(Some(Arc::new(sharing.shared())));
                     match heard.refusal {
@@ -92,11 +104,8 @@ pub async fn run(parts: Parts) {
                 Err(cause) => Check::Failing { cause },
             }
         } else {
-            serving = None;
-            advertiser.advertise(&BTreeSet::new());
-            publish.send_replace(None);
-            Check::TurnedOff {
-                cause: OFF.to_owned(),
+            Check::Failing {
+                cause: UNSUPPORTED.to_owned(),
             }
         };
         if reported.as_ref() != Some(&check) {
@@ -488,7 +497,7 @@ mod tests {
             core,
             ca_dir: ca.path().to_owned(),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
-            advertiser: Box::new(Fake(network.clone())),
+            advertiser: Some(Box::new(Fake(network.clone()))),
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
@@ -519,6 +528,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_os_without_an_advertiser_says_so_and_listens_for_no_device() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "lan = true\n").unwrap();
+        let (core, mut rx) = mpsc::channel(4);
+        let (publish, published) = watch::channel(None);
+        let ca = tempfile::tempdir().unwrap();
+        let (config, following) =
+            crate::config::follow_every(dir.path().to_owned(), std::time::Duration::from_millis(20))
+                .await
+                .unwrap();
+        let following = tokio::spawn(following);
+        let task = tokio::spawn(run(Parts {
+            config,
+            routes: jiyu_proxy::routes::shared(table()),
+            tld: crate::tld::Tld::default(),
+            core,
+            ca_dir: ca.path().join("never-made"),
+            addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
+            advertiser: None,
+            interfaces: || wifi(5),
+            publish,
+            dev_connections: jiyu_proxy::DevConnections::default(),
+        }));
+        let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
+            panic!("the first look reports");
+        };
+        assert_eq!(item, Item::Network);
+        assert_eq!(
+            check,
+            Check::Failing {
+                cause: UNSUPPORTED.to_owned()
+            }
+        );
+        assert!(published.borrow().is_none(), "no name is shown as shared");
+        assert!(
+            !ca.path().join("never-made").exists(),
+            "no CA for the network is made"
+        );
+
+        std::fs::write(dir.path().join("config.toml"), "lan = false\n").unwrap();
+        let Some(state::Incoming::Plain(state::Msg::Health { check, .. })) = rx.recv().await else {
+            panic!("turning it off is reported");
+        };
+        assert!(matches!(check, Check::TurnedOff { .. }), "{check:?}");
+        drop(rx);
+        task.abort();
+        following.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn names_under_another_tld_are_shared_without_it() {
         let network = Arc::new(Mutex::new(Air::default()));
         let (core, mut rx) = mpsc::channel(4);
@@ -536,7 +595,7 @@ mod tests {
             core,
             ca_dir: ca.path().to_owned(),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
-            advertiser: Box::new(Fake(network.clone())),
+            advertiser: Some(Box::new(Fake(network.clone()))),
             interfaces: || wifi(5),
             publish,
             dev_connections: jiyu_proxy::DevConnections::default(),
