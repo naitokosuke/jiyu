@@ -21,6 +21,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 ### Fixed
 
 - Sharing on the local network works on a Mac set up with `jiyu init`: the daemon takes ports 80 and 443 on every address from launchd instead of binding them beside launchd's loopback sockets, which macOS refuses. Turning `lan` on or off now restarts the daemon by itself ([#1035](https://github.com/naitokosuke/jiyu/issues/1035)).
+- A command whose output is piped to a reader that stops early, as in `jiyu doctor | head -3`, ends quietly instead of panicking ([#1032](https://github.com/naitokosuke/jiyu/issues/1032)).
 - The fallback HTTP port and the ports held for a unified origin answer a `Host` outside jiyu's TLD without listing the running names ([#506](https://github.com/naitokosuke/jiyu/pull/506)).
 - Turning LAN sharing off closes the connections other devices already had open ([#486](https://github.com/naitokosuke/jiyu/pull/486)).
 - Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).

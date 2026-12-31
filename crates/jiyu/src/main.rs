@@ -11,13 +11,17 @@ fn main() -> ExitCode {
             command: DaemonCommand::Run | DaemonCommand::Reload
         }
     ));
-    #[cfg(target_os = "macos")]
-    if matches!(
+    let is_the_daemon = matches!(
         cli.command,
         Command::Daemon {
             command: DaemonCommand::Run
         }
-    ) {
+    );
+    if !is_the_daemon {
+        jiyu_platform::end_on_a_closed_pipe();
+    }
+    #[cfg(target_os = "macos")]
+    if is_the_daemon {
         std::thread::spawn(|| {
             let code = match runtime().block_on(jiyu::daemon::run()) {
                 Ok(code) => i32::from(code),
