@@ -136,17 +136,23 @@ fn named_exactly(printed: &str, common_name: &str) -> Result<Vec<(String, String
 }
 
 fn fingerprinted(printed: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    printed.split_inclusive(END).filter_map(|block| {
-        let (before, certificate) = block.split_at(block.find(BEGIN)?);
+    blocks(printed).map(|(before, certificate)| {
         let hash = before
             .lines()
             .filter_map(|line| line.trim().strip_prefix("SHA-1 hash:"))
             .next_back()
             .map(str::trim)
             .filter(|hash| !hash.is_empty());
-        Some((hash, certificate.trim()))
+        (hash, certificate)
+    })
+}
+
+fn blocks(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    text.split_inclusive(END).filter_map(|block| {
+        let (before, certificate) = block.split_at(block.find(BEGIN)?);
+        Some((before, certificate.trim()))
     })
 }
 
@@ -261,11 +267,7 @@ fn find_certificates(keychains: &[&str]) -> std::io::Result<String> {
 }
 
 fn certificates(text: &str) -> impl Iterator<Item = &str> {
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    text.split_inclusive(END)
-        .filter_map(|block| Some(&block[block.find(BEGIN)?..]))
-        .map(str::trim)
+    blocks(text).map(|(_, certificate)| certificate)
 }
 
 #[derive(Default)]
