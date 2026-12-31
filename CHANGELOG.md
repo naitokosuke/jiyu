@@ -15,6 +15,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 
 ### Added
 
+- `jiyu self-update` verifies the release's Sigstore bundle offline before it replaces the binary, and installs only an archive that `release.yml` built from that tag on a GitHub-hosted runner. A release without a bundle is refused ([#599](https://github.com/naitokosuke/jiyu/pull/599)).
 - `jiyu doctor --json` and `jiyu register --json`, and a description of every command's exit codes in the commands guide ([#585](https://github.com/naitokosuke/jiyu/pull/585)).
 
 ### Fixed
