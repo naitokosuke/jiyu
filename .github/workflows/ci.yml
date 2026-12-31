@@ -28,7 +28,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo xtask ci
-      - run: shellcheck install.sh
+      - run: shellcheck install.sh tools/install-test.sh
+      - run: sh tools/install-test.sh
 
   measure:
     runs-on: ubuntu-latest
