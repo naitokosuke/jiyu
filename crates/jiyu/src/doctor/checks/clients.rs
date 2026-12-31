@@ -17,7 +17,7 @@ pub(super) async fn clients_finding(
         return clients::not_running(&url);
     }
     let in_repo = match (ssr::Files::locate(), std::env::current_dir()) {
-        (Ok(files), Ok(dir)) => clients::inside_a_repo_with_a_url(&files.repos, &dir),
+        (Ok(files), Ok(dir)) => files.assigned_url_in(&dir),
         _ => false,
     };
     let proxy = ssr::proxy::in_the_way(tld.as_str());
