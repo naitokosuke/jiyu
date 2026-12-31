@@ -85,34 +85,24 @@ impl Config {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownKey {
     pub path: String,
-    pub not_built: Option<&'static str>,
 }
 
 impl UnknownKey {
     fn at(path: impl Into<String>) -> Self {
-        let path = path.into();
-        let not_built = NOT_BUILT
-            .iter()
-            .find_map(|(key, stands)| (*key == path).then_some(*stands));
-        Self { path, not_built }
+        Self { path: path.into() }
     }
 }
 
 impl std::fmt::Display for UnknownKey {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self.not_built {
-            Some(stands) => write!(f, "`{}` is not built yet: {stands}", self.path),
-            None => write!(
-                f,
-                "`{}` is not a setting jiyu has; the guide lists the keys it reads, and the \
-                 requirements mark the settings it does not read yet",
-                self.path
-            ),
-        }
+        write!(
+            f,
+            "`{}` is not a setting jiyu has; the guide lists the keys it reads, and the \
+             requirements mark the settings it does not read yet",
+            self.path
+        )
     }
 }
-
-const NOT_BUILT: [(&str, &str); 0] = [];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -641,7 +631,6 @@ mod tests {
         let named = config.unknown_keys();
         assert_eq!(named.len(), 1, "{named:?}");
         assert_eq!(named[0].path, "open_in_brwser");
-        assert_eq!(named[0].not_built, None);
         assert!(
             named[0].to_string().contains("is not a setting jiyu has"),
             "{}",

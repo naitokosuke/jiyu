@@ -122,10 +122,9 @@ fn setup_checks() -> Vec<(Item, Check)> {
     )];
     if let Some(home) = std::env::home_dir() {
         let shells = crate::ssr::shells_in_use(&home);
-        let missing: Vec<&'static str> = shells
-            .iter()
-            .filter(|shell| !crate::ssr::is_installed(&home, **shell))
-            .map(|shell| shell.name())
+        let missing: Vec<&'static str> = crate::ssr::without_hook(&home, &shells)
+            .into_iter()
+            .map(crate::ssr::Shell::name)
             .collect();
         let check = if shells.is_empty() || missing.is_empty() {
             Check::Ok
