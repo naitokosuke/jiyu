@@ -215,12 +215,14 @@ enum Running {
 
 async fn running() -> Running {
     let loaded = jiyu_platform::service::is_loaded();
-    let answering = !loaded
-        && match jiyu_platform::paths::control_socket() {
-            Ok(socket) => crate::client::status(&socket).await.is_ok(),
-            Err(_) => false,
-        };
-    running_from(loaded, answering)
+    running_from(loaded, !loaded && answers().await)
+}
+
+async fn answers() -> bool {
+    match jiyu_platform::paths::control_socket() {
+        Ok(socket) => crate::client::status(&socket).await.is_ok(),
+        Err(_) => false,
+    }
 }
 
 fn running_from(loaded: bool, answering: bool) -> Running {
@@ -324,11 +326,7 @@ pub fn report_json(findings: &[Finding]) -> JsonReport<'_> {
 }
 
 async fn before_init() -> bool {
-    let answers = match jiyu_platform::paths::control_socket() {
-        Ok(socket) => crate::client::status(&socket).await.is_ok(),
-        Err(_) => false,
-    };
-    !answers && crate::silence::never_set_up()
+    !answers().await && crate::silence::never_set_up()
 }
 
 fn report_before_init(findings: &[Finding]) -> String {
