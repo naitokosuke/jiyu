@@ -36,7 +36,7 @@ use trust::{trust_finding, turned_off_trust_finding};
 pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
     let mut declined = Choices::load()?.declined;
     let registers = crate::config::registers_trust();
-    if !registers {
+    if !registers || !jiyu_platform::trust::is_supported() {
         declined.insert(Item::Trust);
     }
     let state_for = |ok: bool, item: Item| match (ok, declined.contains(&item)) {
