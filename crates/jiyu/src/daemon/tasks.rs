@@ -16,6 +16,14 @@ impl Stop {
     }
 }
 
+pub async fn off_the_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(_) => std::future::pending().await,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub name: &'static str,
@@ -147,9 +155,12 @@ mod tests {
     #[tokio::test]
     async fn a_task_that_returns_is_noticed_unless_it_may_finish() {
         let mut tasks = Tasks::default();
-        tasks.spawn_may_finish("done", async {});
+        let (done, finished) = tokio::sync::oneshot::channel();
+        tasks.spawn_may_finish("done", async {
+            let _ = done.send(());
+        });
         tasks.spawn("returns", async {
-            tokio::task::yield_now().await;
+            finished.await.expect("the task that may finish ran");
         });
         assert_eq!(
             tasks.failed().await,
@@ -158,6 +169,23 @@ mod tests {
                 panicked: false
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_blocking_work_is_the_tasks_own_panic() {
+        let mut tasks = Tasks::default();
+        tasks.spawn("waits", std::future::pending());
+        tasks.spawn("works off the runtime", async {
+            off_the_runtime(|| panic!("on purpose")).await;
+        });
+        assert_eq!(
+            tasks.failed().await,
+            Ended {
+                name: "works off the runtime",
+                panicked: true
+            }
+        );
+        assert_eq!(off_the_runtime(|| 6 * 7).await, 42);
     }
 
     #[tokio::test]
@@ -171,5 +199,17 @@ mod tests {
         });
         tasks.stop(SAVE_WITHIN).await;
         assert!(seen.try_recv().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saver_goes_on_until_it_is_told_to_stop() {
+        let mut tasks = Tasks::default();
+        tasks.spawn_saver("saves", |mut stop| async move { stop.asked().await });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), tasks.failed())
+                .await
+                .is_err(),
+            "nothing told it to stop"
+        );
     }
 }

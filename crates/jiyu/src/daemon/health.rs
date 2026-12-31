@@ -1,6 +1,3 @@
-//! The checks the daemon repeats while it runs, and how it reports them to
-//! the degradation table (requirements: 縮退と修復).
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,9 +12,6 @@ use jiyu_proxy::routes::RouteHub;
 
 use super::{notifier, state};
 
-/// The interval a row is asked at, as the table itself says it
-/// (`Item::watch`): the cadence is part of the row, not of whichever
-/// watcher happens to implement it.
 pub(super) fn every(item: Item) -> Duration {
     item.watch()
         .interval()
@@ -44,9 +38,6 @@ async fn watch_trust(
 ) {
     let mut tick = tokio::time::interval(every(Item::Trust));
     loop {
-        // `jiyu trust` and `jiyu untrust` record a choice once they are
-        // done, so that `jiyu ls` follows them now rather than within the
-        // hour.
         tokio::select! {
             _ = tick.tick() => {}
             changed = choices.changed() => {
@@ -93,17 +84,12 @@ pub async fn check_notifications(core: mpsc::Sender<state::Incoming>) {
     }
 }
 
-/// `LaunchAgent` or adds the shell hook while the daemon runs, and the
-/// table has to catch up without waiting for a restart.
 pub async fn watch_setup(core: mpsc::Sender<state::Incoming>) {
     let interval = every(Item::Autostart).min(every(Item::ShellHook));
     let mut tick = tokio::time::interval(interval);
     loop {
         tick.tick().await;
-        let Ok(checks) = tokio::task::spawn_blocking(setup_checks).await else {
-            return;
-        };
-        for (item, check) in checks {
+        for (item, check) in super::tasks::off_the_runtime(setup_checks).await {
             if !send(&core, item, check).await {
                 return;
             }
@@ -130,45 +116,19 @@ fn setup_checks() -> Vec<(Item, Check)> {
         let check = if shells.is_empty() || missing.is_empty() {
             Check::Ok
         } else {
-            failing(&format!(
-                "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
-                missing.join(", ")
-            ))
+            failing(&crate::ssr::not_sourced(&missing))
         };
         checks.push((Item::ShellHook, check));
     }
     checks
 }
 
-/// A minute is also what makes the check survive the event it exists for.
-/// `tokio::time::interval` counts in [`std::time::Instant`], which on
-/// macOS does not advance while the machine sleeps, so a timer is blind to
-/// exactly the hours 「OS をアップデートした」 spans — hourly like the
-/// trust check, a check could sit unfired across a suspend, an update and
-/// a wake. At this cadence the blindness costs at most one minute of
-/// waking time; and an OS update reboots, which starts a new daemon,
-/// whose first tick is immediate.
 fn resolution_check_interval() -> Duration {
     every(Item::NameResolution)
 }
 
 const RESOLUTION_CONFIRM_AFTER: Duration = Duration::from_secs(3);
 
-/// Watches whether the names jiyu hands out still resolve, which is the
-/// one row of the degradation table nothing used to report (#171).
-///
-/// It asks the question rather than reading the machinery behind it: the
-/// resolver file is absent on every Mac that turns `*.localhost` into
-/// loopback by itself, so watching that file would see nothing on the
-/// machines where there is nothing to see, and would call a removed file a
-/// failure on a machine whose names never stopped working (ADR 0003).
-///
-/// `dns_error` is why jiyu's own DNS is not answering, from
-/// [`dns::start`](super::dns::start). It is not a row of its own: a socket
-/// nobody asks for costs the user nothing, and where it does cost them
-/// something it costs them exactly this — the names stop resolving — so it
-/// is carried here as the cause rather than as a second row saying the
-/// same failure in jiyu's words instead of theirs.
 pub async fn watch_name_resolution(
     dns_error: Option<String>,
     tld: Tld,
@@ -178,9 +138,6 @@ pub async fn watch_name_resolution(
     watch_resolution(dns_error, tld, routes, core, ask_the_machine).await;
 }
 
-/// What the watcher asks, as a function a test can replace: the machine
-/// jiyu is developed on and the Linux the CI runs both answer for
-/// themselves, and neither can be made to lose a name (#162).
 type Ask = fn(Tld) -> bool;
 
 fn ask_the_machine(tld: Tld) -> bool {
@@ -195,75 +152,46 @@ async fn watch_resolution(
     ask: Ask,
 ) {
     let mut tick = tokio::time::interval(resolution_check_interval());
-    // A machine that slept wakes to one tick rather than to every tick it
-    // was asleep through: they would all ask the same question and get one
-    // answer, and asking once is the whole of the cadence above.
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let Some(check) = resolution(dns_error.as_deref(), tld, &routes, ask).await else {
-            return;
-        };
+        let check = resolution(dns_error.as_deref(), tld, &routes, ask).await;
         if !send(&core, Item::NameResolution, check).await {
             return;
         }
     }
 }
 
-async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Option<Check> {
-    if resolves(ask, tld).await? {
-        return Some(Check::Ok);
+async fn resolution(dns_error: Option<&str>, tld: Tld, routes: &RouteHub, ask: Ask) -> Check {
+    if resolves(ask, tld).await {
+        return Check::Ok;
     }
     tokio::time::sleep(RESOLUTION_CONFIRM_AFTER).await;
-    if resolves(ask, tld).await? {
-        return Some(Check::Ok);
+    if resolves(ask, tld).await {
+        return Check::Ok;
     }
-    // Only now, because reading them is only worth a syscall when there is
-    // a failure to explain.
-    let (ours, registered) = tokio::task::spawn_blocking(move || {
+    let (ours, registered) = super::tasks::off_the_runtime(move || {
         (
             jiyu_platform::resolver::points_at(tld.as_str(), super::dns::PORT),
             HostsFile::system().registered().unwrap_or_default(),
         )
     })
-    .await
-    .ok()?;
+    .await;
     let routes = routes.load();
     let lacking = crate::hosts::lacking(&registered, routes.hosts());
-    Some(resolution_check(
+    resolution_check(
         tld,
         ours,
         jiyu_platform::resolver::is_supported(),
         dns_error,
         lacking.as_deref(),
-    ))
+    )
 }
 
-/// One `getaddrinfo`, off the runtime's threads: it can wait on another
-/// process, and on a machine that cannot resolve these names it waits out
-/// a resolver's timeout.
-async fn resolves(ask: Ask, tld: Tld) -> Option<bool> {
-    tokio::task::spawn_blocking(move || ask(tld)).await.ok()
+async fn resolves(ask: Ask, tld: Tld) -> bool {
+    super::tasks::off_the_runtime(move || ask(tld)).await
 }
 
-/// The cause for names that do not resolve, given what jiyu knows about
-/// why.
-///
-/// Split from the asking because the machine jiyu is developed on resolves
-/// these names natively and has nothing to take away, so the failing half
-/// — the half this whole row exists for — would otherwise be reachable by
-/// no test; and because a test that asked the real machine would answer
-/// differently on the CI's Linux, which is how #162 broke there.
-///
-/// `jiyu doctor` says the same thing in its own words. It differs in one
-/// place on purpose: doctor, which may be run with no daemon at all,
-/// concludes from a resolver file with nothing behind it that the daemon
-/// has to be started again, while the daemon is the daemon and knows what
-/// happened to its socket.
-///
-/// Lines of jiyu's in the hosts file answer before anything else: the user
-/// asked for them, so they are how the names resolve here, and the row
-/// works while every name jiyu has given out has one (ADR 0003).
 fn resolution_check(
     tld: Tld,
     ours: bool,
@@ -300,8 +228,6 @@ fn resolution_check(
             file.display()
         ));
     }
-    // No `/etc/resolver` to write, so there is nothing `--fix` can do here
-    // and the cause says what would work instead (ADR 0003).
     if !tld.browsers_resolve() {
         return failing(&format!(
             "{lost}; `jiyu hosts add` writes the names into /etc/hosts"
@@ -323,8 +249,6 @@ pub fn failing(cause: &str) -> Check {
     }
 }
 
-/// Sends one check to the core. False once the core has stopped, which ends
-/// the loops above.
 pub(super) async fn send(core: &mpsc::Sender<state::Incoming>, item: Item, check: Check) -> bool {
     core.send(state::Msg::Health { item, check }.into()).await.is_ok()
 }
@@ -354,7 +278,6 @@ mod tests {
         ));
         assert!(rx.recv().await.is_some(), "the first check is at once");
 
-        // What `jiyu trust` and `jiyu untrust` send once they are done.
         chosen.send_replace(BTreeSet::from([Item::Trust]));
         let Some(state::Incoming::Plain(state::Msg::Health { item, .. })) = rx.recv().await else {
             panic!("a check");
@@ -371,8 +294,6 @@ mod tests {
     async fn the_setting_not_to_register_leaves_no_choice_behind() {
         let (tx, mut rx) = mpsc::channel(4);
         assert!(report_trust(&tx, false, failing("not trusted")).await);
-        // A refusal sent to the core would be written to the choices file
-        // and outlive the line in the config (ADR 0029).
         let Some(state::Incoming::Plain(state::Msg::Health { item, check })) = rx.recv().await else {
             panic!("the setting reaches the table as the check, not as a recorded refusal");
         };
@@ -380,7 +301,6 @@ mod tests {
         assert!(matches!(check, Check::TurnedOff { .. }), "{check:?}");
         assert!(rx.try_recv().is_err(), "nothing but the check");
 
-        // Without the setting, the check goes as it is.
         assert!(report_trust(&tx, true, failing("not trusted")).await);
         let Some(state::Incoming::Plain(state::Msg::Health { check, .. })) = rx.recv().await else {
             panic!("the check");
@@ -440,11 +360,11 @@ mod tests {
         }
         assert_eq!(
             resolution(None, Tld::LOCALHOST, &no_names(), yes).await,
-            Some(Check::Ok)
+            Check::Ok
         );
         assert_eq!(
             resolution(Some("Address already in use"), Tld::LOCALHOST, &no_names(), yes).await,
-            Some(Check::Ok)
+            Check::Ok
         );
     }
 
@@ -456,7 +376,7 @@ mod tests {
         }
         assert_eq!(
             resolution(None, Tld::LOCALHOST, &no_names(), flicker).await,
-            Some(Check::Ok)
+            Check::Ok
         );
     }
 
@@ -465,7 +385,7 @@ mod tests {
         fn no(_: Tld) -> bool {
             false
         }
-        let Some(Check::Failing { cause }) = resolution(None, Tld::LOCALHOST, &no_names(), no).await else {
+        let Check::Failing { cause } = resolution(None, Tld::LOCALHOST, &no_names(), no).await else {
             panic!("a machine that resolves nothing is a failing row");
         };
         assert!(cause.contains("does not resolve to loopback"), "{cause}");
@@ -494,8 +414,6 @@ mod tests {
         let file = jiyu_platform::resolver::path(Tld::LOCALHOST.as_str());
         let file = file.display().to_string();
 
-        // macOS, no resolver file: the one thing that would help is the
-        // file `jiyu doctor --fix` writes.
         let Check::Failing { cause } = resolution_check(Tld::LOCALHOST, false, true, None, None) else {
             panic!("a failing check");
         };
@@ -507,8 +425,6 @@ mod tests {
         };
         assert!(cause.contains("is not answering"), "{cause}");
 
-        // Linux, where there is no /etc/resolver to write and `--fix` has
-        // nothing to offer, so the cause carries what would work instead.
         let Check::Failing { cause } = resolution_check(Tld::LOCALHOST, false, false, None, None) else {
             panic!("a failing check");
         };

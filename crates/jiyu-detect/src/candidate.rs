@@ -1,11 +1,3 @@
-//! Turning listening sockets into dev server candidates, and excluding the
-//! ones that are clearly not dev servers before anything connects to them.
-//!
-//! What excludes them is decided in the core, from the facts read here
-//! (`jiyu_core::judge`); this module reads the facts that cost nothing and
-//! leaves what started each process to the detector, which reads it only
-//! for the candidates that get that far.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -22,10 +14,6 @@ pub struct Candidate {
     pub executable: String,
     pub addrs: BTreeSet<IpAddr>,
     pub cwd: Option<PathBuf>,
-    /// When the listening process started, to the microsecond, which is
-    /// what tells it from a later process wearing the same pid; `None`
-    /// where the platform cannot say. The name a dev server is given is
-    /// recorded against this (#135).
     pub started_at: Option<u64>,
 }
 
@@ -36,12 +24,6 @@ impl Candidate {
     }
 }
 
-/// Groups `sockets` by process and port, and splits them into candidates
-/// and exclusions.
-///
-/// `processes` holds the owner and working directory of each PID; PIDs
-/// missing from it have exited and are dropped. `held` names, by port, the
-/// project whose unified origin jiyu answers on (ADR 0008).
 pub fn sort(
     sockets: &[ListeningSocket],
     processes: &BTreeMap<u32, ProcessInfo>,
@@ -55,9 +37,6 @@ pub fn sort(
             pid: socket.pid,
             port: socket.addr.port(),
         };
-        // The daemon's listener on a port it holds is the reservation itself,
-        // which `jiyu port` shows. Listed as a server, it would read as one
-        // sitting beside the reservation (#292).
         if id.pid == own_pid && held.contains_key(&id.port) {
             continue;
         }
@@ -91,12 +70,6 @@ pub fn sort(
     (candidates, excluded)
 }
 
-/// What the facts that cost nothing say about a candidate. `None` where
-/// they do not decide it, which leaves what started the process to be read
-/// (ADR 0023); the command lines are read only for the candidates that get
-/// this far, because reading them costs a command line per ancestor, and
-/// reading them first would read the lineage of every `postgres`,
-/// `redis-server` and `sshd` on the machines that run them (#151).
 fn exclusion(
     candidate: &Candidate,
     uid: Option<u32>,
@@ -362,7 +335,9 @@ mod tests {
         };
         assert_eq!(
             reason.to_string(),
-            "not started by a registered command (ran: node server.js, under: zsh)"
+            "not started by a dev command (ran: node server.js, under: zsh) → start it with \
+             `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with \
+             `jiyu register <port>`"
         );
     }
 
@@ -376,6 +351,76 @@ mod tests {
             "does not say what it ran; it renamed itself \"puma 8.0.2 (tcp://127.0.0.1:3003) [rails]\" \
              → start it with `jiyu run`, or tie the port with `jiyu register`"
         );
+    }
+
+    #[test]
+    fn a_process_whose_owner_or_directory_cannot_be_read_is_excluded() {
+        let sockets = [
+            socket(1, "node", "127.0.0.1:3000"),
+            socket(2, "node", "127.0.0.1:3001"),
+        ];
+        let processes = BTreeMap::from([
+            (
+                1,
+                ProcessInfo {
+                    uid: None,
+                    started_at: Some(1),
+                    cwd: Some(PathBuf::from("/src/shop")),
+                },
+            ),
+            (
+                2,
+                ProcessInfo {
+                    uid: Some(ME),
+                    started_at: Some(1),
+                    cwd: None,
+                },
+            ),
+        ]);
+        let (candidates, excluded) = sort(&sockets, &processes, DAEMON, ME, &nothing_held());
+        assert!(candidates.is_empty());
+        let reasons: Vec<_> = excluded.into_iter().map(|(c, r)| (c.id.pid, r)).collect();
+        assert_eq!(
+            reasons,
+            [(1, Exclusion::OtherUser), (2, Exclusion::UnknownDirectory)]
+        );
+    }
+
+    #[test]
+    fn a_candidate_carries_what_its_socket_and_process_say_about_it() {
+        let sockets = [socket(1, "node", "127.0.0.1:5173")];
+        let processes = BTreeMap::from([(
+            1,
+            ProcessInfo {
+                uid: Some(ME),
+                started_at: Some(1_700_000_000_123_456),
+                cwd: Some(PathBuf::from("/Users/a/src/shop")),
+            },
+        )]);
+        let (candidates, _) = sort(&sockets, &processes, DAEMON, ME, &nothing_held());
+        assert_eq!(
+            candidates,
+            [Candidate {
+                id: ServerId { pid: 1, port: 5173 },
+                process_name: "node".into(),
+                executable: "/opt/homebrew/bin/node".into(),
+                addrs: BTreeSet::from(["127.0.0.1".parse().unwrap()]),
+                cwd: Some(PathBuf::from("/Users/a/src/shop")),
+                started_at: Some(1_700_000_000_123_456),
+            }]
+        );
+    }
+
+    #[test]
+    fn two_processes_on_one_port_are_two_candidates() {
+        let sockets = [
+            socket(1, "node", "127.0.0.1:3000"),
+            socket(2, "node", "127.0.0.1:3000"),
+        ];
+        let (candidates, excluded) = sort(&sockets, &owned_by(ME, &[1, 2]), DAEMON, ME, &nothing_held());
+        assert!(excluded.is_empty());
+        let ids: Vec<_> = candidates.iter().map(|c| (c.id.pid, c.id.port)).collect();
+        assert_eq!(ids, [(1, 3000), (2, 3000)]);
     }
 
     #[test]

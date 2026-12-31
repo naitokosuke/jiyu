@@ -1,13 +1,3 @@
-//! Whether a listening process is a dev server, decided from what was
-//! observed about it and nothing else (docs/design/README.md,
-//! 開発サーバーの判定; ADR 0022, ADR 0023, ADR 0024).
-//!
-//! The facts are read by the detector, which makes the system calls; the
-//! judgement is made here, where nothing is read. Two facts cost more than
-//! the rest — what started the process, and what it was told to run — so
-//! the judgement says when it needs them and decides the cheap cases
-//! without them.
-
 use std::fmt;
 use std::path::Path;
 
@@ -43,21 +33,18 @@ impl fmt::Display for Exclusion {
             ),
             Exclusion::Debugger { name } => write!(f, "a debugger port ({name})"),
             Exclusion::UnknownDirectory => write!(f, "working directory could not be read"),
-            // jiyu holds this number too, and a loopback connection goes
-            // to the more specific bind, which is jiyu's (ADR 0008). A URL
-            // for this server would reach jiyu instead, so there is none
-            // to give and the line says what to change.
             Exclusion::OnReservedPort { project } => write!(
                 f,
                 "listening on the port held for the unified origin of `{project}`, which jiyu \
                  answers on, so this server is unreachable through it \
                  → stop it listening on every interface (Vite: `server.host`, `--host`), or take \
-                 the port out of `projects.{project}.rewrite`"
+                 the port out of `projects.{project}.rewrite` or out of its project config's \
+                 `unified_origin`"
             ),
             Exclusion::Ignored { rule } => write!(f, "ignored by the config ({rule})"),
             Exclusion::IgnoredByProject { rule } => write!(f, "ignored by the project config ({rule})"),
             Exclusion::NotRegistered { commands } => {
-                write!(f, "not started by a registered command")?;
+                write!(f, "not started by a dev command")?;
                 if let Some(ran) = commands.first() {
                     write!(f, " (ran: {ran}")?;
                     if let Some(under) = commands.get(1) {
@@ -65,7 +52,11 @@ impl fmt::Display for Exclusion {
                     }
                     write!(f, ")")?;
                 }
-                Ok(())
+                write!(
+                    f,
+                    " → start it with `jiyu run -- <command>`, add the command to `dev_commands`, \
+                     or tie the port with `jiyu register <port>`"
+                )
             }
             Exclusion::Renamed { title } => write!(
                 f,
@@ -89,8 +80,6 @@ pub const DOCKER_PROCESSES: &[&str] = &[
     "docker-proxy",
 ];
 
-/// Process names of services that are not HTTP. Probing some of them logs
-/// warnings (Redis reports a possible attack), so they are never contacted.
 pub const KNOWN_SERVICES: &[&str] = &[
     "postgres",
     "postmaster",
@@ -125,18 +114,15 @@ pub const DEBUGGER_PORTS: &[(u16, &str)] = &[
     (6499, "node worker thread"),
 ];
 
-/// The ports macOS picks from when a process binds port 0
-/// (`net.inet.ip.portrange.first` to `last`, IANA's dynamic range). A dev
-/// server tells the user a port it chose; one the OS picked is how the
-/// processes it started find each other (ADR 0023, #274).
+#[cfg(target_os = "macos")]
 pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
+#[cfg(not(target_os = "macos"))]
+pub const EPHEMERAL_PORTS: std::ops::RangeInclusive<u16> = 32768..=60999;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started<'a> {
     pub by_run: bool,
     pub registered: Option<&'a str>,
-    /// The registered command is an ancestor's, not this process's own: the
-    /// command started this process below itself.
     pub below: bool,
     pub renamed: Option<&'a str>,
     pub commands: &'a [String],
@@ -149,8 +135,6 @@ pub struct Facts<'a> {
     pub cwd: Option<&'a Path>,
     pub process_name: &'a str,
     pub port: u16,
-    /// The project whose unified origin holds this port, when one does
-    /// ([`crate::reserve`]).
     pub reserved: Option<&'a str>,
     pub tied: bool,
     pub ignored: Option<&'a str>,
@@ -214,31 +198,10 @@ pub fn judge(facts: &Facts<'_>) -> Judgement {
     Judgement::Excluded(exclusion)
 }
 
-/// Decides whether the process the facts describe is a dev server
-/// (ADR 0022: 明示、登録、推測の順).
-///
-/// The daemon's own process first, then a port held for a unified origin:
-/// jiyu answers on that number itself, so a URL for anything else
-/// listening there would reach jiyu, and not even a tie can make one
-/// (ADR 0008). A port tied by hand decides the rest: the user said this
-/// port is theirs (ADR 0024). Then the facts that cost nothing to read —
-/// another user's process, a directory that could not be read, Docker, the
-/// known services by name and by port, the debugger ports, the ignore
-/// list — each exclude on their own, and none of them is
-/// overruled by what started the process: nothing on the lists names
-/// anything but one service, and letting a start through would send a
-/// probe to a database and log a possible attack in Redis (#151). Only
-/// then does what started the process count: a port the OS picked for a
-/// process a registered command started below itself is internal to that
-/// command, which tells the user a port it chose (#274); otherwise a
-/// `jiyu run` or a registered command makes a dev server, a process that
-/// renamed itself says so, and the rest are not registered.
 fn rule<'a>(facts: &Facts<'a>) -> Rule<'a> {
     if facts.own_process {
         return Rule::OwnProcess;
     }
-    // Before the tie, because a tie cannot be honoured here: the name it
-    // asks for would route to the port jiyu itself answers on.
     if let Some(project) = facts.reserved {
         return Rule::OnReservedPort(project);
     }
@@ -330,6 +293,8 @@ mod tests {
         let said = exclusion.to_string();
         assert!(said.contains("`shop`"), "{said}");
         assert!(said.contains('→'), "the line carries the way out: {said}");
+        assert!(said.contains("`projects.shop.rewrite`"), "{said}");
+        assert!(said.contains("project config's `unified_origin`"), "{said}");
     }
 
     #[test]
@@ -407,9 +372,6 @@ mod tests {
         line.split_whitespace().map(str::to_owned).collect()
     }
 
-    /// Judges each listening socket as the detector would: the lineage's
-    /// first match against the presets says what started it, and whether
-    /// that was the listener itself (`below` is false) or an ancestor.
     fn judged(sockets: &[(&'static str, u16, usize, &[Vec<String>])]) -> Vec<(u16, Judgement)> {
         let presets = crate::devcmd::DevCommands::new(&[], &[]);
         sockets
@@ -427,12 +389,6 @@ mod tests {
             .collect()
     }
 
-    /// `wrangler dev` 4.156.0 with its defaults, read with `ps` and `lsof`
-    /// on the author's Mac (#274). It prints `Ready on
-    /// http://localhost:8787`; that port is the one `workerd` was told to
-    /// listen on. Wrangler's own Node.js process listens on two ports it
-    /// hands to the `workerd` processes on their command lines, and the
-    /// second `workerd` was told port 0 for everything it opens.
     #[test]
     fn one_wrangler_dev_gets_one_url_for_the_port_it_prints() {
         let shell = words("/bin/zsh -c ./node_modules/.bin/wrangler dev");
@@ -491,11 +447,6 @@ mod tests {
         assert!(said.contains("`wrangler dev`") && said.contains('→'), "{said}");
     }
 
-    /// The other dev servers in `playground/node`, read the same way, each
-    /// keep the one port they listen on (#274). `next dev` listens in a
-    /// child that writes `next-server (v16.3.5)` over its command line, so
-    /// the lineage starts at the parent; Nuxt, Vite and Astro listen in the
-    /// process the command line names, and their children listen on none.
     #[test]
     fn a_dev_server_listening_below_its_command_on_a_port_it_chose_keeps_its_url() {
         let next = [words(
@@ -511,7 +462,6 @@ mod tests {
             "node /src/shop/apps/astro/node_modules/.bin/../astro/astro.js dev",
         )];
         let judged = judged(&[
-            // The listener is `next-server`, which left no command line.
             ("node", 3005, usize::MAX, &next),
             ("node", 3002, 0, &nuxt),
             ("node", 3004, 0, &vite),

@@ -1,9 +1,3 @@
-//! `jiyu hosts add / remove`: the names jiyu has given out, written into
-//! the hosts file one by one, for a machine where neither the OS nor the
-//! resolver file makes them resolve (ADR 0003).
-//!
-//! Every new name needs another `sudo`, which is why this is only ever done
-//! when the user asks for it (requirements: 権限境界).
 #![allow(clippy::print_stdout, reason = "the CLI talks to the user on the terminal")]
 
 use std::collections::BTreeSet;
@@ -26,7 +20,7 @@ pub async fn add() -> anyhow::Result<ExitCode> {
     }
     let socket = jiyu_platform::paths::control_socket()?;
     let servers = client::servers(&socket).await.map_err(silence::explained)?;
-    add_step(&Asker::new(false), &hosts, &assigned(&servers))?;
+    add_step(&Asker::new(false), &hosts, tld, &assigned(&servers))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -35,10 +29,6 @@ pub fn remove() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What the hosts file does for the names jiyu has given out, for the
-/// name resolution row of `jiyu doctor` and of the daemon. Nothing at all
-/// while jiyu has written no line there; otherwise the names it lacks,
-/// which are the ones Safari, curl, and SSR still cannot reach.
 pub(crate) fn lacking<'a>(
     registered: &BTreeSet<String>,
     assigned: impl IntoIterator<Item = &'a str>,
@@ -55,8 +45,6 @@ pub(crate) fn lacking<'a>(
     Some(lacking)
 }
 
-/// The cause for names that do not resolve while some of them are in the
-/// hosts file.
 pub(crate) fn lacking_cause(tld: crate::tld::Tld, lacking: &[String]) -> String {
     const SHOWN: usize = 3;
     let shown = lacking.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
@@ -72,8 +60,6 @@ pub(crate) fn lacking_cause(tld: crate::tld::Tld, lacking: &[String]) -> String 
     )
 }
 
-/// Who cannot reach a name that does not resolve: everyone but the browsers
-/// that resolve `*.localhost` themselves (ADR 0003).
 pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
     if tld.browsers_resolve() {
         "Safari, curl, and SSR"
@@ -82,8 +68,6 @@ pub(crate) fn left_out(tld: crate::tld::Tld) -> &'static str {
     }
 }
 
-/// Stopped names too: `jiyu open` hands them out, and the guide page that
-/// answers on them is reached by name like any other.
 pub(crate) fn assigned(servers: &jiyu_api::Servers) -> BTreeSet<String> {
     let hosts = servers
         .running
@@ -93,7 +77,12 @@ pub(crate) fn assigned(servers: &jiyu_api::Servers) -> BTreeSet<String> {
     hosts.map(str::to_owned).collect()
 }
 
-fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyhow::Result<()> {
+fn add_step(
+    ask: &Asker,
+    hosts: &HostsFile,
+    tld: crate::tld::Tld,
+    assigned: &BTreeSet<String>,
+) -> anyhow::Result<()> {
     let path = hosts.path().display();
     if assigned.is_empty() {
         println!("jiyu has given out no names yet; run this again once it has.");
@@ -111,7 +100,7 @@ fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyh
     }
     println!();
     if !ask.yes("Add them? sudo will ask for your password.")? {
-        println!("- Nothing written. Safari, curl, and SSR still cannot reach these names.");
+        println!("{}", nothing_written(tld));
         return Ok(());
     }
     hosts.add(&new)?;
@@ -123,7 +112,6 @@ fn add_step(ask: &Asker, hosts: &HostsFile, assigned: &BTreeSet<String>) -> anyh
     Ok(())
 }
 
-/// Also the step of `jiyu uninstall` that takes these lines back.
 pub(crate) fn remove_step(ask: &Asker, hosts: &HostsFile) -> anyhow::Result<()> {
     let path = hosts.path().display();
     let names = hosts.registered()?;
@@ -143,6 +131,13 @@ pub(crate) fn remove_step(ask: &Asker, hosts: &HostsFile) -> anyhow::Result<()> 
     hosts.remove()?;
     println!("✓ Took jiyu's lines out of {path}.");
     Ok(())
+}
+
+fn nothing_written(tld: crate::tld::Tld) -> String {
+    format!(
+        "- Nothing written, so {} still cannot reach these names.",
+        left_out(tld)
+    )
 }
 
 fn count(names: usize) -> String {
@@ -239,10 +234,17 @@ mod tests {
         std::fs::write(&path, theirs).expect("writing the hosts file");
         let hosts = HostsFile::at(&path);
 
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("adding");
         add_step(
             &unattended(),
             &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("adding");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
             &names(&["main.shop.localhost", "fix.shop.localhost"]),
         )
         .expect("adding again");
@@ -261,13 +263,31 @@ mod tests {
         std::fs::write(&path, "127.0.0.1 localhost\n").expect("writing the hosts file");
         let hosts = HostsFile::at(&path);
 
-        add_step(&unattended(), &hosts, &BTreeSet::new()).expect("no names given out");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &BTreeSet::new(),
+        )
+        .expect("no names given out");
         remove_step(&unattended(), &hosts).expect("no lines of jiyu's");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "127.0.0.1 localhost\n");
 
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("adding");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("adding");
         let written = std::fs::read_to_string(&path).unwrap();
-        add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).expect("every name is there");
+        add_step(
+            &unattended(),
+            &hosts,
+            crate::tld::Tld::LOCALHOST,
+            &names(&["main.shop.localhost"]),
+        )
+        .expect("every name is there");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
         assert_ne!(written, "127.0.0.1 localhost\n");
     }
@@ -276,8 +296,27 @@ mod tests {
     fn a_hosts_file_that_cannot_be_read_stops_the_step() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let hosts = HostsFile::at(dir.path());
-        assert!(add_step(&unattended(), &hosts, &names(&["main.shop.localhost"])).is_err());
+        assert!(
+            add_step(
+                &unattended(),
+                &hosts,
+                crate::tld::Tld::LOCALHOST,
+                &names(&["main.shop.localhost"])
+            )
+            .is_err()
+        );
         assert!(remove_step(&unattended(), &hosts).is_err());
+    }
+
+    #[test]
+    fn a_refusal_names_who_still_cannot_reach_the_names_for_the_tld() {
+        let localhost = nothing_written(crate::tld::Tld::LOCALHOST);
+        assert!(localhost.contains("Safari, curl, and SSR"), "{localhost}");
+        for tld in ["test", "internal"] {
+            let said = nothing_written(tld.parse().unwrap());
+            assert!(said.contains("browsers, curl, and SSR"), "{said}");
+            assert!(!said.contains("Safari"), "{said}");
+        }
     }
 
     #[test]

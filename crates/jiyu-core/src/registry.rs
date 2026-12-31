@@ -1,43 +1,51 @@
-//! Running dev servers tied to their names in the assignment table.
-
 use std::collections::BTreeMap;
 
 use crate::devcmd;
 use crate::name::{Name, Origin};
 use crate::server::{Placement, ServerId, Upstream};
-use crate::table::{Assigned, Entry, Full, Key, Place, Process, Record, Slot, Table};
+use crate::table::{Assigned, Base, DEFAULT_LIMIT, Entry, Full, Key, Place, Process, Record, Slot, Table};
+
+pub trait Command: Clone {
+    type Id: PartialEq;
+
+    fn identity(&self) -> Self::Id;
+}
+
+impl Command for String {
+    type Id = Vec<String>;
+
+    fn identity(&self) -> Vec<String> {
+        devcmd::identity(self)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Running {
-    pub key: Key,
-    pub name: Name,
+pub struct Running<P = Place, H = Name> {
+    pub key: Key<P>,
+    pub name: H,
     pub origin: Origin,
     pub upstream: Upstream,
     pub process_name: String,
     pub process: Option<Process>,
-    /// Several processes can hold one port — a reloader and the worker it
-    /// forked — and this is what tells the supervisor from its workers:
-    /// the supervisor was there first and is still there after a reload
-    /// (#130).
     pub since: u64,
 }
 
-pub struct Up {
-    pub assigned: Assigned,
+pub struct Up<P = Place, B: Base = Name, C = String> {
+    pub assigned: Assigned<P, B, C>,
     pub joined: bool,
     pub changed: bool,
 }
 
-pub struct Stopped {
-    pub running: Running,
+pub struct Stopped<P = Place, H = Name> {
+    pub running: Running<P, H>,
     pub last: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Reservation {
-    key: Key,
+struct Reservation<P, C> {
+    key: Key<P>,
     first: bool,
-    command: String,
+    command: C,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,13 +54,11 @@ pub struct Behind {
     pub run: Option<Process>,
 }
 
-pub struct Reserved {
-    pub name: Name,
-    pub reclaimed: Vec<Record>,
+pub struct Reserved<P = Place, B: Base = Name, C = String> {
+    pub name: B::Host,
+    pub reclaimed: Vec<Record<P, B, C>>,
 }
 
-/// An unmounted drive, a network volume that dropped, a container's bind
-/// reclaims and nothing takes over; a place that is gone gives them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Present,
@@ -60,14 +66,14 @@ pub enum Presence {
     Gone,
 }
 
-pub type Ask = fn(&Key, &Entry) -> Presence;
+pub type Ask<P = Place, B = Name, C = String> = fn(&Key<P>, &Entry<B, C>) -> Presence;
 
 #[derive(Clone, Debug)]
-pub struct Registry {
-    table: Table,
-    running: BTreeMap<ServerId, Running>,
-    reserved: BTreeMap<Process, Reservation>,
-    presence: Ask,
+pub struct Registry<P = Place, B: Base = Name, C = String, const N: usize = DEFAULT_LIMIT> {
+    table: Table<P, B, C, N>,
+    running: BTreeMap<ServerId, Running<P, B::Host>>,
+    reserved: BTreeMap<Process, Reservation<P, C>>,
+    presence: Ask<P, B, C>,
 }
 
 impl Registry {
@@ -75,27 +81,8 @@ impl Registry {
         Self::asking(table, |_, _| Presence::Present)
     }
 
-    pub fn asking(mut table: Table, presence: Ask) -> Self {
-        table.stop_all();
-        Self {
-            table,
-            running: BTreeMap::new(),
-            reserved: BTreeMap::new(),
-            presence,
-        }
-    }
-
-    pub fn table(&self) -> &Table {
-        &self.table
-    }
-
-    pub fn running(&self) -> impl Iterator<Item = (&ServerId, &Running)> {
-        self.running.iter()
-    }
-
-    /// The rows held for runs that have not listened yet, by their marks.
-    pub fn promised(&self) -> impl Iterator<Item = (Process, &Key)> {
-        self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
+    pub fn asking(table: Table, presence: Ask) -> Self {
+        Self::over(table, presence)
     }
 
     pub fn up(
@@ -107,6 +94,78 @@ impl Registry {
         process_name: String,
         now: u64,
     ) -> Result<Up, Full> {
+        let base = placement.origin.base_name();
+        let place = Place {
+            worktree: placement.worktree,
+            branch: placement.branch,
+            dir: placement.dir,
+        };
+        let arrival = Arrival {
+            place,
+            device: placement.device,
+            origin: placement.origin,
+            upstream,
+            process_name,
+        };
+        self.up_at(id, behind, arrival, &base, now)
+    }
+
+    pub fn reserve(
+        &mut self,
+        mark: Process,
+        command: String,
+        placement: Placement,
+        now: u64,
+    ) -> Result<Reserved, Full> {
+        let base = placement.origin.base_name();
+        let place = Place {
+            worktree: placement.worktree,
+            branch: placement.branch,
+            dir: placement.dir,
+        };
+        self.reserve_at(mark, command, place, &base, now)
+    }
+}
+
+struct Arrival<P> {
+    place: P,
+    device: Option<u64>,
+    origin: Origin,
+    upstream: Upstream,
+    process_name: String,
+}
+
+impl<P: Clone + Ord, B: Base, C: Command, const N: usize> Registry<P, B, C, N> {
+    fn over(mut table: Table<P, B, C, N>, presence: Ask<P, B, C>) -> Self {
+        table.stop_all();
+        Self {
+            table,
+            running: BTreeMap::new(),
+            reserved: BTreeMap::new(),
+            presence,
+        }
+    }
+
+    pub fn table(&self) -> &Table<P, B, C, N> {
+        &self.table
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = (&ServerId, &Running<P, B::Host>)> {
+        self.running.iter()
+    }
+
+    pub fn promised(&self) -> impl Iterator<Item = (Process, &Key<P>)> {
+        self.reserved.iter().map(|(mark, held)| (*mark, &held.key))
+    }
+
+    fn up_at(
+        &mut self,
+        id: ServerId,
+        behind: Behind,
+        arrival: Arrival<P>,
+        base: &B,
+        now: u64,
+    ) -> Result<Up<P, B, C>, Full> {
         let Behind { process, run } = behind;
         if let Some(running) = self.running.get(&id) {
             return Ok(Up {
@@ -120,39 +179,39 @@ impl Registry {
             });
         }
 
+        let Arrival {
+            place,
+            device,
+            origin,
+            upstream,
+            process_name,
+        } = arrival;
         let here = Key {
-            place: Place {
-                worktree: placement.worktree,
-                branch: placement.branch,
-                dir: placement.dir,
-            },
+            place,
             slot: Slot::Port(id.port),
         };
-        let base = placement.origin.base_name();
-        let device = placement.device;
         let key = match process.and_then(|process| self.table.held_by(process, id.port)) {
             Some(known) => known.clone(),
             None => here,
         };
         let joined = self.holders(&key).next().is_some();
         let held = run.and_then(|mark| self.reserved.remove(&mark));
-        // A row borrowed for the run is the row of a port, and the server of
-        // that port may have come back on it before the run listened: then
-        // the row is that server's, and moving it here would leave it
-        // running on a row that is gone, under the name this one answers on.
         let promised = held
             .as_ref()
             .filter(|held| self.table.get(&key).is_none() && self.holders(&held.key).next().is_none());
         if self.table.get(&key).is_none()
             && let Some(old) = promised
                 .map(|held| held.key.clone())
-                .or_else(|| self.free_row_here(&key, &base))
+                .or_else(|| self.free_row_here(&key, base))
         {
             self.table.rekey(&old, key.clone());
         }
-        let mut assigned = self.table.assign(key.clone(), &base, process, now)?;
-        // Read now, while the place is there: it is what the question
-        // "deleted, or unmounted?" is answered against later.
+        let reserved = &self.reserved;
+        let mut assigned = self
+            .table
+            .assign_sparing(key.clone(), base, process, now, |row| {
+                reserved.values().any(|held| &held.key == row)
+            })?;
         self.table.set_device(&key, device);
         assigned.first |= promised.is_some_and(|held| held.first);
         if let Some(held) = held {
@@ -162,7 +221,7 @@ impl Registry {
         let running = Running {
             key,
             name: assigned.name.clone(),
-            origin: placement.origin,
+            origin,
             upstream,
             process_name,
             process,
@@ -176,29 +235,19 @@ impl Registry {
         })
     }
 
-    /// The name is the one this command answered on the last time it was
-    /// run here, and a new name when it has not been run here before. What
-    /// it is never is a name some other row is answering on: the port is
-    /// what tells two dev servers in one directory apart, and there is no
-    /// port yet, so a name taken on a guess would be a URL in a bookmark
-    /// moved to the other application (ADR 0017, [`Entry::run`]).
-    pub fn reserve(
+    fn reserve_at(
         &mut self,
         mark: Process,
-        command: String,
-        placement: Placement,
+        command: C,
+        place: P,
+        base: &B,
         now: u64,
-    ) -> Result<Reserved, Full> {
+    ) -> Result<Reserved<P, B, C>, Full> {
         let here = Key {
-            place: Place {
-                worktree: placement.worktree,
-                branch: placement.branch,
-                dir: placement.dir,
-            },
+            place,
             slot: Slot::Run(mark),
         };
-        let base = placement.origin.base_name();
-        if let Some(old) = self.row_for_run(&here, &base, &command) {
+        if let Some(old) = self.row_for_run(&here, base, &command) {
             let name = self
                 .table
                 .get(&old)
@@ -218,7 +267,12 @@ impl Registry {
                 reclaimed: Vec::new(),
             });
         }
-        let assigned = self.table.reserve(&here, &base, command.clone(), now)?;
+        let reserved = &self.reserved;
+        let assigned = self
+            .table
+            .reserve_sparing(&here, base, command.clone(), now, |row| {
+                reserved.values().any(|held| &held.key == row)
+            })?;
         self.reserved.insert(
             mark,
             Reservation {
@@ -233,17 +287,13 @@ impl Registry {
         })
     }
 
-    fn drop_unused(&mut self, held: &Key, used: &Key) {
+    fn drop_unused(&mut self, held: &Key<P>, used: &Key<P>) {
         if held != used && matches!(held.slot, Slot::Run(_)) {
             self.table.reclaim(|key| key == held);
         }
     }
 
-    /// A promise lives exactly as long as the mark it was made against. The
-    /// marks are swept by the next `jiyu run` (ADR 0025) and so is this, at
-    /// the next reservation: a command that dies while building leaves a
-    /// name behind for as long as it leaves a mark behind, and no longer.
-    pub fn sweep_reserved(&mut self, mut alive: impl FnMut(Process) -> bool) -> Vec<Record> {
+    pub fn sweep_reserved(&mut self, mut alive: impl FnMut(Process) -> bool) -> Vec<Record<P, B, C>> {
         let ended: Vec<Process> = self
             .reserved
             .keys()
@@ -262,14 +312,8 @@ impl Registry {
         dropped
     }
 
-    /// A dev server that reloads by forking loses a process at every reload
-    /// while its port never stops being held, so the name it answers on is
-    /// only stopped when nothing is left listening on it (#130).
-    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped> {
+    pub fn down(&mut self, id: ServerId, now: u64) -> Option<Stopped<P, B::Host>> {
         let running = self.running.remove(&id)?;
-        // This process holds nothing now, so the row stops saying it does;
-        // what is left is the processes a later daemon would still find
-        // listening (#135).
         if let Some(process) = running.process {
             self.table.release(&running.key, process);
         }
@@ -280,15 +324,12 @@ impl Registry {
         Some(Stopped { running, last })
     }
 
-    fn holders(&self, key: &Key) -> impl Iterator<Item = (&ServerId, &Running)> {
+    fn holders(&self, key: &Key<P>) -> impl Iterator<Item = (&ServerId, &Running<P, B::Host>)> {
         self.running.iter().filter(move |(_, r)| &r.key == key)
     }
 
-    /// A row promised to a run is in use like a running one: a run started
-    /// in a moved worktree is promised the row its old place left behind,
-    /// and that place is the one that is gone (ADR 0044).
-    pub fn reclaim(&mut self, mut gone: impl FnMut(&Key) -> bool) -> Vec<Record> {
-        let in_use: Vec<Key> = self
+    pub fn reclaim(&mut self, mut gone: impl FnMut(&Key<P>) -> bool) -> Vec<Record<P, B, C>> {
+        let in_use: Vec<Key<P>> = self
             .running
             .values()
             .map(|r| r.key.clone())
@@ -297,7 +338,7 @@ impl Registry {
         self.table.reclaim(|key| !in_use.contains(key) && gone(key))
     }
 
-    fn free_row_here(&self, key: &Key, base: &Name) -> Option<Key> {
+    fn free_row_here(&self, key: &Key<P>, base: &B) -> Option<Key<P>> {
         let free = self.free_rows(key, base);
         if let Some(here) = latest(free.here.into_iter()) {
             return Some(here);
@@ -307,20 +348,10 @@ impl Registry {
             .or_else(|| latest(left.into_iter()))
     }
 
-    /// The command is the one thing that says, before any port exists, which
-    /// of the dev servers in a directory a run is about to be: the user
-    /// starts each of them with a command of its own, and starts it again
-    /// with the same one. A row of this place that no run has been recorded
-    /// for is not this run's — it may be the other server's, waiting for the
-    /// port it has always had ([`Entry::run`], #148).
-    fn row_for_run(&self, key: &Key, base: &Name, command: &str) -> Option<Key> {
-        let id = devcmd::identity(command);
-        let ran = |(_, entry): &(&Key, &Entry)| {
-            entry
-                .run
-                .as_deref()
-                .is_some_and(|last| devcmd::identity(last) == id)
-        };
+    fn row_for_run(&self, key: &Key<P>, base: &B, command: &C) -> Option<Key<P>> {
+        let id = command.identity();
+        let ran =
+            |(_, entry): &Row<'_, P, B, C>| entry.run.as_ref().is_some_and(|last| last.identity() == id);
         let free = self.free_rows(key, base);
         if let Some(here) = latest(free.here.iter().copied().filter(&ran)) {
             return Some(here);
@@ -329,21 +360,19 @@ impl Registry {
         latest(left.iter().copied().filter(&ran)).or_else(|| latest(left.into_iter()))
     }
 
-    /// Both come out of one pass. The table holds five hundred names and
-    /// every first assignment reads it, so a second pass for the rows
-    /// elsewhere took filling one from 81 ms to 111 ms — the same quadratic
-    /// [`Table::held_by`] was given an index to stay out of
-    /// (`jiyu/tests/scale.rs`, requirements: 規模).
-    ///
-    /// A row a run has been promised counts as in use, or the second of two
-    /// runs started before either listens would be handed the name the first
-    /// is already carrying in its environment (#148).
-    fn free_rows(&self, key: &Key, base: &Name) -> Free<'_> {
-        let running: Vec<&Key> = self.running.values().map(|r| &r.key).collect();
-        let promised: Vec<&Key> = self.reserved.values().map(|held| &held.key).collect();
-        let mut free = Free::default();
+    fn free_rows(&self, key: &Key<P>, base: &B) -> Free<'_, P, B, C> {
+        let running: Vec<&Key<P>> = self.running.values().map(|r| &r.key).collect();
+        let promised: Vec<&Key<P>> = self.reserved.values().map(|held| &held.key).collect();
+        let mut free = Free {
+            here: Vec::new(),
+            elsewhere: Vec::new(),
+        };
         for (old, entry) in self.table.iter() {
-            if &entry.base != base || running.contains(&old) || promised.contains(&old) {
+            if &entry.base != base
+                || matches!(old.slot, Slot::Run(_))
+                || running.contains(&old)
+                || promised.contains(&old)
+            {
                 continue;
             }
             if old.place == key.place {
@@ -355,33 +384,7 @@ impl Registry {
         free
     }
 
-    /// Of the rows elsewhere under one name, the ones whose place is no
-    /// longer there.
-    ///
-    /// A worktree that moved, one deleted and re-made elsewhere on the same
-    /// branch, one rename of a `ghq` root: the place is the same place, and
-    /// the absolute paths in the key are the only thing that says it is a new
-    /// one. The name says it is the same, because it is built from the
-    /// `origin` remote's repository and the branch, which are what they were
-    /// wherever the worktree sits (ADR 0017). So a row under this very name
-    /// whose place is gone is this row from before the move, and it moves
-    /// here rather than blocking the name and leaving a suffix that never
-    /// comes off (#190).
-    ///
-    /// The row is taken over and not reclaimed. Reclaiming a stopped name
-    /// frees it for whatever asks next, and a stopped name is a URL in a
-    /// bookmark that still answers the guide page — the one thing ADR 0017
-    /// is against. Moving it keeps the URL on the server that earned it, and
-    /// says nothing to the user, because nothing about the URL changed. That
-    /// is also why the uniquing still counts every row: it runs after this,
-    /// and by then the row that moved is here.
-    ///
-    /// This is the only place the question is asked, because asking it is a
-    /// look at the file system and at Git ([`Registry::asking`]). It reaches
-    /// only rows wearing the exact name this place wants, in another place,
-    /// and only where this place has no row of its own: on a machine where
-    /// nothing has moved, no rows and no syscalls.
-    fn left_behind<'a>(&self, elsewhere: Vec<(&'a Key, &'a Entry)>) -> Vec<(&'a Key, &'a Entry)> {
+    fn left_behind<'a>(&self, elsewhere: Vec<Row<'a, P, B, C>>) -> Vec<Row<'a, P, B, C>> {
         let presence = self.presence;
         elsewhere
             .into_iter()
@@ -390,13 +393,16 @@ impl Registry {
     }
 }
 
-#[derive(Default)]
-struct Free<'a> {
-    here: Vec<(&'a Key, &'a Entry)>,
-    elsewhere: Vec<(&'a Key, &'a Entry)>,
+type Row<'a, P, B, C> = (&'a Key<P>, &'a Entry<B, C>);
+
+struct Free<'a, P, B: Base, C> {
+    here: Vec<Row<'a, P, B, C>>,
+    elsewhere: Vec<Row<'a, P, B, C>>,
 }
 
-fn latest<'a>(rows: impl Iterator<Item = (&'a Key, &'a Entry)>) -> Option<Key> {
+fn latest<'a, P: Clone + 'a, B: Base + 'a, C: 'a>(
+    rows: impl Iterator<Item = Row<'a, P, B, C>>,
+) -> Option<Key<P>> {
     rows.max_by_key(|(_, entry)| entry.last_used)
         .map(|(old, _)| old.clone())
 }
@@ -533,6 +539,117 @@ mod tests {
 
     fn host(name: &Name) -> String {
         name.host("localhost")
+    }
+
+    fn full_of_stopped_rows_the_oldest_promised(registry: &mut Registry) -> (Process, Name) {
+        let first = process(1, 1);
+        reserve(registry, first, "pnpm dev", "/src/shop/r0", 0);
+        up_under(registry, id(1, 5000), first, "/src/shop/r0", 0);
+        registry.down(id(1, 5000), 0);
+        let capacity = registry.table().capacity();
+        for i in 1..capacity {
+            let n = u32::try_from(i).unwrap();
+            let port = u16::try_from(5000 + i).unwrap();
+            up(
+                registry,
+                id(100 + n, port),
+                &format!("/src/shop/r{i}"),
+                u64::from(n),
+            );
+            registry.down(id(100 + n, port), u64::from(n));
+        }
+        assert_eq!(registry.table().len(), capacity);
+        let mark = process(2, 2);
+        let promised = reserve(registry, mark, "pnpm dev", "/src/shop/r0", 10_000);
+        assert_eq!(host(&promised.name), "r0.main.shop.localhost");
+        assert!(promised.reclaimed.is_empty());
+        (mark, promised.name)
+    }
+
+    #[test]
+    fn a_full_table_makes_room_without_the_row_promised_to_a_run() {
+        let mut registry = Registry::new(Table::new());
+        let (mark, promised) = full_of_stopped_rows_the_oldest_promised(&mut registry);
+
+        let other = at(
+            &mut registry,
+            id(9, 7000),
+            on_branch("/src/shop/other", "main"),
+            10_001,
+        );
+        assert!(other.first);
+        let evicted: Vec<String> = other.reclaimed.iter().map(|r| host(&r.entry.name)).collect();
+        assert_eq!(
+            evicted,
+            ["r1.main.shop.localhost"],
+            "the oldest row nobody was promised"
+        );
+
+        let late = reserve(
+            &mut registry,
+            process(3, 3),
+            "vite",
+            "/src/shop/elsewhere",
+            10_002,
+        );
+        let evicted: Vec<String> = late.reclaimed.iter().map(|r| host(&r.entry.name)).collect();
+        assert_eq!(evicted, ["r2.main.shop.localhost"]);
+
+        let came = up_under(&mut registry, id(2, 5999), mark, "/src/shop/r0", 10_003);
+        assert_eq!(came.assigned.name, promised);
+        assert!(!came.assigned.first);
+        assert!(came.assigned.reclaimed.is_empty());
+    }
+
+    #[test]
+    fn a_full_table_of_running_and_promised_rows_has_no_room() {
+        let mut registry = Registry::new(Table::new());
+        let (mark, _) = full_of_stopped_rows_the_oldest_promised(&mut registry);
+        let capacity = registry.table().capacity();
+        for i in 1..capacity {
+            let n = u32::try_from(i).unwrap();
+            let port = u16::try_from(5000 + i).unwrap();
+            up(
+                &mut registry,
+                id(100 + n, port),
+                &format!("/src/shop/r{i}"),
+                20_000,
+            );
+        }
+
+        let refused = registry.up(
+            id(9, 7000),
+            alone(Some(process(9, 9))),
+            placement("/src/shop/other"),
+            upstream(7000),
+            "node".into(),
+            20_001,
+        );
+        assert!(matches!(refused, Err(Full)));
+        assert!(
+            registry
+                .reserve(
+                    process(3, 3),
+                    "vite".into(),
+                    placement("/src/shop/elsewhere"),
+                    20_002
+                )
+                .is_err()
+        );
+        assert!(registry.promised().any(|(held, _)| held == mark));
+        assert_eq!(registry.table().len(), capacity);
+    }
+
+    #[test]
+    fn a_table_with_room_evicts_nothing() {
+        let mut registry = Registry::new(Table::new());
+        up(&mut registry, id(1, 3000), "/src/shop/a", 1);
+        registry.down(id(1, 3000), 1);
+        let next = up(&mut registry, id(2, 3001), "/src/shop/b", 2);
+        assert!(next.reclaimed.is_empty());
+        let promised = reserve(&mut registry, process(3, 3), "vite", "/src/shop/c", 3);
+        assert!(promised.reclaimed.is_empty());
+        assert_eq!(registry.table().len(), 3);
     }
 
     #[test]
@@ -687,8 +804,6 @@ mod tests {
             .unwrap();
         registry.down(id(87372, 8932), 2);
 
-        // The user switches branch and starts it again. The new process
-        // happens to wear the pid the old one had.
         let mut next = Registry::new(Table::from_records(registry.table().records()));
         let started = next
             .up(
@@ -866,7 +981,6 @@ mod tests {
         assert_eq!(host(&one.name), "laravel.main.shop.localhost");
         assert_eq!(host(&two.name), "laravel-2.main.shop.localhost");
 
-        // Whichever opens a socket first, each wears the name it was told.
         let later = up_under(&mut registry, id(22, 5175), second, "/src/shop/laravel", 5);
         let earlier = up_under(&mut registry, id(11, 5174), first, "/src/shop/laravel", 6);
         assert_eq!(later.assigned.name, two.name);
@@ -912,8 +1026,6 @@ mod tests {
         registry.down(id(1, 8001), 2);
         assert_eq!(host(&kept.name), "laravel.main.shop.localhost");
 
-        // Vite's run asks first. Nothing decides which of two terminals the
-        // user starts first, so nothing may turn on it.
         let vite = process(2, 20);
         let php = process(3, 30);
         let vite_told = reserve(&mut registry, vite, "pnpm dev", "/src/shop/laravel", 3);
@@ -1051,7 +1163,6 @@ mod tests {
         let told = reserve(&mut registry, again, "pnpm dev", "/src/shop", 4);
         assert_eq!(told.name, vite.name, "the run borrows the stopped row");
 
-        // Started by hand before the run listens, on the port the row is for.
         let by_hand = up(&mut registry, id(4, 5174), "/src/shop", 5);
         assert_eq!(by_hand.name, vite.name, "the port's own row wins");
         let run = up_under(&mut registry, id(5, 5175), again, "/src/shop", 6).assigned;
@@ -1194,7 +1305,6 @@ mod tests {
         registry.down(id(1, 5173), 3);
         registry.down(id(2, 3000), 3);
 
-        // The API happens to come back first, as in #148 it did.
         let api_again = at(&mut registry, id(3, 3000), moved("/work/shop"), 4);
         let web_again = at(&mut registry, id(4, 5173), moved("/work/shop"), 5);
         assert_eq!(api_again.name, api.name, "the API kept its own URL");
@@ -1285,7 +1395,6 @@ mod tests {
             .reserve(run, "pnpm dev".to_owned(), moved("/work/shop"), 3)
             .unwrap();
 
-        // The sweep of deleted places comes round before the run listens.
         let old = |key: &Key| key.place.worktree.as_deref() == Some(Path::new("/src/shop"));
         assert!(registry.reclaim(old).is_empty());
 
@@ -1316,6 +1425,39 @@ mod tests {
             .unwrap();
         assert_eq!(host(&kept.name), "main.shop.localhost");
         assert_eq!(host(&told.name), "main-2.shop.localhost");
+    }
+
+    #[test]
+    fn a_full_table_does_not_hand_a_promised_name_to_another_run() {
+        let mut registry = Registry::new(Table::new());
+        let first = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 1);
+        for n in 1..registry.table().capacity() {
+            let pid = u32::try_from(n).unwrap() + 100;
+            up(&mut registry, id(pid, 3000), &format!("/src/shop/apps/a{n}"), 2);
+        }
+        let second = registry.reserve(
+            process(2, 20),
+            "pnpm storybook".to_owned(),
+            placement("/src/shop"),
+            3,
+        );
+        assert!(second.is_err() || second.unwrap().name != first.name);
+        assert!(
+            registry
+                .promised()
+                .all(|(_, key)| registry.table().get(key).is_some())
+        );
+    }
+
+    #[test]
+    fn a_row_left_by_a_run_that_moved_is_not_promised_to_another_run() {
+        let mut registry = Registry::new(Table::new());
+        let first = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 1);
+        reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop/apps/web", 2);
+        let second = reserve(&mut registry, process(2, 20), "pnpm dev", "/src/shop", 3);
+        let again = reserve(&mut registry, process(1, 10), "pnpm dev", "/src/shop", 4);
+        assert_eq!(again.name, first.name);
+        assert_ne!(second.name, again.name, "two runs are never told one name");
     }
 
     fn key_at(port: u16) -> Key {

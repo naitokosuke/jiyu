@@ -1,24 +1,3 @@
-//! What the proxy does once instead of once for every request
-//! (requirements: 応答性).
-//!
-//! `tests/latency.rs` measures what the proxy adds to a round trip, and its
-//! verdict has to be a timing, which on a machine with builds running in
-//! other windows means a median rather than the 99th percentile the
-//! requirement names, and nothing at all for the paths whose cost is a TLS
-//! handshake unless the build is optimized (#113).
-//!
-//! What would actually push those timings up, though, is not itself a
-//! timing. It is work that stops being done once and starts being done
-//! every time: a leaf certificate minted per handshake instead of per name,
-//! a session that no longer resumes, a connection to the dev server opened
-//! per request instead of kept. Each of those is a count. A count is the
-//! same on a busy machine as on a quiet one and the same in either build,
-//! so these are ordinary tests that run with the rest and are exact.
-//!
-//! What they do not cover is a change that makes every request slower while
-//! leaving all three counts alone — the measurement is still what watches
-//! for that, and still the only thing that can.
-
 mod common;
 
 use std::collections::BTreeSet;
@@ -111,9 +90,6 @@ async fn a_browser_that_has_been_here_before_resumes_its_session() {
         );
         visit(tls).await;
     }
-    // rustls asks for a certificate once per handshake, whether or not a
-    // resumed one goes on to send it, so this says that each of these
-    // connections shook hands once and not twice.
     assert_eq!(
         setup.asked(),
         TIMES + 1,

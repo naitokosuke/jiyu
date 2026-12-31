@@ -1,28 +1,14 @@
-//! Whether the browser probably turned an answer away by CORS, judged from
-//! the request and the answer as they passed through the proxy (ADR 0037).
-//!
-//! It is an estimate. The proxy sees the headers the browser checks, but
-//! not the check itself, and nothing the browser sent anywhere but jiyu's
-//! names.
-
 use serde::{Deserialize, Serialize};
 
+use crate::name::WORKTREE_LABELS;
 use crate::proxy::origin_host;
 
-/// One exchange as the browser will judge it: the answer's headers are the
-/// ones the browser receives, after anything jiyu changed in them.
 #[derive(Clone, Copy, Debug)]
 pub struct Exchange<'a> {
-    /// The name the request was sent to.
     pub host: &'a str,
-    /// The `Origin` the browser sent, from a page jiyu serves.
     pub origin: &'a str,
-    /// `Sec-Fetch-Mode`, which a browser sends with every request.
     pub mode: Option<&'a str>,
-    /// An `OPTIONS` carrying `Access-Control-Request-Method`.
     pub preflight: bool,
-    /// The request carried a `Cookie`, which a cross-origin request does
-    /// only when the page asked for credentials.
     pub credentials: bool,
     pub status: u16,
     pub allow_origin: Option<&'a str>,
@@ -32,16 +18,12 @@ pub struct Exchange<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
-    /// A preflight answered with a status other than `2xx`.
     PreflightStatus,
-    /// A cross-origin answer allowed no origin.
     NoAllowedOrigin,
-    /// The answer allowed another origin than the page's.
     OtherOrigin,
-    /// `*`, which does not cover a request with credentials.
     Wildcard,
-    /// The page's origin is allowed, but not with credentials.
     NoCredentials,
+    SeveralOrigins,
 }
 
 impl Reason {
@@ -60,21 +42,18 @@ impl Reason {
             Reason::NoCredentials => format!(
                 "the answer allows {origin} but not with cookies (no `Access-Control-Allow-Credentials: true`)"
             ),
+            Reason::SeveralOrigins => format!(
+                "the answer names {origin} among several origins, and the browser accepts only a header that names exactly one"
+            ),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Not a request the browser checks by CORS, or not one that says
-    /// whether the API takes the page's origin.
     Unknown,
     Allowed,
-    Refused {
-        reason: Reason,
-        /// The origins the answer named, other than the page's own.
-        allowed: Vec<String>,
-    },
+    Refused { reason: Reason, allowed: Vec<String> },
 }
 
 pub fn diagnose(exchange: &Exchange) -> Verdict {
@@ -85,9 +64,6 @@ pub fn diagnose(exchange: &Exchange) -> Verdict {
     };
     let cross_origin = origin_host(exchange.origin).as_deref() != Some(exchange.host);
     if !cross_origin {
-        // The browser checks nothing here. What can be seen is an API
-        // behind the dev server refusing the `Origin` passed on to it,
-        // when the refusal names the origin it wanted.
         return match exchange.status {
             200..=399 => Verdict::Allowed,
             _ if !allowed.is_empty() => refused(Reason::OtherOrigin),
@@ -112,12 +88,13 @@ pub fn diagnose(exchange: &Exchange) -> Verdict {
                 Verdict::Allowed
             }
         }
+        Some(list) if list.split(',').any(|origin| origin.trim() == exchange.origin) => {
+            refused(Reason::SeveralOrigins)
+        }
         Some(_) => refused(Reason::OtherOrigin),
     }
 }
 
-/// A list is not valid in the header, but it is what a misconfigured API
-/// sends, and every origin in it is one the API meant to allow.
 fn named_origins(allow_origin: Option<&str>, page: &str) -> Vec<String> {
     allow_origin
         .into_iter()
@@ -128,11 +105,6 @@ fn named_origins(allow_origin: Option<&str>, page: &str) -> Vec<String> {
         .collect()
 }
 
-/// What "the same API" is for one project: the labels of its name in front
-/// of what it shares with the page's name, so that `api.main.shop.localhost`
-/// called from `main.shop.localhost` is `api` in every worktree. A page
-/// calling its own name reaches an API through the dev server, and that is
-/// told by the first segment of the path, such as `/api`.
 pub fn api_of(page_host: &str, host: &str, path: &str) -> String {
     if page_host == host {
         let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
@@ -141,7 +113,8 @@ pub fn api_of(page_host: &str, host: &str, path: &str) -> String {
     let page: Vec<&str> = page_host.rsplit('.').collect();
     let labels: Vec<&str> = host.rsplit('.').collect();
     let shared = page.iter().zip(&labels).take_while(|(a, b)| a == b).count();
-    if shared == labels.len() {
+    let own_worktree = 1 + WORKTREE_LABELS;
+    if shared < own_worktree || shared == labels.len() {
         return host.to_owned();
     }
     labels[shared..]
@@ -152,24 +125,18 @@ pub fn api_of(page_host: &str, host: &str, path: &str) -> String {
         .join(".")
 }
 
-/// The last refusal the proxy saw for one project and API, as `jiyu cors`
-/// shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub project: String,
     pub api: String,
-    /// The name the request went to, and the path without its query.
     pub host: String,
     pub path: String,
     pub method: String,
-    /// The page's origin.
     pub origin: String,
     pub status: u16,
     pub preflight: bool,
     pub reason: Reason,
     pub allowed: Vec<String>,
-    /// Sent to an API's own domain in the browser `jiyu browser` starts
-    /// (ADR 0039), not to one of jiyu's names.
     #[serde(default)]
     pub intercepted: bool,
 }
@@ -179,8 +146,6 @@ impl Refusal {
         (&self.project, &self.api)
     }
 
-    /// The page's own name is the API when the dev server forwards to it,
-    /// so the path that reached it is part of saying which.
     pub fn api_url(&self) -> String {
         if self.api.starts_with('/') {
             format!("https://{}{}", self.host, self.api)
@@ -190,13 +155,8 @@ impl Refusal {
     }
 }
 
-/// How many project and API pairs [`Notified`] remembers; past it, the one
-/// told longest ago goes. The same bound as the URLs kept (requirements:
-/// 規模).
 pub const NOTIFIED_LIMIT: usize = 500;
 
-/// The project and API pairs the user has been told about, so that each is
-/// told once (requirements: CORS の診断と Origin の変換).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notified {
@@ -204,7 +164,6 @@ pub struct Notified {
 }
 
 impl Notified {
-    /// Whether this is the first time, which it then no longer is.
     pub fn first(&mut self, project: &str, api: &str) -> bool {
         if self.told.iter().any(|(p, a)| p == project && a == api) {
             return false;
@@ -330,6 +289,17 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_names_the_page_is_refused_for_naming_several() {
+        assert_eq!(
+            diagnose(&cross(Some("https://main.shop.localhost, http://localhost:3000"))),
+            refused(Reason::SeveralOrigins, &["http://localhost:3000"])
+        );
+        let said = Reason::SeveralOrigins.explain(PAGE, 200);
+        assert!(said.contains(PAGE), "{said}");
+        assert!(said.contains("exactly one"), "{said}");
+    }
+
+    #[test]
     fn the_same_api_in_every_worktree() {
         assert_eq!(
             api_of("main.shop.localhost", "api.main.shop.localhost", "/v1"),
@@ -343,7 +313,10 @@ mod tests {
             api_of("web.main.shop.localhost", "api.main.shop.localhost", "/"),
             "api"
         );
-        assert_eq!(api_of("shop.localhost", "api.shop.localhost", "/"), "api");
+        assert_eq!(
+            api_of("shop.localhost", "api.shop.localhost", "/"),
+            "api.shop.localhost"
+        );
         assert_eq!(
             api_of("main.shop.localhost", "main.shop.localhost", "/api/cart"),
             "/api"
@@ -353,11 +326,33 @@ mod tests {
             api_of("web.main.shop.localhost", "main.shop.localhost", "/"),
             "main.shop.localhost"
         );
-        // An intercepted domain (ADR 0039) is the API by its whole name,
-        // the key `[rewrite."<domain>"]` is read under.
         for page in ["main.shop.localhost", "fix-cart.shop.localhost"] {
             assert_eq!(api_of(page, "api.dev.example.com", "/v1"), "api.dev.example.com");
         }
+    }
+
+    #[test]
+    fn a_bare_label_names_a_server_of_the_page_s_own_worktree_only() {
+        assert_eq!(
+            api_of("main.shop.localhost", "api.main.shop.localhost", "/v1"),
+            "api"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.shop.localhost", "/v1"),
+            "api.shop.localhost"
+        );
+        assert_eq!(
+            api_of("web.fix-cart.shop.localhost", "api.shop.localhost", "/v1"),
+            "api.shop.localhost"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.fix-cart.shop.localhost", "/v1"),
+            "api.fix-cart.shop.localhost"
+        );
+        assert_eq!(
+            api_of("main.shop.localhost", "api.main.blog.localhost", "/v1"),
+            "api.main.blog.localhost"
+        );
     }
 
     #[test]

@@ -125,14 +125,15 @@ Laravel の二つだけ、同じディレクトリで二つの開発サーバー
 既定のポートのままなのは Vite、Astro、Phoenix である
 Nuxt と Next.js の既定の 3000 には Bun がいて、SvelteKit と React Router の既定の 5173 には Vite がいて、Django の既定の 8000 には Python の `http.server` がいる
 Django は FastAPI の 8100 の次を取って 8200 にし、Phoenix は 4000 番台の隣人が Ruby の 4567 だけなので既定のままにした
-理由はそれぞれの設定ファイル（`apps/nuxt/nuxt.config.ts`、`apps/sveltekit/vite.config.js`、`apps/astro/astro.config.mjs`、`apps/react-router/vite.config.js`）に書いてある
+ポートはそれぞれの設定ファイル（`apps/nuxt/nuxt.config.ts`、`apps/sveltekit/vite.config.js`、`apps/astro/astro.config.mjs`、`apps/react-router/vite.config.js`）に書いてある
 Next.js だけ設定ファイルに開発時のポートを書く場所がないため、`apps/nextjs/package.json` の `dev` が `next dev -p 3005` になっている
 
 `apps/nextjs` だけディレクトリ名がフレームワーク名と違う
 pnpm のワークスペースでパッケージ名を `next` にすると、自分の依存の `next` と同じ名前になるためである
 
 HMR を確かめるには、開いたまま次のファイルを書き換える
-どれも「This paragraph is the one to edit when checking HMR.」の段落が、書き換えるためだけに置いてある
+Vite 以外は、どれも「This paragraph is the one to edit when checking HMR.」の段落が、書き換えるためだけに置いてある
+Vite では、`main.js` の `console.log` の行を書き換える
 
 - Vite：`node/apps/web/main.js`
 - Nuxt：`node/apps/nuxt/app.vue`

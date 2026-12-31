@@ -5,9 +5,6 @@ use jiyu_core::health::Item;
 use crate::doctor::{Finding, Fix, State};
 use crate::ssr;
 
-/// A startup file another tool manages is one `--fix` cannot write either,
-/// so for that shell the line to add is said here rather than offered as a
-/// fix that would only say it again (#329).
 pub(super) fn shell_hook_finding(
     home: &std::path::Path,
     files: &ssr::Files,
@@ -35,10 +32,8 @@ fn hook_finding(
     } else if ok {
         format!("set by the hook in {}", names(&installed))
     } else {
-        let mut detail = format!(
-            "{} does not source jiyu's hook, so SSR there does not trust jiyu's CA",
-            names(&missing)
-        );
+        let missing_names: Vec<&str> = missing.iter().map(|s| s.name()).collect();
+        let mut detail = ssr::not_sourced(&missing_names);
         for (shell, target) in &managed {
             let _ = write!(
                 detail,
@@ -53,7 +48,7 @@ fn hook_finding(
         detail
     };
     Finding {
-        title: "SSR trust",
+        title: Item::ShellHook.title(),
         state: state_for(ok, Item::ShellHook),
         detail,
         fix: (missing.len() > managed.len()).then_some(Fix::ShellHook),
@@ -61,20 +56,39 @@ fn hook_finding(
 }
 
 pub(super) fn runtimes_finding(trusted: bool) -> Option<Finding> {
-    let runtimes = ssr::runtimes(trusted);
+    finding_for(&ssr::runtimes(trusted))
+}
+
+fn finding_for(runtimes: &[ssr::Runtime]) -> Option<Finding> {
     if runtimes.is_empty() {
         return None;
     }
     let problems: Vec<&str> = runtimes.iter().filter_map(|r| r.problem.as_deref()).collect();
     Some(if problems.is_empty() {
-        let names: Vec<String> = runtimes
-            .iter()
-            .map(|r| format!("{} {}", r.name, r.version))
-            .collect();
+        let names = |trust_store: bool| {
+            runtimes
+                .iter()
+                .filter(|r| r.trust_store == trust_store)
+                .map(|r| format!("{} {}", r.name, r.version))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let detail = [
+            (names(false), "the CA variables reach them"),
+            (
+                names(true),
+                "no CA variable reaches them; jiyu's CA is in the OS trust store",
+            ),
+        ]
+        .into_iter()
+        .filter(|(names, _)| !names.is_empty())
+        .map(|(names, how)| format!("{names}: {how}"))
+        .collect::<Vec<_>>()
+        .join("; ");
         Finding {
             title: "SSR runtimes",
             state: State::Ok,
-            detail: format!("{}: the CA variables reach them", names.join(", ")),
+            detail,
             fix: None,
         }
     } else {
@@ -111,7 +125,6 @@ mod tests {
         assert!(finding.detail.contains(ssr::MARKER), "{}", finding.detail);
         assert!(finding.detail.contains("store-zshenv"), "{}", finding.detail);
 
-        // A shell whose file jiyu can write keeps the fix, and gets no line.
         std::fs::write(home.path().join(".bashrc"), "").unwrap();
         let finding = hook_finding(
             home.path(),
@@ -121,6 +134,50 @@ mod tests {
         );
         assert_eq!(finding.fix, Some(Fix::ShellHook));
         assert!(!finding.detail.contains("bashrcExtra"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn several_shells_without_the_hook_are_named_with_a_plural_verb() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Bash, ssr::Shell::Fish],
+            &state_for,
+        );
+        assert_eq!(
+            finding.detail,
+            "bash, fish do not source jiyu's hook, so SSR there does not trust jiyu's CA"
+        );
+    }
+
+    #[test]
+    fn a_runtime_that_reads_only_the_trust_store_is_not_said_to_get_the_variables() {
+        let runtime = |name, version: &str, trust_store| ssr::Runtime {
+            name,
+            version: version.to_owned(),
+            problem: None,
+            trust_store,
+        };
+        let finding = finding_for(&[
+            runtime("Bun", "1.3.2", false),
+            runtime("Go", "1.26.7", true),
+            runtime("Java", "openjdk 21", true),
+        ])
+        .unwrap();
+        assert_eq!(finding.state, State::Ok);
+        assert_eq!(
+            finding.detail,
+            "Bun 1.3.2: the CA variables reach them; \
+             Go 1.26.7, Java openjdk 21: no CA variable reaches them; jiyu's CA is in the OS trust store"
+        );
+
+        let finding = finding_for(&[runtime("Bun", "1.3.2", false)]).unwrap();
+        assert_eq!(finding.detail, "Bun 1.3.2: the CA variables reach them");
+        assert_eq!(finding_for(&[]), None);
     }
 
     #[test]
@@ -134,5 +191,42 @@ mod tests {
             finding.detail,
             "no zsh, bash, or fish setup found; use `jiyu run` or `jiyu ca-env`"
         );
+    }
+
+    #[test]
+    fn every_shell_with_the_hook_is_ok_and_one_with_it_is_never_called_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let files = ssr::Files::new(&home.path().join("data"));
+        let state_for = |ok: bool, _: Item| if ok { State::Ok } else { State::Failing };
+        let hooked = format!("{}\n", ssr::MARKER);
+        std::fs::write(home.path().join(".bashrc"), &hooked).unwrap();
+        let fish = ssr::startup_file(home.path(), ssr::Shell::Fish);
+        std::fs::create_dir_all(fish.parent().unwrap()).unwrap();
+        std::fs::write(&fish, &hooked).unwrap();
+
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Bash, ssr::Shell::Fish],
+            &state_for,
+        );
+        assert_eq!(finding.state, State::Ok);
+        assert_eq!(finding.detail, "set by the hook in bash, fish");
+        assert_eq!(finding.fix, None);
+
+        std::fs::write(home.path().join(".bashrc"), "").unwrap();
+        let finding = hook_finding(
+            home.path(),
+            &files,
+            &[ssr::Shell::Fish, ssr::Shell::Bash],
+            &state_for,
+        );
+        assert_eq!(finding.state, State::Failing);
+        assert!(
+            finding.detail.starts_with("bash does not source"),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("fish"), "{}", finding.detail);
     }
 }

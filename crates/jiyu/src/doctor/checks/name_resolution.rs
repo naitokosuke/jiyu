@@ -1,38 +1,21 @@
+use jiyu_core::health::Item;
 use std::collections::BTreeSet;
-use std::net::ToSocketAddrs;
+use std::net::{SocketAddr, ToSocketAddrs};
 
 use crate::doctor::{Finding, Fix, State};
 use crate::tld::Tld;
 
-/// Whether a name under `tld` resolves to loopback on this machine.
-///
-/// This asks the question rather than the OS's version, which is the only
-/// way to get it right: `*.localhost` is resolved natively by macOS 26 and
-/// later and by a Linux with systemd-resolved, by jiyu's own DNS where a
-/// resolver file points at it, and by nothing at all elsewhere. A version
-/// test would answer for the first case and be wrong the moment anything
-/// moves (ADR 0003).
-///
-/// It goes through `getaddrinfo`, which is what Safari, curl, and every
-/// SSR runtime use; the browsers that resolve `.localhost` in their own
-/// code are not asked and do not need to be.
 pub fn resolves(tld: &str) -> bool {
     let resolved: Vec<_> = (format!("jiyu-doctor.{tld}"), 443)
         .to_socket_addrs()
         .map_or_default(std::iter::Iterator::collect);
-    !resolved.is_empty() && resolved.iter().all(|a| a.ip().is_loopback())
+    this_machine_alone(&resolved)
 }
 
-/// Whether the names jiyu hands out resolve, and what jiyu can do about it
-/// when they do not (ADR 0003).
-///
-/// Where the machine does not resolve them by itself, the way out is a
-/// resolver file pointing at jiyu's own DNS, which `--fix` can write. That
-/// is a macOS path: `/etc/resolver` is where macOS looks and there is no
-/// equivalent elsewhere, so on Linux this line says what would make the
-/// names work rather than offering a fix jiyu does not have.
-///
-/// `assigned` is every name jiyu has given out, when the daemon answered.
+fn this_machine_alone(addrs: &[SocketAddr]) -> bool {
+    !addrs.is_empty() && addrs.iter().all(|addr| addr.ip().is_loopback())
+}
+
 pub fn name_resolution(tld: Tld, declined: bool, assigned: Option<&BTreeSet<String>>) -> Finding {
     let ours = jiyu_platform::resolver::points_at(tld.as_str(), crate::daemon::dns::PORT);
     let registered = jiyu_platform::hosts::HostsFile::system()
@@ -43,14 +26,6 @@ pub fn name_resolution(tld: Tld, declined: bool, assigned: Option<&BTreeSet<Stri
     name_resolution_finding(tld, resolves(tld.as_str()), ours, declined, lacking.as_deref())
 }
 
-/// The line itself, given what the machine answers. Split out because the
-/// machine jiyu is developed on resolves these names natively, so the
-/// failing half of this — the half the whole feature is for — would
-/// otherwise be reachable by no test here.
-///
-/// `jiyu hosts add` is named only where the other two ways have nothing
-/// left to offer: on an OS without `/etc/resolver`, and where the user
-/// turned the resolver file down (ADR 0003).
 pub(super) fn name_resolution_finding(
     tld: Tld,
     resolves: bool,
@@ -61,11 +36,8 @@ pub(super) fn name_resolution_finding(
     let helper = jiyu_platform::resolver::path(tld.as_str());
     if resolves {
         return Finding {
-            title: "Name resolution",
+            title: Item::NameResolution.title(),
             state: State::Ok,
-            // Two facts rather than one cause: with the file in place the
-            // names would also resolve on a machine that does it natively,
-            // and which of the two answered is not something this can see.
             detail: if ours {
                 format!(
                     "*.{tld} resolves to loopback, and {} sends those names to jiyu's own DNS",
@@ -80,7 +52,7 @@ pub(super) fn name_resolution_finding(
     match lacking {
         Some([]) => {
             return Finding {
-                title: "Name resolution",
+                title: Item::NameResolution.title(),
                 state: State::Ok,
                 detail: format!(
                     "*.{tld} does not resolve to loopback by itself, and {} has every name jiyu \
@@ -92,7 +64,7 @@ pub(super) fn name_resolution_finding(
         }
         Some(lacking) => {
             return Finding {
-                title: "Name resolution",
+                title: Item::NameResolution.title(),
                 state: State::Failing,
                 detail: crate::hosts::lacking_cause(tld, lacking),
                 fix: None,
@@ -106,7 +78,7 @@ pub(super) fn name_resolution_finding(
     );
     if !jiyu_platform::resolver::is_supported() {
         return Finding {
-            title: "Name resolution",
+            title: Item::NameResolution.title(),
             state: State::Failing,
             detail: if tld.browsers_resolve() {
                 format!(
@@ -120,10 +92,6 @@ pub(super) fn name_resolution_finding(
             fix: None,
         };
     }
-    // The file is there and the names still do not resolve, which means
-    // jiyu's DNS is not answering: the daemon takes it up at its start,
-    // and it was started before the file was written, or not at all. Both
-    // are mended by the restart `--fix` does anyway.
     let detail = if ours {
         format!(
             "{lost}; {} points at jiyu's DNS, which is not answering, so the daemon has to be \
@@ -140,7 +108,7 @@ pub(super) fn name_resolution_finding(
         format!("{lost}; {} would send them to jiyu's own DNS", helper.display())
     };
     Finding {
-        title: "Name resolution",
+        title: Item::NameResolution.title(),
         state: if declined { State::Declined } else { State::Failing },
         detail,
         fix: Some(Fix::NameResolution),
@@ -150,6 +118,17 @@ pub(super) fn name_resolution_finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_resolve_only_when_every_address_is_this_machine() {
+        let addrs = |ips: &[&str]| -> Vec<SocketAddr> {
+            let addr = |ip: &&str| SocketAddr::new(ip.parse().unwrap(), 443);
+            ips.iter().map(addr).collect()
+        };
+        assert!(this_machine_alone(&addrs(&["127.0.0.1", "::1"])));
+        assert!(!this_machine_alone(&addrs(&["127.0.0.1", "192.0.2.1"])));
+        assert!(!this_machine_alone(&[]));
+    }
 
     #[test]
     fn a_machine_that_cannot_resolve_the_names_is_offered_the_resolver_file() {
@@ -165,9 +144,6 @@ mod tests {
             );
             assert!(crate::doctor::report(&[finding]).contains("fix: jiyu doctor --fix"));
         } else {
-            // There is no /etc/resolver to write, so the line says what
-            // would make the names work rather than offering a fix jiyu
-            // does not have.
             assert_eq!(finding.fix, None);
             assert!(finding.detail.contains("systemd-resolved"), "{}", finding.detail);
         }
@@ -181,8 +157,6 @@ mod tests {
         assert!(finding.detail.contains("not answering"), "{}", finding.detail);
         assert_eq!(finding.fix, Some(Fix::NameResolution));
 
-        // Turned down in `jiyu init`: the user's choice, not a failure,
-        // and `--fix` asks before turning it on (requirements: 縮退と修復).
         let declined = name_resolution_finding(Tld::LOCALHOST, false, false, true, None);
         assert_eq!(declined.state, State::Declined);
         assert!(crate::doctor::report(&[declined]).contains("you turned this down"));
@@ -208,8 +182,6 @@ mod tests {
     fn the_hosts_file_is_named_only_where_the_other_ways_have_failed() {
         let hosts = "`jiyu hosts add`";
 
-        // Names that resolve, or, where there is /etc/resolver, a resolver
-        // file still to write or to wake.
         let supported = jiyu_platform::resolver::is_supported();
         for (resolves, ours) in [(true, false), (true, true), (false, true), (false, false)] {
             let finding = name_resolution_finding(Tld::LOCALHOST, resolves, ours, false, None);
@@ -221,16 +193,13 @@ mod tests {
             );
         }
 
-        // The resolver file turned down: what is left is the hosts file.
         let declined = name_resolution_finding(Tld::LOCALHOST, false, false, true, None);
         assert!(declined.detail.contains(hosts), "{}", declined.detail);
 
-        // jiyu's lines are there and hold every name.
         let covered = name_resolution_finding(Tld::LOCALHOST, false, false, true, Some(&[]));
         assert_eq!(covered.state, State::Ok);
         assert!(covered.detail.contains("/etc/hosts"), "{}", covered.detail);
 
-        // A name given out since the last `jiyu hosts add`.
         let lacking = ["new.shop.localhost".to_owned()];
         let behind = name_resolution_finding(Tld::LOCALHOST, false, false, false, Some(&lacking));
         assert_eq!(behind.state, State::Failing);

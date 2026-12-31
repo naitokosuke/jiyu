@@ -13,6 +13,7 @@
 * [デーモン常駐](daemon.md)
 * [SSR ランタイムの CA 環境変数](ssr-ca-env.md)
 * [デスクトップ通知](desktop-notifications.md)
+* [OS の API とコマンドの使い方](os-interfaces.md)
 * [設定ファイルと crate](config-files.md)
 * [競合と差別化](prior-art.md)
 * [競合の実装](competitor-implementations.md)

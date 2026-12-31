@@ -1,11 +1,4 @@
-//! Pinning the `Origin` a project's dev servers present to their upstream.
-//!
-//! A dev API that only accepts one origin rejects requests from
-//! `https://<branch>.<project>.localhost`, because that is not the origin it
-//! was told to expect. Where the API cannot be changed, jiyu presents the
-//! origin it wants and puts the browser's own origin back in the answer, so
-//! that CORS still works in the browser.
-
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -15,9 +8,6 @@ use serde::{Deserialize, Serialize};
 pub struct Rewrite {
     pub origin: Option<String>,
     pub referer: Option<String>,
-    /// Anything else the user wrote in this table, so that a misspelled
-    /// `origin` is named rather than taking the rest of the config file
-    /// down with it ([`crate::unknown`]).
     #[serde(flatten)]
     pub unknown: crate::unknown::Unknown,
 }
@@ -28,12 +18,6 @@ impl Rewrite {
     }
 }
 
-/// Every project's rewrite, by project name — the last label of the host
-/// before the TLD, which is the repository name (ADR 0017).
-///
-/// One entry covers every worktree of the project: `shop` matches
-/// `shop.localhost`, `fix-cart.shop.localhost`, and
-/// `api.fix-cart.shop.localhost` alike.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rewrites {
     by_project: BTreeMap<String, Rewrite>,
@@ -64,17 +48,10 @@ impl Rewrites {
     }
 }
 
-/// What an approved project config sets for the requests to one of its dev
-/// servers, by the API as `jiyu cors` names it ([`crate::cors::api_of`];
-/// ADR 0038).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Approved {
     pub rewrites: BTreeMap<String, Rewrite>,
-    /// The APIs jiyu allows the pages it serves by CORS for, answering
-    /// their preflights.
     pub allow_cors: Vec<String>,
-    /// The upstream each path prefix of the names goes to in place of the
-    /// dev server ([`crate::forward`]; ADR 0041).
     pub forwards: BTreeMap<String, String>,
 }
 
@@ -86,9 +63,6 @@ impl Approved {
     }
 }
 
-/// Every running name whose project config is approved and sets something,
-/// by the name. By the name and not the project, as [`Rewrites`] is,
-/// because each worktree has its own config file and its own approval.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApprovedByHost {
     by_host: BTreeMap<String, Approved>,
@@ -109,10 +83,10 @@ impl ApprovedByHost {
             .filter(|rewrite| !rewrite.is_empty())
     }
 
-    /// Where a request to `host` for `path_and_query` goes, when the config
-    /// sends its path elsewhere than the dev server.
     pub fn forward(&self, host: &str, path_and_query: &str) -> Option<crate::forward::Forward<'_>> {
-        crate::forward::target(&self.by_host.get(host)?.forwards, path_and_query)
+        with_own_config(&self.by_host, host, |approved| {
+            crate::forward::target(&approved.forwards, path_and_query)
+        })
     }
 
     pub fn allows_cors(&self, host: &str, api: &str) -> bool {
@@ -122,11 +96,50 @@ impl ApprovedByHost {
     }
 }
 
+fn with_own_config<'a, K, Q, V, T>(
+    by_host: &'a BTreeMap<K, V>,
+    host: &Q,
+    then: impl FnOnce(&'a V) -> Option<T>,
+) -> Option<T>
+where
+    K: Borrow<Q> + Ord,
+    Q: Ord + ?Sized,
+{
+    then(by_host.get(host)?)
+}
+
 pub fn project_of(host: &str) -> Option<&str> {
     let host = host.split(':').next()?;
     let mut labels = host.rsplit('.');
     let _tld = labels.next()?;
     labels.next().filter(|label| !label.is_empty())
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    const HOSTS: [u8; 3] = [1, 2, 3];
+
+    #[kani::proof]
+    fn a_name_is_handed_only_its_own_config() {
+        let configs: [u8; 2] = kani::any();
+        let mut by_host = BTreeMap::new();
+        for (host, config) in HOSTS.iter().zip(configs) {
+            by_host.insert(*host, config);
+        }
+        let asked: usize = kani::any();
+        kani::assume(asked < HOSTS.len());
+        let mut handed = None;
+
+        let sent = with_own_config(&by_host, &HOSTS[asked], |config| {
+            handed = Some(*config);
+            Some(*config)
+        });
+
+        assert!(handed == configs.get(asked).copied());
+        assert!(sent == handed);
+    }
 }
 
 #[cfg(test)]

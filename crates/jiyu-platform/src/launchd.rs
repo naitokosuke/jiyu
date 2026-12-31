@@ -1,15 +1,6 @@
-//! Receiving listening sockets that launchd bound for the daemon (ADR 0006).
-//!
-//! A user `LaunchAgent` with a `Sockets` entry gets loopback ports 80 and 443
-//! without sudo: launchd binds them and hands the descriptors over. This was
-//! confirmed on macOS 27.0 (docs/tech-notes/verification-2026-09.md).
-
 use std::io;
 use std::net::TcpListener;
 
-/// Takes the sockets launchd bound under `name` in the job's `Sockets`
-/// dictionary. Returns no sockets when the process was not started by
-/// launchd or the job has no such entry, so the caller can bind its own.
 #[cfg(target_os = "macos")]
 pub fn activate_sockets(name: &str) -> io::Result<Vec<TcpListener>> {
     use std::ffi::CString;
@@ -27,7 +18,6 @@ pub fn activate_sockets(name: &str) -> io::Result<Vec<TcpListener>> {
     let err = unsafe { launch_activate_socket(name.as_ptr(), &raw mut fds, &raw mut count) };
     match err {
         0 => {}
-        // Not a launchd job, or no socket of this name.
         libc::ESRCH | libc::ENOENT => return Ok(Vec::new()),
         other => return Err(io::Error::from_raw_os_error(other)),
     }

@@ -1,7 +1,4 @@
 #!/bin/sh
-# Checks whether a user LaunchAgent can receive 127.0.0.1:<port> from launchd
-# without sudo (docs/tech-notes/implementation-checks.md, ADR 0006).
-# Registers a temporary agent, probes it, and always removes it again.
 set -eu
 
 PORT="${1:-80}"

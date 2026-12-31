@@ -30,7 +30,8 @@ Linux で特権ポートを取得する方法は 4 つあり、いずれにも�
 * nftables の redirect は、ルールの設置時に root が必要です。localhost 宛の通信には、OUTPUT チェーンに別のルールが必要です。
 * systemd の socket activation は、system 側のユニットであれば取得できます。設置時に一度だけ root が必要で、更新にも耐えます。`systemctl --user` では特権ポートを bind できません。
 
-jiyu は、system 側の socket unit を第一候補、setcap を第二候補とします。
+jiyu は、jiyu が持つ自分の複製に setcap で capability を付け、systemd の利用者のサービスとして動かします ([ADR 0049](../adr/0049-linux-standard-ports.md))。
+system 側の socket unit は、ソケットを利用者のサービスへ渡せず、デーモンの起動と停止と取り除きのたびに root を必要とするため採りません。
 
 * https://docs.kernel.org/networking/ip-sysctl.html
 * https://man7.org/linux/man-pages/man7/capabilities.7.html

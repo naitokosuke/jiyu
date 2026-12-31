@@ -1,11 +1,3 @@
-//! Properties of `candidate::sort` over any set of listening sockets.
-//!
-//! The examples beside `sort` show one case each; these hold the rules the
-//! detector relies on for every input: no listener is lost or listed twice,
-//! a candidate always has an address to connect to (`Candidate::connect_addr`
-//! expects one), and the daemon's own listener on a port it holds is never
-//! reported beside the reservation (#292).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -20,10 +12,11 @@ const DAEMON: u32 = 10;
 const PIDS: [u32; 4] = [DAEMON, 1, 2, 3];
 const PORTS: [u16; 5] = [80, 443, 3000, 5173, 54952];
 const NAMES: [&str; 3] = ["jiyu", "node", "postgres"];
-const ADDRS: [IpAddr; 3] = [
+const ADDRS: [IpAddr; 4] = [
     IpAddr::V4(Ipv4Addr::LOCALHOST),
     IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     IpAddr::V6(Ipv6Addr::LOCALHOST),
+    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
 ];
 
 fn any_socket() -> impl Strategy<Value = ListeningSocket> {
@@ -101,8 +94,6 @@ proptest! {
                 .map(|s| s.addr.ip())
                 .collect();
             prop_assert_eq!(&candidate.addrs, &addrs);
-            // An unspecified address answers on loopback too, which is where
-            // `connect_address` sends it.
             let to = candidate.connect_addr();
             let answers = addrs.iter().any(|&ip| {
                 ip == to.ip() || (ip.is_unspecified() && to.ip().is_loopback() && ip.is_ipv4() == to.is_ipv4())
