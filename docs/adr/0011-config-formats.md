@@ -15,7 +15,7 @@ TOML と JSON をサポートします。
 YAML は、要望に応じて追加する可能性があります。
 PKL は対象外とします。
 
-設定ディレクトリは、etcetera の XDG strategy に従います。
+設定ディレクトリは、XDG Base Directory の規則に従います。
 
 ファイル名と探す順は、次のとおりとします。
 
