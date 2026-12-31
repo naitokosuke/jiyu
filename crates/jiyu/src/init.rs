@@ -21,6 +21,8 @@ use crate::{ca, cli, client, notifications, ssr};
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
+const FIRST_LOOK: Duration = Duration::from_secs(3);
+
 pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
     let ask = Asker::new(assume_yes);
     println!("jiyu init sets up this machine once. Each step asks first; press Enter to accept.\n");
@@ -97,9 +99,11 @@ pub async fn init(assume_yes: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    let started = Instant::now();
     let notifies = notifications_step(&ask).await?;
 
     println!();
+    tokio::time::sleep(FIRST_LOOK.saturating_sub(started.elapsed())).await;
     match client::servers(&socket).await {
         Ok(servers) if !servers.running.is_empty() => {
             println!("Dev servers already running got these URLs:");
