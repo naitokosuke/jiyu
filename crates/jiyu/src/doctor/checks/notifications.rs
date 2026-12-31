@@ -4,7 +4,6 @@ use jiyu_platform::notify::Permission;
 use crate::doctor::{Finding, Fix, State};
 use crate::notifications;
 
-/// Asked through jiyu.app, so it is right even when the daemon is not running.
 pub(super) fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> Finding {
     let (ok, detail, fix) = match notifications::query(false) {
         Ok(Some(Permission::Allowed)) => (
@@ -30,7 +29,7 @@ pub(super) fn notifications_finding(state_for: impl Fn(bool, Item) -> State) -> 
         Err(err) => (false, format!("checking failed: {err:#}"), None),
     };
     Finding {
-        title: "Notifications",
+        title: Item::Notifications.title(),
         state: state_for(ok, Item::Notifications),
         detail,
         fix,

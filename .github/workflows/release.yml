@@ -23,7 +23,7 @@ jobs:
           rustflags: ""
           target: aarch64-apple-darwin
           cache: false
-      - uses: taiki-e/install-action@v2.91.4
+      - uses: taiki-e/install-action@v2.91.7
         with:
           tool: cargo-cyclonedx
       - name: The tag names the workspace's version

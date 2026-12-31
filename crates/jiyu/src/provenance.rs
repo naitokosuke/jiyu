@@ -18,7 +18,7 @@ pub fn signer(tag: &str) -> String {
 }
 
 pub fn verify(tag: &str, archive: &[u8], bundle: &[u8]) -> anyhow::Result<()> {
-    verify_digest(tag, &crate::approval::digest(archive), bundle)
+    verify_digest(tag, &jiyu_pki::outbound::sha256_hex(archive), bundle)
 }
 
 fn verify_digest(tag: &str, digest: &str, bundle: &[u8]) -> anyhow::Result<()> {
@@ -175,8 +175,8 @@ pub fn check_statement(tag: &str, statement: &Statement, digest: &str) -> anyhow
 
 #[cfg(test)]
 mod tests {
+    use sigstore_verify::SignedContent;
     use sigstore_verify::types::encoding::PayloadBytes;
-    use sigstore_verify::{SignedContent, TimestampError};
 
     use super::*;
 
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn the_statement_must_name_only_the_archive_with_its_digest() {
-        let digest = crate::approval::digest(b"jiyu");
+        let digest = jiyu_pki::outbound::sha256_hex(b"jiyu");
         check_statement(TAG, &statement(PREDICATE_TYPE, &[(ARCHIVE, &digest)]), &digest).unwrap();
         let zeros = "0".repeat(64);
         refused(
@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn the_real_v020_bundle_without_its_log_entry_has_no_trusted_signing_time() {
+    fn the_real_v020_bundle_without_its_log_entry_has_no_inclusion_proof() {
         let err = refused_by_sigstore(verify_digest(
             "v0.2.0",
             V020_DIGEST,
@@ -445,7 +445,10 @@ mod tests {
         ));
 
         assert!(
-            matches!(err, Error::Timestamp(TimestampError::NoVerifiedTimestamp(_))),
+            matches!(
+                err,
+                Error::Bundle(sigstore_verify::bundle::Error::MissingInclusionProof(_))
+            ),
             "{err:?}"
         );
     }
@@ -536,8 +539,8 @@ mod properties {
             named in prop::collection::vec(any::<u8>(), 0..32),
             downloaded in prop::collection::vec(any::<u8>(), 0..32),
         ) {
-            let named = crate::approval::digest(&named);
-            let downloaded = crate::approval::digest(&downloaded);
+            let named = jiyu_pki::outbound::sha256_hex(&named);
+            let downloaded = jiyu_pki::outbound::sha256_hex(&downloaded);
             let statement: Statement = serde_json::from_value(serde_json::json!({
                 "_type": "https://in-toto.io/Statement/v1",
                 "subject": [{ "name": ARCHIVE, "digest": { "sha256": named } }],

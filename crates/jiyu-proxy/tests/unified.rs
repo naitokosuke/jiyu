@@ -1,6 +1,3 @@
-//! The unified origin's two-way conversion on the path route, with two
-//! worktrees using one API at once (ADR 0008, ADR 0035).
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -21,12 +18,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 const UNIFIED: &str = "http://localhost:3000";
 const WORKTREES: [&str; 2] = ["main.shop.localhost", "fix-cart.shop.localhost"];
+const OTHER_PROJECT: &str = "main.blog.localhost";
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// A deployed dev API whose allow-list names the unified origin alone, as
-/// both worktrees' dev servers pass `/api` on to it. It answers with what
-/// it was shown, so a test can tell whose request it saw.
 async fn api() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -88,6 +83,7 @@ async fn proxy(api: SocketAddr) -> SocketAddr {
     };
     let routes: Routes = WORKTREES
         .iter()
+        .chain([&OTHER_PROJECT])
         .map(|host| ((*host).to_owned(), Route::Running { upstream, pid: 1 }))
         .collect();
     let proxy = Proxy::new(shared(routes));
@@ -272,5 +268,29 @@ async fn the_app_s_own_paths_and_other_sites_are_left_as_they_are() {
         read(send(proxy, unreferred).await).await.status,
         StatusCode::FORBIDDEN,
         "nor does a request from another site that names no page"
+    );
+}
+
+#[tokio::test]
+async fn a_page_of_another_project_is_not_given_the_unified_origin() {
+    let proxy = proxy(api().await).await;
+    let other = to(WORKTREES[0], Method::POST, "/api/cart")
+        .header(ORIGIN, format!("https://{OTHER_PROJECT}"))
+        .header(REFERER, format!("https://{OTHER_PROJECT}/"))
+        .body(Empty::new())
+        .unwrap();
+    let answer = read(send(proxy, other).await).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert_eq!(answer.allow_origin, None);
+
+    let own = to(WORKTREES[0], Method::POST, "/api/cart")
+        .header(ORIGIN, format!("https://{}", WORKTREES[1]))
+        .body(Empty::new())
+        .unwrap();
+    let answer = read(send(proxy, own).await).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.allow_origin.as_deref(),
+        Some(format!("https://{}", WORKTREES[1]).as_str())
     );
 }

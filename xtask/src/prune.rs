@@ -1,17 +1,3 @@
-//! `cargo xtask prune-worktrees`: removes the worktrees whose branches have
-//! been merged (#307).
-//!
-//! An agent's worktree outlives its pull request: Claude Code removes one
-//! only when it is left unchanged, and each keeps its own `target/`, which
-//! runs to gigabytes. Merged is read two ways, because most branches here
-//! are squash-merged, which leaves the branch's own commits out of main:
-//! the branch is an ancestor of `origin/main`, or GitHub has a merged pull
-//! request from it.
-//!
-//! What is not certain is left alone: a locked worktree, one with changes
-//! or untracked files (`git worktree remove` without `--force` refuses
-//! those itself), one on a detached HEAD, and the checkout this runs from.
-
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,7 +23,6 @@ fn prune(git_command: &dyn Fn() -> Command, github: &dyn Fn(&str) -> Option<Vec<
     let here = git(&["rev-parse", "--show-toplevel"]).map_or_default(|top| PathBuf::from(top.trim()));
     let mut removed = 0;
     let mut failed = false;
-    // The first entry is the main checkout, which is never removed.
     for worktree in parse(&listing).into_iter().skip(1) {
         let shown = worktree.path.display();
         if worktree.locked {
@@ -111,7 +96,6 @@ fn parse(listing: &str) -> Vec<Worktree> {
         .collect()
 }
 
-/// `None` when it could not be told, which leaves the worktree alone.
 fn merged(
     git_command: &dyn Fn() -> Command,
     github: &dyn Fn(&str) -> Option<Vec<String>>,

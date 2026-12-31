@@ -195,7 +195,7 @@ miri は nightly にしか付属しません。
 ### 今は検査するものが無い
 
 通った 35 本は、どれも `unsafe` を通りません。
-`listen.rs` で miri が実際に解釈したのは、`parse_proc_args` のような、カーネルの答えを `&[u8]` として読む安全なコードだけです。
+`listen/macos.rs` で miri が実際に解釈したのは、`parse_proc_args` のような、カーネルの答えを `&[u8]` として読む安全なコードだけです。
 `unsafe` を持つ側は、どれも外部関数の手前で停止します。
 該当するのは、`sysctl` と `proc_pidinfo` の呼び出し、`mach_host_self`、objc のメッセージ送信、`mmap` した領域への書き込みです。
 
@@ -547,7 +547,7 @@ hyper に触れる側は、ヘッダーを文字列にしてここに渡し、�
 
 | ファイル | 生存 | 中身 |
 | --- | --- | --- |
-| `listen.rs` | 46 | ほとんどが `mod macos` の syscall の包み |
+| `listen/` | 46 | ほとんどが `listen/macos.rs` の syscall の包み |
 | `notify.rs` | 23 | 通知の送出 |
 | `trust.rs` | 21 | `security(1)` の呼び出し |
 | `service.rs` | 16 | `launchctl` の呼び出し |
@@ -660,6 +660,23 @@ cargo-mutants は、基準の実行時間から上限を自動で決めます。
 
 一つの変異がワークスペース全体のテストを一度回すため、crate 全体を回す定期実行は一時間では終わりません。
 そこで、`timeout-minutes` を 180 にしました。
+
+## 手元の `cargo xtask mutants`
+
+`cargo xtask mutants` は、PR の `mutants` ジョブと同じ変異を、push の前に手元で試します。
+比べる相手は `origin/main` で、ジョブが `origin/<base>` を読むのに合わせて、リモートの写しを読みます。
+そのため、先に `git fetch` します。
+差分は、ブランチが分かれた点から作業ツリーまでとし、コミットしていない変更も含めます。
+cargo-mutants は見つけたファイルと合わない差分を拒み、このコマンドはコミットの前にも使うためです。
+差分が `crates/jiyu-core` に触れていなければ、何もしません。
+ジョブもこのパスでだけ動き、変異は `jiyu-core` のものだけだからです。
+
+試し方はジョブと同じ二段です。
+まず `jiyu-core` 自身のテストで試し、捕まえられなかった変異だけを `--iterate --test-workspace=true --timeout 120` でワークスペース全体のテストにかけます。
+cargo-mutants の終了コードは、2 が生存、3 が時間切れです。
+ワークスペース全体のテストでの時間切れは、捕まえたものと数えます。
+その変異では、テストが通ることがないためです。
+二段目で生存した変異は、終了コードではなく `mutants.out/missed.txt` から読みます。
 
 ## 出典
 

@@ -1,10 +1,3 @@
-//! Desktop notifications whose click copies text to the clipboard
-//! (requirements: URL の受け取り方; ADR 0019).
-//!
-//! On macOS they go through `UNUserNotificationCenter`, which only works in a
-//! process started from jiyu's app bundle: anywhere else it aborts the
-//! process. Every entry point checks [`available`] first.
-
 use std::io;
 use std::time::Duration;
 
@@ -47,8 +40,6 @@ mod macos {
 
     const COPY_KEY: &str = "copy";
 
-    /// Whether this process runs from jiyu's app bundle, where the
-    /// notification center can be used.
     pub fn available() -> bool {
         NSBundle::mainBundle()
             .bundleIdentifier()
@@ -80,15 +71,10 @@ mod macos {
         Ok(match status {
             UNAuthorizationStatus::NotDetermined => Permission::NotDetermined,
             UNAuthorizationStatus::Denied => Permission::Denied,
-            // Provisional and ephemeral permissions also deliver.
             _ => Permission::Allowed,
         })
     }
 
-    /// Asks the user to allow notifications. macOS asks only once; after
-    /// that it answers with the user's earlier choice.
-    ///
-    /// Returns `None` if the user has not answered within `wait`.
     pub fn request_permission(wait: Duration) -> io::Result<Option<bool>> {
         let center = center()?;
         let (tx, rx) = mpsc::channel();
@@ -112,8 +98,6 @@ mod macos {
         }
     }
 
-    /// Posts a notification. Clicking it copies `copy` to the clipboard,
-    /// once [`handle_clicks`] has been called in this process.
     pub fn send(title: &str, body: &str, copy: &str) -> io::Result<()> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -159,8 +143,6 @@ mod macos {
         }
     }
 
-    /// Makes clicks on jiyu's notifications copy their text, calling
-    /// `on_copy` with it. Call once, before sending.
     pub fn handle_clicks(on_copy: fn(&str)) -> io::Result<()> {
         static DELEGATE: OnceLock<usize> = OnceLock::new();
 
@@ -168,21 +150,15 @@ mod macos {
         DELEGATE.get_or_init(|| {
             let delegate = Delegate::new(on_copy);
             center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            // The center holds its delegate weakly; keep ours for the
-            // life of the process.
             Retained::into_raw(delegate) as usize
         });
         Ok(())
     }
 
     unsafe extern "C" {
-        /// `dispatch_main` from libdispatch, which every macOS process
-        /// links through libSystem. One function is not worth a crate.
         fn dispatch_main() -> !;
     }
 
-    /// Runs the main dispatch queue on this thread, forever. The
-    /// notification center may deliver clicks there.
     pub fn run_main_queue() -> ! {
         // SAFETY: the call never returns and has no arguments to get wrong.
         unsafe { dispatch_main() }
@@ -241,8 +217,6 @@ mod macos {
                 _notification: &UNNotification,
                 completion_handler: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
             ) {
-                // jiyu has no window, so show the banner even when macOS
-                // counts it as the frontmost app.
                 completion_handler.call((
                     UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List,
                 ));

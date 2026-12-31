@@ -1,17 +1,3 @@
-//! The core: the only owner of the daemon's state (docs/design/README.md).
-//!
-//! It handles one message at a time, so decisions that look at the whole
-//! table (numbered suffixes, reclaiming) never race. One step is a function
-//! of the state and the message: it touches nothing outside itself and
-//! returns what it decided as values ([`Effects`]), which the loop around
-//! it — `jiyu::daemon::state`, the only part that holds a channel, a clock
-//! or the OS — carries out.
-//!
-//! The one question the step asks of the world is whether a process is
-//! still the one wearing its pid, and it receives the answer as
-//! [`State::new`]'s `alive`, the way the name table receives a place's
-//! existence.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -26,17 +12,14 @@ use crate::table::{Key, Process, Record};
 use crate::tld::Tld;
 use crate::view::{
     Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
+    Whose,
 };
 
 #[derive(Debug)]
 pub enum Msg {
     Up {
         id: ServerId,
-        /// Boxed because it is far the largest thing said to the core, and
-        /// every message in the channel is as big as the largest.
         seen: Box<Seen>,
-        /// False for servers already running when the daemon started; their
-        /// URLs are listed, not announced (ADR 0018).
         announce: bool,
     },
     Down {
@@ -46,6 +29,7 @@ pub enum Msg {
         id: ServerId,
         process_name: String,
         reason: String,
+        whose: Whose,
     },
     Reclaim {
         keys: Vec<Key>,
@@ -91,11 +75,7 @@ pub struct Announcement {
 #[derive(Clone)]
 pub struct State {
     registry: Registry,
-    excluded: BTreeMap<ServerId, (String, String)>,
-    /// The detector reports a server once, when it appears (ADR 0007), so
-    /// the core keeps what it was told: the ports coming back have to name
-    /// these servers without the user restarting anything they are running
-    /// (requirements: 使用ポート).
+    excluded: BTreeMap<ServerId, (String, String, Whose)>,
     withheld: BTreeMap<ServerId, Seen>,
     health: Health,
     ports: Ports,
@@ -152,7 +132,10 @@ impl State {
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
-        if self.approvals.apply(project.clone(), rewritten_from, now) {
+        if self
+            .approvals
+            .apply(project.clone(), rewritten_from.map(str::to_owned), now)
+        {
             tracing::info!(root = %project.root.display(), "approved the project config");
         }
         self.approvals.standing(project)
@@ -164,31 +147,33 @@ impl State {
         command: String,
         placement: Placement,
         now: u64,
-    ) -> (Option<crate::view::Reserved>, Effects) {
+    ) -> (Result<crate::view::Reserved, crate::view::NotReserved>, Effects) {
         let tld = self.tld;
         let mut effects = Effects::default();
-        let dropped = self.registry.sweep_reserved(self.alive);
-        for record in &dropped {
-            tracing::debug!(url = %url_of(tld, record), "the run this URL was held for ended without listening");
+        if !self.assigns_urls() {
+            tracing::warn!(
+                pid = mark.pid,
+                "held no URL for a run that is starting: jiyu does not have ports 80 and 443"
+            );
+            return (Err(crate::view::NotReserved::NoStandardPorts), effects);
         }
+        self.sweep_reserved(None);
         let reserved = match self.registry.reserve(mark, command, placement, now) {
             Ok(reserved) => reserved,
             Err(full) => {
                 tracing::warn!(pid = mark.pid, %full, "held no URL for a run that is starting");
-                return (None, effects);
+                return (Err(crate::view::NotReserved::TableFull), effects);
             }
         };
         let url = url(tld, &reserved.name);
         tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
-        // Neither the held row nor a swept one is on disk, so the
-        // file changes only where making room took a kept name.
         effects.persist = !reserved.reclaimed.is_empty();
         announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
         let answer = crate::view::Reserved {
             host: reserved.name.host(tld.as_str()),
             url,
         };
-        (Some(answer), effects)
+        (Ok(answer), effects)
     }
 
     pub fn step(&mut self, msg: Msg, now: u64) -> Effects {
@@ -207,7 +192,7 @@ impl State {
                 };
                 if let Some(notice) = self.health.report(item, check) {
                     tracing::warn!(
-                        ?item,
+                        item = item.title(),
                         cause = %notice.cause,
                         fix = item.fix(),
                         "a part of jiyu that worked has stopped working"
@@ -237,15 +222,13 @@ impl State {
                     self.withheld.insert(id, *seen);
                     return effects;
                 }
+                self.sweep_reserved(seen.run);
                 effects.persist = self.assign(id, *seen, announce, now, &mut effects);
             }
             Msg::Down { id } => {
                 self.excluded.remove(&id);
                 self.withheld.remove(&id);
                 match self.registry.down(id, now) {
-                    // Another process of the same server still holds the
-                    // port, so the URL never stopped answering and saying
-                    // it stopped would be false (#130).
                     Some(stopped) if !stopped.last => {
                         tracing::debug!(
                             url = %url(tld, &stopped.running.name),
@@ -266,10 +249,11 @@ impl State {
                 id,
                 process_name,
                 reason,
+                whose,
             } => {
                 tracing::debug!(pid = id.pid, port = id.port, %process_name, %reason, "not assigning a URL");
                 self.withheld.remove(&id);
-                self.excluded.insert(id, (process_name, reason));
+                self.excluded.insert(id, (process_name, reason, whose));
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
@@ -278,6 +262,18 @@ impl State {
             }
         }
         effects
+    }
+
+    fn sweep_reserved(&mut self, carried: Option<Process>) {
+        let tld = self.tld;
+        let alive = self.alive;
+        let withheld = &self.withheld;
+        let ended = self.registry.sweep_reserved(|mark| {
+            alive(mark) || carried == Some(mark) || withheld.values().any(|seen| seen.run == Some(mark))
+        });
+        for record in ended {
+            tracing::debug!(url = %url_of(tld, &record), "the run this URL was held for ended without listening");
+        }
     }
 
     fn assign(&mut self, id: ServerId, seen: Seen, announce: bool, now: u64, effects: &mut Effects) -> bool {
@@ -299,9 +295,6 @@ impl State {
         let assigned = up.assigned;
         let tld = self.tld;
         let url = url(tld, &assigned.name);
-        // (#130). Whether the row is saved is the registry's to say: the
-        // table moved for a process it had not recorded, and did not for
-        // one reported twice (#219).
         if up.joined {
             tracing::debug!(%url, pid = id.pid, port = id.port, "another process of this server is listening too");
             return up.changed;
@@ -326,21 +319,12 @@ impl State {
         up.changed
     }
 
-    /// Without ports 80 and 443 it would not: the URL carries no port
-    /// number, and nothing delivers it to the port the proxy fell back to
-    /// (ADR 0006). Handing one out anyway, opening it in a browser and
-    /// raising a notification for it is worse than saying jiyu has no URL
-    /// to give (requirements: 既知の制約とリスク). The degradation table is
-    /// where the answer already lives, so the core reads it there rather
-    /// than being told the same thing twice.
     fn assigns_urls(&self) -> bool {
         self.health.is_ok(Item::StandardPorts) != Some(false)
     }
 
-    /// None of them is announced: they were all running before jiyu could
-    /// name them, which is the case ADR 0018 lists rather than announces,
-    /// and a browser tab for each at once is not what the user asked for.
     fn assign_withheld(&mut self, now: u64, effects: &mut Effects) -> bool {
+        self.sweep_reserved(None);
         let mut saved = false;
         for (id, server) in std::mem::take(&mut self.withheld) {
             saved |= self.assign(id, server, false, now, effects);
@@ -432,15 +416,17 @@ impl State {
             port: id.port,
             process_name: server.process_name.clone(),
             reason: NO_STANDARD_PORTS.to_owned(),
+            whose: Whose::User,
         });
         let excluded = self
             .excluded
             .iter()
-            .map(|(id, (process_name, reason))| ExcludedServer {
+            .map(|(id, (process_name, reason, whose))| ExcludedServer {
                 pid: id.pid,
                 port: id.port,
                 process_name: process_name.clone(),
                 reason: reason.clone(),
+                whose: *whose,
             })
             .chain(withheld)
             .collect();
@@ -462,15 +448,9 @@ impl State {
             stopped,
             excluded,
             health,
-            // Settled once at the daemon's start, outside the core, and
-            // put on the answer where it is written (`jiyu::daemon::api`).
             reserved: Vec::new(),
-            // Read off the project files when the list is asked for, as the
-            // checked-out branch is (`jiyu::daemon::api`).
             reapprove: Vec::new(),
             unapproved: Vec::new(),
-            // Kept by the part that shares the names, which owns the
-            // sockets and the announcements (`jiyu::daemon::network`).
             network: None,
         }
     }
@@ -506,8 +486,6 @@ fn url_of(tld: Tld, record: &Record) -> String {
     url(tld, &record.entry.name)
 }
 
-/// Why the names were taken back, for the log. tracing takes only a
-/// literal message, so the caller picks one rather than passing text.
 #[derive(Clone, Copy)]
 enum Reclaimed {
     OverTheLimit,
@@ -523,12 +501,14 @@ fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mu
                 tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
             }
         }
-        effects.events.push(Event::Reclaimed { url });
+        let why = match why {
+            Reclaimed::OverTheLimit => crate::view::Reclaim::OverTheLimit,
+            Reclaimed::PlaceGone => crate::view::Reclaim::PlaceGone,
+        };
+        effects.events.push(Event::Reclaimed { url, why: Some(why) });
     }
 }
 
-/// Git the repository is read back from its last label, which is the
-/// normalized repository name.
 fn place(key: &Key, origin: Option<&Origin>, base: &Name) -> Place {
     let repo = match origin {
         Some(Origin::Git { repo, .. }) => Some(repo.clone()),
@@ -682,6 +662,53 @@ mod tests {
     }
 
     #[test]
+    fn a_reclaimed_url_says_why_it_was_taken_back() {
+        let reasons = |log: &Log| -> Vec<Option<crate::view::Reclaim>> {
+            log.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Reclaimed { why, .. } => Some(*why),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut gone = state();
+        let mut log = Log::default();
+        log.take(gone.step(up(1, "main"), 1));
+        log.take(gone.step(
+            Msg::Down {
+                id: ServerId { pid: 1, port: 3001 },
+            },
+            2,
+        ));
+        let keys = gone
+            .registry
+            .table()
+            .kept_records()
+            .iter()
+            .map(|record| record.key.clone())
+            .collect();
+        log.take(gone.step(Msg::Reclaim { keys }, 3));
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::PlaceGone)]);
+
+        let mut full = state();
+        let mut log = Log::default();
+        let capacity = u32::try_from(full.registry.table().capacity()).unwrap();
+        for pid in 1..=capacity + 1 {
+            let port = 3000 + u16::try_from(pid).unwrap();
+            log.take(full.step(up_on(pid, port, &format!("b{pid}")), u64::from(pid) * 2));
+            log.take(full.step(
+                Msg::Down {
+                    id: ServerId { pid, port },
+                },
+                u64::from(pid) * 2 + 1,
+            ));
+        }
+        assert_eq!(reasons(&log), [Some(crate::view::Reclaim::OverTheLimit)]);
+    }
+
+    #[test]
     fn an_approval_is_kept_by_the_core_and_answered_with_where_it_stands() {
         let mut state = state();
         let shop = Project {
@@ -775,10 +802,113 @@ mod tests {
             unreachable!("up_on builds an Up")
         };
         let (reserved, effects) = state.reserve(mark, command.to_owned(), seen.placement, now);
-        let Some(reserved) = reserved else {
+        let Ok(reserved) = reserved else {
             panic!("the core answered with a name: {effects:?}");
         };
         (reserved, effects)
+    }
+
+    #[test]
+    fn a_run_that_ended_without_listening_leaves_its_name_to_the_next_server() {
+        let mut state = State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        );
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        assert_eq!(held.url, "https://main.shop.localhost");
+
+        state.step(up_on(9001, 5173, "main"), 9);
+        let view = state.view();
+        assert_eq!(view.running.len(), 1);
+        assert_eq!(
+            view.running[0].url, held.url,
+            "the run is gone, so its name is free rather than taken by a row nothing will answer on"
+        );
+        assert!(view.stopped.is_empty(), "{:?}", view.stopped);
+    }
+
+    fn ended_runs() -> State {
+        State::new(
+            Registry::new(Table::new()),
+            Health::default(),
+            Ports::default(),
+            Approvals::default(),
+            |process| process.pid != 7000,
+        )
+    }
+
+    fn url_on(state: &State, port: u16) -> String {
+        let view = state.view();
+        let server = view.running.iter().find(|server| server.port == port);
+        server.map_or_default(|server| server.url.clone())
+    }
+
+    #[test]
+    fn a_server_withheld_with_an_ended_runs_mark_still_gets_the_name_it_was_promised() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        let mut marked = up_on(9002, 5174, "main");
+        if let Msg::Up { seen, .. } = &mut marked {
+            seen.run = Some(mark);
+        }
+        state.step(marked, 4);
+        state.step(standard_ports(Check::Ok), 5);
+
+        assert_eq!(
+            url_on(&state, 5174),
+            held.url,
+            "the run's own server keeps its name"
+        );
+        assert_ne!(url_on(&state, 5173), held.url);
+    }
+
+    #[test]
+    fn a_run_still_starting_keeps_its_name_from_another_server_in_its_place() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(up_on(9001, 5173, "main"), 2);
+        assert_ne!(
+            url_on(&state, 5173),
+            held.url,
+            "the run is alive, so its name waits for it"
+        );
+    }
+
+    #[test]
+    fn a_withheld_server_without_the_mark_takes_the_name_of_a_run_that_ended() {
+        let mut state = ended_runs();
+        let mark = Process {
+            pid: 7000,
+            started_at: 1_789_000_000_000_000,
+        };
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 1);
+        state.step(standard_ports(health_failing("443 is taken")), 2);
+        state.step(up_on(9001, 5173, "main"), 3);
+        state.step(standard_ports(Check::Ok), 4);
+
+        assert_eq!(
+            url_on(&state, 5173),
+            held.url,
+            "nothing carries the mark any more"
+        );
+        assert!(state.view().stopped.is_empty(), "{:?}", state.view().stopped);
     }
 
     #[test]
@@ -797,6 +927,7 @@ mod tests {
             id: ServerId { pid: 9, port: 5432 },
             process_name: "postgres".into(),
             reason: "known non-HTTP service (postgres)".into(),
+            whose: Whose::System,
         };
         assert!(!state.step(excluded, 2).persist);
 
@@ -818,6 +949,7 @@ mod tests {
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
         assert_eq!(view.stopped[0].place.repo.as_deref(), Some("shop"));
         assert_eq!(view.excluded[0].process_name, "postgres");
+        assert_eq!(view.excluded[0].whose, Whose::System);
     }
 
     #[test]
@@ -834,8 +966,6 @@ mod tests {
         assert_eq!(server.pids, [8519, 8623], "--json carries both");
         assert_eq!(server.port, 8100);
 
-        // A reload replaces the worker. Nothing stopped, nothing is
-        // announced again, and the pid on the line does not move.
         let worker_gone = state.step(
             Msg::Down {
                 id: ServerId {
@@ -938,8 +1068,6 @@ mod tests {
                     scheme: Scheme::Http,
                 },
                 process_name: "node".into(),
-                // Every test process here starts at its own microsecond, as
-                // two real processes do.
                 process: Some(Process {
                     pid,
                     started_at: u64::from(pid),
@@ -979,8 +1107,6 @@ mod tests {
         assert_eq!(view.excluded.len(), 1);
         assert_eq!(view.excluded[0].pid, 2);
         assert_eq!(view.excluded[0].reason, NO_STANDARD_PORTS);
-        // The name given before the ports went missing is the user's and
-        // stays in the table (ADR 0017).
         assert_eq!(view.stopped.len(), 1);
         assert_eq!(view.stopped[0].url, "https://main.shop.localhost");
     }
@@ -998,8 +1124,6 @@ mod tests {
         assert_eq!(view.running.len(), 1);
         assert_eq!(view.running[0].url, "https://main.shop.localhost");
         assert!(view.excluded.is_empty());
-        // The server was running before jiyu could name it, so its URL is
-        // listed rather than opened in a browser (ADR 0018).
         assert!(back.announcements.is_empty(), "{:?}", back.announcements);
     }
 
@@ -1032,6 +1156,57 @@ mod tests {
     }
 
     #[test]
+    fn a_table_full_of_running_servers_assigns_no_url_announces_nothing_and_holds_no_name_for_a_run() {
+        let mut state = state();
+        let limit = u32::try_from(crate::table::DEFAULT_LIMIT).unwrap();
+        for pid in 1..=limit {
+            state.step(up_on(pid, 3000, &format!("b{pid}")), u64::from(pid));
+        }
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let over = limit + 1;
+        let mut log = Log::default();
+        let effects = log.take(state.step(up_on(over, 3000, "one-too-many"), u64::from(over)));
+        assert!(!effects.persist, "{effects:?}");
+        assert!(log.announcements.is_empty(), "{:?}", log.announcements);
+        assert!(log.events.is_empty(), "{:?}", log.events);
+        assert!(state.routes().get("one-too-many.shop.localhost").is_none());
+        assert_eq!(state.view().running.len(), crate::table::DEFAULT_LIMIT);
+
+        let (answer, effects) = state.reserve(
+            Process {
+                pid: over + 1,
+                started_at: u64::from(over + 1),
+            },
+            "pnpm dev".into(),
+            placement("held"),
+            u64::from(over) + 1,
+        );
+        assert_eq!(answer, Err(crate::view::NotReserved::TableFull), "{effects:?}");
+        assert!(!effects.persist, "{effects:?}");
+        assert!(state.routes().get("held.shop.localhost").is_none());
+    }
+
+    #[test]
+    fn a_run_is_held_no_url_while_jiyu_does_not_have_the_standard_ports() {
+        let mut state = state();
+        let mark = Process {
+            pid: 7001,
+            started_at: 1_789_000_000_000_000,
+        };
+        state.step(standard_ports(health_failing("443 is taken")), 1);
+        let (answer, effects) = state.reserve(mark, "pnpm dev".into(), placement("main"), 2);
+        assert_eq!(answer, Err(crate::view::NotReserved::NoStandardPorts));
+        assert!(!effects.persist, "{effects:?}");
+        let view = state.view();
+        assert!(view.running.is_empty() && view.stopped.is_empty(), "{view:?}");
+
+        state.step(standard_ports(Check::Ok), 3);
+        let (held, _) = reserve(&mut state, mark, "pnpm dev", "main", 4);
+        assert_eq!(held.url, "https://main.shop.localhost");
+    }
+
+    #[test]
     fn the_ports_reported_broken_again_does_not_hand_out_the_urls_held_back() {
         let mut state = state();
         state.step(standard_ports(health_failing("something took them")), 1);
@@ -1057,8 +1232,6 @@ mod tests {
         state.step(up_on(1, 3001, "main"), 2);
         assert!(state.view().running.is_empty(), "held back");
 
-        // Trust was never reported as broken, and it recovering is not the
-        // ports coming back.
         let effects = state.step(
             Msg::Health {
                 item: Item::Trust,
@@ -1179,9 +1352,6 @@ mod tests {
     #[test]
     fn turning_a_part_down_and_taking_it_back_shows_at_once() {
         let mut state = state();
-        // It worked once, so breaking makes it a part that was lost — the
-        // kind that is announced. Turning it down makes it the user's
-        // choice instead, and taking the choice back makes it lost again.
         state.step(
             Msg::Health {
                 item: Item::Notifications,
@@ -1304,6 +1474,7 @@ mod properties {
                 id: ServerId { pid, port },
                 process_name: "node".into(),
                 reason: "the test said so".into(),
+                whose: Whose::User,
             },
             Op::Reclaim { nth } => Msg::Reclaim {
                 keys: state

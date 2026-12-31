@@ -45,6 +45,8 @@
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             pkgs.cargo-deny
             pkgs.cargo-mutants
+            pkgs.cargo-zigbuild
+            pkgs.zig
             (pkgs.writeShellScriptBin "gcc" ''exec ${pkgs.stdenv.cc}/bin/cc "$@"'')
           ];
           shellHook = checkoutRoot + ''

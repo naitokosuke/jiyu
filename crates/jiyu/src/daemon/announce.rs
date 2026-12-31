@@ -1,18 +1,7 @@
-//! What happens when a URL is assigned for the first time (ADR 0018):
-//! the browser opens it, and the notifier is told about it.
-
 use tokio::sync::mpsc;
 
 use super::state;
 
-/// Notifies each newly assigned URL, and opens it in the browser, without
-/// taking the focus, if a page is there to look at (ADR 0018). The page is
-/// checked after the URL is assigned, so a slow first page never delays the
-/// URL, and the notification does not wait for it.
-///
-/// Only the browser is gated. Every new URL is notified, a screenless
-/// server's included, which is what ADR 0018 asks for: the notification and
-/// `jiyu ls` are where an API server's URL arrives.
 pub async fn run(
     mut announcements: mpsc::UnboundedReceiver<state::Announcement>,
     notify: mpsc::UnboundedSender<String>,
@@ -38,9 +27,6 @@ async fn open_when_it_shows_a_page(announcement: state::Announcement) {
     .await;
     match answer {
         jiyu_detect::page::Answer::Page => {}
-        // With the status, because the log is the only place this is said
-        // and the status is what tells the two apart: an API answers `200`
-        // with JSON, a dev server with no root answers `404` (#189).
         jiyu_detect::page::Answer::NoPage { status } => {
             tracing::info!(url = %announcement.url, status, "not opening: it shows no page");
             return;

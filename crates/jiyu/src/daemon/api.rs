@@ -1,5 +1,3 @@
-//! The control API: a Unix domain socket only this user can read (ADR 0010).
-
 use std::convert::Infallible;
 use std::fs;
 use std::io;
@@ -30,8 +28,6 @@ use super::state::Incoming as Asked;
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// How often a comment is sent on an idle event stream, so that a client
-/// that went away is noticed rather than held forever.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 const CONNECTIONS: usize = 64;
@@ -43,6 +39,7 @@ pub struct Api {
     pub events: broadcast::Sender<Event>,
     pub ports: watch::Receiver<Arc<crate::registered::Ports>>,
     pub approvals: watch::Receiver<Arc<crate::approval::Approvals>>,
+    pub configs: super::projects::Watched,
     pub core: mpsc::Sender<Asked>,
     pub rejections: Arc<jiyu_proxy::compat::Rejections>,
     pub refusals: Arc<jiyu_proxy::compat::Refusals>,
@@ -52,20 +49,10 @@ pub struct Api {
 #[derive(Clone, Default)]
 pub struct Own {
     pub log: Option<PathBuf>,
-    /// How to explain, on request, why the daemon does not have ports 80
-    /// and 443: launchd's own words, written down when they were heard,
-    /// and whatever holds the ports now. `None` for a daemon launchd did
-    /// not start, which never asked for them.
     pub ports_explanation: Option<fn() -> String>,
-    /// The ports declared for a unified origin, and what jiyu could do
-    /// about each (ADR 0008). Settled when the daemon took them, and
-    /// changed after that only by `jiyu port --take`.
     pub reserved: super::reserve::Reservations,
-    /// The shared names, while the URLs are shared on the local network.
     pub network: Option<super::network::Published>,
     pub cors: Option<Arc<jiyu_proxy::cors::Refusals>>,
-    /// Where the browser `jiyu browser` starts sends its HTTPS, once the
-    /// daemon has the port.
     pub browser_proxy: Option<watch::Receiver<Option<String>>>,
 }
 
@@ -76,6 +63,7 @@ impl Api {
             jiyu_core::health::Health::default(),
         );
         Self {
+            configs: super::projects::unread(),
             servers: handles.view,
             events: handles.events,
             ports: handles.tied_ports,
@@ -91,18 +79,12 @@ impl Api {
 pub struct ControlServer {
     listener: UnixListener,
     path: PathBuf,
-    /// Held until the socket is removed, so that one daemon at a time owns
-    /// the path. Asking the socket alone was three steps — connect, remove,
-    /// bind — and two daemons that both found a stale socket could both
-    /// take them: the second removed the first one's new socket, and the
-    /// first went on running where no CLI could reach it (ADR 0044).
     _lock: fs::File,
     connections: usize,
     header_read: std::time::Duration,
 }
 
 impl ControlServer {
-    /// Binding fails if another daemon is still answering on the socket.
     pub async fn bind(path: &Path) -> anyhow::Result<Self> {
         let dir = path
             .parent()
@@ -115,17 +97,16 @@ impl ControlServer {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                bail!(already_running(path));
+                return Err(AlreadyRunning(path.to_owned()).into());
             }
             Err(fs::TryLockError::Error(err)) => {
                 return Err(err).with_context(|| format!("locking {}", lock_path.display()));
             }
         }
 
-        // A daemon from before the lock holds none, and still answers.
         if fs::symlink_metadata(path).is_ok() {
             if UnixStream::connect(path).await.is_ok() {
-                bail!(already_running(path));
+                return Err(AlreadyRunning(path.to_owned()).into());
             }
             fs::remove_file(path).with_context(|| format!("removing stale socket {}", path.display()))?;
         }
@@ -165,9 +146,6 @@ impl ControlServer {
             let Ok(slot) = slot else {
                 break;
             };
-            // Read once, from the connection itself: the socket's own
-            // permissions already keep others out, and this holds even if
-            // they are loosened.
             let peer = stream.peer_cred().ok().map(|cred| cred.uid());
             if !peer_allowed(peer, jiyu_platform::current_uid()) {
                 tracing::warn!(?peer, "refused a control connection from another user");
@@ -224,7 +202,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
         SERVERS_PATH => match method {
             Method::GET => {
                 let why = ports_explanation(api).await;
-                let mut servers = servers(api, why.as_deref());
+                let mut servers = servers(api, why.as_deref()).await;
                 servers.reserved = api.own.reserved.now().await;
                 json(&servers)
             }
@@ -244,7 +222,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
             _ => not_allowed(),
         },
         LOG_FOLLOW_PATH => match method {
-            Method::GET => follow_log(api),
+            Method::GET => follow_log(api, req.uri().query()),
             _ => not_allowed(),
         },
         CHOICES_PATH => match method {
@@ -295,16 +273,13 @@ async fn ports_explanation(api: &Api) -> Option<String> {
 const LAST_LINES: usize = 200;
 
 async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
-    let lines = query
-        .into_iter()
-        .flat_map(|query| query.split('&'))
-        .find_map(|pair| pair.strip_prefix("lines=")?.parse::<usize>().ok())
-        .unwrap_or(LAST_LINES);
+    let lines = asked(query, "lines").unwrap_or(LAST_LINES);
     let Some(path) = api.own.log.clone() else {
         return json(&jiyu_api::Log {
             path: None,
             lines: Vec::new(),
             previous: None,
+            end: None,
         });
     };
     let read = tokio::task::spawn_blocking({
@@ -312,7 +287,7 @@ async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
         move || super::logfile::tail(&path, lines)
     })
     .await;
-    let (shown, _) = match read {
+    let (shown, end) = match read {
         Ok(Ok(read)) => read,
         Ok(Err(err)) => {
             tracing::warn!(%err, path = %path.display(), "the log could not be read");
@@ -325,14 +300,22 @@ async fn log(api: &Api, query: Option<&str>) -> Response<Body> {
         path: Some(path.display().to_string()),
         previous: (shown.len() < lines && previous.exists()).then(|| previous.display().to_string()),
         lines: shown,
+        end: Some(end),
     })
 }
 
-fn follow_log(api: &Api) -> Response<Body> {
+fn asked<T: std::str::FromStr>(query: Option<&str>, name: &str) -> Option<T> {
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(key, value)| (key == name).then(|| value.parse().ok())?)
+}
+
+fn follow_log(api: &Api, query: Option<&str>) -> Response<Body> {
     let Some(path) = api.own.log.clone() else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let from = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let from = asked(query, "from").unwrap_or_else(|| std::fs::metadata(&path).map_or(0, |meta| meta.len()));
     let lines = super::logfile::follow(path, from).filter_map(|line| {
         let json = serde_json::to_string(&line).ok()?;
         Some(Ok(Frame::data(Bytes::from(format!("data: {json}\n\n")))))
@@ -340,22 +323,26 @@ fn follow_log(api: &Api) -> Response<Body> {
     sse(lines)
 }
 
-fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
-    let mut servers = Servers::clone(&api.servers.borrow());
-    note_branch_switches(&mut servers);
-    let approvals = Arc::clone(&api.approvals.borrow());
-    note_changed_configs(&mut servers, &approvals);
-    if let Some(why) = ports_explanation.filter(|why| !why.is_empty())
-        && let Some(row) = servers
-            .health
-            .iter_mut()
-            .find(|row| row.item == Item::StandardPorts.name() && !row.ok)
-    {
-        let cause = row.cause.get_or_insert_with(String::new);
-        if !cause.is_empty() {
-            cause.push_str("; ");
+async fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
+    let listed = Arc::clone(&api.servers.borrow());
+    let mut servers = tokio::task::spawn_blocking({
+        let listed = Arc::clone(&listed);
+        move || {
+            let mut servers = Servers::clone(&listed);
+            note_branch_switches(&mut servers);
+            servers
         }
-        cause.push_str(why);
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!(%err, "reading the branch of each worktree panicked");
+        Servers::clone(&listed)
+    });
+    let configs = Arc::clone(&api.configs.borrow());
+    let approvals = Arc::clone(&api.approvals.borrow());
+    note_changed_configs(&mut servers, &configs, &approvals);
+    if let Some(why) = ports_explanation {
+        explain_ports(&mut servers.health, why);
     }
     let shared = api
         .own
@@ -391,81 +378,59 @@ fn servers(api: &Api, ports_explanation: Option<&str>) -> Servers {
     servers
 }
 
-/// Nothing is polled. A branch switched under a running dev server is not
-/// something jiyu can see happening — no process starts or stops, no port
-/// changes, and the server keeps serving because HMR handles the files — so
-/// the core cannot hold this and the daemon does not try to. The reading
-/// happens here instead, when someone asks for the list, which is the same
-/// one `HEAD` per running server at the same freshness the CLI got by doing
-/// it itself. What UI の分離 and 常駐時の資源 together rule out is a
-/// background poll, and answering on request is not one (#185).
-///
-/// What it costs one answer, at the size 規模 names: 2.35 ms to read all 50
-/// worktrees, against the 3.4 ms round trip the caller has already paid by
-/// the time this runs — two thirds of a cost it cannot avoid, and none new,
-/// because the CLI made these very reads on the other side of the socket
-/// until now (`scale::the_branch_of_every_worktree_costs_little_of_one_answer`).
-///
-/// So no cache. One keyed on the worktree would have to be invalidated by
-/// the branch switch, which is the one thing the daemon cannot see happening
-/// — so it would either answer with a branch the user left, or re-read the
-/// same `HEAD` to find out, and save nothing.
-///
-/// It does mean two answers a second apart can disagree, because between
-/// them the user switched. That is the point — the answer is about the
-/// worktree now, not about the URL, which has not changed and will not
-/// (ADR 0017).
-///
-/// Nothing is read for the stopped names: a URL that serves nothing cannot
-/// be trusted wrongly, and there can be ten times as many of them.
+fn explain_ports(health: &mut [jiyu_api::HealthStatus], why: &str) {
+    let failing = health
+        .iter_mut()
+        .find(|row| row.item == Item::StandardPorts.name() && !row.ok);
+    let Some(row) = failing.filter(|_| !why.is_empty()) else {
+        return;
+    };
+    let cause = row.cause.get_or_insert_with(String::new);
+    if !cause.is_empty() {
+        cause.push_str("; ");
+    }
+    cause.push_str(why);
+}
+
 pub fn note_branch_switches(servers: &mut Servers) {
     use jiyu_api::BranchNow;
     use jiyu_detect::git::CheckedOut;
 
     for server in &mut servers.running {
-        // Outside Git, or named after the worktree's directory because HEAD
-        // was detached when it started: there is no branch in the URL for a
-        // branch to differ from.
         let (Some(worktree), Some(named)) = (&server.place.worktree, &server.place.branch) else {
             continue;
         };
         server.branch_now = match jiyu_detect::git::checked_out(Path::new(worktree)) {
             CheckedOut::Branch(branch) if &branch != named => Some(BranchNow::Branch { name: branch }),
             CheckedOut::Detached => Some(BranchNow::Detached),
-            // The worktree still agrees with the URL, or it is gone and
-            // there is nothing to compare. A gone worktree reads as itself:
-            // the daemon reclaims its URL, and calling it a branch switch
-            // here would be saying something false in the meantime.
             CheckedOut::Branch(_) | CheckedOut::Unknown => None,
         };
     }
 }
 
-/// Read on request for the reason [`note_branch_switches`] gives: an edit
-/// to a project's file is nothing the daemon sees happen, and a pull that
-/// changes it starts and stops nothing.
-pub fn note_changed_configs(servers: &mut Servers, approvals: &crate::approval::Approvals) {
+pub fn note_changed_configs(
+    servers: &mut Servers,
+    configs: &super::projects::Configs,
+    approvals: &crate::approval::Approvals,
+) {
     let mut roots: Vec<&str> = servers.running.iter().map(|server| server.place.root()).collect();
     roots.sort_unstable();
     roots.dedup();
     servers.reapprove.clear();
     servers.unapproved.clear();
     for root in roots {
-        let Some(file) = crate::approval::read(Path::new(root)) else {
+        let Some(config) = configs.get(Path::new(root)) else {
             continue;
         };
-        let listed = match approvals.standing(&file.project) {
+        let listed = match config.standing(approvals) {
+            _ if !config.asks_approval => continue,
             crate::approval::Standing::Changed => &mut servers.reapprove,
-            crate::approval::Standing::Unapproved
-                if crate::config::ProjectConfig::of(&file).needs_approval() =>
-            {
-                &mut servers.unapproved
-            }
-            _ => continue,
+            crate::approval::Standing::Unapproved => &mut servers.unapproved,
+            crate::approval::Standing::Approved => continue,
         };
         listed.push(jiyu_api::Reapprove {
             root: root.to_owned(),
-            file: file.path.display().to_string(),
+            file: config.path.display().to_string(),
         });
     }
 }
@@ -495,13 +460,6 @@ async fn tie_ports(api: &Api, req: Request<Incoming>) -> Response<Body> {
     }
 }
 
-/// Holds the name of a dev server that is about to start, for the
-/// `jiyu run` that is about to start it (#148).
-///
-/// Where the command runs is read here rather than by the core: asking Git
-/// takes milliseconds, and the core answers every other question in the
-/// daemon one at a time. The detector reads it the same way, before it says
-/// anything about a server it found.
 async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(asked) = read_json::<jiyu_api::Reserve>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
@@ -521,8 +479,15 @@ async fn reserve(api: &Api, req: Request<Incoming>) -> Response<Body> {
         reply,
     });
     match asked.await {
-        Ok(Some(reserved)) => json(&reserved),
-        Ok(None) => empty(StatusCode::INSUFFICIENT_STORAGE),
+        Ok(Ok(reserved)) => json(&reserved),
+        Ok(Err(why)) => {
+            let mut refused = json(&why);
+            *refused.status_mut() = match why {
+                jiyu_api::NotReserved::NoStandardPorts => StatusCode::SERVICE_UNAVAILABLE,
+                jiyu_api::NotReserved::TableFull => StatusCode::INSUFFICIENT_STORAGE,
+            };
+            refused
+        }
         Err(Unavailable) => empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -538,8 +503,6 @@ async fn ask<T>(
     answered.await.map_err(|_| Unavailable)
 }
 
-/// Records what the user accepted or turned down, so that the running
-/// daemon stops announcing a part they turned down.
 async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
     let Some(change) = read_json::<jiyu_api::ChoiceChange>(req).await else {
         return empty(StatusCode::BAD_REQUEST);
@@ -554,8 +517,6 @@ async fn set_choices(api: &Api, req: Request<Incoming>) -> Response<Body> {
     empty(StatusCode::NO_CONTENT)
 }
 
-/// Reads a small JSON body. The only client is this user's own CLI, so the
-/// limit is there to bound a mistake, not an attack.
 async fn read_json<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Option<T> {
     const MOST: u64 = 64 * 1024;
     if req.body().size_hint().upper().is_none_or(|size| size > MOST) {
@@ -614,8 +575,6 @@ fn empty(status: StatusCode) -> Response<Body> {
         .expect("an empty response is well formed")
 }
 
-/// What this daemon has used since it started. The daemon reports its own,
-/// because macOS does not let one process read another's.
 fn usage() -> jiyu_api::Usage {
     let usage = jiyu_platform::usage::of_this_process();
     jiyu_api::Usage {
@@ -631,8 +590,6 @@ fn started() -> std::time::Instant {
     *STARTED.get_or_init(std::time::Instant::now)
 }
 
-/// Called at startup so that the uptime counts from then, not from the
-/// first request.
 pub fn mark_start() {
     started();
 }
@@ -652,22 +609,33 @@ fn prepare_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn already_running(socket: &Path) -> String {
-    format!(
-        "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
-         or with Ctrl-C where `jiyu daemon run` is running, before starting another",
-        socket.display()
-    )
+#[derive(Debug)]
+pub struct AlreadyRunning(PathBuf);
+
+impl std::fmt::Display for AlreadyRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "another jiyu daemon is already running on {}; stop it with `jiyu daemon stop`, \
+             or with Ctrl-C where `jiyu daemon run` is running, before starting another",
+            self.0.display()
+        )
+    }
 }
 
-pub async fn shutdown_signal() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("installing the SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
+impl std::error::Error for AlreadyRunning {}
+
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).expect("installing the SIGINT handler");
+    let mut terminate = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("shutting down");
     }
-    tracing::info!("shutting down");
 }
 
 #[cfg(test)]
@@ -678,6 +646,39 @@ mod tests {
     use jiyu_api::{BranchNow, Place, RunningServer};
 
     use super::*;
+
+    #[test]
+    fn only_a_failing_row_for_the_ports_says_who_holds_them() {
+        let row = |item: Item, ok, cause: Option<&str>| jiyu_api::HealthStatus {
+            item: item.name().to_owned(),
+            ok,
+            cause: cause.map(str::to_owned),
+            fix: None,
+            declined: false,
+            lost: false,
+        };
+        let causes = |mut health: Vec<jiyu_api::HealthStatus>, why: &str| {
+            explain_ports(&mut health, why);
+            health.into_iter().map(|row| row.cause).collect::<Vec<_>>()
+        };
+        let held = "port 443 held by nginx";
+        assert_eq!(
+            causes(
+                vec![
+                    row(Item::Trust, false, Some("not trusted")),
+                    row(Item::StandardPorts, false, Some("refused")),
+                ],
+                held
+            ),
+            [Some("not trusted".to_owned()), Some(format!("refused; {held}"))]
+        );
+        assert_eq!(
+            causes(vec![row(Item::StandardPorts, false, None)], held),
+            [Some(held.to_owned())]
+        );
+        assert_eq!(causes(vec![row(Item::StandardPorts, true, None)], held), [None]);
+        assert_eq!(causes(vec![row(Item::StandardPorts, false, None)], ""), [None]);
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
@@ -750,7 +751,7 @@ mod tests {
             servers.running[0].branch_now,
             Some(BranchNow::Branch { name: "main".into() })
         );
-        let line = crate::cli::ls(&servers, false);
+        let line = crate::ls::ls(&servers, false);
         assert!(
             line.contains("shop  fix/cart  port 5173  pid 1  (now on main)"),
             "{line}"
@@ -758,7 +759,7 @@ mod tests {
 
         git(&root, &["checkout", "-q", "-b", "fix/cart"]);
         assert_eq!(branch_now(&servers), None);
-        assert!(!crate::cli::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
+        assert!(!crate::ls::ls(&running(Some(&root), Some("fix/cart")), false).contains("(now"));
     }
 
     #[test]
@@ -771,8 +772,6 @@ mod tests {
             branch_now(&running(Some(&root), Some("main"))),
             Some(BranchNow::Detached)
         );
-        // The URL of a server started on a detached HEAD is named after the
-        // directory, so a branch checked out later contradicts nothing.
         assert_eq!(branch_now(&running(Some(&root), None)), None);
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -788,7 +787,9 @@ mod tests {
         let config = root.join("jiyu.toml");
         let approvals = crate::approval::Approvals::default();
         let unapproved = |servers: &mut Servers| {
-            note_changed_configs(servers, &approvals);
+            let configs =
+                super::super::projects::Configs::read([root.clone()], &approvals, crate::approval::read);
+            note_changed_configs(servers, &configs, &approvals);
             servers.unapproved.clone()
         };
 
@@ -803,6 +804,36 @@ mod tests {
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
         std::fs::write(&config, "[rewrite.api]\norigin = \"http://localhost:3000\"\n").unwrap();
         assert_eq!(unapproved(&mut running(Some(&root), None)), named);
+    }
+
+    #[test]
+    fn a_changed_file_that_sets_nothing_needing_approval_is_not_listed_for_re_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(tmp.path());
+        let config = root.join("jiyu.toml");
+        let mut approvals = crate::approval::Approvals::default();
+        let reapprove = |servers: &mut Servers, approvals: &crate::approval::Approvals| {
+            let configs =
+                super::super::projects::Configs::read([root.clone()], approvals, crate::approval::read);
+            note_changed_configs(servers, &configs, approvals);
+            servers.reapprove.clone()
+        };
+
+        std::fs::write(&config, "[cors]\nallow = [\"api\"]\n").unwrap();
+        approvals.approve(crate::approval::read(&root).unwrap().project, 0);
+        assert!(reapprove(&mut running(Some(&root), None), &approvals).is_empty());
+
+        std::fs::write(&config, "[cors]\nallow = [\"api\", \"auth\"]\n").unwrap();
+        assert_eq!(
+            reapprove(&mut running(Some(&root), None), &approvals),
+            [jiyu_api::Reapprove {
+                root: root.display().to_string(),
+                file: config.display().to_string(),
+            }]
+        );
+
+        std::fs::write(&config, "[services]\nweb = 5173\n").unwrap();
+        assert!(reapprove(&mut running(Some(&root), None), &approvals).is_empty());
     }
 
     #[test]

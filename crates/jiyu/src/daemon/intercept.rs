@@ -1,42 +1,29 @@
-//! The port the browser `jiyu browser` starts sends its HTTPS to, and the
-//! domains intercepted there (ADR 0013, ADR 0039).
-
 use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use jiyu_api::Servers;
 use jiyu_core::health::{Check, Item};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{mpsc, watch};
 
+use super::projects::{Configs, Watched};
 use super::state;
 use crate::approval::Approvals;
-
-/// The domains are read again after this long, on the next `CONNECT`, so
-/// that an approval or an edit counts within seconds without anything
-/// being watched in the meantime (requirements: 常駐時の資源).
-const FRESH_FOR: Duration = Duration::from_secs(3);
 
 pub struct Parts {
     pub proxy: Arc<jiyu_proxy::Proxy>,
     pub servers: watch::Receiver<Arc<Servers>>,
     pub approvals: watch::Receiver<Arc<Approvals>>,
+    pub configs: Watched,
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
-    /// [`bind`] in the daemon.
     pub take: Box<dyn FnMut() -> io::Result<TcpListener> + Send>,
-    /// The address the browser is pointed at, once it is listened on,
-    /// which is what `jiyu browser` asks the daemon for.
     pub publish: watch::Sender<Option<String>>,
 }
 
-/// Takes the port, and while another program holds it, tries again at
-/// each check of the row (ADR 0042). Ends once the port is taken, or with
-/// the core.
 pub async fn run(mut parts: Parts) {
     let mut tick = tokio::time::interval(super::health::every(Item::Interception));
     let mut reported: Option<Check> = None;
@@ -47,8 +34,9 @@ pub async fn run(mut parts: Parts) {
             Err(err) => err,
         };
         let servers = Arc::clone(&parts.servers.borrow());
+        let configs = Arc::clone(&parts.configs.borrow());
         let approvals = Arc::clone(&parts.approvals.borrow());
-        let declared = !targets(roots(&servers), &approvals).is_empty();
+        let declared = !targets(roots(&servers), &configs, &approvals).is_empty();
         let said = cause(&err);
         let check = jiyu_core::health::interception_held(said.clone(), declared);
         if reported.as_ref() != Some(&check) {
@@ -70,23 +58,29 @@ pub async fn run(mut parts: Parts) {
     tracing::info!(%addr, "listening for the browser `jiyu browser` starts");
     let targets = Targets {
         servers: parts.servers,
+        configs: parts.configs,
         approvals: parts.approvals,
-        held: Mutex::new(None),
     };
-    tokio::spawn(jiyu_proxy::serve_intercept(
+    parts.publish.send_replace(Some(addr));
+    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    jiyu_proxy::serve_intercept(
         listener,
         parts.proxy,
         jiyu_proxy::Intercept {
             is_target: Box::new(move |host| targets.contains(host)),
             ca_dir: parts.ca_dir,
             upstream_roots: Arc::new(jiyu_platform::trust::system_certificates),
+            is_own_client: client_check(),
         },
-    ));
-    parts.publish.send_replace(Some(addr));
-    super::health::send(&parts.core, Item::Interception, Check::Ok).await;
+    )
+    .await;
 }
 
-/// The port the browser is pointed at, bound as `TcpListener::bind` would.
+fn client_check() -> jiyu_proxy::owner::OwnerCheck {
+    let owners = jiyu_platform::listen::ClientOwners::default();
+    Arc::new(move |local, peer| owners.is_this_user(local, peer))
+}
+
 pub fn bind() -> io::Result<TcpListener> {
     let socket = TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
@@ -106,29 +100,23 @@ fn cause(err: &io::Error) -> String {
 
 struct Targets {
     servers: watch::Receiver<Arc<Servers>>,
+    configs: Watched,
     approvals: watch::Receiver<Arc<Approvals>>,
-    held: Mutex<Option<(Instant, BTreeSet<String>)>>,
 }
 
 impl Targets {
     fn contains(&self, host: &str) -> bool {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stale = held.as_ref().is_none_or(|(at, _)| at.elapsed() >= FRESH_FOR);
-        if stale {
-            let servers = Arc::clone(&self.servers.borrow());
-            let approvals = Arc::clone(&self.approvals.borrow());
-            *held = Some((Instant::now(), targets(roots(&servers), &approvals)));
-        }
-        held.as_ref().is_some_and(|(_, targets)| targets.contains(host))
+        let servers = Arc::clone(&self.servers.borrow());
+        let configs = Arc::clone(&self.configs.borrow());
+        let approvals = Arc::clone(&self.approvals.borrow());
+        roots(&servers).into_iter().any(|root| {
+            configs
+                .approved(root, &approvals)
+                .is_some_and(|settings| settings.intercept.contains(host))
+        })
     }
 }
 
-/// Every project with a URL, stopped ones too: a dev server restarting
-/// while its page is open must not let the page's next connection to the
-/// API slip past the interception.
 fn roots(servers: &Servers) -> BTreeSet<&Path> {
     let running = servers.running.iter().map(|server| &server.place);
     let stopped = servers.stopped.iter().map(|name| &name.place);
@@ -138,26 +126,37 @@ fn roots(servers: &Servers) -> BTreeSet<&Path> {
         .collect()
 }
 
-/// The domains the approved configs among `roots` declare, as they were
-/// approved: a config that is unapproved, or changed since, declares none.
-pub fn targets<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approvals) -> BTreeSet<String> {
+pub fn targets<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+    configs: &Configs,
+    approvals: &Approvals,
+) -> BTreeSet<String> {
     roots
         .into_iter()
-        .filter_map(|root| crate::approval::approved(approvals, root))
-        .flat_map(|file| crate::config::ProjectConfig::of(&file).intercept)
-        .map(|domain| domain.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|domain| !domain.is_empty())
+        .filter_map(|root| configs.approved(root, approvals))
+        .flat_map(|settings| settings.intercept.iter().cloned())
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
     use super::*;
 
     fn project(text: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("jiyu.toml"), text).unwrap();
         dir
+    }
+
+    fn read<'a>(roots: impl IntoIterator<Item = &'a Path>, approvals: &Approvals) -> Configs {
+        Configs::read(
+            roots.into_iter().map(Path::to_path_buf),
+            approvals,
+            crate::approval::read,
+        )
     }
 
     fn approve(approvals: &mut Approvals, root: &Path) {
@@ -173,33 +172,67 @@ mod tests {
         check
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_held_port_is_a_row_while_a_domain_is_declared_and_is_taken_once_free() {
-        let shop = project("intercept = [\"api.dev.example.com\"]\n");
-        let mut approvals = Approvals::default();
-        approve(&mut approvals, shop.path());
-        let (approved, approvals) = watch::channel(Arc::new(approvals));
-        let (_servers, servers) = watch::channel(Arc::new(Servers {
+    fn named_from(root: &Path) -> Servers {
+        Servers {
             stopped: vec![jiyu_api::StoppedName {
                 url: String::new(),
                 place: jiyu_api::Place {
                     worktree: None,
                     repo: None,
                     branch: None,
-                    dir: shop.path().to_string_lossy().into_owned(),
+                    dir: root.to_string_lossy().into_owned(),
                 },
                 last_used: 0,
             }],
             ..Servers::default()
-        }));
+        }
+    }
+
+    #[test]
+    fn a_host_is_a_target_only_while_an_approved_project_in_use_declares_it() {
+        let shop = project("intercept = [\"api.dev.example.com\"]\n");
+        let mut approvals = Approvals::default();
+        approve(&mut approvals, shop.path());
+        let (in_use, servers) = watch::channel(Arc::new(named_from(shop.path())));
+        let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals)));
+        let (approved, approvals) = watch::channel(Arc::new(approvals));
+        let targets = Targets {
+            servers,
+            configs,
+            approvals,
+        };
+        assert!(targets.contains("api.dev.example.com"));
+        assert!(!targets.contains("www.example.com"));
+
+        let given = approved.send_replace(Arc::default());
+        assert!(!targets.contains("api.dev.example.com"), "approved no more");
+        approved.send_replace(given);
+        assert!(targets.contains("api.dev.example.com"));
+
+        in_use.send_replace(Arc::default());
+        assert!(
+            !targets.contains("api.dev.example.com"),
+            "no server of the project is named"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_port_is_a_row_while_a_domain_is_declared_and_is_taken_once_free() {
+        let shop = project("intercept = [\"api.dev.example.com\"]\n");
+        let mut approvals = Approvals::default();
+        approve(&mut approvals, shop.path());
+        let (approved, approvals) = watch::channel(Arc::new(approvals));
+        let (_read, configs) = watch::channel(Arc::new(read([shop.path()], &approvals.borrow())));
+        let (_servers, servers) = watch::channel(Arc::new(named_from(shop.path())));
         let freed: Arc<Mutex<Option<TcpListener>>> = Arc::default();
         let (core, mut rows) = mpsc::channel(4);
         let (publish, published) = watch::channel(None);
         let ca = tempfile::tempdir().unwrap();
-        tokio::spawn(run(Parts {
+        let mut running = tokio::spawn(run(Parts {
             proxy: super::super::reserve::no_proxy(),
             servers,
             approvals,
+            configs,
             core,
             ca_dir: ca.path().to_owned(),
             take: Box::new({
@@ -233,13 +266,19 @@ mod tests {
         *freed.lock().unwrap() = Some(listener);
         assert_eq!(next_row(&mut rows).await, Check::Ok, "taken at the next check");
         assert_eq!(published.borrow().as_deref(), Some(addr.as_str()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut running)
+                .await
+                .is_err(),
+            "the task goes on serving the port it took"
+        );
     }
 
     #[test]
     fn declaring_a_domain_is_what_approving_turns_on() {
         let shop = project("intercept = [\"api.dev.example.com\"]\n");
         let file = crate::approval::read(shop.path()).unwrap();
-        assert!(crate::config::ProjectConfig::of(&file).needs_approval());
+        assert!(file.needs_approval());
     }
 
     #[test]
@@ -248,11 +287,14 @@ mod tests {
         let blog = project("intercept = [\"auth.example.org\"]\n");
         let mut approvals = Approvals::default();
         let roots = [shop.path(), blog.path()];
-        assert!(targets(roots, &approvals).is_empty(), "nothing is approved yet");
+        assert!(
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
+            "nothing is approved yet"
+        );
 
         approve(&mut approvals, shop.path());
         assert_eq!(
-            targets(roots, &approvals),
+            targets(roots, &read(roots, &approvals), &approvals),
             BTreeSet::from(["api.dev.example.com".to_owned()])
         );
 
@@ -262,7 +304,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            targets(roots, &approvals).is_empty(),
+            targets(roots, &read(roots, &approvals), &approvals).is_empty(),
             "a config changed since it was approved declares nothing"
         );
     }

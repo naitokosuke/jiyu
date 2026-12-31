@@ -1,10 +1,3 @@
-//! The minimal macOS app bundle the daemon runs as, so that it can post
-//! desktop notifications in jiyu's name (ADR 0019).
-//!
-//! jiyu ships as a single binary; `jiyu init` builds the bundle from a copy
-//! of it. The copy is a regular file because `codesign` refuses to sign a
-//! bundle whose executable is a symbolic link.
-
 use std::fs;
 use std::io;
 use std::io::Read as _;
@@ -15,17 +8,11 @@ pub const IDENTIFIER: &str = "dev.jiyu.app";
 
 const EXECUTABLE: &str = "jiyu";
 
-/// The `Info.plist` keys under which the bundle records the binary it was
-/// built from. macOS reads neither; jiyu does, to tell whether the bundle
-/// still holds a copy of that binary, and to know where to look for it.
 const DIGEST_KEY: &str = "JiyuSourceDigest";
 const PATH_KEY: &str = "JiyuSourcePath";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// Where that binary is: the jiyu on the user's `PATH`, not the copy
-    /// inside the bundle. The daemon runs the copy and has no other way
-    /// back to the original, so this is what it watches (ADR 0019).
     pub path: PathBuf,
     pub digest: String,
 }
@@ -63,8 +50,6 @@ pub fn info_plist(version: &str, source: &Source) -> String {
             "  <key>{digest_key}</key><string>{digest}</string>\n",
             "  <key>{path_key}</key><string>{path}</string>\n",
             "  <key>LSUIElement</key><true/>\n",
-            // What macOS shows when it asks to let jiyu use the local
-            // network, which sharing the URLs needs (ADR 0012).
             "  <key>NSLocalNetworkUsageDescription</key><string>jiyu shares your dev servers' URLs \
              with the other devices on this network, because the config asks it to.</string>\n",
             "</dict>\n</plist>\n",
@@ -79,9 +64,12 @@ pub fn info_plist(version: &str, source: &Source) -> String {
     )
 }
 
-/// The new bundle is built beside the old one and swapped in by renaming,
-/// so a daemon running from the old bundle keeps its executable intact.
 pub fn install(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
+    let _lock = lock(bundle)?;
+    build(binary, bundle, version)
+}
+
+fn build(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
     let staging = bundle.with_extension("app.new");
     let old = bundle.with_extension("app.old");
     remove_dir_if_exists(&staging)?;
@@ -101,27 +89,32 @@ pub fn install(binary: &Path, bundle: &Path, version: &str) -> io::Result<()> {
     remove_dir_if_exists(&old)
 }
 
-/// This is what `jiyu daemon start` calls before it asks launchd to start
-/// the daemon, so that replacing the jiyu binary reaches the daemon too
-/// (ADR 0019). Building unconditionally would be simpler, but signing a
-/// bundle costs a few hundred milliseconds and replaces a file the running
-/// daemon may still be executing, which is too much for a start that has
-/// nothing to bring.
 pub fn install_if_stale(binary: &Path, bundle: &Path, version: &str) -> io::Result<bool> {
     if is_built_from(bundle, binary)? {
         return Ok(false);
     }
-    install(binary, bundle, version)?;
+    let _lock = lock(bundle)?;
+    if is_built_from(bundle, binary)? {
+        return Ok(false);
+    }
+    build(binary, bundle, version)?;
     Ok(true)
 }
 
-/// The two executables cannot be compared with each other: `install` signs
-/// the copy it makes, so `codesign` rewrites it and it never matches the
-/// source byte for byte. The version does not answer it either — every
-/// build of one working tree calls itself the same, which is how a daemon
-/// four merges out of date went unnoticed while the version-skew check was
-/// written. What does distinguish them is the digest of the source binary
-/// the bundle records for itself, and that is what is compared here.
+fn lock(bundle: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = bundle.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(bundle.with_extension("app.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 pub fn is_built_from(bundle: &Path, binary: &Path) -> io::Result<bool> {
     let Some(recorded) = source(bundle)? else {
         return Ok(false);
@@ -149,13 +142,6 @@ fn value_of<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     rest.split_once("</string>").map(|(value, _)| value)
 }
 
-/// FNV-1a, written out here rather than taken from a crate. The question
-/// is whether this is the same file, not whether someone tampered with it:
-/// a jiyu binary another program can overwrite is lost whatever this
-/// answers, and a dependency jiyu can do without is one it does not take
-/// (docs/tech-notes/dependencies-2026-09.md). Reading a binary of 24 MB
-/// through this takes about 35 ms in a release build, which only `jiyu
-/// daemon start` and `jiyu doctor` pay, and both wait on far slower things.
 fn digest(binary: &Path) -> io::Result<String> {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -204,6 +190,14 @@ fn remove_dir_if_exists(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_is_where_a_bundle_keeps_it_under_the_name_its_plist_gives() {
+        assert_eq!(
+            executable(Path::new("/data/jiyu.app")),
+            Path::new("/data/jiyu.app/Contents/MacOS/jiyu")
+        );
+    }
 
     #[test]
     fn the_plist_names_the_bundle_and_hides_it_from_the_dock() {
@@ -286,6 +280,47 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, b"").unwrap();
         assert!(remove_dir_if_exists(&file).is_err());
+    }
+
+    #[test]
+    fn a_stale_check_waits_for_a_build_in_progress_and_reads_the_bundle_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = path(dir.path());
+        let binary = dir.path().join("jiyu");
+        fs::write(&binary, b"jiyu daemon run").unwrap();
+
+        let held = lock(&bundle).unwrap();
+        let checking = std::thread::spawn({
+            let (binary, bundle) = (binary.clone(), bundle.clone());
+            move || install_if_stale(&binary, &bundle, "0.1.0")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !checking.is_finished(),
+            "the check did not wait for the build that holds the lock"
+        );
+
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            info_plist("0.1.0", &Source::of(&binary).unwrap()),
+        )
+        .unwrap();
+        drop(held);
+
+        assert!(
+            !checking.join().unwrap().unwrap(),
+            "the bundle the other build finished is current, so nothing is built again"
+        );
+    }
+
+    #[test]
+    fn the_lock_sits_beside_the_bundle_and_makes_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Applications").join("jiyu.app");
+        drop(lock(&bundle).unwrap());
+        assert!(dir.path().join("Applications/jiyu.app.lock").is_file());
+        assert!(!bundle.exists());
     }
 
     #[cfg(target_os = "macos")]

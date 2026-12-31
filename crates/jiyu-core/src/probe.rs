@@ -1,20 +1,3 @@
-//! The answer check as a state machine (docs/design/README.md,
-//! 開発サーバーの判定).
-//!
-//! Detection connects to a listening port and reads what comes back
-//! (`jiyu_detect::probe`); what to make of it is decided here, with no
-//! socket in sight. An answer is one of three things: HTTP, another
-//! protocol, or nothing yet. The first two are verdicts. The third is not,
-//! however often it comes back: a dev server that opens its port before it
-//! can answer looks exactly like one that never will (#144), so the check
-//! is repeated, at a growing interval, until the port says something or
-//! goes away.
-//!
-//! Only "another protocol" ends the check with no URL. A port that answers
-//! with bytes that are not an HTTP status line, or that speaks before it
-//! is spoken to, belongs to a protocol, and a process does not start
-//! speaking HTTP on a port it already answers on.
-
 use std::time::Duration;
 
 use crate::server::Scheme;
@@ -55,10 +38,6 @@ pub struct Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Decided(Verdict),
-    /// Ask again after `after`. `notice` is set once, when the port has
-    /// gone unanswered for as long as a starting dev server takes, so
-    /// that `jiyu ls --all` can say the check is still open rather than
-    /// showing nothing at all; a later verdict replaces it.
     Again {
         after: Duration,
         pending: Pending,
@@ -66,18 +45,10 @@ pub enum Next {
     },
 }
 
-/// How long a port is asked every second before the interval starts to
-/// grow. A dev server that holds its port while it builds needs about
-/// this: Nuxt's Nitro logged `built in 9337ms` on the run in #144, and
-/// answered nothing until then. A minute covers a cold build with room,
-/// and one connection a second costs nothing worth saving.
 pub const FAST_CHECKS: u32 = 60;
 
 pub const FAST_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The interval the growth stops at. Half a minute keeps a port that
-/// finally answers from waiting long for its URL, and is cheap enough to
-/// keep asking for the life of the process.
 pub const MAX_INTERVAL: Duration = Duration::from_secs(30);
 
 pub const STILL_CHECKING: &str = "has not answered HTTP yet; still checking";
@@ -91,9 +62,6 @@ impl Pending {
         self.unanswered
     }
 
-    /// The interval before the next connection, given how many have come
-    /// back with nothing: every second for the first minute, then doubling
-    /// up to [`MAX_INTERVAL`].
     pub fn interval(self) -> Duration {
         if self.unanswered <= FAST_CHECKS {
             return FAST_INTERVAL;

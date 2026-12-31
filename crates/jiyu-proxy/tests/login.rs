@@ -1,6 +1,3 @@
-//! Auth answers to the unified origin reach the worktree that started the
-//! login, with two worktrees logging in close together (ADR 0020).
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -8,7 +5,7 @@ use std::sync::Arc;
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{HOST, LOCATION};
+use hyper::header::{CONTENT_TYPE, HOST, LOCATION};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -23,9 +20,6 @@ const WORKTREES: [&str; 2] = ["main.shop.localhost", "fix-cart.shop.localhost"];
 
 type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
-/// An app whose `/login?s=<state>` sends the browser to the provider with
-/// the unified origin's `/callback` as where to come back, as a server-side
-/// login does. Its pages are what a script-driven login starts from.
 async fn app(unified: String) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -72,8 +66,6 @@ struct Setup {
     reserved: SocketAddr,
 }
 
-/// Both worktrees' names, a proxy for them, and the port of their unified
-/// origin, held by the test for as long as it runs.
 async fn setup() -> Setup {
     let reserved_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let reserved = reserved_listener.local_addr().unwrap();
@@ -129,7 +121,6 @@ async fn send(to: SocketAddr, host: &str, path: &str) -> Response<Incoming> {
     sender.send_request(req).await.unwrap()
 }
 
-/// The provider sending the browser back to the unified origin.
 async fn back(setup: &Setup, path: &str) -> Response<Incoming> {
     let host = format!("localhost:{}", setup.reserved.port());
     send(setup.reserved, &host, path).await
@@ -151,7 +142,6 @@ async fn two_worktrees_logging_in_close_together_are_each_answered_at_home() {
         assert_eq!(res.status(), StatusCode::FOUND, "the login went to the provider");
     }
 
-    // The provider answers in the other order, as it may.
     for host in WORKTREES.iter().rev() {
         let res = back(&setup, &format!("/callback?code=for-{host}&state={host}-state")).await;
         assert_eq!(res.status(), StatusCode::FOUND, "{host}");
@@ -202,4 +192,139 @@ async fn an_answer_no_login_was_seen_for_goes_to_the_one_worktree_in_use() {
         "anything else is the page naming the worktrees"
     );
     assert_eq!(location(&res), None);
+}
+
+async fn post_back(setup: &Setup, path: &str, content_type: &str, form: &'static str) -> Response<Incoming> {
+    let stream = TcpStream::connect(setup.reserved).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::post(path)
+        .header(HOST, format!("localhost:{}", setup.reserved.port()))
+        .header(CONTENT_TYPE, content_type)
+        .body(Full::new(Bytes::from_static(form.as_bytes())))
+        .unwrap();
+    sender.send_request(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_posted_back_as_a_form_reaches_the_worktree_its_state_names_with_its_body_kept() {
+    let setup = setup().await;
+    for host in WORKTREES {
+        let res = send(setup.proxy, host, &format!("/login?s={host}-state")).await;
+        assert_eq!(res.status(), StatusCode::FOUND);
+    }
+
+    for host in WORKTREES.iter().rev() {
+        let res = post_back(
+            &setup,
+            "/callback",
+            "application/x-www-form-urlencoded; charset=utf-8",
+            if *host == WORKTREES[0] {
+                "code=1&state=main.shop.localhost-state&id_token=t"
+            } else {
+                "code=2&state=fix-cart.shop.localhost-state&id_token=t"
+            },
+        )
+        .await;
+        assert_eq!(
+            res.status(),
+            StatusCode::TEMPORARY_REDIRECT,
+            "a 307 has the browser post the same form again: {host}"
+        );
+        assert_eq!(location(&res), Some(format!("http://{host}/callback").as_str()));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_as_long_as_a_real_id_token_reaches_the_worktree_its_state_names() {
+    let setup = setup().await;
+    for host in WORKTREES {
+        send(setup.proxy, host, &format!("/login?s={host}-state")).await;
+    }
+
+    let host = WORKTREES[0];
+    let res = post_back(
+        &setup,
+        "/callback",
+        "application/x-www-form-urlencoded",
+        format!("id_token={}&state={host}-state", "t".repeat(4096)).leak(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(location(&res), Some(format!("http://{host}/callback").as_str()));
+}
+
+#[tokio::test]
+async fn a_posted_answer_no_login_was_seen_for_offers_each_worktree_a_form_carrying_the_same_fields() {
+    let setup = setup().await;
+    for host in WORKTREES {
+        assert_eq!(send(setup.proxy, host, "/").await.status(), StatusCode::OK);
+    }
+
+    let res = post_back(
+        &setup,
+        "/callback",
+        "application/x-www-form-urlencoded",
+        "code=a%2Fb&state=from-a-script&user=%7B%22n%22%3A%22%3Cx%3E%22%7D",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    for host in WORKTREES {
+        assert!(
+            body.contains(&format!(
+                "<form method=\"post\" action=\"http://{host}/callback\">"
+            )),
+            "{host} is a choice that posts: {body}"
+        );
+    }
+    assert!(
+        body.contains("<input type=\"hidden\" name=\"code\" value=\"a/b\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<input type=\"hidden\" name=\"state\" value=\"from-a-script\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "<input type=\"hidden\" name=\"user\" value=\"{&quot;n&quot;:&quot;&lt;x&gt;&quot;}\">"
+        ),
+        "values are escaped: {body}"
+    );
+    assert!(!body.contains("<a href"), "{body}");
+}
+
+#[tokio::test]
+async fn a_post_that_is_not_a_form_still_keeps_its_method_and_body() {
+    let setup = setup().await;
+    send(setup.proxy, WORKTREES[1], "/account").await;
+
+    let res = post_back(
+        &setup,
+        "/callback?code=1",
+        "application/json",
+        "{\"state\":\"x\"}",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        location(&res),
+        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_page_opened_by_a_host_with_capitals_and_a_trailing_dot_is_answered_at_its_canonical_name() {
+    let setup = setup().await;
+    send(setup.proxy, "Fix-Cart.Shop.Localhost.", "/account").await;
+
+    let res = back(&setup, "/callback?code=1").await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&res),
+        Some(format!("http://{}/callback?code=1", WORKTREES[1]).as_str())
+    );
 }

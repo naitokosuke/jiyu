@@ -1,40 +1,21 @@
-//! Registering the daemon to start at login (ADR 0010), as a user
-//! `LaunchAgent` on macOS. No sudo is involved: `launchctl bootstrap gui/$UID`
-//! loads a plist from `~/Library/LaunchAgents`.
-
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(any(not(target_os = "linux"), test))]
 use std::process::Command;
 
 use crate::escape_xml as escape;
 
 pub const LABEL: &str = "dev.jiyu.daemon";
 
-/// launchd binds the sockets of the `Sockets` entry while it loads a job
-/// and never again, and it refuses to bootstrap a job it already holds, so
-/// the way back runs through `bootout` and `bootstrap`. Whoever runs those
-/// two has to outlive the daemon between them, and the daemon cannot:
-/// booting its own job out is what stops it. So it asks launchd for a
-/// second job, which launchd runs in a life of its own, and that job loads
-/// the daemon again.
+pub const MANAGER: &str = if cfg!(target_os = "linux") {
+    "systemd"
+} else {
+    "launchd"
+};
+
 pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 
-/// It has to be a failing status: `KeepAlive` below starts the daemon
-/// again after a failed exit and not after a clean one, so a handover that
-/// exited zero would leave nothing running — and zero is already spoken
-/// for, as what a daemon says when it has found itself in a crash loop and
-/// wants launchd to stop.
-/// cannot otherwise tell a handover from a panic, and reports it as `last
-/// exit code` for as long as the job is loaded. What keeps the handover
-/// out of jiyu's own count of crashes is not this, though — that count is
-/// of starts, not exits, and the daemon marks the start it is about to
-/// cause (`jiyu::daemon::starts::note_handover`). This is what anyone
-/// reading launchd rather than jiyu has to go on.
-///
-/// A handover cannot be the crash loop it might be mistaken for: it
-/// happens only after the bundle has been rebuilt from the binary that
-/// changed, so the daemon that comes back finds nothing to do.
 pub const HANDOVER_EXIT: u8 = 75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,30 +30,99 @@ pub struct Agent {
     pub program: PathBuf,
     pub ports: Ports,
     pub log: PathBuf,
-    /// Variables the daemon must see as the CLI does, such as `XDG_DATA_HOME`,
-    /// because a `LaunchAgent` does not inherit the user's shell environment.
     pub environment: Vec<(String, String)>,
 }
 
-/// The one-shot job that loads the daemon's job again, so that launchd
-/// binds the standard-port sockets afresh ([`RELOAD_LABEL`]).
-///
-/// It is the daemon's own binary under `daemon reload`, because what it has
-/// to do — write the plist, ask launchd for the ports, fall back to none if
-/// they are gone again — is what `jiyu init` already does.
 #[derive(Clone, Debug)]
 pub struct Reload {
-    /// The jiyu binary launchd runs, which is the copy inside jiyu.app,
-    /// exactly as for the daemon itself (ADR 0019).
     pub program: PathBuf,
-    /// Where its stdout and stderr go: the daemon's log, so that a reload
-    /// that failed is read where the daemon that asked for it is read.
     pub log: PathBuf,
     pub environment: Vec<(String, String)>,
 }
 
 pub fn plist_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+const PLIST_MODE: u32 = 0o644;
+
+pub fn write_plist(path: &Path, contents: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a plist path names no file"))?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".jiyu-{}", std::process::id()));
+    let temporary = dir.join(temporary_name);
+    match std::fs::remove_file(&temporary) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PLIST_MODE)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.set_permissions(std::fs::Permissions::from_mode(PLIST_MODE))?;
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+pub fn definition_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::unit_path(home)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        plist_path(home)
+    }
+}
+
+pub fn started_by_service() -> bool {
+    #[cfg(target_os = "linux")]
+    let variable = crate::systemd::MARK;
+    #[cfg(not(target_os = "linux"))]
+    let variable = "XPC_SERVICE_NAME";
+    std::env::var(variable).as_deref() == Ok(LABEL)
+}
+
+pub fn binary_binds_low_ports(program: &Path) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::binds_low_ports(program).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = program;
+        None
+    }
+}
+
+pub fn unregister() -> io::Result<Result<(), String>> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::disable()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Ok(()))
+    }
 }
 
 impl Agent {
@@ -83,9 +133,6 @@ impl Agent {
             arguments: &["daemon", "run"],
             log: &self.log,
             environment: &self.environment,
-            // Restart after a crash, not after a clean stop. A daemon
-            // handing itself over to a new binary exits with
-            // [`HANDOVER_EXIT`] to be started again by this rule.
             restart_after_a_failure: true,
             ports: self.ports,
         })
@@ -100,12 +147,7 @@ impl Reload {
             arguments: &["daemon", "reload"],
             log: &self.log,
             environment: &self.environment,
-            // It does its one thing and ends. Starting it again after a
-            // failure would be launchd retrying the very thing jiyu keeps
-            // to a rate of its own (`jiyu::daemon::retake`).
             restart_after_a_failure: false,
-            // The sockets belong to the daemon's job, and only the process
-            // launchd started for that job may take them.
             ports: Ports::None,
         })
     }
@@ -177,59 +219,80 @@ fn socket(node: &str, port: &str, family: &str) -> String {
     )
 }
 
+#[cfg(not(target_os = "linux"))]
 fn domain() -> String {
     format!("gui/{}", crate::current_uid())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn service(label: &str) -> String {
     format!("{}/{label}", domain())
 }
 
-/// Loads a plist, which starts the job it describes.
-///
-/// The path may be anywhere: launchd reads `~/Library/LaunchAgents` at
-/// login, and takes any path here. The one-shot reloader's plist is kept
-/// out of that directory for that reason — it is to run when jiyu asks and
-/// at no other time.
 pub fn bootstrap(plist: &Path) -> io::Result<Result<(), String>> {
-    run(Command::new("/bin/launchctl")
-        .arg("bootstrap")
-        .arg(domain())
-        .arg(plist))
+    #[cfg(target_os = "linux")]
+    {
+        let _ = plist;
+        crate::systemd::start()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        run(Command::new("/bin/launchctl")
+            .arg("bootstrap")
+            .arg(domain())
+            .arg(plist))
+    }
 }
 
-/// Unloads the agent, which stops the daemon. The plist stays, so it loads
-/// again at the next login.
 pub fn bootout() -> io::Result<Result<(), String>> {
-    bootout_label(LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::stop()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bootout_label(LABEL)
+    }
 }
 
-/// Unloads the one-shot reloader, so that the next one can be loaded: a
-/// job that has run and exited is still a job launchd holds, and it would
-/// refuse to bootstrap a second one under the same label.
 pub fn bootout_reload() -> io::Result<Result<(), String>> {
-    bootout_label(RELOAD_LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Ok(()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bootout_label(RELOAD_LABEL)
+    }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn bootout_label(label: &str) -> io::Result<Result<(), String>> {
     run(Command::new("/bin/launchctl").arg("bootout").arg(service(label)))
 }
 
 pub fn is_loaded() -> bool {
-    loaded(LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        crate::systemd::is_active()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        loaded(LABEL)
+    }
 }
 
 pub fn reload_is_loaded() -> bool {
-    loaded(RELOAD_LABEL)
+    #[cfg(target_os = "linux")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        loaded(RELOAD_LABEL)
+    }
 }
 
-/// Asks the daemon at `pid` to stop, for a daemon launchd does not hold:
-/// one the user started with `jiyu daemon run` (#173).
-///
-/// SIGTERM, because that is what the daemon already shuts down on
-/// (`jiyu::daemon::api::shutdown_signal`) and what launchd sends a job it
-/// boots out, so a daemon started by hand ends the same way as one
-/// launchd started — its listeners closed and its control socket removed.
 pub fn terminate(pid: u32) -> io::Result<()> {
     let pid = libc::pid_t::try_from(pid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{pid} is not a process id")))?;
@@ -242,6 +305,7 @@ pub fn terminate(pid: u32) -> io::Result<()> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn loaded(label: &str) -> bool {
     Command::new("/bin/launchctl")
         .arg("print")
@@ -250,6 +314,7 @@ fn loaded(label: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn run(command: &mut Command) -> io::Result<Result<(), String>> {
     let output = command.output().map_err(|err| {
         io::Error::new(
@@ -308,8 +373,6 @@ mod tests {
             .expect("starting a process");
         let pid = child.id();
         child.wait().unwrap();
-        // The pid is this process's own zombie child until it is reaped, so
-        // the signal lands nowhere once `wait` has taken it.
         let err = terminate(pid).expect_err("a pid that is gone");
         assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
     }
@@ -327,6 +390,34 @@ mod tests {
             plist_path(Path::new("/Users/a")),
             Path::new("/Users/a/Library/LaunchAgents/dev.jiyu.daemon.plist")
         );
+    }
+
+    #[test]
+    fn the_definition_is_kept_in_the_users_home() {
+        let home = Path::new("/home/a");
+        let path = definition_path(home);
+        assert!(path.starts_with(home), "{}", path.display());
+    }
+
+    #[test]
+    fn a_plist_whose_temporary_file_cannot_be_taken_away_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.plist");
+        let stuck = dir.path().join(format!(".a.plist.jiyu-{}", std::process::id()));
+        std::fs::create_dir(&stuck).unwrap();
+
+        let err = write_plist(&path, "<plist/>").unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert!(!path.exists());
+        assert!(stuck.is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_program_that_can_be_read_is_said_to_bind_low_ports_or_not() {
+        let program = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(binary_binds_low_ports(program.path()), Some(false));
+        assert_eq!(binary_binds_low_ports(Path::new("/nonexistent/jiyu")), None);
     }
 
     #[test]
@@ -400,11 +491,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_service_is_its_label_in_this_users_gui_domain() {
         assert_eq!(
             service(RELOAD_LABEL),
             format!("gui/{}/dev.jiyu.reload", crate::current_uid())
         );
+    }
+
+    #[test]
+    fn a_plist_is_written_whole_and_writable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{LABEL}.plist"));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+        write_plist(&path, "<plist>new</plist>").unwrap();
+        assert_eq!(mode(&path), 0o644);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        write_plist(&path, "<plist>again</plist>").unwrap();
+        assert_eq!(mode(&path), 0o644);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<plist>again</plist>");
+
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [path.file_name().unwrap()]);
     }
 }

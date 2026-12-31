@@ -35,6 +35,7 @@ pub struct Log {
     pub path: Option<String>,
     pub lines: Vec<String>,
     pub previous: Option<String>,
+    pub end: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,8 +54,8 @@ pub struct Approve {
 
 pub use jiyu_core::view::{
     AddressChange, BranchNow, ChoiceChange, Event, ExcludedServer, HealthStatus, Holder, HostCheck, Network,
-    Place, PortChange, Reapprove, Reserved, ReservedPort, RunningServer, Servers, Standing, StoppedName,
-    TiedPort, UpgradeRefused,
+    NotReserved, Place, PortChange, Reapprove, Reclaim, Reserved, ReservedPort, RunningServer, Servers,
+    Standing, StoppedName, TiedPort, UpgradeRefused, Whose,
 };
 
 pub const LAGGED_EVENT: &str = "lagged";

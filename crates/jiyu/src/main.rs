@@ -11,8 +11,6 @@ fn main() -> ExitCode {
             command: DaemonCommand::Run | DaemonCommand::Reload
         }
     ));
-    // The daemon leaves the main thread to the main dispatch queue, where
-    // macOS may deliver clicks on notifications.
     #[cfg(target_os = "macos")]
     if matches!(
         cli.command,
@@ -22,9 +20,6 @@ fn main() -> ExitCode {
     ) {
         std::thread::spawn(|| {
             let code = match runtime().block_on(jiyu::daemon::run()) {
-                // Zero after a stop; a failing status when the daemon is
-                // handing over to a new binary, which is what makes
-                // launchd start the successor (ADR 0019).
                 Ok(code) => i32::from(code),
                 Err(err) => {
                     jiyu::report::failure(&err);
@@ -55,11 +50,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Ls { all, json } => commands::ls(all, json).await,
         Command::Open => commands::open().await,
         Command::Watch => commands::watch().await,
-        Command::Url { all } => commands::url(all).await,
-        Command::Doctor { fix, yes } => jiyu::doctor::run(fix, yes).await,
+        Command::Url { all, wait } => commands::url(all, wait).await,
+        Command::Doctor { fix, yes, json } => jiyu::doctor::run(fix, yes, json).await,
         Command::Init { yes } => jiyu::init::init(yes).await,
         Command::Setup => jiyu::setup::setup().await,
-        Command::Register { port } => commands::register(port).await,
+        Command::Register { port, json } => commands::register(port, json).await,
         Command::Unregister { port, all } => commands::unregister(port, all).await,
         Command::Port { take } => jiyu::port::run(take).await,
         Command::Browser { url } => jiyu::browser::run(url).await,

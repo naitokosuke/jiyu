@@ -1,7 +1,3 @@
-//! Past fixes to how listening sockets become candidates, each held as a
-//! property over generated sockets so that the bug cannot come back in a
-//! shape the fix's own example did not have.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
@@ -27,9 +23,6 @@ fn listening(pid: usize, host: usize, port: usize) -> ListeningSocket {
 }
 
 proptest! {
-    /// #293: the daemon's own listener on a port it holds is the
-    /// reservation, not a server beside it, so it is neither a candidate
-    /// nor an exclusion; every other listener is still one or the other.
     #[test]
     fn the_daemons_listener_on_a_held_port_is_never_listed(
         sockets in proptest::collection::vec((0..PIDS.len(), 0..HOSTS.len(), 0..PORTS.len()), 0..12),

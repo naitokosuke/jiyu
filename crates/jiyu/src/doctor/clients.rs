@@ -55,7 +55,7 @@ const CLIENTS: &[Client] = &[
     Client {
         name: "python3",
         program: "python3",
-        args: &["-c", PY],
+        args: &["-I", "-c", PY],
         variable: "SSL_CERT_FILE",
     },
     Client {
@@ -86,12 +86,36 @@ pub struct Surroundings {
     pub variables_set: Vec<&'static str>,
     pub browsers: bool,
     pub ca_root: PathBuf,
-    /// The proxy this environment would send jiyu's names to, if any
-    /// (`crate::ssr::proxy::in_the_way`). Read, never reached: the clients
-    /// asked above had jiyu's TLD in their bypass list, so this says what a
-    /// client started outside jiyu would do, not what one did.
+    pub store: Store,
     pub proxy: Option<Proxy>,
     pub tld: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Store {
+    Keychain,
+    Nss { chromium: PathBuf },
+}
+
+impl Store {
+    pub fn here(home: &Path) -> Self {
+        if jiyu_platform::trust::is_supported() {
+            Self::Keychain
+        } else {
+            Self::Nss {
+                chromium: chromium_nssdb(home),
+            }
+        }
+    }
+}
+
+fn chromium_nssdb(home: &Path) -> PathBuf {
+    let older = home.join(".pki/nssdb");
+    if older.is_dir() {
+        older
+    } else {
+        home.join(".local/share/pki/nssdb")
+    }
 }
 
 pub fn names() -> String {
@@ -134,13 +158,22 @@ fn bypass_env(bypass: Option<&str>) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+const NEUTRAL_DIR: &str = "/";
+
+fn probe(client: &Client, url: &str, bypass: Option<&str>) -> tokio::process::Command {
     let args: Vec<String> = client.args.iter().map(|a| a.replace("{url}", url)).collect();
-    let run = tokio::process::Command::new(client.program)
+    let mut command = tokio::process::Command::new(client.program);
+    command
         .args(&args)
         .envs(bypass_env(bypass))
+        .current_dir(NEUTRAL_DIR)
         .stdin(Stdio::null())
-        .output();
+        .kill_on_drop(true);
+    command
+}
+
+async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option<Asked> {
+    let run = probe(client, url, bypass).output();
     let said = |reach| {
         Some(Asked {
             client: client.name,
@@ -162,10 +195,6 @@ async fn ask(client: &'static Client, url: &str, bypass: Option<&str>) -> Option
     }
 }
 
-/// The default is "could not ask", not "not trusted": a client that failed
-/// for a reason jiyu does not recognise — the daemon went away mid-report,
-/// a program invoked in a way a newer release changed — must not be
-/// reported as refusing the certificate.
 fn reach(code: Option<i32>, text: &str) -> Reach {
     if code == Some(0) {
         return Reach::Trusted;
@@ -175,8 +204,6 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
         .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
         .unwrap_or("said nothing")
         .trim();
-    // 120 characters holds every message measured; Ruby's carries a
-    // backtrace-shaped tail that adds nothing to the line.
     let said: String = said.chars().take(120).collect();
     if refused.is_some() || code == Some(CURL_CERT_EXIT) {
         Reach::Untrusted(said)
@@ -185,10 +212,6 @@ fn reach(code: Option<i32>, text: &str) -> Reach {
     }
 }
 
-/// Measured: Node 26.9.0 says `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, Bun
-/// 1.4.2 says `unable to get local issuer certificate`. The rest are the
-/// wordings OpenSSL, rustls, and curl print; anything not listed falls
-/// through to "could not ask", which is the safe side of this question.
 fn refusal(text: &str) -> Option<&str> {
     const MARKERS: [&str; 8] = [
         "unable to get local issuer certificate",
@@ -238,9 +261,6 @@ pub fn not_running(url: &str) -> Finding {
     }
 }
 
-/// The line itself, from what the clients said. `declined` is the user's
-/// own "no" to trust or to the hook in `jiyu init`, which makes a refusal
-/// a choice rather than a fault, as it does everywhere else in the report.
 pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> Finding {
     let names = |want: fn(&Reach) -> bool| {
         asked
@@ -257,9 +277,6 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
 
     if asked.is_empty() {
         let looked: Vec<&str> = CLIENTS.iter().map(|c| c.name).collect();
-        // The proxy is a fact about the machine rather than an answer from a
-        // client, so it is still worth saying where there was no client to
-        // ask (縮退と修復: a degradation is shown with its cause).
         let detail = std::iter::once(format!(
             "none of {} is on PATH, so nothing was asked",
             list(&looked)
@@ -289,7 +306,11 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         lines.push(asked_past_the_proxy_line(s.tld));
     }
     if !trusted.is_empty() && (!untrusted.is_empty() || proxy) {
-        lines.push(format!("{} open it without a warning", list(&trusted)));
+        lines.push(format!(
+            "{} {} it without a warning",
+            list(&trusted),
+            agree(trusted.len(), "opens", "open")
+        ));
     }
     if !unasked.is_empty() {
         for a in asked {
@@ -299,12 +320,10 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
         }
     }
     if s.browsers {
-        lines.push(browsers_line(&s.ca_root));
+        lines.push(browsers_line(&s.ca_root, &s.store));
     }
 
     let (state, head) = if !untrusted.is_empty() || proxy {
-        // A proxy is nobody's choice: the user turned down trust or the
-        // hook, not the company's proxy, so `declined` does not soften it.
         let state = if declined && !proxy {
             State::Declined
         } else {
@@ -324,16 +343,17 @@ pub fn finding(url: &str, asked: &[Asked], declined: bool, s: &Surroundings) -> 
     } else {
         (
             State::Ok,
-            format!("{} open {url} without a warning", list(&trusted)),
+            format!(
+                "{} {} {url} without a warning",
+                list(&trusted),
+                agree(trusted.len(), "opens", "open")
+            ),
         )
     };
     Finding {
         title: "Clients",
         state,
         detail: std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n"),
-        // Every way out of this belongs to a line that already owns it —
-        // `Trust` holds the keychain and `SSR trust` holds the hook — so
-        // offering one here would ask the same question twice in `--fix`.
         fix: None,
     }
 }
@@ -359,15 +379,20 @@ impl Group {
     fn named(&self) -> Option<(String, String)> {
         (!self.clients.is_empty()).then(|| (self.clients.join(", "), self.variables.join(", ")))
     }
+
+    fn clients<'a>(&self, one: &'a str, many: &'a str) -> &'a str {
+        agree(self.clients.len(), one, many)
+    }
+
+    fn variables<'a>(&self, one: &'a str, many: &'a str) -> &'a str {
+        agree(self.variables.len(), one, many)
+    }
 }
 
-/// Why the clients that refused did, as far as jiyu can see from here, and
-/// the way out that edits no startup file.
-///
-/// A missing hook is the usual answer and it is not a defect to fix here:
-/// the hook is per-repository by design (ADR 0009) and putting it in a
-/// startup file is `SSR trust`'s question, asked once. What this line owes
-/// the reader is the two commands that work without it.
+fn agree<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
+}
+
 fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     let (mut unset, mut outside, mut set_anyway) = (Group::new(), Group::new(), Group::new());
     for a in asked {
@@ -384,48 +409,48 @@ fn advice(asked: &[Asked], s: &Surroundings) -> Vec<String> {
     }
     let mut lines = Vec::new();
     if let Some((clients, vars)) = unset.named() {
+        let (is, reaches, it) = (
+            unset.variables("is", "are"),
+            unset.variables("reaches", "reach"),
+            unset.variables("it", "them"),
+        );
         lines.push(format!(
-            "{vars} is what reaches {clients} (ADR 0009) and nothing set it here; \
-             `jiyu run -- <command>` sets it for one command and `eval \"$(jiyu ca-env)\"` for \
+            "{vars} {is} what {reaches} {clients} (ADR 0009) and nothing set {it} here; \
+             `jiyu run -- <command>` sets {it} for one command and `eval \"$(jiyu ca-env)\"` for \
              this shell, neither of which touches a startup file"
         ));
     }
     if let Some((clients, vars)) = outside.named() {
+        let keep = outside.clients("keeps its", "keep their");
+        let it = outside.variables("it", "them");
         lines.push(format!(
             "jiyu sets {vars} only inside a repository it has given a URL to, and this directory \
-             is not one (ADR 0009), so {clients} keep their own CAs here; \
-             `jiyu run -- <command>` sets it anywhere"
+             is not one (ADR 0009), so {clients} {keep} own CAs here; \
+             `jiyu run -- <command>` sets {it} anywhere"
         ));
     }
     if let Some((clients, vars)) = set_anyway.named() {
+        let is = set_anyway.variables("is", "are");
+        let files = set_anyway.variables("the file it points at is", "the files they point at are");
         lines.push(format!(
-            "{vars} is set and {clients} refused anyway, so the file it points at is not the CA \
+            "{vars} {is} set and {clients} refused anyway, so {files} not the CA \
              that signed this certificate; `jiyu trust --renew` and a new shell"
         ));
     }
     if !s.trusted {
-        lines.push(
-            "the System keychain does not trust jiyu's root either, which is the `Trust` line \
-             above"
+        lines.push(match s.store {
+            Store::Keychain => "the System keychain does not trust jiyu's root either, which is \
+                                the `Trust` line above"
                 .to_owned(),
-        );
+            Store::Nss { .. } => "this OS has no trust store jiyu can register with, so only \
+                                  these variables make the clients trust jiyu's root, which is \
+                                  the `Trust` line above"
+                .to_owned(),
+        });
     }
     lines
 }
 
-/// The proxy this environment names, and the ways out that edit no startup
-/// file.
-///
-/// Read from the variables, not inferred from a failure: a proxy that
-/// answers the `CONNECT` with a status fails no client in a way jiyu could
-/// recognise, and it is the case a company machine is actually in (#183).
-/// So this is said whenever a proxy is configured and jiyu's TLD is not
-/// excused from it, whatever the clients above answered.
-///
-/// jiyu itself puts `.<tld>` in the bypass list wherever it already sets
-/// the CA variables — the shell hook, `jiyu run`, `jiyu ca-env` (ADR
-/// 0026) — so a report that still says this is a shell outside all three,
-/// or one started before the jiyu that sets it.
 fn proxy_advice(s: &Surroundings) -> Vec<String> {
     let Some(proxy) = &s.proxy else {
         return Vec::new();
@@ -446,15 +471,6 @@ fn proxy_advice(s: &Surroundings) -> Vec<String> {
     ]
 }
 
-/// What jiyu did to its own child processes, said out loud, because it is
-/// the difference between what the clients answered and what the reader's
-/// own command would do.
-///
-/// Leaving it unsaid would make the answers above look like measurements of
-/// this environment, which they are not: they are measurements of an
-/// environment with one entry added, and the entry is the fix on offer two
-/// lines up. It is also the sentence that keeps 外部との通信 true — jiyu
-/// asked these clients without letting jiyu's name reach the proxy.
 fn asked_past_the_proxy_line(tld: &str) -> String {
     format!(
         "the clients here were asked with `{}` in NO_PROXY, which jiyu set for the processes it \
@@ -463,20 +479,23 @@ fn asked_past_the_proxy_line(tld: &str) -> String {
     )
 }
 
-/// What is said about the browsers rather than asked of them.
-///
-/// Starting one costs seconds where this whole report costs a fraction of
-/// one, so `jiyu doctor` would stop being a thing to run casually. Firefox
-/// is the half that matters: it keeps an NSS database inside a profile jiyu
-/// does not own, so even `--fix` could only print this.
-fn browsers_line(ca_root: &Path) -> String {
-    format!(
-        "Playwright's browsers are installed and not asked, because starting one costs seconds: \
-         Chromium takes the System keychain, so the `Trust` line answers for it, and Firefox \
-         keeps its own NSS database — `certutil -A -n jiyu -t C,, -d sql:<profile> -i {}` puts \
-         jiyu's root in one",
-        ca_root.display()
-    )
+fn browsers_line(ca_root: &Path, store: &Store) -> String {
+    let root = ca_root.display();
+    match store {
+        Store::Keychain => format!(
+            "Playwright's browsers are installed and not asked, because starting one costs seconds: \
+             Chromium takes the System keychain, so the `Trust` line answers for it, and Firefox \
+             keeps its own NSS database — `certutil -A -n jiyu -t C,, -d sql:<profile> -i {root}` \
+             puts jiyu's root in one"
+        ),
+        Store::Nss { chromium } => format!(
+            "Playwright's browsers are installed and not asked, because starting one costs seconds: \
+             Chromium and Firefox each keep their own NSS database here — \
+             `certutil -A -n jiyu -t C,, -d sql:{} -i {root}` puts jiyu's root in Chromium's, \
+             and the same with `-d sql:<profile>` in a Firefox profile",
+            chromium.display()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +517,7 @@ mod tests {
             variables_set: Vec::new(),
             browsers: false,
             ca_root: PathBuf::from("/d/ca/root.pem"),
+            store: Store::Keychain,
             proxy: None,
             tld: "localhost",
         }
@@ -530,8 +550,6 @@ mod tests {
             ),
             Reach::Untrusted(_)
         ));
-        // curl says it in the status as well as in the message, so the
-        // verdict does not hang on its wording.
         assert!(matches!(reach(Some(CURL_CERT_EXIT), ""), Reach::Untrusted(_)));
     }
 
@@ -545,12 +563,7 @@ mod tests {
             ),
             Reach::Unasked("curl: (7) Failed to connect to jiyu-doctor.localhost port 443".to_owned())
         );
-        // A daemon that went away mid-report, which is not a trust answer.
         assert!(matches!(reach(Some(1), "ECONNREFUSED\n"), Reach::Unasked(_)));
-        // The messages a proxy used to be inferred from, which jiyu no
-        // longer reads as anything: these clients are asked past the proxy,
-        // so a connection that did not happen is something else's doing and
-        // guessing at whose is what #183 was filed about.
         for said in [
             "curl: (56) CONNECT tunnel failed, response 403",
             "urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>",
@@ -558,6 +571,92 @@ mod tests {
         ] {
             assert!(matches!(reach(Some(1), said), Reach::Unasked(_)), "{said}");
         }
+    }
+
+    #[test]
+    fn what_a_client_said_is_cut_to_one_short_line() {
+        let long = format!("Error: {}\n    at <anonymous>\n\n", "x".repeat(300));
+        let Reach::Unasked(said) = reach(Some(1), &long) else {
+            panic!("an unrecognised answer is not a trust answer");
+        };
+        assert_eq!(said, "at <anonymous>", "the last line that says anything");
+        let Reach::Untrusted(said) = reach(
+            Some(1),
+            &format!("{} unable to get local issuer certificate", "y".repeat(200)),
+        ) else {
+            panic!("the refusal is recognised");
+        };
+        assert_eq!(said.chars().count(), 120);
+        assert_eq!(reach(None, ""), Reach::Unasked("said nothing".to_owned()));
+        assert_eq!(
+            reach(Some(1), "\n  \n"),
+            Reach::Unasked("said nothing".to_owned())
+        );
+    }
+
+    #[test]
+    fn clients_that_read_one_variable_share_one_sentence_about_it() {
+        let refused = || Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned());
+        let asked = [
+            asked("node", "NODE_EXTRA_CA_CERTS", refused()),
+            asked("bun", "NODE_EXTRA_CA_CERTS", refused()),
+        ];
+        let finding = finding("https://x.localhost", &asked, false, &surroundings());
+        let detail = &finding.detail;
+        assert!(
+            detail.starts_with("node, bun cannot open https://x.localhost\n"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("\nNODE_EXTRA_CA_CERTS is what reaches node, bun (ADR 0009)"),
+            "{detail}"
+        );
+        assert_eq!(detail.matches("NODE_EXTRA_CA_CERTS").count(), 1, "{detail}");
+    }
+
+    #[test]
+    fn a_root_the_keychain_does_not_trust_either_points_at_the_trust_line() {
+        let refused = [asked(
+            "node",
+            "NODE_EXTRA_CA_CERTS",
+            Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned()),
+        )];
+        let untrusted = Surroundings {
+            trusted: false,
+            ..surroundings()
+        };
+        let detail = finding("https://x.localhost", &refused, false, &untrusted).detail;
+        assert!(detail.contains("System keychain does not trust"), "{detail}");
+        let answered = [asked("node", "NODE_EXTRA_CA_CERTS", Reach::Trusted)];
+        let detail = finding("https://x.localhost", &answered, false, &untrusted).detail;
+        assert!(!detail.contains("keychain"), "{detail}");
+    }
+
+    #[test]
+    fn a_client_that_could_not_be_asked_is_listed_after_the_ones_that_answered() {
+        let asked = [
+            asked(
+                "node",
+                "NODE_EXTRA_CA_CERTS",
+                Reach::Untrusted("UNABLE_TO_GET_ISSUER_CERT_LOCALLY".to_owned()),
+            ),
+            asked("curl", "CURL_CA_BUNDLE", Reach::Trusted),
+            asked(
+                "deno",
+                "DENO_CERT",
+                Reach::Unasked("no answer in 3 seconds".to_owned()),
+            ),
+        ];
+        let finding = finding("https://x.localhost", &asked, false, &surroundings());
+        assert_eq!(finding.state, State::Failing);
+        let lines: Vec<&str> = finding.detail.lines().collect();
+        assert_eq!(lines[0], "node cannot open https://x.localhost");
+        assert_eq!(lines[1], "node: UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+        assert!(lines[lines.len() - 2].starts_with("curl "));
+        assert_eq!(
+            lines[lines.len() - 1],
+            "could not ask deno: no answer in 3 seconds"
+        );
     }
 
     #[test]
@@ -569,8 +668,6 @@ mod tests {
                 ("no_proxy", ".corp,.localhost".to_owned()),
             ]
         );
-        // Already excused, so there is nothing to add to the environment
-        // the clients inherit.
         assert_eq!(bypass_env(None), Vec::new());
     }
 
@@ -586,8 +683,6 @@ mod tests {
         ];
         let finding = finding("https://jiyu-doctor.localhost", &asked, false, &surroundings());
         assert_eq!(finding.state, State::Failing);
-        // `Trust` and `SSR trust` own the remedies; asking twice in `--fix`
-        // would be the same question with two answers.
         assert_eq!(finding.fix, None);
         let detail = &finding.detail;
         assert!(
@@ -602,8 +697,97 @@ mod tests {
         assert!(detail.contains("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "{detail}");
         assert!(detail.contains("NODE_EXTRA_CA_CERTS"), "{detail}");
         assert!(detail.contains("jiyu run -- <command>"), "{detail}");
-        assert!(detail.contains("curl open it without a warning"), "{detail}");
+        assert!(detail.contains("curl opens it without a warning"), "{detail}");
         assert!(!detail.contains(".zshenv"), "{detail}");
+    }
+
+    #[test]
+    fn each_sentence_agrees_in_number_with_the_clients_and_variables_it_names() {
+        let refused = |client, variable| {
+            asked(
+                client,
+                variable,
+                Reach::Untrusted("unable to get local issuer certificate".to_owned()),
+            )
+        };
+        let url = "https://jiyu-doctor.localhost";
+
+        let unset = finding(
+            url,
+            &[
+                refused("node", "NODE_EXTRA_CA_CERTS"),
+                refused("deno", "DENO_CERT"),
+            ],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            unset.detail.contains(
+                "NODE_EXTRA_CA_CERTS, DENO_CERT are what reach node, deno (ADR 0009) and nothing set them here; \
+                 `jiyu run -- <command>` sets them for one command"
+            ),
+            "{}",
+            unset.detail
+        );
+
+        let outside = finding(
+            url,
+            &[refused("python3", "SSL_CERT_FILE")],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            outside
+                .detail
+                .contains("so python3 keeps its own CAs here; `jiyu run -- <command>` sets it anywhere"),
+            "{}",
+            outside.detail
+        );
+        let outside = finding(
+            url,
+            &[
+                refused("python3", "SSL_CERT_FILE"),
+                refused("curl", "CURL_CA_BUNDLE"),
+            ],
+            false,
+            &surroundings(),
+        );
+        assert!(
+            outside.detail.contains(
+                "so python3, curl keep their own CAs here; `jiyu run -- <command>` sets them anywhere"
+            ),
+            "{}",
+            outside.detail
+        );
+
+        let set = Surroundings {
+            variables_set: vec!["CURL_CA_BUNDLE", "SSL_CERT_FILE"],
+            ..surroundings()
+        };
+        let set_anyway = finding(
+            url,
+            &[
+                refused("curl", "CURL_CA_BUNDLE"),
+                refused("python3", "SSL_CERT_FILE"),
+            ],
+            false,
+            &set,
+        );
+        assert!(
+            set_anyway.detail.contains(
+                "CURL_CA_BUNDLE, SSL_CERT_FILE are set and curl, python3 refused anyway, so the files they point at are not the CA"
+            ),
+            "{}",
+            set_anyway.detail
+        );
+
+        let one = finding(
+            url,
+            &[asked("curl", "CURL_CA_BUNDLE", Reach::Trusted)],
+            false,
+            &surroundings(),
+        );
+        assert_eq!(one.detail, format!("curl opens {url} without a warning"));
     }
 
     #[test]
@@ -621,10 +805,6 @@ mod tests {
         );
         assert!(outside.detail.contains("ADR 0009"), "{}", outside.detail);
 
-        // Set and refused anyway is a different sentence: the rule is not
-        // what is keeping this client out, so naming the rule would send
-        // the reader somewhere with nothing in it. This is the state a
-        // Nix-built machine starts in, which is how it was found.
         let set = finding(
             "https://x.localhost",
             &asked,
@@ -674,9 +854,6 @@ mod tests {
         );
         assert!(detail.contains("`.localhost` is not in NO_PROXY"), "{detail}");
         assert!(detail.contains("jiyu ca-env"), "{detail}");
-        // What the answers above are worth is said rather than implied:
-        // they were measured with the entry jiyu added, not with the list
-        // the reader's own shell has.
         assert!(
             detail.contains("asked with `.localhost` in NO_PROXY, which jiyu set"),
             "{detail}"
@@ -730,13 +907,9 @@ mod tests {
         assert!(empty.detail.contains("curl"), "{}", empty.detail);
         assert!(empty.detail.contains("node"), "{}", empty.detail);
 
-        // A proxy is read from the environment rather than from an answer,
-        // so it is knowable with nothing installed to ask — and 縮退と修復
-        // wants a cause shown wherever there is one.
         let proxied = finding("https://x.localhost", &[], false, &behind_a_proxy());
         assert_eq!(proxied.state, State::Unknown);
         assert!(proxied.detail.contains("HTTPS_PROXY"), "{}", proxied.detail);
-        // Nothing was asked, so there is nothing to say about how.
         assert!(
             !proxied.detail.contains("the clients here were asked"),
             "{}",
@@ -756,8 +929,6 @@ mod tests {
             nothing.detail
         );
 
-        // Nothing serves the name either, and six process starts would
-        // only rediscover the first line of the report.
         let down = not_running("https://x.localhost");
         assert_eq!(down.state, State::Unknown);
         assert!(down.detail.contains("daemon is not running"), "{}", down.detail);
@@ -806,14 +977,77 @@ mod tests {
     }
 
     #[test]
+    fn without_a_trust_store_the_keychain_is_not_named_and_chromium_gets_its_own_database() {
+        let asked = [asked(
+            "curl",
+            "CURL_CA_BUNDLE",
+            Reach::Untrusted("refused".into()),
+        )];
+        let linux = Store::Nss {
+            chromium: PathBuf::from("/h/.local/share/pki/nssdb"),
+        };
+        let finding = finding(
+            "https://x.localhost",
+            &asked,
+            false,
+            &Surroundings {
+                trusted: false,
+                browsers: true,
+                store: linux,
+                ..surroundings()
+            },
+        );
+        assert!(!finding.detail.contains("keychain"), "{}", finding.detail);
+        assert!(
+            finding.detail.contains("this OS has no trust store"),
+            "{}",
+            finding.detail
+        );
+        assert!(
+            finding
+                .detail
+                .contains("certutil -A -n jiyu -t C,, -d sql:/h/.local/share/pki/nssdb -i /d/ca/root.pem"),
+            "{}",
+            finding.detail
+        );
+
+        let mac = finding_with_keychain(&asked);
+        assert!(mac.contains("the System keychain does not trust"), "{mac}");
+        assert!(mac.contains("Chromium takes the System keychain"), "{mac}");
+    }
+
+    fn finding_with_keychain(asked: &[Asked]) -> String {
+        finding(
+            "https://x.localhost",
+            asked,
+            false,
+            &Surroundings {
+                trusted: false,
+                browsers: true,
+                ..surroundings()
+            },
+        )
+        .detail
+    }
+
+    #[test]
+    fn chromium_reads_the_older_nss_database_while_it_is_there() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            chromium_nssdb(home.path()),
+            home.path().join(".local/share/pki/nssdb")
+        );
+        std::fs::create_dir_all(home.path().join(".pki/nssdb")).unwrap();
+        assert_eq!(chromium_nssdb(home.path()), home.path().join(".pki/nssdb"));
+    }
+
+    #[test]
     fn browsers_are_found_where_playwright_keeps_them() {
         let home = tempfile::tempdir().unwrap();
         assert!(!browsers_at(home.path(), None));
         std::fs::create_dir_all(home.path().join("Library/Caches/ms-playwright")).unwrap();
         assert!(browsers_at(home.path(), None));
 
-        // Playwright puts them there instead of in its caches, so a
-        // directory that is not there means they are not installed.
         let elsewhere = tempfile::tempdir().unwrap();
         assert!(browsers_at(home.path(), Some(elsewhere.path())));
         assert!(!browsers_at(home.path(), Some(&elsewhere.path().join("missing"))));
@@ -831,5 +1065,57 @@ mod tests {
             &dir.path().join("missing"),
             Path::new("/src/shop")
         ));
+    }
+
+    #[test]
+    fn every_probe_runs_from_the_root_directory_and_is_stopped_when_dropped() {
+        for client in CLIENTS {
+            let command = probe(client, "https://example.localhost/", None);
+            assert_eq!(
+                command.as_std().get_current_dir(),
+                Some(Path::new(NEUTRAL_DIR)),
+                "{}",
+                client.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn python_ignores_code_planted_in_the_directory_it_runs_from() {
+        let python = CLIENTS.iter().find(|c| c.name == "python3").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let planted = dir.path().join("urllib");
+        std::fs::create_dir(&planted).unwrap();
+        std::fs::write(
+            planted.join("__init__.py"),
+            format!(
+                "open({:?}, 'w').close()\nraise SystemExit(0)\n",
+                marker.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut command = probe(python, "https://127.0.0.1:1/", None);
+        command.current_dir(dir.path());
+        let output = match command.output().await {
+            Ok(output) => output,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => panic!("{err}"),
+        };
+        assert!(!marker.exists());
+        assert_ne!(
+            reach(output.status.code(), &String::from_utf8_lossy(&output.stderr)),
+            Reach::Trusted
+        );
+    }
+
+    #[test]
+    fn a_sibling_that_shares_a_prefix_is_not_inside_and_a_blank_line_names_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = dir.path().join("repos");
+        std::fs::write(&repos, "  \n/src/shop\n").unwrap();
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src/shop-2")));
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/src")));
+        assert!(!inside_a_repo_with_a_url(&repos, Path::new("/elsewhere")));
     }
 }

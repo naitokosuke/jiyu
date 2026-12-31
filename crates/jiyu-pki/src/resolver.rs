@@ -1,20 +1,3 @@
-//! Choosing a leaf certificate during the TLS handshake.
-//!
-//! rustls asks for the certificate synchronously in the middle of the
-//! handshake, so this is a shared object guarded by a lock rather than a
-//! task that answers messages (docs/design/README.md). Issuing takes a few
-//! milliseconds when the Secure Enclave signs (ADR 0043), and well under one
-//! otherwise, so issuing under the lock also makes concurrent handshakes for
-//! one name share a single issuance.
-//!
-//! The authority sits under that lock too, rather than beside it. The CA
-//! can be made again while the daemon runs — `jiyu trust --renew` does
-//! exactly that — and every leaf in the cache goes stale the moment it is,
-//! because its root has just left the trust store. Keeping both under one
-//! lock makes the swap and the emptying of the cache a single step, so no
-//! handshake can fall between them and be handed a leaf from a CA nothing
-//! trusts any more.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,13 +11,8 @@ use crate::ca::Authority;
 
 const CACHE_LIMIT: usize = 1024;
 
-/// Most leaves issued per window for names that have no URL. Any page can
-/// make the browser start handshakes for arbitrary names, so these are
-/// neither cached nor unlimited.
 const UNASSIGNED_PER_WINDOW: u32 = 30;
 const UNASSIGNED_WINDOW: Duration = Duration::from_secs(10);
-
-const MAX_LABELS: usize = 4;
 
 pub struct Resolver {
     tld: String,
@@ -51,11 +29,8 @@ struct State {
 
 struct Cached {
     key: Arc<CertifiedKey>,
-    /// When the certificate stops being valid, which is a wall clock date.
-    /// The monotonic clock cannot stand in for it: on macOS it stops while
-    /// the machine sleeps, so a laptop shut most of the day would hold a
-    /// certificate that expired days ago and keep serving it.
     not_after: OffsetDateTime,
+    not_before: OffsetDateTime,
     last_used: Instant,
 }
 
@@ -87,7 +62,7 @@ impl Resolver {
 
     pub fn leaf_for(&self, host: &str) -> Option<Arc<CertifiedKey>> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if !self.within_names(&host) {
+        if !jiyu_core::name::is_within(&host, &self.tld) {
             return None;
         }
         let now = Instant::now();
@@ -97,7 +72,7 @@ impl Resolver {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(cached) = state.cache.get_mut(&host)
-            && still_good(cached.not_after, OffsetDateTime::now_utc())
+            && still_good(cached.not_before, cached.not_after, OffsetDateTime::now_utc())
         {
             cached.last_used = now;
             return Some(cached.key.clone());
@@ -133,40 +108,19 @@ impl Resolver {
             Cached {
                 key: leaf.key,
                 not_after: leaf.not_after,
+                not_before: leaf.not_before,
                 last_used: now,
             },
         );
         Some(key)
     }
 
-    fn within_names(&self, host: &str) -> bool {
-        let Some(rest) = host
-            .strip_suffix(&self.tld)
-            .and_then(|rest| rest.strip_suffix('.'))
-        else {
-            return false;
-        };
-        let labels: Vec<&str> = rest.split('.').collect();
-        labels.len() <= MAX_LABELS && labels.iter().all(|label| is_dns_label(label))
-    }
-
-    /// Nothing happens when `authority` is the CA already in use, which is
-    /// what makes this safe to call on a timer: the caller does not have to
-    /// know whether the CA on disk is the one being signed with, only that
-    /// it loaded.
-    ///
-    /// The cache is emptied rather than left to expire because a cached
-    /// leaf outliving the CA that signed it is exactly the failure this
-    /// exists to prevent: its chain ends at a root the trust store no
-    /// longer holds, so the browser rejects it however fresh its dates are.
     pub fn adopt(&self, authority: Authority) -> bool {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.authority.intermediate() == authority.intermediate()
-            && state.authority.root() == authority.root()
-        {
+        if state.authority.is_the_ca_of(&authority) {
             return false;
         }
         state.authority = authority;
@@ -198,27 +152,10 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
-/// A handshake takes milliseconds, so an hour is ample, and it keeps a
-/// certificate from expiring in the middle of a long-lived connection.
 const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
 
-/// Both moments are wall clock, because that is what decides whether a
-/// browser accepts the certificate. Measuring how long the leaf has been
-/// held instead would be measuring the wrong thing: on macOS the monotonic
-/// clock stops while the machine sleeps, so a laptop that is shut most of
-/// the day would keep presenting a certificate that expired days ago.
-pub(crate) fn still_good(not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
-    now + RENEW_BEFORE < not_after
-}
-
-fn is_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+pub(crate) fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+    not_before <= now && now + RENEW_BEFORE < not_after
 }
 
 #[cfg(test)]
@@ -243,20 +180,32 @@ mod tests {
     }
 
     #[test]
+    fn a_leaf_is_not_kept_once_the_clock_is_before_its_start() {
+        let now = OffsetDateTime::now_utc();
+        let expiry = now + time::Duration::days(7);
+        assert!(still_good(now, expiry, now));
+        assert!(!still_good(now + time::Duration::seconds(1), expiry, now));
+        assert!(!still_good(now + time::Duration::days(1), expiry, now));
+    }
+
+    #[test]
     fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
         let now = OffsetDateTime::now_utc();
-        assert!(still_good(now + time::Duration::days(7), now));
-        assert!(still_good(now + time::Duration::hours(2), now));
-        assert!(!still_good(now + time::Duration::minutes(30), now));
-        assert!(!still_good(now - time::Duration::days(1), now));
+        let issued = now - time::Duration::hours(1);
+        assert!(still_good(issued, now + time::Duration::days(7), now));
+        assert!(still_good(issued, now + time::Duration::hours(2), now));
+        assert!(!still_good(issued, now + time::Duration::minutes(30), now));
+        assert!(!still_good(issued, now - time::Duration::days(1), now));
 
-        // Exactly `RENEW_BEFORE` left is not enough: that margin is what a
-        // long-lived connection is given, so it has to be whole.
-        assert!(!still_good(now + RENEW_BEFORE, now));
-        assert!(still_good(now + RENEW_BEFORE + time::Duration::seconds(1), now));
+        assert!(!still_good(issued, now + RENEW_BEFORE, now));
+        assert!(still_good(
+            issued,
+            now + RENEW_BEFORE + time::Duration::seconds(1),
+            now
+        ));
 
         let issued_expiry = now + LEAF_LIFETIME;
-        assert!(!still_good(issued_expiry, now + time::Duration::days(8)));
+        assert!(!still_good(issued, issued_expiry, now + time::Duration::days(8)));
     }
 
     #[test]
@@ -361,6 +310,29 @@ mod tests {
             "under_score.localhost",
             "-lead.localhost",
             &format!("{}.localhost", "a".repeat(64)),
+        ] {
+            assert!(r.leaf_for(host).is_none(), "{host}");
+        }
+    }
+
+    #[test]
+    fn names_at_the_limits_still_get_a_leaf_and_the_ones_past_them_get_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = resolver(&dir);
+        for host in [
+            "a.b.c.d.localhost",
+            &format!("{}.localhost", "a".repeat(63)),
+            "fix-cart.shop.localhost",
+            "2026.shop.localhost",
+        ] {
+            assert!(r.leaf_for(host).is_some(), "{host}");
+        }
+        for host in [
+            "main.shop.test",
+            ".localhost",
+            "a..localhost",
+            "trail-.localhost",
+            "日本.localhost",
         ] {
             assert!(r.leaf_for(host).is_none(), "{host}");
         }

@@ -1,40 +1,40 @@
 # 導入と撤去
 
+> [!WARNING]
+> **jiyu は実験的なプロジェクトで、完成するまで配布を止めています。**
+>
+> いまは公開しているバイナリが無く、インストールスクリプト、Homebrew、`jiyu self-update` では何も導入されません。
+> 互換性のない変更が入ることがあります。
+> 試すときは、[導入する](#導入する)の手順でソースからビルドしてください。
+
 jiyu の準備は、マシンごとに一度 `jiyu init` を実行するだけです。
 プロジェクトごとの準備は必要ありません。
 clone した直後のリポジトリでも、普段の起動コマンドで URL が届きます。
 
 ## 動く環境
 
-jiyu が URL を割り当てるのは、macOS 26 以降です。
+jiyu が URL を割り当てるのは、macOS 26 以降と、systemd の利用者のサービスがある Linux です。
 実機で確認してあるのは macOS 27.0 の Apple Silicon だけで、macOS 26 と Intel の Mac は動く見込みにとどまります。
 Linux では、デーモンは起動して開発サーバーも見つかります。
-ただし、標準ポートを取る経路が無いため、URL は一つも割り当てられません。
+systemd の利用者のサービスがある環境では、`jiyu init` が jiyu の複製に標準ポートを取る権限を一度だけ sudo で付け、URL を割り当てます。
+ただし、この経路は Linux の実機ではまだ確かめておらず、信頼ストアへの登録、名前解決の補助設定、通知は Linux では使えません。
 それぞれの根拠は、[要件定義書の互換性](../requirements.md#互換性)で説明しています。
 
 ## 導入する
 
-jiyu は単一のバイナリで、Homebrew かインストールスクリプトで導入します。
+jiyu は単一のバイナリです。
+jiyu が完成するまで配布を止めているため、いまはバイナリを公開しておらず、インストールスクリプトと Homebrew の formula も使えません。
+試すときは、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドしてください。
+Apple Silicon と Intel のどちらの Mac でも、手順は同じです。
+
+```sh
+git clone https://github.com/naitokosuke/jiyu
+cd jiyu
+cargo install --locked --path crates/jiyu
+```
+
+バイナリは `~/.cargo/bin` に置かれます。
 ほかに事前に入れておくものはありません。
-
-インストールスクリプトは、GitHub のリリースから Apple Silicon 向けのバイナリを取得し、`~/.local/bin` に置きます。
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/naitokosuke/jiyu/main/install.sh | sh
-```
-
-置く場所は `JIYU_INSTALL_DIR` で、版は `JIYU_VERSION` (`v0.1.0` など) で変更できます。
-インストールスクリプトはシェルの設定ファイルを変更しません。
-置いた場所が `PATH` に無ければ、そのことを伝えます。
-
-Homebrew では、このリポジトリを tap として追加してから導入します。
-
-```sh
-brew tap naitokosuke/jiyu https://github.com/naitokosuke/jiyu
-brew install naitokosuke/jiyu/jiyu
-```
-
-Intel の Mac 向けのバイナリは配布しないため、Intel の Mac では、このリポジトリを clone し、`rust-toolchain.toml` の Rust でビルドしてください。
 
 ## jiyu init を実行する
 
@@ -84,6 +84,9 @@ jiyu の DNS が答えるのは `.localhost` の名前だけで、答えは常�
 ほかへ問い合わせを転送することはありません。
 それ以外の名前は拒否するため、マシンの名前解決がこの DNS を経由するようにはなりません。
 
+同じ場所に jiyu の書いたものではないファイルがすでにある場合は、尋ねずに、置き換えないことを伝えます。
+`*.localhost` を jiyu の DNS へ送りたいときは、`sudo mv /etc/resolver/localhost /etc/resolver.localhost.bak` で `/etc/resolver` の外へ退けてから実行し直してください。
+
 このファイルの書き込みには、sudo のパスワードが必要です。
 パスワードが必要なのは最初の一度だけです。
 以降は、デーモンが起動するときにこのファイルを読み、自分が指されていれば DNS を立ち上げます。
@@ -116,10 +119,11 @@ Restart terminals that were already open, so SSR in them trusts jiyu's CA.
 
 ## 更新する
 
-Homebrew で導入した場合は、`brew upgrade` で更新します。
+ソースからビルドした場合は、リポジトリを最新にしてから、同じ `cargo install` をもう一度実行します。
 
 ```sh
-brew upgrade jiyu
+git pull
+cargo install --locked --path crates/jiyu
 ```
 
 更新したあとに必要な操作はありません。
@@ -135,9 +139,7 @@ brew upgrade jiyu
 何らかの理由で入れ替えが行われなかった場合は、`jiyu doctor` が「Daemon binary」の行で知らせます。
 そのときは、`jiyu doctor --fix` か `jiyu daemon stop && jiyu daemon start` で手動で入れ替えてください。
 
-インストールスクリプトで導入した場合は、`jiyu self-update` で更新します ([コマンド一覧](commands.md#jiyu-self-update))。
-インストールスクリプトをもう一度実行しても、同じように更新できます。
-その後は、Homebrew の場合と同じです。
+`jiyu self-update` ([コマンド一覧](commands.md#jiyu-self-update)) は、配布を止めているあいだは更新できる版が無いため、何も導入しません。
 
 jiyu が自分から外部のサーバーと通信するのは、`jiyu self-update` を実行したときだけです。
 利用状況の送信や、更新の自動確認はしません。
@@ -161,7 +163,8 @@ jiyu uninstall
 
 取り除くのに認可が必要な項目は、内容を示したうえで許可を求めます。
 `/etc/resolver/localhost` の削除も特権が必要なため、ここで尋ねます。
-jiyu の DNS を指していないファイルは、ほかのツールのものとみなして触りません。
+TLD を置き換えたことがあり、`/etc/resolver/test` のような前の TLD のファイルが残っていれば、それも尋ねます。
+jiyu が書いた内容と一致しないファイルは、ほかのツールのものか手を加えたものとみなして触りません。
 `jiyu hosts add` で `/etc/hosts` に書き込んだ行も、同じく尋ねたうえで取り除き、ほかの行には触れません。
 
 自分で書いた設定ファイル (`~/.config/jiyu`) だけは、既定で残します。

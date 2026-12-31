@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use clap::CommandFactory;
 use jiyu::daemon::state::{self, Handles, Msg, Seen};
@@ -12,6 +12,8 @@ use jiyu_core::table::Table;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+static DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -121,6 +123,7 @@ impl Daemon {
             events: handles.events.clone(),
             ports: handles.tied_ports.clone(),
             approvals: handles.approvals.clone(),
+            configs: jiyu::daemon::projects::unread(),
             core: handles.tx.clone(),
             rejections: std::sync::Arc::default(),
             refusals: std::sync::Arc::default(),
@@ -268,6 +271,10 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["url", "x"], "unexpected argument 'x'"),
         (&["doctor", "--nope"], "unexpected argument '--nope'"),
         (&["doctor", "--yes"], "required arguments were not provided"),
+        (
+            &["doctor", "--fix", "--json"],
+            "'--fix' cannot be used with '--json'",
+        ),
         (&["init", "--nope"], "unexpected argument '--nope'"),
         (&["setup", "x"], "unexpected argument 'x'"),
         (&["register", "x"], "invalid value 'x'"),
@@ -276,6 +283,10 @@ fn usage_errors_exit_two_and_touch_nothing() {
         (&["unregister", "0"], "invalid value '0'"),
         (&["port", "--take", "0"], "invalid value '0'"),
         (&["register", "1", "2"], "unexpected argument '2'"),
+        (
+            &["register", "3000", "--json"],
+            "the argument '[PORT]' cannot be used with '--json'",
+        ),
         (&["unregister", "-1"], "unexpected argument '-1'"),
         (
             &["unregister", "3000", "--all"],
@@ -323,7 +334,6 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
     for args in [
         &["ls"][..],
         &["ls", "--json"],
-        &["url"],
         &["open"],
         &["watch"],
         &["port"],
@@ -349,6 +359,25 @@ fn commands_that_ask_the_daemon_fail_and_name_its_socket_when_none_runs() {
         debugged.stderr.contains("Caused by"),
         "JIYU_DEBUG shows the whole chain\n{debugged:?}"
     );
+
+    for args in [&["url"][..], &["url", "--wait=600"]] {
+        let started = std::time::Instant::now();
+        let ran = machine.jiyu(args);
+        assert_eq!(ran.code, Some(3), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            started.elapsed() < DEADLINE,
+            "jiyu {args:?} waited for a daemon that is not there"
+        );
+        assert!(ran.stdout.is_empty(), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains(&socket), "jiyu {args:?}\n{ran:?}");
+        assert!(ran.stderr.contains("Run `jiyu init`"), "jiyu {args:?}\n{ran:?}");
+        assert!(
+            !ran.stderr.contains("jiyu doctor --fix"),
+            "jiyu {args:?}\n{ran:?}"
+        );
+        assert!(ran.stderr.starts_with("error: "), "jiyu {args:?}\n{ran:?}");
+        assert!(!ran.stderr.contains("Caused by"), "jiyu {args:?}\n{ran:?}");
+    }
 
     let logs = machine.jiyu(&["logs"]);
     assert_eq!(logs.code, Some(1), "{logs:?}");
@@ -546,6 +575,10 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
     let listed = machine.jiyu(&["register"]);
     assert_eq!(listed.code, Some(0), "{listed:?}");
     assert!(listed.stdout.contains("jiyu register <port>"), "{listed:?}");
+    let json = machine.jiyu(&["register", "--json"]);
+    assert_eq!(json.code, Some(0), "{json:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).expect("JSON on stdout");
+    assert_eq!(parsed, serde_json::json!({ "ports": [] }), "{json:?}");
 
     let port = machine.jiyu(&["unregister", "5173"]);
     assert_eq!(port.code, Some(1), "{port:?}");
@@ -557,6 +590,54 @@ fn unregister_without_a_daemon_reads_the_ties_on_disk() {
         here.stderr.contains(&machine.shop.display().to_string()),
         "{here:?}"
     );
+
+    let all = machine.jiyu(&["unregister", "--all"]);
+    assert_eq!(all.code, Some(1), "{all:?}");
+    assert!(
+        all.stderr.contains(&machine.shop.display().to_string()),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn unregister_unties_the_port_of_this_directory_and_asks_which_of_several() {
+    let machine = Machine::new();
+    let elsewhere = machine.home.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let ties = |ports: &[(u16, &Path)]| {
+        let mut tied = jiyu_core::ports::Ports::default();
+        for (port, dir) in ports {
+            tied.add(*port, dir.to_path_buf());
+        }
+        std::fs::create_dir_all(machine.data()).unwrap();
+        std::fs::write(
+            machine.data().join("registered-ports.json"),
+            serde_json::to_string(&tied).unwrap(),
+        )
+        .unwrap();
+    };
+    let left = || {
+        let listed = machine.jiyu(&["register", "--json"]);
+        let listed: serde_json::Value = serde_json::from_str(&listed.stdout).expect("JSON on stdout");
+        let ports = listed["ports"].as_array().unwrap().iter();
+        ports.map(|tie| tie["port"].as_u64().unwrap()).collect::<Vec<_>>()
+    };
+
+    ties(&[(5173, &machine.shop), (6006, &elsewhere)]);
+    let ran = machine.jiyu(&["unregister"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("Port 5173 is no longer tied to"), "{ran:?}");
+    assert!(!ran.stdout.contains("6006"), "{ran:?}");
+    assert_eq!(left(), [6006]);
+
+    ties(&[(5173, &machine.shop), (5174, &machine.shop), (6006, &elsewhere)]);
+    let asked = machine.jiyu(&["unregister"]);
+    assert_eq!(asked.code, Some(1), "{asked:?}");
+    assert!(asked.stderr.contains("5173, 5174"), "{asked:?}");
+    assert_eq!(left(), [5173, 5174, 6006]);
+    let all = machine.jiyu(&["unregister", "--all"]);
+    assert_eq!(all.code, Some(0), "{all:?}");
+    assert_eq!(left(), [6006]);
 }
 
 #[test]
@@ -584,6 +665,72 @@ fn doctor_reports_on_a_machine_without_a_daemon() {
     assert!(ran.stdout.lines().any(|line| line.contains("Daemon")), "{ran:?}");
     assert!(!ran.stdout.contains("jiyu doctor --fix"), "{ran:?}");
     assert!(!ran.stdout.contains("add-trusted-cert"), "{ran:?}");
+}
+
+#[test]
+fn doctor_json_prints_every_line_and_exits_as_the_report_does() {
+    let machine = Machine::new();
+    let ran = machine.jiyu(&["doctor", "--json"]);
+    assert_eq!(ran.code, Some(1), "nothing runs, which is a failure\n{ran:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&ran.stdout).expect("JSON on stdout");
+    let findings = parsed["findings"].as_array().expect("a list of findings");
+    let daemon = findings
+        .iter()
+        .find(|f| f["title"] == "Daemon")
+        .unwrap_or_else(|| panic!("{ran:?}"));
+    assert_eq!(daemon["state"], "broken", "{ran:?}");
+    assert_eq!(daemon["fix"], "jiyu doctor --fix", "{ran:?}");
+    for finding in findings {
+        let keys: Vec<_> = finding.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["detail", "fix", "state", "title"], "{finding}");
+        assert!(
+            ["ok", "broken", "declined", "unknown"].contains(&finding["state"].as_str().unwrap()),
+            "{finding}"
+        );
+    }
+}
+
+#[test]
+fn doctor_says_a_ca_turned_off_in_the_config_is_not_registered() {
+    let machine = Machine::new();
+    let trust = || {
+        let ran = machine.jiyu(&["doctor", "--json"]);
+        let parsed: serde_json::Value = serde_json::from_str(&ran.stdout).expect("JSON on stdout");
+        let findings = parsed["findings"].as_array().expect("a list of findings").clone();
+        let title = jiyu_core::health::Item::Trust.title();
+        findings
+            .into_iter()
+            .find(|finding| finding["title"] == title)
+            .unwrap_or_else(|| panic!("{ran:?}"))
+    };
+    let said = trust();
+    assert_ne!(said["state"], "declined", "{said}");
+
+    let config = machine.home.join(".config/jiyu");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "trust = false\n").unwrap();
+    let said = trust();
+    assert_eq!(said["state"], "declined", "{said}");
+    assert!(
+        said["detail"].as_str().unwrap().contains("trust = false"),
+        "{said}"
+    );
+}
+
+#[test]
+fn doctor_starts_from_init_only_on_a_machine_never_set_up() {
+    let machine = Machine::new();
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(doctor.stdout.starts_with(jiyu::silence::NOT_SET_UP), "{doctor:?}");
+
+    std::fs::create_dir_all(machine.data()).unwrap();
+    std::fs::write(
+        machine.data().join("choices.json"),
+        r#"{"declined":["autostart"]}"#,
+    )
+    .unwrap();
+    let doctor = machine.jiyu(&["doctor"]);
+    assert!(!doctor.stdout.contains(jiyu::silence::NOT_SET_UP), "{doctor:?}");
 }
 
 #[cfg(target_os = "macos")]
@@ -620,14 +767,21 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     let empty = machine.jiyu_async(&["ls"]).await;
     assert_eq!(empty.code, Some(0), "{empty:?}");
     assert!(!empty.stdout.contains("https://"), "{empty:?}");
-    let url = machine.jiyu_async(&["url"]).await;
-    assert_eq!(url.code, Some(1), "{url:?}");
-    assert!(url.stdout.is_empty(), "{url:?}");
+    for args in [&["url"][..], &["url", "--wait=1"]] {
+        let url = machine.jiyu_async(args).await;
+        assert_eq!(url.code, Some(4), "jiyu {args:?}\n{url:?}");
+        assert!(url.stdout.is_empty(), "jiyu {args:?}\n{url:?}");
+    }
     let open = machine.jiyu_async(&["open"]).await;
     assert_eq!(open.code, Some(1), "nothing to open\n{open:?}");
     assert!(open.stdout.is_empty(), "{open:?}");
 
-    daemon.up(&machine.shop, 5173).await;
+    let (waited, ()) = tokio::join!(machine.jiyu_async(&["url", "--wait", "8"]), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        daemon.up(&machine.shop, 5173).await;
+    });
+    assert_eq!(waited.code, Some(0), "{waited:?}");
+    assert_eq!(waited.stdout, "https://shop.localhost\n", "{waited:?}");
     let ls = machine.jiyu_async(&["ls"]).await;
     assert_eq!(ls.code, Some(0), "{ls:?}");
     let row = ls
@@ -651,10 +805,10 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     }
 
     daemon.failing(Item::StandardPorts).await;
-    let url = machine.jiyu_async(&["url"]).await;
+    let url = machine.jiyu_async(&["url", "--wait"]).await;
     assert_eq!(
         url.code,
-        Some(1),
+        Some(3),
         "a URL that reaches nothing is not handed out\n{url:?}"
     );
     assert!(url.stdout.is_empty(), "{url:?}");
@@ -665,6 +819,30 @@ async fn ls_url_and_open_answer_from_the_daemon() {
     let ls = machine.jiyu_async(&["ls"]).await;
     assert_eq!(ls.code, Some(0), "{ls:?}");
     assert!(!ls.stdout.contains("https://shop.localhost"), "{ls:?}");
+
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_lists_several_urls_and_opens_none_without_a_terminal_to_choose_in() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.shop.join(".git")).unwrap();
+    std::fs::write(machine.shop.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let daemon = Daemon::start(&machine).await;
+    for (dir, port) in [("api", 5173), ("web", 5174)] {
+        let dir = machine.shop.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        daemon.up(&dir, port).await;
+    }
+
+    let open = machine.jiyu_async(&["open"]).await;
+    assert_eq!(open.code, Some(1), "{open:?}");
+    assert!(open.stdout.is_empty(), "{open:?}");
+    let listed = |line: &str| open.stderr.lines().any(|said| said.trim() == line);
+    assert!(listed("1. https://api.main.shop.localhost"), "{open:?}");
+    assert!(listed("2. https://web.main.shop.localhost"), "{open:?}");
+    assert!(open.stderr.contains("Run this in a terminal"), "{open:?}");
+    assert!(!open.stderr.contains("Open which?"), "{open:?}");
 
     daemon.stop().await;
 }
@@ -697,6 +875,14 @@ async fn register_and_unregister_tie_ports_through_the_daemon() {
             .stdout
             .contains(&format!("5173\t{}", machine.shop.display())),
         "{listed:?}"
+    );
+    let json = machine.jiyu_async(&["register", "--json"]).await;
+    assert_eq!(json.code, Some(0), "{json:?}");
+    let parsed: serde_json::Value = serde_json::from_str(&json.stdout).expect("JSON on stdout");
+    assert_eq!(
+        parsed,
+        serde_json::json!({ "ports": [{ "port": 5173, "dir": machine.shop }] }),
+        "{json:?}"
     );
 
     let untied = machine.jiyu_async(&["unregister"]).await;
@@ -872,4 +1058,258 @@ async fn daemon_status_names_a_running_daemon() {
     );
 
     daemon.stop().await;
+}
+
+const STAYS_UP: Duration = Duration::from_secs(5);
+
+struct Spawned {
+    child: Child,
+    log: PathBuf,
+}
+
+impl Spawned {
+    fn start(machine: &Machine) -> Self {
+        let config = machine.home.join(".config/jiyu");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("config.toml"), "[ports]\nhttp = 0\nhttps = 0\n").unwrap();
+        let log = machine.home.join("daemon.stderr");
+        let child = machine
+            .command(&["daemon", "run"])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().unwrap()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    async fn answering(&mut self, machine: &Machine) -> jiyu_api::Status {
+        let started = Instant::now();
+        loop {
+            if let Some(exit) = self.exited() {
+                panic!("the daemon exited during its start ({exit})\n{}", self.log());
+            }
+            let socket = machine.socket();
+            let asked = tokio::time::timeout(Duration::from_secs(5), jiyu::client::status(&socket));
+            if let Ok(Ok(status)) = asked.await {
+                return status;
+            }
+            assert!(
+                started.elapsed() < DEADLINE,
+                "the control socket answered within {DEADLINE:?}\n{}",
+                self.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn terminate(&mut self) -> ExitStatus {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success(), "kill -TERM {}", self.child.id());
+        let started = Instant::now();
+        loop {
+            if let Some(exit) = self.exited() {
+                return exit;
+            }
+            assert!(
+                started.elapsed() < DEADLINE,
+                "the daemon stopped within {DEADLINE:?} of SIGTERM\n{}",
+                self.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_binary_stays_up_answers_and_stops_on_sigterm() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    let browser_port = jiyu::browser::PORT;
+    let intercepting = std::net::TcpListener::bind(("127.0.0.1", browser_port)).is_ok();
+    assert!(
+        intercepting || std::env::var_os("CI").is_none(),
+        "port {browser_port} is free on CI, so the interception is part of the check"
+    );
+    let mut daemon = Spawned::start(&machine);
+
+    let status = daemon.answering(&machine).await;
+    assert_eq!(status.pid, Some(daemon.child.id()), "{}", daemon.log());
+    if intercepting {
+        let started = Instant::now();
+        while daemon.answering(&machine).await.browser_proxy.is_none() {
+            assert!(
+                started.elapsed() < DEADLINE,
+                "the daemon took port {browser_port} within {DEADLINE:?}\n{}",
+                daemon.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    tokio::time::sleep(STAYS_UP).await;
+    if let Some(exit) = daemon.exited() {
+        panic!(
+            "the daemon was still running {STAYS_UP:?} after it answered, but exited ({exit})\n{}",
+            daemon.log()
+        );
+    }
+    let status = daemon.answering(&machine).await;
+    if intercepting {
+        assert_eq!(
+            status.browser_proxy,
+            Some(format!("127.0.0.1:{browser_port}")),
+            "{}",
+            daemon.log()
+        );
+    }
+    let said = machine.jiyu_async(&["daemon", "status"]).await;
+    assert_eq!(said.code, Some(0), "{said:?}\n{}", daemon.log());
+    assert!(said.stdout.contains("started by hand"), "{said:?}");
+    assert!(
+        said.stdout.contains(&format!("pid {}", daemon.child.id())),
+        "{said:?}"
+    );
+    let ls = machine.jiyu_async(&["ls"]).await;
+    assert_eq!(ls.code, Some(0), "{ls:?}\n{}", daemon.log());
+
+    let exit = daemon.terminate().await;
+    assert!(
+        exit.success(),
+        "SIGTERM ends the daemon with zero ({exit})\n{}",
+        daemon.log()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_without_systemctl_still_removes_the_unit_and_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(root.path()).unwrap();
+    let (home, nobin) = (base.join("h"), base.join("nobin"));
+    std::fs::create_dir_all(&nobin).unwrap();
+    let unit = home.join(".config/systemd/user/jiyu.service");
+    let copy = home.join(".local/share/jiyu/bin/jiyu");
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&unit, "[Service]\nExecStart=/x daemon run\n").unwrap();
+    std::fs::write(&copy, b"binary").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_jiyu"))
+        .args(["uninstall", "--yes"])
+        .current_dir(&base)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &nobin)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}{said}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!unit.exists(), "the unit is removed: {said}");
+    assert!(
+        !copy.exists(),
+        "the copy that may bind ports 80 and 443 is removed: {said}"
+    );
+    assert!(
+        said.contains("systemctl"),
+        "the step that could not run is said: {said}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_with_nobody_to_ask_keeps_the_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(root.path()).unwrap();
+    let (home, nobin) = (base.join("h"), base.join("nobin"));
+    std::fs::create_dir_all(&nobin).unwrap();
+    let uninstall = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_jiyu"))
+            .args(["uninstall", "--yes"])
+            .current_dir(&base)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &nobin)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let said = uninstall();
+    assert!(!said.contains("your settings"), "there are none: {said}");
+
+    let settings = home.join(".config/jiyu/config.toml");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "").unwrap();
+    let said = uninstall();
+    assert!(said.contains("Kept your settings"), "{said}");
+    assert!(settings.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_refused_as_already_running_are_not_counted_as_crashes() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    let mut first = Spawned::start(&machine);
+    first.answering(&machine).await;
+    for _ in 0..3 {
+        let refused = machine.jiyu_async(&["daemon", "run"]).await;
+        assert_eq!(refused.code, Some(1), "{refused:?}");
+        assert!(refused.stderr.contains("already running"), "{refused:?}");
+    }
+    first.terminate().await;
+
+    let mut second = Spawned::start(&machine);
+    second.answering(&machine).await;
+    second.terminate().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_told_to_stop_while_it_starts_stops_cleanly() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    let mut daemon = Spawned::start(&machine);
+    let started = Instant::now();
+    while daemon.log().is_empty() {
+        assert!(started.elapsed() < DEADLINE, "the daemon wrote its first line");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let exit = daemon.terminate().await;
+    assert!(exit.success(), "{exit}\n{}", daemon.log());
+    assert!(!machine.socket().exists(), "{}", daemon.log());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_stopped_on_purpose_are_not_counted_as_crashes() {
+    let _one_daemon_at_a_time = DAEMON.lock().await;
+    let machine = Machine::new();
+    for _ in 0..3 {
+        let mut daemon = Spawned::start(&machine);
+        daemon.answering(&machine).await;
+        let exit = daemon.terminate().await;
+        assert!(exit.success(), "{exit}\n{}", daemon.log());
+        assert!(!daemon.log().contains("jiyu crashed"), "{}", daemon.log());
+    }
 }

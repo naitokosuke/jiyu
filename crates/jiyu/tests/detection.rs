@@ -1,5 +1,3 @@
-//! End to end: a real process listening in a Git worktree gets a URL, and
-//! loses its running state when it exits.
 #![allow(clippy::print_stdout, reason = "the measurement's timings are the point")]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -163,10 +161,6 @@ fn helper(command: &mut Command, cwd: &Path) -> Helper {
     spawned(command.stdout(Stdio::null()), cwd)
 }
 
-/// Never with the mark `jiyu run` leaves, even when the tests themselves run
-/// under it: the user's own daemon reads that mark too, and would give every
-/// helper a URL (#233). A test's detector finds the helpers because
-/// [`registering_the_helper`] names them, which the user's daemon does not.
 fn spawned(command: &mut Command, cwd: &Path) -> Helper {
     Helper(
         command
@@ -200,7 +194,6 @@ async fn ports_reported(server: &mut Helper, count: usize) -> Vec<(u16, Instant)
     ports
 }
 
-#[cfg(target_os = "macos")]
 fn spawn_server_serving_below(cwd: &Path, below: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.env(SERVE_BELOW, below).arg(STARTS_THE_SERVER);
@@ -494,17 +487,6 @@ async fn binds_late_and_is_found_at_once(order: Order) {
 
     let servers = wait_for(&mut view, |s| s.running.iter().any(|r| r.pid == pid)).await;
     assert!(servers.running.iter().any(|r| r.pid == pid));
-    // Not the requirement: one sample cannot be 95 in a hundred of
-    // anything, and this test runs beside the whole of the rest of the
-    // suite, where scans stretch to 2 s (ADR 0007). The requirement's 3 s
-    // is measured in `urls_arrive_within_the_requirement_at_size`, which
-    // takes its samples at the sizes 規模 names and refuses to judge them
-    // on a machine that could not keep the scan cadence.
-    //
-    // What this bound catches is the shape of the bug it was written for:
-    // without watching young processes, the answer waited on the listing
-    // that happens every ten scans, and took about 7 s. Five seconds is
-    // between the two, which is all it has to be.
     assert!(
         listening.elapsed() < Duration::from_secs(5),
         "the URL took {:?} after the server was listening",
@@ -623,9 +605,14 @@ async fn a_server_no_registered_command_started_is_listed_with_what_it_ran() {
     let servers = wait_for(&mut view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
+    );
+    assert_eq!(
+        excluded.whose,
+        jiyu_api::Whose::User,
+        "a server in a Git repository is the user's, wherever the repository is"
     );
     assert!(
         excluded.reason.contains("helper_http_server"),
@@ -664,7 +651,6 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
         held(),
     ));
 
-    // As it would be when the tests themselves run under `jiyu run`.
     let server = helper(
         Command::new(std::env::current_exe().unwrap()).env(jiyu_platform::listen::RUN_MARKER, "1"),
         &root,
@@ -675,7 +661,7 @@ async fn a_helper_is_a_dev_server_to_the_test_alone_not_to_the_users_daemon() {
     let servers = wait_for(&mut users_view, |s| s.excluded.iter().any(|e| e.pid == pid)).await;
     let excluded = servers.excluded.iter().find(|e| e.pid == pid).unwrap();
     assert!(
-        excluded.reason.starts_with("not started by a registered command"),
+        excluded.reason.starts_with("not started by a dev command"),
         "{}",
         excluded.reason
     );
@@ -706,8 +692,6 @@ async fn a_command_registered_in_the_config_gets_a_url() {
     );
 }
 
-/// A registered server, which would otherwise get a URL, kept from one by
-/// an ignore list; what comes back is the reason `jiyu ls --all` gives.
 async fn ignored_with_reason(global: Option<&str>, project: Option<&str>, stem: &str) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(repo_name(stem));
@@ -821,7 +805,7 @@ async fn the_second_dev_server_in_a_directory_is_listed_as_suffixed_not_renamed(
         .expect("a URL of at least two labels");
     assert_eq!(suffixed.url, format!("https://{label}-2.{rest}"));
 
-    let out = jiyu::cli::ls(&servers, false);
+    let out = jiyu::ls::ls(&servers, false);
     let line = out
         .lines()
         .find(|line| line.starts_with(&suffixed.url))
@@ -857,8 +841,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    // `php artisan serve` listens on a port it chose, below the command;
-    // one the OS picked would be internal to the command (#274).
     let mut server = reporting(
         Command::new(std::env::current_exe().unwrap())
             .env(SERVE_BELOW, project.join("public"))
@@ -873,10 +855,6 @@ async fn a_server_a_framework_moved_into_a_serving_directory_is_named_by_the_pro
     assert_eq!(running.url, format!("https://site.main.{name}.localhost"));
 }
 
-/// `wrangler dev` listens on ports the OS picked in the processes it starts
-/// below itself, and prints none of them (#274). macOS alone: Linux picks
-/// from 32768, below the range jiyu reads as picked.
-#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let tmp = tempfile::tempdir().unwrap();
@@ -903,11 +881,8 @@ async fn a_port_the_os_picked_below_a_registered_command_gets_no_url() {
     let config = jiyu::config::read_once(&config_dir);
     tokio::spawn(detector::run(handles.tx, config, no_ties(), no_marks(), held()));
 
-    // Port 0: the helper below the command binds whatever the OS gives it.
     let _server = spawn_server_serving_below(&root, &root);
 
-    // Other dev servers on the machine are seen too, so this one is told
-    // by the command that started it.
     let ours = |e: &&jiyu_core::view::ExcludedServer| {
         e.reason.contains("the OS picked") && e.reason.contains(&command)
     };

@@ -75,19 +75,26 @@ impl Scratch {
     }
 
     pub(crate) fn fake_cargo(&self, body: &str) -> String {
+        self.fake_program("cargo", "", body)
+    }
+
+    pub(crate) fn fake_program(&self, name: &str, logged_as: &str, body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         let log = self.path("bin/log");
         self.write(
-            "bin/cargo.sh",
-            &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display()),
+            &format!("bin/{name}.sh"),
+            &format!(
+                "#!/bin/sh\necho \"{logged_as}$*\" >> '{}'\n{body}\n",
+                log.display()
+            ),
         );
-        let source = self.path("bin/cargo.sh");
-        let cargo = self.path("bin/cargo");
-        let _ = std::fs::remove_file(&cargo);
-        let copied = Command::new("cp").arg(&source).arg(&cargo).status().unwrap();
-        assert!(copied.success(), "cp {} {}", source.display(), cargo.display());
-        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-        cargo.to_string_lossy().into_owned()
+        let source = self.path(&format!("bin/{name}.sh"));
+        let program = self.path(&format!("bin/{name}"));
+        let _ = std::fs::remove_file(&program);
+        let copied = Command::new("cp").arg(&source).arg(&program).status().unwrap();
+        assert!(copied.success(), "cp {} {}", source.display(), program.display());
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program.to_string_lossy().into_owned()
     }
 
     pub(crate) fn cargo_calls(&self) -> Vec<String> {
