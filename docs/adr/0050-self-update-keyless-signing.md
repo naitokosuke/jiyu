@@ -77,6 +77,14 @@ Sigstore が鍵を入れ替え、手元の jiyu の知らない鍵で署名さ�
 
 `release.yml` のファイル名、`push` のトリガー、GitHub のホストのランナーを変えると、それ以前の jiyu は更新を拒みます。
 
+来歴は `actions/attest` で記録します。
+jiyu が固定するのはワークフローの identity であり、どの action が記録するかには依存しません。
+
+リリース用の environment は設けず、environment の値も固定しません。
+タグの ruleset により、リリースを始められるのは所有者だけです。
+個人のリポジトリで承認者を必須にしても、承認するのは同じ人であり、独立した確認にはなりません。
+ほかの人が書き込みの権限を持つことになったら、この判断を見直します。
+
 ## 参照
 
 [提案書](https://github.com/naitokosuke/jiyu/pull/526)、[`jiyu self-update` は、最新のリリースを SHA-256 で照合してから、バイナリを同じ場所で置き換える](0046-self-update.md)、[GitHub Docs: verifying attestations offline](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)。
