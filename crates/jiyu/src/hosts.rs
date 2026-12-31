@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use jiyu_platform::hosts::HostsFile;
 
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{client, silence};
 
 pub async fn add() -> anyhow::Result<ExitCode> {

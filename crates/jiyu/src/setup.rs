@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::approval::{self, Kind, ProjectFile, Standing};
+use crate::ask::Asker;
 use crate::config::{ProjectConfig, Unreadable};
-use crate::init::Asker;
 use crate::projectfile::Refused;
 
 pub async fn setup() -> anyhow::Result<ExitCode> {

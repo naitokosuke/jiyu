@@ -22,7 +22,7 @@ use checks::diagnose;
 use jiyu_platform::service::Ports;
 
 use crate::agent::install_agent;
-use crate::init::Asker;
+use crate::ask::Asker;
 use crate::{ca, notifications, ssr};
 
 #[derive(Debug, PartialEq, Eq)]
