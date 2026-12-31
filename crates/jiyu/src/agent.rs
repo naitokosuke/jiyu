@@ -23,7 +23,7 @@ use crate::notifications;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<Ports> {
-    crate::daemon::starts::clear();
+    crate::starts::clear();
     #[cfg(target_os = "linux")]
     let program = daemon_binary(true)?;
     #[cfg(not(target_os = "linux"))]
@@ -136,7 +136,7 @@ async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Resul
             Ok(()) => {
                 wait_for_daemon(socket).await?;
                 let refusal = (ports == Ports::None).then_some(last_error.as_str());
-                if let Err(err) = crate::doctor::ports::record(refusal) {
+                if let Err(err) = crate::standard_ports::record(refusal) {
                     tracing::warn!(
                         err = format!("{err:#}"),
                         "keeping launchd's reason for the ports failed"
@@ -168,7 +168,7 @@ pub async fn reload() -> anyhow::Result<ExitCode> {
     let ports = load_agent(&home, &socket, &program).await?;
     match ports {
         Ports::None => tracing::warn!(
-            reason = %crate::doctor::ports::explanation(),
+            reason = %crate::standard_ports::explanation(),
             "launchd would not open ports 80 and 443 after all; jiyu is serving on its fallback ports again"
         ),
         opened => tracing::info!(?opened, "jiyu has ports 80 and 443 again"),
@@ -202,7 +202,7 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         Starting::Reload => stop_agent()?,
         Starting::Load => {}
     }
-    crate::daemon::starts::clear();
+    crate::starts::clear();
     #[cfg(target_os = "linux")]
     {
         let grant = !Choices::load()?.declined.contains(&Item::StandardPorts);

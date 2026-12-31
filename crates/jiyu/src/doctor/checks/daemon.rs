@@ -43,8 +43,8 @@ pub(super) fn daemon_finding(
     }
 }
 
-pub(super) fn crash_loop_finding(crashing: &crate::daemon::starts::Crashing, now: u64) -> Finding {
-    use crate::daemon::starts::{ago, seconds};
+pub(super) fn crash_loop_finding(crashing: &crate::starts::Crashing, now: u64) -> Finding {
+    use crate::elapsed::{ago, seconds};
 
     Finding {
         title: Item::Autostart.title(),
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_keeps_dying_is_called_crashing_rather_than_stopped() {
-        let crashing = crate::daemon::starts::Crashing {
+        let crashing = crate::starts::Crashing {
             starts: 3,
             within: 24,
             last: 10_000,

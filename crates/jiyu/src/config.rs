@@ -406,7 +406,7 @@ pub(crate) async fn follow_every(
         tick.tick().await;
         loop {
             tick.tick().await;
-            let (read, changed) = crate::daemon::tasks::off_the_runtime(move || {
+            let (read, changed) = crate::blocking::off_the_runtime(move || {
                 let changed = reader.refresh();
                 (reader, changed)
             })

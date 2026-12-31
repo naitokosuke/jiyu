@@ -260,7 +260,7 @@ impl Sharing {
             tracing::info!(from = ?self.last_on, to = ?now, "the address on the local network changed");
             self.changed = Some(AddressChange {
                 from: std::mem::take(&mut self.last_on),
-                at: super::starts::now(),
+                at: crate::elapsed::now(),
             });
         }
         self.last_on.clone_from(&now);
