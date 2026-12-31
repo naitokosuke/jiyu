@@ -25,6 +25,7 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - A command whose output is piped to a reader that stops early, as in `jiyu doctor | head -3`, ends quietly instead of panicking ([#1032](https://github.com/naitokosuke/jiyu/issues/1032)).
 - `jiyu hosts add` and `jiyu hosts remove` run the step that replaces `/etc/hosts` with the system's own tools, whatever the `PATH` they were called with ([#1069](https://github.com/naitokosuke/jiyu/issues/1069)).
 - The fallback HTTP port and the ports held for a unified origin answer a `Host` outside jiyu's TLD without listing the running names ([#506](https://github.com/naitokosuke/jiyu/pull/506)).
+- On Linux, `jiyu init` runs `setcap` from a fixed system path instead of whichever `setcap` the `PATH` names first, and says where it looked when there is none ([#1070](https://github.com/naitokosuke/jiyu/issues/1070)).
 - Turning LAN sharing off closes the connections other devices already had open ([#486](https://github.com/naitokosuke/jiyu/pull/486)).
 - On Linux, where jiyu has no trust store to register with, `jiyu ls` no longer starts with a hint to run `jiyu trust` ([#1033](https://github.com/naitokosuke/jiyu/issues/1033)).
 - On Linux, `jiyu doctor` no longer exits 1 only because the OS has no trust store jiyu can register with; the `Trust` and `Clients` rows are shown as not jiyu's to fix ([#1039](https://github.com/naitokosuke/jiyu/issues/1039)).
