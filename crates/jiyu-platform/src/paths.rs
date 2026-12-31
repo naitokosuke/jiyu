@@ -72,9 +72,37 @@ pub fn check_socket_path(path: &Path) -> Result<(), PathError> {
     Ok(())
 }
 
+pub fn environment() -> Vec<(String, String)> {
+    directories(|key| std::env::var(key).ok())
+}
+
+fn directories(value: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
+        .into_iter()
+        .filter_map(|key| {
+            value(key)
+                .filter(|v| v.starts_with('/'))
+                .map(|v| (key.to_owned(), v))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_service_is_given_the_directories_set_to_an_absolute_path() {
+        let set = |key: &str| match key {
+            "XDG_CONFIG_HOME" => Some("/home/me/config".to_owned()),
+            "XDG_DATA_HOME" => Some("relative/data".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            directories(set),
+            [("XDG_CONFIG_HOME".to_owned(), "/home/me/config".to_owned())]
+        );
+    }
 
     #[test]
     fn socket_lives_in_a_dedicated_run_directory() {

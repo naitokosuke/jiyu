@@ -69,7 +69,7 @@ async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Resul
     let unit = jiyu_platform::systemd::Unit {
         program: program.to_path_buf(),
         log: crate::logs::path()?,
-        environment: environment(),
+        environment: jiyu_platform::paths::environment(),
     };
     std::fs::write(&unit_path, unit.text()).with_context(|| format!("writing {}", unit_path.display()))?;
     if service::is_loaded() {
@@ -128,7 +128,7 @@ async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Resul
             ports,
             lan,
             log: log.clone(),
-            environment: environment(),
+            environment: jiyu_platform::paths::environment(),
         };
         service::write_plist(&plist, &agent.plist())
             .with_context(|| format!("writing {}", plist.display()))?;
@@ -312,37 +312,9 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
     )
 }
 
-pub(crate) fn environment() -> Vec<(String, String)> {
-    directories(|key| std::env::var(key).ok())
-}
-
-fn directories(value: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
-    ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
-        .into_iter()
-        .filter_map(|key| {
-            value(key)
-                .filter(|v| v.starts_with('/'))
-                .map(|v| (key.to_owned(), v))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_service_is_given_the_directories_set_to_an_absolute_path() {
-        let set = |key: &str| match key {
-            "XDG_CONFIG_HOME" => Some("/home/me/config".to_owned()),
-            "XDG_DATA_HOME" => Some("relative/data".to_owned()),
-            _ => None,
-        };
-        assert_eq!(
-            directories(set),
-            [("XDG_CONFIG_HOME".to_owned(), "/home/me/config".to_owned())]
-        );
-    }
 
     #[test]
     fn a_job_launchd_no_longer_holds_is_stopped_however_it_says_so() {

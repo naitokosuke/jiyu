@@ -75,7 +75,7 @@ pub(super) fn reload(plist: &Path, log: &Path) -> anyhow::Result<()> {
     let job = service::Reload {
         program: std::env::current_exe().context("finding the binary this daemon runs from")?,
         log: log.to_path_buf(),
-        environment: crate::agent::environment(),
+        environment: jiyu_platform::paths::environment(),
     };
     if let Some(dir) = plist.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
