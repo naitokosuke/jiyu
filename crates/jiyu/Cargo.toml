@@ -32,6 +32,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-width.workspace = true
 toml = "1"
+sigstore-verify = "=0.18.0"
 
 [dev-dependencies]
 proptest.workspace = true
