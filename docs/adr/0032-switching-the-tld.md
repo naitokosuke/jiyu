@@ -101,7 +101,8 @@ host check の案内ページと `jiyu doctor` が示す差分は、名前の TL
 Chromium がプロキシから暗黙に除外するのも、`*.localhost` だけです (ADR 0026)。
 環境変数の除外リストには jiyu が TLD の項目を加えますが、ブラウザと OS のプロキシ設定は範囲外のままです。
 
-`.test` を書いて `jiyu doctor --fix` を通すところまでは、実機では確かめていません。
+`.test` を書いて `jiyu doctor --fix` を通すところは、Ubuntu の仮想マシンで確かめました ([実機検証の記録](../tech-notes/verification-2026-12.md#linux-の標準ポート-仮想マシン))。
+macOS では、信頼ストアへの登録と resolver ファイルの設置が管理者の認可を伴うため、通していません。
 CA の作り直し、信頼ストアへの登録、resolver ファイルの差し替え、デーモンの再起動は、それぞれの部品のテストで確かめています。
 
 ## 参照

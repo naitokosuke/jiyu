@@ -103,7 +103,8 @@ jiyu を更新した後は、`jiyu daemon start` か `jiyu doctor --fix` を打�
 信頼ストアへの登録、名前解決の補助設定、デスクトップ通知は、この決定では変わりません。
 Linux では、いずれも引き続き「この OS では対応していない」を返します。
 
-この経路は、Linux の実機ではまだ確かめていません ([実装時に確認する事項](../tech-notes/implementation-checks.md))。
+この経路は、Ubuntu 24.04 と Fedora 45 の仮想マシンで確かめました ([実機検証の記録](../tech-notes/verification-2026-12.md#linux-の標準ポート-仮想マシン))。
+実機の Linux では、まだ確かめていません ([実装時に確認する事項](../tech-notes/implementation-checks.md))。
 
 ## 参照
 
