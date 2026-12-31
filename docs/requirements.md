@@ -391,6 +391,7 @@ SHA-256 はアーカイブと同じ場所から取得するため、破損は検
 取得したアーカイブがこのリポジトリのワークフローでビルドされたことは、`gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu` で確認できます。
 v0.2.0 からは、その attestation の Sigstore bundle も `jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` として添付します ([#552](https://github.com/naitokosuke/jiyu/issues/552))。
 `gh attestation verify jiyu-aarch64-apple-darwin.tar.gz -R naitokosuke/jiyu --bundle jiyu-aarch64-apple-darwin.tar.gz.sigstore.json` は、GitHub の API に bundle を問い合わせずに確認します。
+ワークフローは、公開する前に、ビルドした `jiyu` 自身にこの bundle を検証させ、拒まれたリリースは公開しません ([ADR](adr/0050-self-update-keyless-signing.md))。
 リリースは immutable releases の設定の下で公開するため、`gh release create` は下書きにすべての添付物を載せてから公開します。
 
 最初のリリースは v0.1.0 です。

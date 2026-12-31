@@ -221,6 +221,43 @@ fn version_prints_the_package_version() {
 }
 
 #[test]
+fn verify_release_refuses_an_archive_its_bundle_does_not_attest() {
+    let machine = Machine::new();
+    let archive = machine.home.join("jiyu-aarch64-apple-darwin.tar.gz");
+    std::fs::write(&archive, b"not the v0.2.0 archive").unwrap();
+    let bundle = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v0.2.0.sigstore.json");
+
+    let ran = machine.jiyu(&["verify-release", "v0.2.0", archive.to_str().unwrap(), bundle]);
+
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert_eq!(ran.stdout, "", "{ran:?}");
+    assert!(
+        ran.stderr
+            .contains("is not the file the release workflow attested"),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn verify_release_names_a_bundle_it_cannot_read() {
+    let machine = Machine::new();
+    let archive = machine.home.join("jiyu-aarch64-apple-darwin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let missing = machine.home.join("none.sigstore.json");
+
+    let ran = machine.jiyu(&[
+        "verify-release",
+        "v0.2.0",
+        archive.to_str().unwrap(),
+        missing.to_str().unwrap(),
+    ]);
+
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.stderr.contains("reading "), "{ran:?}");
+    assert!(ran.stderr.contains("none.sigstore.json"), "{ran:?}");
+}
+
+#[test]
 fn help_lists_every_visible_subcommand() {
     let machine = Machine::new();
     let ran = machine.jiyu(&["--help"]);

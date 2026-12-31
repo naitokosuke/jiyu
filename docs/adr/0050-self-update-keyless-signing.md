@@ -65,8 +65,10 @@ Sigstore が鍵を入れ替え、手元の jiyu の知らない鍵で署名さ�
 改ざんされた bundle と見分けられないため、理由を推測せず、署名を検証できなかったことと、手で導入する方法だけを伝えます。
 信頼の根 (trusted root) は jiyu のバイナリに埋め込まれ、実行時に取りに行きません。
 このため Sigstore の鍵の入れ替えより前に、新しい信頼の根を持つ jiyu を出しておく必要があります。
-今のリリースの手順は、公開した bundle を `gh attestation verify` で確かめるだけで、新しいバイナリの検証器では確かめません。
-公開する前にビルドしたバイナリで bundle を検証する手順は、[#622](https://github.com/naitokosuke/jiyu/issues/622) で加えます。
+手元の検証器が拒む bundle を公開の前に見つけるために、`release.yml` は、ビルドしたバイナリ自身に bundle を検証させます ([#622](https://github.com/naitokosuke/jiyu/issues/622))。
+来歴を記録するジョブのあと、権限を持たない macOS のジョブがアーカイブから `jiyu` を取り出し、`jiyu verify-release <タグ> <アーカイブ> <bundle>` を実行します。
+これは `jiyu self-update` と同じ検証で、一覧に出さないコマンドです。
+拒まれた場合は公開のジョブへ進まないため、その版の `jiyu self-update` が拒むリリースは公開されません。
 
 次の二つは、受け入れる危険です。
 

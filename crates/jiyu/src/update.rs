@@ -88,6 +88,20 @@ pub async fn run() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+pub fn verify_release(tag: &str, archive: &Path, bundle: &Path) -> anyhow::Result<ExitCode> {
+    if version_of(tag).is_none() || !tag.starts_with('v') {
+        bail!("{tag} is not a release tag of the form v<major>.<minor>.<patch>");
+    }
+    let read = |path: &Path| std::fs::read(path).with_context(|| format!("reading {}", path.display()));
+    crate::provenance::verify(tag, &read(archive)?, &read(bundle)?)?;
+    println!(
+        "{} is what release.yml built from {tag}, as {} attests",
+        archive.display(),
+        bundle.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn is_homebrew(binary: &Path) -> bool {
     binary
         .components()
