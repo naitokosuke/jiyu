@@ -28,6 +28,8 @@ Releases before v0.2.0 are described only in their [GitHub release notes](https:
 - On Linux, `jiyu doctor` no longer exits 1 only because the OS has no trust store jiyu can register with; the `Trust` and `Clients` rows are shown as not jiyu's to fix ([#1039](https://github.com/naitokosuke/jiyu/issues/1039)).
 - A dev server that serves HTTPS with an X.509 v1 certificate, which `openssl req -x509` on macOS makes when no extension is asked for, gets a URL instead of being listed as not answering with HTTP ([#1041](https://github.com/naitokosuke/jiyu/issues/1041)).
 - `jiyu init` lists the dev servers that were already running even when it asks nothing after it starts the daemon, as with `--yes`; it gives the daemon three seconds for its first look ([#1043](https://github.com/naitokosuke/jiyu/issues/1043)).
+||||||| parent of 2925c77f (fix: keep the jiyu daemon loaded when lan is switched on macOS)
+- On macOS, switching `lan` on or off could leave launchd without jiyu's job, so that no daemon ran until `jiyu daemon start`: the reload now waits until launchd has let go of the old job before it loads the new one, and a daemon that launchd hands no ports does not ask for the reload again ([#1046](https://github.com/naitokosuke/jiyu/issues/1046)).
 - Each keychain trust check uses a temporary file of its own ([#474](https://github.com/naitokosuke/jiyu/pull/474)).
 - The daemon no longer exits right after it starts because the interception task returned once it was listening ([#645](https://github.com/naitokosuke/jiyu/pull/645)).
 
