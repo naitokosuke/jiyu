@@ -28,7 +28,7 @@ pub mod upgrade;
 pub use api::{Api, ControlServer, Own};
 
 pub async fn run() -> anyhow::Result<u8> {
-    let told_to_stop = api::shutdown_signal();
+    let told_to_stop = shutdown_signal();
     api::mark_start();
     let path = jiyu_platform::paths::control_socket()?;
     let bound = match ControlServer::bind(&path).await {
@@ -342,6 +342,19 @@ async fn stop(told_to_stop: impl Future<Output = ()>, handover: upgrade::Handove
     tokio::select! {
         () = told_to_stop => {}
         () = handover.asked() => {}
+    }
+}
+
+fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).expect("installing the SIGINT handler");
+    let mut terminate = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("shutting down");
     }
 }
 
