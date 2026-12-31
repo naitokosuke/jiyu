@@ -11,7 +11,7 @@ pub mod runtimes;
 
 pub use hook::{
     Installed, Removed, install, is_installed, managed, not_sourced, shells_in_use, startup_file,
-    startup_line, uninstall,
+    startup_line, uninstall, without_hook,
 };
 pub use runtimes::{Runtime, runtimes};
 
