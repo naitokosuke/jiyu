@@ -58,12 +58,8 @@ fn run() -> Result<bool, String> {
     let events = dir.join("events.log");
     std::fs::create_dir_all(&main).map_err(|e| format!("cannot create {}: {e}", main.display()))?;
 
-    let api = (8800..8900)
-        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
-        .ok_or("no free port between 8800 and 8899")?;
-    let auth = (8800..8900)
-        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
-        .ok_or("no free port between 8800 and 8899")?;
+    let api = free_listener()?;
+    let auth = free_listener()?;
     let api_port = api.local_addr().map_err(|e| e.to_string())?.port();
     let auth_port = auth.local_addr().map_err(|e| e.to_string())?.port();
     repository(&main, &fix, api_port)?;
@@ -142,6 +138,12 @@ fn run() -> Result<bool, String> {
         "Its two URLs stay in `jiyu ls --all` as stopped, and its approval stays on record; neither does anything."
     );
     result
+}
+
+fn free_listener() -> Result<TcpListener, String> {
+    (8800..8900)
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+        .ok_or_else(|| "no free port between 8800 and 8899".to_owned())
 }
 
 fn jiyu() -> Command {
