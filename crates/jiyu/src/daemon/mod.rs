@@ -198,6 +198,19 @@ pub async fn run() -> anyhow::Result<u8> {
         );
     }
 
+    let handed = if cfg!(target_os = "macos") && started_at_login {
+        let (plist, log) = (
+            jiyu_platform::paths::state_dir()?.join("reload.plist"),
+            crate::logs::path()?,
+        );
+        Some(network::Handed {
+            asked: std::env::var_os(jiyu_platform::service::LAN_MARK).is_some(),
+            sockets: listeners::for_the_network(),
+            reload: Arc::new(move || retake::reload(&plist, &log).map_err(|err| format!("{err:#}"))),
+        })
+    } else {
+        None
+    };
     let (publish_network, network) = tokio::sync::watch::channel(None);
     tasks.spawn(
         "sharing on the network",
@@ -208,6 +221,7 @@ pub async fn run() -> anyhow::Result<u8> {
             core: tx.clone(),
             ca_dir: crate::ca::network_dir()?,
             addrs: network::ADDRS.map(str::to_owned),
+            handed,
             advertiser: jiyu_platform::mdns::advertiser(),
             interfaces: jiyu_platform::mdns::interfaces,
             publish: publish_network,

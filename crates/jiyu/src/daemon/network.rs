@@ -26,6 +26,41 @@ pub const ADDRS: [&str; 2] = ["0.0.0.0:80", "0.0.0.0:443"];
 const UNSUPPORTED: &str =
     "jiyu cannot share on the local network on this OS, so `lan = true` in the config does nothing here";
 
+const NOT_HANDED: &str = "launchd did not hand over ports 80 and 443 on every address, so no device can \
+     open the shared names; stop jiyu with `jiyu daemon stop` and start it with `jiyu daemon start`";
+
+pub struct Handed {
+    pub asked: bool,
+    pub sockets: Option<[std::net::TcpListener; 2]>,
+    pub reload: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
+type Tried = Option<(bool, Result<(), String>)>;
+
+async fn reloaded(tried: &mut Tried, lan: bool, handed: &Handed) -> Option<Result<(), String>> {
+    if lan == handed.asked {
+        *tried = None;
+        return None;
+    }
+    if tried.as_ref().map(|(lan, _)| *lan) != Some(lan) {
+        tracing::info!(
+            lan,
+            "the sharing on the local network changed; loading jiyu's LaunchAgent again so that launchd \
+             holds ports 80 and 443 on every address only while they are shared, which stops this daemon \
+             and starts another"
+        );
+        let reload = handed.reload.clone();
+        let outcome = tokio::task::spawn_blocking(move || reload())
+            .await
+            .unwrap_or_else(|err| Err(err.to_string()));
+        if let Err(err) = &outcome {
+            tracing::error!(%err, "loading jiyu's LaunchAgent again failed");
+        }
+        *tried = Some((lan, outcome));
+    }
+    tried.as_ref().map(|(_, outcome)| outcome.clone())
+}
+
 const OFF: &str = "not shared; `lan = true` in the config shares every URL on the local network";
 
 pub struct Parts {
@@ -35,6 +70,7 @@ pub struct Parts {
     pub core: mpsc::Sender<state::Incoming>,
     pub ca_dir: PathBuf,
     pub addrs: [String; 2],
+    pub handed: Option<Handed>,
     pub advertiser: Option<Box<dyn Advertiser>>,
     pub interfaces: fn() -> Vec<Interface>,
     pub publish: watch::Sender<Option<Arc<Shared>>>,
@@ -49,6 +85,7 @@ pub async fn run(parts: Parts) {
         core,
         ca_dir,
         addrs,
+        handed,
         mut advertiser,
         interfaces,
         publish,
@@ -60,6 +97,7 @@ pub async fn run(parts: Parts) {
     };
     let mut serving: Option<Serving> = None;
     let mut reported: Option<Check> = None;
+    let mut tried: Tried = None;
     let mut published_routes = routes.subscribe();
     let mut tick = tokio::time::interval(super::health::every(Item::Network));
     loop {
@@ -73,6 +111,10 @@ pub async fn run(parts: Parts) {
             Ok(()) = config.changed() => {}
         }
         let lan = config.borrow_and_update().lan;
+        let reloaded = match &handed {
+            Some(handed) if advertiser.is_some() => reloaded(&mut tried, lan, handed).await,
+            _ => None,
+        };
         let check = if !lan {
             serving = None;
             if let Some(advertiser) = advertiser.as_deref_mut() {
@@ -83,9 +125,22 @@ pub async fn run(parts: Parts) {
                 cause: OFF.to_owned(),
             }
         } else if let Some(advertiser) = advertiser.as_deref_mut() {
-            let started = match serving.take() {
-                Some(serving) => Ok(serving),
-                None => Serving::start(&ca_dir, &addrs, dev_connections.clone()).await,
+            let started = match (serving.take(), reloaded) {
+                (Some(serving), _) => Ok(serving),
+                (None, Some(Ok(()))) => continue,
+                (None, Some(Err(err))) => Err(format!(
+                    "launchd would not load jiyu again to hand over ports 80 and 443 on every address \
+                     ({err}), so no device can open the shared names; stop jiyu with `jiyu daemon stop` \
+                     and start it with `jiyu daemon start`"
+                )),
+                (None, None) => match &handed {
+                    Some(Handed { sockets: None, .. }) => Err(NOT_HANDED.to_owned()),
+                    Some(Handed {
+                        sockets: Some(sockets),
+                        ..
+                    }) => Serving::start(&ca_dir, Ports::Handed(sockets), dev_connections.clone()).await,
+                    None => Serving::start(&ca_dir, Ports::Bound(&addrs), dev_connections.clone()).await,
+                },
             };
             match started {
                 Ok(started) => {
@@ -208,6 +263,37 @@ fn records(routes: &Routes, names: &BTreeMap<String, String>, interfaces: &[Inte
         .collect()
 }
 
+enum Ports<'a> {
+    Bound(&'a [String; 2]),
+    Handed(&'a [std::net::TcpListener; 2]),
+}
+
+impl Ports<'_> {
+    async fn listeners(&self) -> Result<[TcpListener; 2], String> {
+        match self {
+            Self::Bound([http, https]) => {
+                let bind = |addr: String| async move {
+                    TcpListener::bind(&addr).await.map_err(|err| {
+                        format!("{addr} could not be taken ({err}), so no device can open the shared names")
+                    })
+                };
+                Ok([bind(http.clone()).await?, bind(https.clone()).await?])
+            }
+            Self::Handed([http, https]) => {
+                let again = |socket: &std::net::TcpListener| {
+                    socket.try_clone().and_then(TcpListener::from_std).map_err(|err| {
+                        format!(
+                            "a socket launchd handed over could not be used ({err}), so no device can open \
+                             the shared names"
+                        )
+                    })
+                };
+                Ok([again(http)?, again(https)?])
+            }
+        }
+    }
+}
+
 struct Serving {
     routes: SharedRoutes,
     proxy: Arc<jiyu_proxy::Proxy>,
@@ -218,7 +304,7 @@ struct Serving {
 impl Serving {
     async fn start(
         ca_dir: &Path,
-        addrs: &[String; 2],
+        ports: Ports<'_>,
         dev_connections: jiyu_proxy::DevConnections,
     ) -> Result<Self, String> {
         let dir = ca_dir.to_owned();
@@ -230,14 +316,7 @@ impl Serving {
         .map_err(|err| err.to_string())?
         .map_err(|err| format!("the CA for the local network could not be made: {err:#}"))?;
 
-        let [http, https] = addrs;
-        let bind = |addr: String| async move {
-            TcpListener::bind(&addr).await.map_err(|err| {
-                format!("{addr} could not be taken ({err}), so no device can open the shared names")
-            })
-        };
-        let http = bind(http.clone()).await?;
-        let https = bind(https.clone()).await?;
+        let [http, https] = ports.listeners().await?;
 
         let routes = jiyu_proxy::routes::shared(Routes::default());
         let lookup = routes.clone();
@@ -366,9 +445,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let addrs = ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()];
         (
-            Serving::start(dir.path(), &addrs, jiyu_proxy::DevConnections::default())
-                .await
-                .unwrap(),
+            Serving::start(
+                dir.path(),
+                Ports::Bound(&addrs),
+                jiyu_proxy::DevConnections::default(),
+            )
+            .await
+            .unwrap(),
             dir,
         )
     }
@@ -497,6 +580,7 @@ mod tests {
             core,
             ca_dir: ca.path().to_owned(),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
+            handed: None,
             advertiser: Some(Box::new(Fake(network.clone()))),
             interfaces: || wifi(5),
             publish,
@@ -546,6 +630,7 @@ mod tests {
             core,
             ca_dir: ca.path().join("never-made"),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
+            handed: None,
             advertiser: None,
             interfaces: || wifi(5),
             publish,
@@ -577,6 +662,166 @@ mod tests {
         following.abort();
     }
 
+    struct Launchd {
+        parts: Parts,
+        set: watch::Sender<Arc<crate::config::Config>>,
+        health: mpsc::Receiver<state::Incoming>,
+        reloads: Arc<std::sync::atomic::AtomicUsize>,
+        _ca: tempfile::TempDir,
+    }
+
+    fn config(lan: bool) -> Arc<crate::config::Config> {
+        Arc::new(crate::config::Config {
+            lan,
+            ..crate::config::Config::default()
+        })
+    }
+
+    fn launchd(asked: bool, handed_over: bool, reload: Result<(), String>) -> Launchd {
+        let (core, health) = mpsc::channel(4);
+        let (publish, _) = watch::channel(None);
+        let ca = tempfile::tempdir().unwrap();
+        let (set, config) = watch::channel(config(true));
+        let reloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reloads.clone();
+        let socket = || {
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            socket
+        };
+        Launchd {
+            parts: Parts {
+                config,
+                routes: jiyu_proxy::routes::shared(table()),
+                tld: crate::tld::Tld::default(),
+                core,
+                ca_dir: ca.path().to_owned(),
+                addrs: ADDRS.map(str::to_owned),
+                handed: Some(Handed {
+                    asked,
+                    sockets: handed_over.then(|| [socket(), socket()]),
+                    reload: Arc::new(move || {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        reload.clone()
+                    }),
+                }),
+                advertiser: Some(Box::new(Fake(Arc::default()))),
+                interfaces: || wifi(5),
+                publish,
+                dev_connections: jiyu_proxy::DevConnections::default(),
+            },
+            set,
+            health,
+            reloads,
+            _ca: ca,
+        }
+    }
+
+    async fn next_check(health: &mut mpsc::Receiver<state::Incoming>) -> Check {
+        let Some(state::Incoming::Plain(state::Msg::Health { check, .. })) = health.recv().await else {
+            panic!("a check is reported");
+        };
+        check
+    }
+
+    #[tokio::test]
+    async fn the_sockets_launchd_handed_over_are_served_and_given_back_when_sharing_stops() {
+        let Launchd {
+            parts,
+            set,
+            mut health,
+            reloads,
+            _ca,
+        } = launchd(true, true, Ok(()));
+        let shared = parts.handed.as_ref().unwrap().sockets.as_ref().unwrap()[0]
+            .local_addr()
+            .unwrap();
+        let task = tokio::spawn(run(parts));
+        assert_eq!(next_check(&mut health).await, Check::Ok);
+        let mut stream = tokio::net::TcpStream::connect(shared).await.unwrap();
+        let mut answer = [0; 1];
+        let cut = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut answer)).await;
+        assert!(
+            matches!(cut, Ok(Ok(0) | Err(_))),
+            "the handed socket is accepted, and cut for coming in on loopback: {cut:?}"
+        );
+        assert_eq!(reloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        set.send_replace(config(false));
+        assert!(matches!(next_check(&mut health).await, Check::TurnedOff { .. }));
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "launchd is asked to stop holding the ports"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn sharing_turned_on_later_asks_launchd_once_and_says_when_that_fails() {
+        let Launchd {
+            parts,
+            set,
+            mut health,
+            reloads,
+            _ca,
+        } = launchd(false, false, Err("launchd said no".to_owned()));
+        let task = tokio::spawn(run(parts));
+        let Check::Failing { cause } = next_check(&mut health).await else {
+            panic!("a refused reload is a failure");
+        };
+        assert!(cause.contains("launchd said no"), "{cause}");
+        assert!(cause.contains("`jiyu daemon start`"), "{cause}");
+
+        set.send_replace(config(true));
+        set.send_replace(config(false));
+        assert!(matches!(next_check(&mut health).await, Check::TurnedOff { .. }));
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one try for one change, and none once the config matches the LaunchAgent again"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_reload_under_way_reports_nothing_and_missing_sockets_are_named() {
+        let Launchd {
+            parts,
+            set,
+            mut health,
+            reloads,
+            _ca,
+        } = launchd(false, false, Ok(()));
+        let task = tokio::spawn(run(parts));
+        set.send_replace(config(true));
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(health.try_recv().is_err(), "the next daemon reports instead");
+        assert_eq!(reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        task.abort();
+
+        let Launchd {
+            parts,
+            mut health,
+            reloads,
+            _ca,
+            ..
+        } = launchd(true, false, Ok(()));
+        let task = tokio::spawn(run(parts));
+        assert_eq!(
+            next_check(&mut health).await,
+            Check::Failing {
+                cause: NOT_HANDED.to_owned()
+            }
+        );
+        assert_eq!(
+            reloads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no loop of reloads"
+        );
+        task.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn names_under_another_tld_are_shared_without_it() {
         let network = Arc::new(Mutex::new(Air::default()));
@@ -595,6 +840,7 @@ mod tests {
             core,
             ca_dir: ca.path().to_owned(),
             addrs: ["127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned()],
+            handed: None,
             advertiser: Some(Box::new(Fake(network.clone()))),
             interfaces: || wifi(5),
             publish,

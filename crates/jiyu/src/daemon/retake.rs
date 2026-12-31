@@ -69,6 +69,10 @@ pub async fn watch(plist: PathBuf, log: PathBuf, handover: Handover) {
 
 fn ask(plist: &Path, log: &Path) -> anyhow::Result<()> {
     crate::doctor::ports::note_ask()?;
+    reload(plist, log)
+}
+
+pub(super) fn reload(plist: &Path, log: &Path) -> anyhow::Result<()> {
     let job = service::Reload {
         program: std::env::current_exe().context("finding the binary this daemon runs from")?,
         log: log.to_path_buf(),

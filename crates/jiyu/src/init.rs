@@ -546,11 +546,16 @@ pub(crate) async fn load_agent(home: &Path, socket: &Path, program: &Path) -> an
     if service::is_loaded() {
         stop_agent()?;
     }
+    let lan = crate::config::dir()
+        .ok()
+        .and_then(|dir| crate::config::load(&dir).ok())
+        .is_some_and(|config| config.lan);
     let mut last_error = String::new();
     for ports in [Ports::Loopback, Ports::Ipv4Only, Ports::None] {
         let agent = service::Agent {
             program: program.to_path_buf(),
             ports,
+            lan,
             log: log.clone(),
             environment: environment(),
         };

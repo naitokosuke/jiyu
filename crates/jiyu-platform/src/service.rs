@@ -18,6 +18,10 @@ pub const RELOAD_LABEL: &str = "dev.jiyu.reload";
 
 pub const HANDOVER_EXIT: u8 = 75;
 
+pub const LAN_SOCKETS: [&str; 2] = ["lan-http", "lan-https"];
+
+pub const LAN_MARK: &str = "JIYU_LAN_SOCKETS";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ports {
     Loopback,
@@ -29,6 +33,7 @@ pub enum Ports {
 pub struct Agent {
     pub program: PathBuf,
     pub ports: Ports,
+    pub lan: bool,
     pub log: PathBuf,
     pub environment: Vec<(String, String)>,
 }
@@ -127,14 +132,20 @@ pub fn unregister() -> io::Result<Result<(), String>> {
 
 impl Agent {
     pub fn plist(&self) -> String {
+        let lan = self.lan && self.ports != Ports::None;
+        let mut environment = self.environment.clone();
+        if lan {
+            environment.push((LAN_MARK.to_owned(), "1".to_owned()));
+        }
         job(&Job {
             label: LABEL,
             program: &self.program,
             arguments: &["daemon", "run"],
             log: &self.log,
-            environment: &self.environment,
+            environment: &environment,
             restart_after_a_failure: true,
             ports: self.ports,
+            lan,
         })
     }
 }
@@ -149,6 +160,7 @@ impl Reload {
             environment: &self.environment,
             restart_after_a_failure: false,
             ports: Ports::None,
+            lan: false,
         })
     }
 }
@@ -161,6 +173,7 @@ struct Job<'a> {
     environment: &'a [(String, String)],
     restart_after_a_failure: bool,
     ports: Ports,
+    lan: bool,
 }
 
 fn job(job: &Job) -> String {
@@ -206,6 +219,14 @@ fn job(job: &Job) -> String {
                 out.push_str(&socket("::1", port, "IPv6"));
             }
             out.push_str("    </array>\n");
+        }
+        if job.lan {
+            for (name, port) in LAN_SOCKETS.into_iter().zip(["80", "443"]) {
+                let _ = writeln!(
+                    out,
+                    "    <key>{name}</key>\n    <dict><key>SockServiceName</key><string>{port}</string><key>SockType</key><string>stream</string><key>SockFamily</key><string>IPv4</string></dict>"
+                );
+            }
         }
         out.push_str("  </dict>\n");
     }
@@ -337,6 +358,7 @@ mod tests {
         Agent {
             program: PathBuf::from("/opt/homebrew/bin/jiyu"),
             ports,
+            lan: false,
             log: PathBuf::from("/Users/a/.local/state/jiyu/daemon.log"),
             environment: vec![("XDG_DATA_HOME".into(), "/Users/a/data".into())],
         }
@@ -450,6 +472,31 @@ mod tests {
         let v4 = agent(Ports::Ipv4Only).plist();
         assert!(v4.contains("127.0.0.1") && !v4.contains("::1"));
         assert!(!agent(Ports::None).plist().contains("<key>Sockets</key>"));
+    }
+
+    #[test]
+    fn sharing_on_the_local_network_asks_for_every_ipv4_address_and_says_so_to_the_daemon() {
+        let off = agent(Ports::Loopback).plist();
+        assert!(!off.contains("lan-http") && !off.contains(LAN_MARK));
+
+        let on = Agent {
+            lan: true,
+            ..agent(Ports::Loopback)
+        }
+        .plist();
+        for (name, port) in [("lan-http", "80"), ("lan-https", "443")] {
+            assert!(on.contains(&format!(
+                "<key>{name}</key>\n    <dict><key>SockServiceName</key><string>{port}</string>"
+            )));
+        }
+        assert!(on.contains(&format!("<key>{LAN_MARK}</key><string>1</string>")));
+
+        let without_ports = Agent {
+            lan: true,
+            ..agent(Ports::None)
+        }
+        .plist();
+        assert!(!without_ports.contains("<key>Sockets</key>") && !without_ports.contains(LAN_MARK));
     }
 
     #[test]
