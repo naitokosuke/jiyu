@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod approval;
 pub mod args;
+pub mod ask;
 pub mod browser;
 pub mod ca;
 pub mod choices;
