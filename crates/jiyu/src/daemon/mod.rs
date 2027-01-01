@@ -28,7 +28,7 @@ pub mod upgrade;
 pub use api::{Api, ControlServer, Own};
 
 pub async fn run() -> anyhow::Result<u8> {
-    let told_to_stop = api::shutdown_signal();
+    let told_to_stop = shutdown_signal();
     api::mark_start();
     let path = jiyu_platform::paths::control_socket()?;
     let bound = match ControlServer::bind(&path).await {
@@ -186,9 +186,9 @@ pub async fn run() -> anyhow::Result<u8> {
     let taken = listeners::take(ports.http, ports.https).await;
     let standard = taken.standard;
     let others_hold_the_ports = taken.others_hold_the_ports();
-    let cause = (!standard).then(|| ports_cause(&taken, &ports, started_at_login));
-    serve_http(&tx, &proxy, taken.http, cause, &mut tasks).await;
-    if serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld, &mut tasks) {
+    let cause = (!standard).then(|| listeners::ports_cause(&taken, &ports, started_at_login));
+    listeners::serve_http(&tx, &proxy, taken.http, cause, &mut tasks).await;
+    if listeners::serve_https(&routes, &proxy, taken.https, &data_dir, ssr, tld, &mut tasks) {
         tasks.spawn(
             "checking trust",
             health::check_trust(
@@ -201,10 +201,7 @@ pub async fn run() -> anyhow::Result<u8> {
     }
 
     let handed = if cfg!(target_os = "macos") && started_at_login {
-        let (plist, log) = (
-            jiyu_platform::paths::state_dir()?.join("reload.plist"),
-            crate::logs::path()?,
-        );
+        let (plist, log) = (retake::plist()?, crate::logs::path()?);
         Some(network::Handed {
             asked: std::env::var_os(jiyu_platform::service::LAN_MARK).is_some(),
             sockets: listeners::for_the_network(),
@@ -248,11 +245,7 @@ pub async fn run() -> anyhow::Result<u8> {
     if retake::wanted(started_at_login, standard, others_hold_the_ports) {
         tasks.spawn_may_finish(
             "retaking the standard ports",
-            retake::watch(
-                jiyu_platform::paths::state_dir()?.join("reload.plist"),
-                crate::logs::path()?,
-                handover.clone(),
-            ),
+            retake::watch(retake::plist()?, crate::logs::path()?, handover.clone()),
         );
     }
 
@@ -352,6 +345,19 @@ async fn stop(told_to_stop: impl Future<Output = ()>, handover: upgrade::Handove
     }
 }
 
+fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).expect("installing the SIGINT handler");
+    let mut terminate = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("shutting down");
+    }
+}
+
 const UNRAISED_OPEN_FILES: u64 = 256;
 
 fn open_files(raised: std::io::Result<u64>) -> u64 {
@@ -401,148 +407,6 @@ async fn start_notifications(
     Ok(())
 }
 
-fn ports_cause(taken: &listeners::Taken, ports: &crate::config::Ports, by_service: bool) -> String {
-    let refused = taken.refused.as_ref();
-    let kind = refused.map(std::io::Error::kind);
-    let capable = if kind == Some(std::io::ErrorKind::PermissionDenied) {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| jiyu_platform::service::binary_binds_low_ports(&exe))
-    } else {
-        None
-    };
-    let holders = if kind == Some(std::io::ErrorKind::AddrInUse) {
-        crate::standard_ports::held_by_this_user()
-    } else {
-        None
-    };
-    listeners::missing_cause(&listeners::Missing {
-        refused,
-        fallback: &format!("{} and {}", ports.http, ports.https),
-        by_service,
-        capable,
-        holders,
-    })
-}
-
-async fn serve_http(
-    core: &mpsc::Sender<state::Incoming>,
-    proxy: &Arc<jiyu_proxy::Proxy>,
-    http: Vec<tokio::net::TcpListener>,
-    missing: Option<String>,
-    tasks: &mut tasks::Tasks,
-) {
-    let standard = missing.is_none();
-    health::report(
-        core,
-        Item::StandardPorts,
-        match &missing {
-            None => Check::Ok,
-            Some(cause) => health::failing(cause),
-        },
-    )
-    .await;
-    for listener in http {
-        if standard {
-            tasks.spawn(
-                "redirecting HTTP",
-                jiyu_proxy::serve_redirect(listener, proxy.limits()),
-            );
-        } else {
-            tasks.spawn("serving HTTP", jiyu_proxy::serve(listener, proxy.clone()));
-        }
-    }
-}
-
-fn serve_https(
-    routes: &jiyu_proxy::SharedRoutes,
-    proxy: &Arc<jiyu_proxy::Proxy>,
-    https: Vec<tokio::net::TcpListener>,
-    data_dir: &std::path::Path,
-    ssr: crate::ssr::Files,
-    tld: crate::tld::Tld,
-    tasks: &mut tasks::Tasks,
-) -> bool {
-    let ca_dir = data_dir.join("ca");
-    let (config, resolver) = match listeners::tls_config(&ca_dir, routes.clone(), tld) {
-        Ok(tls) => tls,
-        Err(err) => {
-            tracing::error!(
-                dir = %ca_dir.display(),
-                err = format!("{err:#}"),
-                "HTTPS is unavailable, because jiyu could not load its CA; `jiyu trust --renew` makes a new one, which the next daemon that starts uses"
-            );
-            return false;
-        }
-    };
-    tokio::task::spawn_blocking(move || {
-        if let Err(err) = ssr.write_hooks() {
-            tracing::error!(err = format!("{err:#}"), "writing the shell hooks failed");
-        }
-        if let Err(err) = ssr.write_bundle() {
-            tracing::error!(err = format!("{err:#}"), "writing the CA bundle for SSR failed");
-        }
-    });
-    for listener in https {
-        tasks.spawn(
-            "serving HTTPS",
-            jiyu_proxy::serve_tls(listener, proxy.clone(), config.clone()),
-        );
-    }
-    tasks.spawn("following the CA", follow_ca(resolver, ca_dir, tld));
-    true
-}
-
-async fn follow_ca(resolver: Arc<jiyu_pki::Resolver>, dir: std::path::PathBuf, tld: crate::tld::Tld) {
-    const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
-    let mut warned = false;
-    loop {
-        tokio::time::sleep(EVERY).await;
-        match follow_ca_once(&resolver, &dir, tld) {
-            Ok(Followed::Same) => warned = false,
-            Ok(Followed::Adopted) => {
-                warned = false;
-                tracing::info!(dir = %dir.display(), "the CA changed; issuing from the new one");
-            }
-            Ok(Followed::ForAnotherTld) => {
-                if !warned {
-                    warned = true;
-                    tracing::warn!(
-                        dir = %dir.display(),
-                        tld = %tld,
-                        "the CA on disk was made for another TLD, so this daemon keeps issuing from the CA it has; \
-                         `jiyu daemon stop` and `jiyu daemon start` move it onto the new TLD and CA"
-                    );
-                }
-            }
-            Err(err) => tracing::debug!(%err, "the CA on disk could not be read"),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Followed {
-    Same,
-    Adopted,
-    ForAnotherTld,
-}
-
-fn follow_ca_once(
-    resolver: &jiyu_pki::Resolver,
-    dir: &std::path::Path,
-    tld: crate::tld::Tld,
-) -> Result<Followed, jiyu_pki::CaError> {
-    let authority = jiyu_pki::Authority::load(dir)?;
-    if !crate::tld::covers(dir, tld) {
-        return Ok(Followed::ForAnotherTld);
-    }
-    Ok(if resolver.adopt(authority) {
-        Followed::Adopted
-    } else {
-        Followed::Same
-    })
-}
-
 async fn follow_settings(proxy: Arc<jiyu_proxy::Proxy>, mut config: crate::config::Watched) {
     let mut current = proxy_settings(&config.borrow_and_update());
     while config.changed().await.is_ok() {
@@ -585,45 +449,6 @@ pub(crate) fn owner_check() -> jiyu_proxy::owner::OwnerCheck {
 mod tests {
     use super::*;
     use crate::logs::tests::written_while;
-
-    #[test]
-    fn a_ca_is_followed_only_while_it_vouches_for_the_daemons_tld() {
-        let dir = tempfile::tempdir().unwrap();
-        jiyu_pki::ca::generate(dir.path(), &["localhost"]).unwrap();
-        let resolver = jiyu_pki::Resolver::new(
-            jiyu_pki::Authority::load(dir.path()).unwrap(),
-            "localhost",
-            |_| true,
-        );
-        let tld = crate::tld::Tld::LOCALHOST;
-        assert_eq!(
-            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
-            Followed::Same
-        );
-
-        jiyu_pki::ca::renew(dir.path(), &["localhost"]).unwrap();
-        assert_eq!(
-            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
-            Followed::Adopted
-        );
-        assert_eq!(
-            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
-            Followed::Same
-        );
-
-        jiyu_pki::ca::renew(dir.path(), &["test"]).unwrap();
-        assert_eq!(
-            follow_ca_once(&resolver, dir.path(), tld).unwrap(),
-            Followed::ForAnotherTld
-        );
-        let test: crate::tld::Tld = "test".parse().unwrap();
-        let restarted =
-            jiyu_pki::Resolver::new(jiyu_pki::Authority::load(dir.path()).unwrap(), "test", |_| true);
-        assert_eq!(
-            follow_ca_once(&restarted, dir.path(), test).unwrap(),
-            Followed::Same
-        );
-    }
 
     #[test]
     fn the_start_log_names_the_open_files_the_daemon_runs_with() {

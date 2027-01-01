@@ -200,31 +200,31 @@ fn empty_system() -> System {
     System::new().expect("sysinfo supports macOS and Linux")
 }
 
+pub fn inspect(pids: &[u32]) -> HashMap<u32, ProcessInfo> {
+    let pids: Vec<Pid> = pids.iter().map(|&pid| Pid::from_u32(pid)).collect();
+    let kind = ProcessRefreshKind::nothing()
+        .with_user(UpdateKind::Always)
+        .with_cwd(UpdateKind::Always);
+    let mut system = empty_system();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
+    pids.iter()
+        .filter_map(|pid| {
+            let process = system.process(*pid)?;
+            let info = ProcessInfo {
+                uid: process.user_id().map(|uid| **uid),
+                cwd: process.cwd().map(PathBuf::from),
+                started_at: started_at(pid.as_u32()),
+            };
+            Some((pid.as_u32(), info))
+        })
+        .collect()
+}
+
 impl Processes {
     pub fn new() -> Self {
         Self {
             system: empty_system(),
         }
-    }
-
-    pub fn inspect(&mut self, pids: &[u32]) -> HashMap<u32, ProcessInfo> {
-        let pids: Vec<Pid> = pids.iter().map(|&pid| Pid::from_u32(pid)).collect();
-        let kind = ProcessRefreshKind::nothing()
-            .with_user(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always);
-        let mut system = empty_system();
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
-        pids.iter()
-            .filter_map(|pid| {
-                let process = system.process(*pid)?;
-                let info = ProcessInfo {
-                    uid: process.user_id().map(|uid| **uid),
-                    cwd: process.cwd().map(PathBuf::from),
-                    started_at: started_at(pid.as_u32()),
-                };
-                Some((pid.as_u32(), info))
-            })
-            .collect()
     }
 
     pub fn lineage(&mut self, pid: u32) -> Lineage {
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn reads_the_owner_and_working_directory_of_this_process() {
         let pid = std::process::id();
-        let info = Processes::new().inspect(&[pid]).remove(&pid).unwrap();
+        let info = inspect(&[pid]).remove(&pid).unwrap();
         assert_eq!(info.uid, Some(crate::current_uid()));
         assert_eq!(info.cwd, Some(std::env::current_dir().unwrap()));
     }

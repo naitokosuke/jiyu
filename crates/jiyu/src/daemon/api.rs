@@ -209,7 +209,7 @@ async fn answer(api: &Api, req: Request<Incoming>) -> Response<Body> {
             _ => not_allowed(),
         },
         PORTS_PATH => match method {
-            Method::GET => json(&jiyu_core::state::tied(&api.ports.borrow())),
+            Method::GET => json(&api.ports.borrow().ports),
             Method::POST => tie_ports(api, req).await,
             _ => not_allowed(),
         },
@@ -624,19 +624,6 @@ impl std::fmt::Display for AlreadyRunning {
 }
 
 impl std::error::Error for AlreadyRunning {}
-
-pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt()).expect("installing the SIGINT handler");
-    let mut terminate = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
-    async move {
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
-        }
-        tracing::info!("shutting down");
-    }
-}
 
 #[cfg(test)]
 mod tests {

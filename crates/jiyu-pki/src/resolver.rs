@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
-use time::OffsetDateTime;
-
-use crate::ca::Authority;
+use crate::ca::{Authority, Leaf};
 
 const CACHE_LIMIT: usize = 1024;
 
@@ -28,9 +26,7 @@ struct State {
 }
 
 struct Cached {
-    key: Arc<CertifiedKey>,
-    not_after: OffsetDateTime,
-    not_before: OffsetDateTime,
+    leaf: Leaf,
     last_used: Instant,
 }
 
@@ -72,10 +68,10 @@ impl Resolver {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(cached) = state.cache.get_mut(&host)
-            && still_good(cached.not_before, cached.not_after, OffsetDateTime::now_utc())
+            && cached.leaf.still_good()
         {
             cached.last_used = now;
-            return Some(cached.key.clone());
+            return Some(cached.leaf.key.clone());
         }
 
         if !(self.is_assigned)(&host) {
@@ -103,15 +99,7 @@ impl Resolver {
             }
         }
         let key = leaf.key.clone();
-        state.cache.insert(
-            host,
-            Cached {
-                key: leaf.key,
-                not_after: leaf.not_after,
-                not_before: leaf.not_before,
-                last_used: now,
-            },
-        );
+        state.cache.insert(host, Cached { leaf, last_used: now });
         Some(key)
     }
 
@@ -152,12 +140,6 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
-const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
-
-pub(crate) fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
-    not_before <= now && now + RENEW_BEFORE < not_after
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,41 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_is_not_kept_once_the_clock_is_before_its_start() {
-        let now = OffsetDateTime::now_utc();
-        let expiry = now + time::Duration::days(7);
-        assert!(still_good(now, expiry, now));
-        assert!(!still_good(now + time::Duration::seconds(1), expiry, now));
-        assert!(!still_good(now + time::Duration::days(1), expiry, now));
-    }
-
-    #[test]
-    fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
-        let now = OffsetDateTime::now_utc();
-        let issued = now - time::Duration::hours(1);
-        assert!(still_good(issued, now + time::Duration::days(7), now));
-        assert!(still_good(issued, now + time::Duration::hours(2), now));
-        assert!(!still_good(issued, now + time::Duration::minutes(30), now));
-        assert!(!still_good(issued, now - time::Duration::days(1), now));
-
-        assert!(!still_good(issued, now + RENEW_BEFORE, now));
-        assert!(still_good(
-            issued,
-            now + RENEW_BEFORE + time::Duration::seconds(1),
-            now
-        ));
-
-        let issued_expiry = now + LEAF_LIFETIME;
-        assert!(!still_good(issued, issued_expiry, now + time::Duration::days(8)));
-    }
-
-    #[test]
     fn issuing_says_when_the_leaf_stops_being_valid() {
         let dir = tempfile::tempdir().unwrap();
         ca::generate(dir.path(), &["localhost"]).unwrap();
         let authority = Authority::load(dir.path()).unwrap();
         let leaf = authority.issue("main.shop.localhost").unwrap();
-        let left = leaf.not_after - OffsetDateTime::now_utc();
+        let left = leaf.not_after - time::OffsetDateTime::now_utc();
         assert!(left <= LEAF_LIFETIME && left > LEAF_LIFETIME - time::Duration::minutes(1));
     }
 

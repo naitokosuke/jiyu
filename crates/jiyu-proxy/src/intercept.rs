@@ -33,7 +33,7 @@ use crate::limits::{Slots, accept, http1_builder};
 use crate::owner::OwnerCheck;
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LEAF_LIMIT: usize = 256;
 const CA_RECHECK: Duration = Duration::from_secs(3);
 

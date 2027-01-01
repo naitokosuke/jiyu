@@ -16,7 +16,7 @@ const LISTEN: c_int = 1;
 const INI_IPV4: u8 = 0x1;
 const INI_IPV6: u8 = 0x2;
 
-const PATH_MAX: usize = 4096;
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
 pub(super) fn listening_tcp() -> Vec<ListeningSocket> {
     let mut found = Vec::new();
@@ -137,7 +137,7 @@ fn process_name(pid: i32) -> String {
 }
 
 fn process_path(pid: i32) -> String {
-    let mut buf = vec![0u8; PATH_MAX];
+    let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
     // SAFETY: the call writes at most `buf.len()` bytes, ending in NUL.
     let written = unsafe {
         libc::proc_pidpath(
@@ -771,8 +771,7 @@ mod tests {
 
         let uid = crate::current_uid();
         let pids: Vec<u32> = before.iter().map(|(pid, ..)| *pid).collect();
-        let mine: std::collections::BTreeSet<u32> = super::super::Processes::new()
-            .inspect(&pids)
+        let mine: std::collections::BTreeSet<u32> = super::super::inspect(&pids)
             .into_iter()
             .filter(|(_, info)| info.uid == Some(uid))
             .map(|(pid, _)| pid)

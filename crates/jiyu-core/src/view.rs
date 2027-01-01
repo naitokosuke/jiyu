@@ -30,11 +30,7 @@ pub enum PortChange {
     UntieAll { dir: std::path::PathBuf },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TiedPort {
-    pub port: u16,
-    pub dir: std::path::PathBuf,
-}
+pub type TiedPort = crate::ports::Entry;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChoiceChange {
@@ -91,6 +87,12 @@ pub struct Servers {
 }
 
 impl Servers {
+    pub fn roots(&self) -> impl Iterator<Item = &str> {
+        let running = self.running.iter().map(|server| &server.place);
+        let stopped = self.stopped.iter().map(|name| &name.place);
+        running.chain(stopped).map(Place::root)
+    }
+
     pub fn health_of(&self, item: crate::health::Item) -> Option<&HealthStatus> {
         self.health.iter().find(|h| h.item == item.name())
     }

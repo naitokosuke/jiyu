@@ -4,7 +4,7 @@ use std::path::Path;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Processes, Side, procnet};
+use super::{Lineage, ListError, ListeningSocket, MAX_ANCESTORS, Side, procnet};
 
 const LISTEN: &str = "0A";
 
@@ -95,7 +95,7 @@ fn listening_entry(line: &str, v6: bool) -> Option<(u64, SocketAddr)> {
 pub(super) fn owner_of_peer(local: SocketAddr, peer: SocketAddr, side: Side) -> Option<u32> {
     let pids = procnet::serving(local, peer, side);
     let uid = crate::current_uid();
-    let owners = Processes::new().inspect(&pids);
+    let owners = super::inspect(&pids);
     pids.into_iter()
         .find(|pid| owners.get(pid).and_then(|info| info.uid) == Some(uid))
 }

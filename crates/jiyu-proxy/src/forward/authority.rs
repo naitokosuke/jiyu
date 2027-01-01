@@ -52,6 +52,8 @@ impl std::fmt::Display for Authority {
 
 pub(super) const NO_HOST: &str = "The request has no Host header.\n";
 
+pub(super) const INVALID_HOST: &str = "The request has an invalid Host header.\n";
+
 pub(super) fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'static str> {
     let raw = match req.headers().get(header::HOST) {
         Some(value) => value.to_str().ok(),
@@ -60,8 +62,7 @@ pub(super) fn request_authority<B>(req: &Request<B>) -> Result<Authority, &'stat
             None => return Err(NO_HOST),
         },
     };
-    raw.and_then(Authority::parse)
-        .ok_or("The request has an invalid Host header.\n")
+    raw.and_then(Authority::parse).ok_or(INVALID_HOST)
 }
 
 pub(super) fn is_loopback(host: &str) -> bool {

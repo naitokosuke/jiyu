@@ -11,8 +11,8 @@ use crate::server::{Placement, ServerId, Upstream};
 use crate::table::{Key, Process, Record};
 use crate::tld::Tld;
 use crate::view::{
-    Event, ExcludedServer, HealthStatus, Place, PortChange, RunningServer, Servers, StoppedName, TiedPort,
-    Whose,
+    Event, ExcludedServer, HealthStatus, Place, PortChange, Reclaim, RunningServer, Servers, StoppedName,
+    TiedPort, Whose,
 };
 
 #[derive(Debug)]
@@ -128,7 +128,7 @@ impl State {
 
     pub fn change_ports(&mut self, change: PortChange) -> Vec<TiedPort> {
         self.ports.apply(change);
-        tied(&self.ports)
+        self.ports.ports.clone()
     }
 
     pub fn approve(&mut self, project: &Project, rewritten_from: Option<&str>, now: u64) -> Standing {
@@ -168,7 +168,7 @@ impl State {
         let url = url(tld, &reserved.name);
         tracing::info!(%url, pid = mark.pid, "held a URL for a run that is starting");
         effects.persist = !reserved.reclaimed.is_empty();
-        announce_reclaimed(tld, &reserved.reclaimed, Reclaimed::OverTheLimit, &mut effects);
+        announce_reclaimed(tld, &reserved.reclaimed, Reclaim::OverTheLimit, &mut effects);
         let answer = crate::view::Reserved {
             host: reserved.name.host(tld.as_str()),
             url,
@@ -257,7 +257,7 @@ impl State {
             }
             Msg::Reclaim { keys } => {
                 let reclaimed = self.registry.reclaim(|key| keys.contains(key));
-                announce_reclaimed(tld, &reclaimed, Reclaimed::PlaceGone, &mut effects);
+                announce_reclaimed(tld, &reclaimed, Reclaim::PlaceGone, &mut effects);
                 effects.persist = !reclaimed.is_empty();
             }
         }
@@ -311,7 +311,7 @@ impl State {
         } else {
             tracing::info!(%url, pid = id.pid, port = id.port, "server is back");
         }
-        announce_reclaimed(tld, &assigned.reclaimed, Reclaimed::OverTheLimit, effects);
+        announce_reclaimed(tld, &assigned.reclaimed, Reclaim::OverTheLimit, effects);
         effects.events.push(Event::Assigned {
             url,
             first: assigned.first,
@@ -456,26 +456,6 @@ impl State {
     }
 }
 
-pub fn tied(ports: &Ports) -> Vec<TiedPort> {
-    ports
-        .ports
-        .iter()
-        .map(|entry| TiedPort {
-            port: entry.port,
-            dir: entry.dir.clone(),
-        })
-        .collect()
-}
-
-impl From<TiedPort> for crate::ports::Entry {
-    fn from(tied: TiedPort) -> Self {
-        Self {
-            port: tied.port,
-            dir: tied.dir,
-        }
-    }
-}
-
 pub fn url(tld: Tld, name: &Name) -> String {
     let mut url = String::from("https://");
     name.push_host(&mut url, tld.as_str());
@@ -486,25 +466,15 @@ fn url_of(tld: Tld, record: &Record) -> String {
     url(tld, &record.entry.name)
 }
 
-#[derive(Clone, Copy)]
-enum Reclaimed {
-    OverTheLimit,
-    PlaceGone,
-}
-
-fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaimed, effects: &mut Effects) {
+fn announce_reclaimed(tld: Tld, records: &[Record], why: Reclaim, effects: &mut Effects) {
     for record in records {
         let url = url_of(tld, record);
         match why {
-            Reclaimed::OverTheLimit => tracing::info!(%url, "reclaimed a stopped URL over the limit"),
-            Reclaimed::PlaceGone => {
+            Reclaim::OverTheLimit => tracing::info!(%url, "reclaimed a stopped URL over the limit"),
+            Reclaim::PlaceGone => {
                 tracing::info!(%url, "reclaimed a URL whose worktree, branch, or directory is gone");
             }
         }
-        let why = match why {
-            Reclaimed::OverTheLimit => crate::view::Reclaim::OverTheLimit,
-            Reclaimed::PlaceGone => crate::view::Reclaim::PlaceGone,
-        };
         effects.events.push(Event::Reclaimed { url, why: Some(why) });
     }
 }
@@ -558,16 +528,6 @@ mod tests {
             self.announcements.extend(effects.announcements.iter().cloned());
             effects
         }
-    }
-
-    #[test]
-    fn ties_sent_over_the_api_come_back_as_the_same_entries() {
-        let mut ports = Ports::default();
-        ports.add(3000, PathBuf::from("/src/shop"));
-        ports.add(8080, PathBuf::from("/src/blog"));
-
-        let back: Vec<crate::ports::Entry> = tied(&ports).into_iter().map(Into::into).collect();
-        assert_eq!(back, ports.ports);
     }
 
     #[test]
