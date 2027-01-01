@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use jiyu_api::CorsRefusal;
 use jiyu_core::cors::Notified;
 use jiyu_core::health::{Item, Notice};
-use jiyu_platform::notify::Permission;
 use tokio::sync::mpsc;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -129,19 +128,6 @@ async fn send(message: Message) {
     }
 }
 
-pub fn check(permission: std::io::Result<Permission>) -> jiyu_core::health::Check {
-    use jiyu_core::health::Check;
-    let failing = |cause: &str| Check::Failing {
-        cause: cause.to_owned(),
-    };
-    match permission {
-        Ok(Permission::Allowed) => Check::Ok,
-        Ok(Permission::Denied) => failing("notifications from jiyu are turned off in System Settings"),
-        Ok(Permission::NotDetermined) => failing("jiyu has not asked to show notifications yet"),
-        Err(err) => failing(&format!("checking the notification permission failed: {err}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,29 +165,6 @@ mod tests {
                 message.body
             );
         }
-    }
-
-    #[test]
-    fn only_an_allowed_permission_makes_the_notifications_row_work() {
-        use jiyu_core::health::Check;
-
-        assert_eq!(check(Ok(Permission::Allowed)), Check::Ok);
-        let cause = |permission| match check(permission) {
-            Check::Failing { cause } => cause,
-            other => panic!("not a failure: {other:?}"),
-        };
-        assert_eq!(
-            cause(Ok(Permission::Denied)),
-            "notifications from jiyu are turned off in System Settings"
-        );
-        assert_eq!(
-            cause(Ok(Permission::NotDetermined)),
-            "jiyu has not asked to show notifications yet"
-        );
-        assert_eq!(
-            cause(Err(std::io::Error::other("osascript exited with 1"))),
-            "checking the notification permission failed: osascript exited with 1"
-        );
     }
 
     fn refusal(api: &str, host: &str) -> CorsRefusal {

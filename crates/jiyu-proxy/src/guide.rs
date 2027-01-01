@@ -275,16 +275,6 @@ async fn ready(routes: &SharedRoutes, host: &str, waiting: Waiting) -> bool {
     }
 }
 
-pub fn text(status: StatusCode, body: &str) -> Response<Body> {
-    let mut res = Response::new(full(body.to_owned()));
-    *res.status_mut() = status;
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    res
-}
-
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;

@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ const LOCK_FILE: &str = "lock";
 pub const ROOT_NAME: &str = "jiyu Local Root CA";
 pub const NETWORK_ROOT_NAME: &str = "jiyu Network Root CA";
 pub const BROWSER_ROOT_NAME: &str = "jiyu Browser Root CA";
-const NETWORK_TLD: &str = "local";
+pub(crate) const ORGANIZATION: &str = "jiyu";
 const INTERMEDIATE_NAME: &str = "jiyu Local Intermediate CA";
 
 const CA_LIFETIME: Duration = Duration::days(3650);
@@ -46,13 +46,7 @@ pub enum CaError {
 
 pub fn generate(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
     unless_there(dir, || {
-        make(
-            dir,
-            ROOT_NAME,
-            name_constraints(tlds),
-            &permitted_list(tlds),
-            &CaKey::generate()?,
-        )
+        make(dir, ROOT_NAME, &permitted_list(tlds), &CaKey::generate()?)
     })
 }
 
@@ -62,26 +56,14 @@ pub fn renew(dir: &Path, tlds: &[&str]) -> Result<(), CaError> {
         path: dir.join(file),
         source,
     })?;
-    make(
-        dir,
-        ROOT_NAME,
-        name_constraints(tlds),
-        &permitted_list(tlds),
-        &CaKey::generate()?,
-    )
+    make(dir, ROOT_NAME, &permitted_list(tlds), &CaKey::generate()?)
 }
 
 #[cfg(test)]
 pub(crate) fn generate_with_the_key_in_a_file(dir: &Path, tlds: &[&str]) -> Result<bool, CaError> {
     unless_there(dir, || {
         let key = CaKey::File(Box::new(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?));
-        make(
-            dir,
-            ROOT_NAME,
-            name_constraints(tlds),
-            &permitted_list(tlds),
-            &key,
-        )
+        make(dir, ROOT_NAME, &permitted_list(tlds), &key)
     })
 }
 
@@ -114,40 +96,21 @@ pub fn generate_network(dir: &Path) -> Result<bool, CaError> {
 }
 
 fn make_network(dir: &Path) -> Result<(), CaError> {
-    let constraints = NameConstraints {
-        permitted_subtrees: vec![GeneralSubtree::DnsName(NETWORK_TLD.to_owned())],
-        excluded_subtrees: vec![
-            GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
-            GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
-        ],
-    };
     make(
         dir,
         NETWORK_ROOT_NAME,
-        constraints,
-        &format!("dns:{NETWORK_TLD}\n"),
+        &format!("dns:{}\n", jiyu_core::lan::TLD),
         &CaKey::generate()?,
     )
 }
 
 pub fn generate_browser(dir: &Path) -> Result<bool, CaError> {
-    unless_there(dir, || {
-        let none = NameConstraints {
-            permitted_subtrees: Vec::new(),
-            excluded_subtrees: Vec::new(),
-        };
-        make(dir, BROWSER_ROOT_NAME, none, "", &CaKey::generate()?)
-    })
+    unless_there(dir, || make(dir, BROWSER_ROOT_NAME, "", &CaKey::generate()?))
 }
 
-fn make(
-    dir: &Path,
-    root_name: &str,
-    constraints: NameConstraints,
-    permitted: &str,
-    intermediate_key: &CaKey,
-) -> Result<(), CaError> {
+fn make(dir: &Path, root_name: &str, permitted: &str, intermediate_key: &CaKey) -> Result<(), CaError> {
     let now = OffsetDateTime::now_utc();
+    let constraints = constraints_for(permitted);
 
     let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let root_params = ca_params(root_name, 1, constraints.clone(), now);
@@ -408,8 +371,14 @@ pub struct Leaf {
 
 impl Leaf {
     pub fn still_good(&self) -> bool {
-        crate::resolver::still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
+        still_good(self.not_before, self.not_after, OffsetDateTime::now_utc())
     }
+}
+
+const RENEW_BEFORE: time::Duration = time::Duration::hours(1);
+
+fn still_good(not_before: OffsetDateTime, not_after: OffsetDateTime, now: OffsetDateTime) -> bool {
+    not_before <= now && now + RENEW_BEFORE < not_after
 }
 
 fn ca_params(
@@ -421,7 +390,7 @@ fn ca_params(
     let mut params = CertificateParams::default();
     let mut name = DistinguishedName::new();
     name.push(DnType::CommonName, common_name);
-    name.push(DnType::OrganizationName, "jiyu");
+    name.push(DnType::OrganizationName, ORGANIZATION);
     params.distinguished_name = name;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(path_len));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -431,25 +400,6 @@ fn ca_params(
     params.not_before = now - Duration::hours(1);
     params.not_after = now + CA_LIFETIME;
     params
-}
-
-fn name_constraints(tlds: &[&str]) -> NameConstraints {
-    let mut permitted: Vec<GeneralSubtree> = tlds
-        .iter()
-        .map(|name| GeneralSubtree::DnsName((*name).to_owned()))
-        .collect();
-    permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(
-        Ipv4Addr::LOCALHOST.octets(),
-        32,
-    )));
-    permitted.push(GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix(
-        Ipv6Addr::LOCALHOST.octets(),
-        128,
-    )));
-    NameConstraints {
-        permitted_subtrees: permitted,
-        excluded_subtrees: Vec::new(),
-    }
 }
 
 fn belong_together(
@@ -617,6 +567,8 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use rustls::RootCertStore;
     use rustls::client::WebPkiServerVerifier;
     use rustls::client::danger::ServerCertVerifier;
@@ -957,7 +909,7 @@ mod tests {
         let root = ca_params(
             ROOT_NAME,
             1,
-            name_constraints(&["localhost"]),
+            constraints_for(&permitted_list(&["localhost"])),
             OffsetDateTime::now_utc(),
         )
         .self_signed(&key)
@@ -1276,5 +1228,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let leaf = authority(&dir).issue("main.shop.localhost").unwrap();
         assert!(leaf.still_good());
+    }
+
+    #[test]
+    fn a_leaf_is_not_kept_once_the_clock_is_before_its_start() {
+        let now = OffsetDateTime::now_utc();
+        let expiry = now + time::Duration::days(7);
+        assert!(still_good(now, expiry, now));
+        assert!(!still_good(now + time::Duration::seconds(1), expiry, now));
+        assert!(!still_good(now + time::Duration::days(1), expiry, now));
+    }
+
+    #[test]
+    fn a_leaf_is_kept_until_its_own_expiry_comes_near() {
+        let now = OffsetDateTime::now_utc();
+        let issued = now - time::Duration::hours(1);
+        assert!(still_good(issued, now + time::Duration::days(7), now));
+        assert!(still_good(issued, now + time::Duration::hours(2), now));
+        assert!(!still_good(issued, now + time::Duration::minutes(30), now));
+        assert!(!still_good(issued, now - time::Duration::days(1), now));
+
+        assert!(!still_good(issued, now + RENEW_BEFORE, now));
+        assert!(still_good(
+            issued,
+            now + RENEW_BEFORE + time::Duration::seconds(1),
+            now
+        ));
+
+        let issued_expiry = now + LEAF_LIFETIME;
+        assert!(!still_good(issued, issued_expiry, now + time::Duration::days(8)));
     }
 }

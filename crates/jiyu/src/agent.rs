@@ -9,6 +9,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+#[cfg(not(target_os = "linux"))]
+use jiyu_platform::bundle;
 use jiyu_platform::service::{self, Ports};
 
 #[cfg(target_os = "linux")]
@@ -27,8 +29,67 @@ pub(crate) async fn install_agent(home: &Path, socket: &Path) -> anyhow::Result<
     #[cfg(target_os = "linux")]
     let program = daemon_binary(true)?;
     #[cfg(not(target_os = "linux"))]
-    let program = notifications::install_bundle()?;
+    let program = install_bundle()?;
     load_agent(home, socket, &program).await
+}
+
+fn source_binary() -> anyhow::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe().context("finding the running jiyu binary")?;
+    Ok(if exe.is_absolute() {
+        exe
+    } else {
+        exe.canonicalize()
+            .with_context(|| format!("resolving {}", exe.display()))?
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn binary_and_bundle() -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let path = notifications::bundle_path()?;
+    let apps = path.parent().expect("the bundle has a directory");
+    std::fs::create_dir_all(apps).with_context(|| format!("creating {}", apps.display()))?;
+    Ok((source_binary()?, path))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_bundle() -> anyhow::Result<std::path::PathBuf> {
+    let (binary, path) = binary_and_bundle()?;
+    bundle::install(&binary, &path, env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("building {}", path.display()))?;
+    Ok(bundle::executable(&path))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn refresh_bundle() -> anyhow::Result<bool> {
+    let (binary, path) = binary_and_bundle()?;
+    bundle::install_if_stale(&binary, &path, env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("building {}", path.display()))
+}
+
+pub(crate) fn copy_is_current() -> anyhow::Result<Option<bool>> {
+    #[cfg(target_os = "linux")]
+    {
+        let copy = jiyu_platform::systemd::binary_path(&jiyu_platform::paths::data_dir()?);
+        if !copy.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(jiyu_platform::systemd::is_copy_of(
+            &copy,
+            &source_binary()?,
+        )?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    bundle_in_jiyu_app_is_current()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bundle_in_jiyu_app_is_current() -> anyhow::Result<Option<bool>> {
+    let path = notifications::bundle_path()?;
+    if !bundle::executable(&path).is_file() {
+        return Ok(None);
+    }
+    let binary = source_binary()?;
+    Ok(Some(bundle::is_built_from(&path, &binary)?))
 }
 
 #[cfg(target_os = "linux")]
@@ -69,7 +130,7 @@ async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Resul
     let unit = jiyu_platform::systemd::Unit {
         program: program.to_path_buf(),
         log: crate::logs::path()?,
-        environment: environment(),
+        environment: jiyu_platform::paths::environment(),
     };
     std::fs::write(&unit_path, unit.text()).with_context(|| format!("writing {}", unit_path.display()))?;
     if service::is_loaded() {
@@ -128,7 +189,7 @@ async fn load_agent(home: &Path, socket: &Path, program: &Path) -> anyhow::Resul
             ports,
             lan,
             log: log.clone(),
-            environment: environment(),
+            environment: jiyu_platform::paths::environment(),
         };
         service::write_plist(&plist, &agent.plist())
             .with_context(|| format!("writing {}", plist.display()))?;
@@ -213,7 +274,7 @@ pub async fn start() -> anyhow::Result<ExitCode> {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    match notifications::refresh_bundle() {
+    match refresh_bundle() {
         Ok(true) => println!("jiyu.app now holds this jiyu; the daemon starts on it."),
         Ok(false) => {}
         Err(err) => eprintln!(
@@ -312,37 +373,9 @@ async fn wait_for_daemon(socket: &Path) -> anyhow::Result<()> {
     )
 }
 
-pub(crate) fn environment() -> Vec<(String, String)> {
-    directories(|key| std::env::var(key).ok())
-}
-
-fn directories(value: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
-    ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]
-        .into_iter()
-        .filter_map(|key| {
-            value(key)
-                .filter(|v| v.starts_with('/'))
-                .map(|v| (key.to_owned(), v))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_service_is_given_the_directories_set_to_an_absolute_path() {
-        let set = |key: &str| match key {
-            "XDG_CONFIG_HOME" => Some("/home/me/config".to_owned()),
-            "XDG_DATA_HOME" => Some("relative/data".to_owned()),
-            _ => None,
-        };
-        assert_eq!(
-            directories(set),
-            [("XDG_CONFIG_HOME".to_owned(), "/home/me/config".to_owned())]
-        );
-    }
 
     #[test]
     fn a_job_launchd_no_longer_holds_is_stopped_however_it_says_so() {

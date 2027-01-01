@@ -7,6 +7,8 @@ pub struct Rejection {
     pub setting: &'static str,
     pub entry: &'static str,
     pub diff: &'static str,
+    status: u16,
+    signature: &'static str,
 }
 
 impl Rejection {
@@ -45,6 +47,8 @@ pub fn by_framework(framework: &str) -> Option<Rejection> {
 
 const VITE: Rejection = Rejection {
     framework: "Vite",
+    status: 403,
+    signature: "server.allowedHosts",
     file: "vite.config.ts (or .js, .mjs)",
     setting: "server.allowedHosts",
     entry: ".localhost",
@@ -58,6 +62,8 @@ const VITE: Rejection = Rejection {
 
 const WEBPACK: Rejection = Rejection {
     framework: "webpack-dev-server",
+    status: 403,
+    signature: "Invalid Host header",
     file: "webpack.config.js",
     setting: "devServer.allowedHosts",
     entry: ".localhost",
@@ -69,6 +75,8 @@ const WEBPACK: Rejection = Rejection {
 
 const RAILS: Rejection = Rejection {
     framework: "Rails",
+    status: 403,
+    signature: "Blocked hosts:",
     file: "config/environments/development.rb",
     setting: "config.hosts",
     entry: "/.*\\.localhost/",
@@ -79,6 +87,8 @@ const RAILS: Rejection = Rejection {
 
 const DJANGO: Rejection = Rejection {
     framework: "Django",
+    status: 400,
+    signature: "ALLOWED_HOSTS",
     file: "settings.py",
     setting: "ALLOWED_HOSTS",
     entry: ".localhost",
@@ -97,16 +107,9 @@ pub fn detect(status: u16, body: &[u8]) -> Option<Rejection> {
         return None;
     }
     let body = String::from_utf8_lossy(body);
-    let signatures: [(u16, &str, Rejection); 4] = [
-        (403, "server.allowedHosts", VITE),
-        (403, "Invalid Host header", WEBPACK),
-        (403, "Blocked hosts:", RAILS),
-        (400, "ALLOWED_HOSTS", DJANGO),
-    ];
-    signatures
+    KNOWN
         .into_iter()
-        .find(|(s, needle, _)| *s == status && body.contains(needle))
-        .map(|(_, _, rejection)| rejection)
+        .find(|known| known.status == status && body.contains(known.signature))
 }
 
 #[cfg(test)]

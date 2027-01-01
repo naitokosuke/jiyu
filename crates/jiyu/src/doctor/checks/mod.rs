@@ -67,7 +67,7 @@ pub async fn diagnose(live: bool) -> anyhow::Result<Vec<Finding>> {
         )
     });
 
-    let stale_bundle = agent_loaded && matches!(crate::notifications::bundle_is_current(), Ok(Some(false)));
+    let stale_bundle = agent_loaded && matches!(crate::agent::copy_is_current(), Ok(Some(false)));
     if let Some(status) = &daemon
         && let Some(finding) = daemon_binary_finding(status, stale_bundle, !agent_loaded)
     {

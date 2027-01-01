@@ -125,7 +125,7 @@ pub fn remove(domain: &str) -> Result<(), ResolverError> {
 }
 
 fn mkdir_command() -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(crate::SUDO);
     command.arg(MKDIR).args(["-p", "-m", "755", DIR]);
     command
 }
@@ -135,7 +135,7 @@ fn write_command(domain: &str) -> Command {
 }
 
 fn remove_command(domain: &str) -> Command {
-    let mut command = Command::new("/usr/bin/sudo");
+    let mut command = Command::new(crate::SUDO);
     command.arg(RM).arg("-f").arg(path(domain));
     command
 }

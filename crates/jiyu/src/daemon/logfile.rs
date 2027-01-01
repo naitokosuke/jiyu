@@ -22,24 +22,30 @@ pub fn tail(path: &Path, lines: usize) -> std::io::Result<(Vec<String>, u64)> {
     };
     let mut reader = BufReader::new(file);
     let mut kept: VecDeque<String> = VecDeque::with_capacity(lines.min(4096));
-    let mut line = Vec::new();
-    let mut at = 0;
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 || !line.ends_with(b"\n") {
-            break;
-        }
-        at += read as u64;
+    let at = whole_lines(&mut reader, |line| {
         if lines == 0 {
-            continue;
+            return;
         }
         if kept.len() == lines {
             kept.pop_front();
         }
-        kept.push_back(text(&line));
-    }
+        kept.push_back(line);
+    })?;
     Ok((kept.into(), at))
+}
+
+fn whole_lines(reader: &mut impl BufRead, mut each: impl FnMut(String)) -> std::io::Result<u64> {
+    let mut line = Vec::new();
+    let mut consumed = 0;
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 || !line.ends_with(b"\n") {
+            return Ok(consumed);
+        }
+        consumed += read as u64;
+        each(text(&line));
+    }
 }
 
 pub fn follow(path: PathBuf, from: u64) -> ReceiverStream<String> {
@@ -87,16 +93,7 @@ fn lines_from(path: &Path, mut at: u64) -> std::io::Result<(Vec<String>, u64)> {
     let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(at))?;
     let mut lines = Vec::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 || !line.ends_with(b"\n") {
-            break;
-        }
-        at += read as u64;
-        lines.push(text(&line));
-    }
+    at += whole_lines(&mut reader, |line| lines.push(line))?;
     Ok((lines, at))
 }
 

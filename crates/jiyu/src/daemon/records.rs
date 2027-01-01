@@ -17,8 +17,7 @@ pub async fn save_on_change(store: Store, records: watch::Receiver<Vec<Record>>,
         records,
         stop,
         move |latest| store.save(latest),
-        "saving the assignments failed",
-        "saving the assignments panicked",
+        "saving the assignments",
     )
     .await;
 }
@@ -31,8 +30,7 @@ pub async fn save_ports_on_change(
         ports,
         stop,
         |latest| crate::registered::save(&latest),
-        "saving the tied ports failed",
-        "saving the tied ports panicked",
+        "saving the tied ports",
     )
     .await;
 }
@@ -46,8 +44,7 @@ pub async fn save_approvals_on_change(
         approvals,
         stop,
         move |latest| crate::store::write_json(&path, &*latest),
-        "saving the approvals failed",
-        "saving the approvals panicked",
+        "saving the approvals",
     )
     .await;
 }
@@ -57,8 +54,7 @@ pub async fn save_choices_on_change(choices: watch::Receiver<std::collections::B
         choices,
         stop,
         |latest| crate::choices::save(&latest),
-        "saving the choices failed",
-        "saving the choices panicked",
+        "saving the choices",
     )
     .await;
 }
@@ -68,8 +64,7 @@ pub async fn save_history_on_change(history: watch::Receiver<BTreeMap<Item, Hist
         history,
         stop,
         |latest| crate::choices::save_history(&latest),
-        "saving the health history failed",
-        "saving the health history panicked",
+        "saving the health history",
     )
     .await;
 }
@@ -84,8 +79,7 @@ pub async fn write_repos_on_change(
         records,
         stop,
         move |latest| files.write_repos(&latest),
-        "writing the repository list failed",
-        "writing the repository list panicked",
+        "writing the repository list",
     )
     .await;
 }
@@ -94,8 +88,7 @@ async fn save_each<T, E>(
     mut latest: watch::Receiver<T>,
     mut stop: Stop,
     save: impl Fn(T) -> Result<(), E> + Clone + Send + 'static,
-    failed: &'static str,
-    panicked: &'static str,
+    what: &'static str,
 ) where
     T: Clone + Send + Sync + 'static,
     E: std::fmt::Display + Send + 'static,
@@ -116,9 +109,9 @@ async fn save_each<T, E>(
             Ok(Ok(())) => {}
             Ok(Err(err)) => tracing::error!(
                 err = format!("{err:#}"),
-                "{failed}; it is written again at the next change, once what the error names is fixed"
+                "{what} failed; it is written again at the next change, once what the error names is fixed"
             ),
-            Err(err) => tracing::error!(%err, "{panicked}"),
+            Err(err) => tracing::error!(%err, "{what} panicked"),
         }
     }
 }
@@ -178,8 +171,7 @@ mod tests {
                         _ => Ok(()),
                     }
                 },
-                "saving failed",
-                "saving panicked",
+                "saving",
             )
         });
 
