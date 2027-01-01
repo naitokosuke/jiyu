@@ -3,7 +3,7 @@ use hyper::{Request, header};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Authority {
     pub(super) host: String,
-    port: Option<u16>,
+    pub(super) port: Option<u16>,
 }
 
 impl Authority {

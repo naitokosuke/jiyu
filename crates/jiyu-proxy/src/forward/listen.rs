@@ -41,8 +41,13 @@ pub(crate) fn server_config(resolver: Arc<dyn ResolvesServerCert>, alpn: &[&[u8]
 #[derive(Clone)]
 pub(super) struct Conn {
     pub(super) peer: SocketAddr,
+    pub(super) port: u16,
     pub(super) scheme: &'static str,
     pub(super) sni: Option<Arc<str>>,
+}
+
+fn local_port(local: std::io::Result<SocketAddr>) -> u16 {
+    local.map_or(0, |local| local.port())
 }
 
 pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
@@ -55,10 +60,12 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>) {
     loop {
         let (stream, peer) = accept(&listener, &slots, &mut patience).await;
         let proxy = proxy.clone();
+        let port = local_port(stream.local_addr());
         tokio::spawn(serve_connection(
             stream,
             Conn {
                 peer,
+                port,
                 scheme: "http",
                 sni: None,
             },
@@ -189,6 +196,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
         }
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
+        let port = local_port(stream.local_addr());
         let closed = proxy.closed();
         tokio::spawn(until_closed(
             async move {
@@ -207,6 +215,7 @@ pub async fn serve_tls(listener: TcpListener, proxy: Arc<Proxy>, config: Arc<Ser
                     tls,
                     Conn {
                         peer,
+                        port,
                         scheme: "https",
                         sni,
                     },
