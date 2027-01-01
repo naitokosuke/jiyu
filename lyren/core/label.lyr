@@ -1,0 +1,108 @@
+let env.core.(
+  arith.(div),
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut),
+  num.(u8, u32),
+  option.(none, option, some),
+  text.(bytes, str, string),
+)
+let env.std.(text.builder, text.builder.(builder), text.utf8)
+
+let {pub} max_len : u32 := 63
+
+let {pub} fallback : str := "unnamed"
+
+let place := (
+  | opening
+  | letter
+  | hyphen
+)
+
+let kind := (
+  | alphanumeric
+  | dash
+  | dot
+  | other
+)
+
+let kind_of : u8 -> kind :=
+  | 45                 -> dash
+  | 46                 -> dot
+  | b when b - 48 < 10 -> alphanumeric
+  | b when b - 97 < 26 -> alphanumeric
+  | _                  -> other
+
+let {pub} count_labels : str -> option u32 :=
+  | text -> counted (str.bytes text) 0 opening 0 1
+
+let {pub} is_label : str -> bool :=
+  | text -> match count_labels text with
+    | some 1 -> true
+    | _      -> false
+
+let counted : bytes -> u32 -> place -> u32 -> u32 -> option u32 :=
+  | data i at len count when i < slice.len data -> match (kind_of data[i], at) with
+    | (dot, letter) -> counted data (i + 1) opening 0 (count + 1)
+    | (alphanumeric, _) when len < max_len ->
+      counted data (i + 1) letter (len + 1) count
+    | (dash, letter) -> counted data (i + 1) hyphen (len + 1) count
+    | _              -> none
+  | _ _ letter _ count -> some count
+  | _ _ _ _ _          -> none
+
+let {pub} normalize : str -> string / alloc, fail oom :=
+  | raw -> (
+    let room := arena 256;
+    let made := mut (builder.empty_in room);
+    fill (str.bytes raw) 0 false made;
+    match builder.is_empty made with
+      | true  -> "${fallback}"
+      | false -> builder.text made
+  )
+
+let fill : bytes -> u32 -> bool -> mut {r} builder -> () / alloc, fail oom, state r :=
+  | data i gap made when i < slice.len data -> match (letter_of data[i], gap) with
+    | (none, _) -> fill data (i + 1) (decide_bool (0 < builder.len made)) made
+    | (some b, false) when builder.len made < max_len    -> (
+      builder.add_char (u32 b) made;
+      fill data (i + 1) false made
+    )
+    | (some b, true) when builder.len made + 1 < max_len -> (
+      builder.add_char 45 made;
+      builder.add_char (u32 b) made;
+      fill data (i + 1) false made
+    )
+    | _                                                  -> ()
+  | _ _ _ _ -> ()
+
+let letter_of : u8 -> option u8 :=
+  | b when b - 65 < 26 -> some (b + 32)
+  | b when b - 97 < 26 -> some b
+  | b when b - 48 < 10 -> some b
+  | _                  -> none
+
+let {pub} with_suffix : u32 -> str -> string / alloc, fail oom :=
+  | n label -> (
+    let made := suffixed n (max_len - 1 - digits n) label;
+    match decide_bool (string.view made = label) with
+      | true  -> suffixed n (str.len label - 2 - digits n) label
+      | false -> made
+  )
+
+let suffixed : u32 -> u32 -> str -> string / alloc, fail oom :=
+  | n room label -> match utf8.within room label with
+    | (head, _) -> match utf8.within (kept (str.bytes head) (str.len head)) head with
+      | (stem, _) -> "${stem}-${n}"
+
+let kept : bytes -> u32 -> u32 :=
+  | data len when (0 < len) ∧ (len ≤ slice.len data) -> match data[len - 1] with
+    | 45 -> kept data (len - 1)
+    | _  -> len
+  | _ len -> len
+
+let digits : u32 -> u32 :=
+  | n when n < 10 -> 1
+  | n             -> 1 + digits (div n 10)

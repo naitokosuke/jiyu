@@ -1,0 +1,15 @@
+let env.std.build.(full, lint, member, native, profile, task, test, workspace)
+
+let dev   := profile (name := "dev", backend := native)
+
+let steps := [
+  task (name := "lint",  action := lint),
+  task (name := "label", action := test "tests/label.lyr"),
+]
+
+let {pub} root := workspace (
+  members  := [member (name := "core", path := "core")],
+  profiles := [dev, profile (name := "release", backend := native)],
+  tasks    := [task (name := "check", after := steps), ..steps],
+  dialect  := full,
+)

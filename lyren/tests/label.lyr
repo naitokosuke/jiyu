@@ -1,0 +1,129 @@
+let env.core.(
+  bool.(bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  num.(u32),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.core.label.(
+  count_labels, fallback, is_label, max_len, normalize, with_suffix
+)
+let env.std.(testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    normalizing ()
+    recognizing ()
+    counting ()
+    suffixing ()
+
+let normalized : string -> string / alloc, fail oom :=
+  | raw -> normalize (string.view raw)
+
+let labelled : string -> bool :=
+  | text -> is_label (string.view text)
+
+let suffixed : u32 -> string -> string / alloc, fail oom :=
+  | n label -> with_suffix n (string.view label)
+
+let counted : string -> string / alloc, fail oom :=
+  | text -> match count_labels (string.view text) with
+    | some n -> "${n}"
+    | none   -> "none"
+
+let normalizing :=
+  | () ->
+    with it "keeps lowercase letters, digits and hyphens"
+      expect (normalized "fix-cart2") "fix-cart2"
+    with it "lowercases ASCII letters"
+      expect (normalized "Fix-Cart") "fix-cart"
+    with it "turns other characters into hyphens"
+      expect (normalized "fix/cart_page.v2") "fix-cart-page-v2"
+    with it "collapses runs of hyphens"
+      expect (normalized "feat//new__cart") "feat-new-cart"
+      expect (normalized "a---b") "a-b"
+    with it "drops leading and trailing hyphens"
+      expect (normalized "/feat/") "feat"
+      expect (normalized "--a--")  "a"
+    with it "replaces non-ASCII with hyphens"
+      expect (normalized "修正/cart") "cart"
+      expect (normalized "café")      "caf"
+      expect (normalized "a修正b")    "a-b"
+    with it "keeps exactly the letters and digits of ASCII"
+      expect (normalized "AZaz09") "azaz09"
+      expect (normalized "a@b[c`d{e/f:g") "a-b-c-d-e-f-g"
+    with it "falls back when nothing is left"
+      expect (normalized "修正") "${fallback}"
+      expect (normalized "")     "${fallback}"
+      expect (normalized "///")  "${fallback}"
+    with it "cuts to 63 bytes without a trailing hyphen"
+      expect (normalized (text.repeat 70 "a")) (text.repeat 63 "a")
+      expect (normalized "${text.repeat 62 "a"}-b") (text.repeat 62 "a")
+      expect (normalized "${text.repeat 61 "a"}-b") "${text.repeat 61 "a"}-b"
+
+let recognizing :=
+  | () ->
+    with it "accepts what normalizing can give"
+      expect "${labelled "a"}"   "true"
+      expect "${labelled "0"}"   "true"
+      expect "${labelled "a-b"}" "true"
+      expect "${labelled "a-${text.repeat 61 "a"}"}" "true"
+      expect "${labelled "fix-cart2"}" "true"
+      expect "${labelled (text.repeat max_len "a")}" "true"
+    with it "rejects everything else"
+      expect "${labelled ""}" "false"
+      expect "${labelled (text.repeat (max_len + 1) "a")}" "false"
+      expect "${labelled "-a"}"   "false"
+      expect "${labelled "a-"}"   "false"
+      expect "${labelled "-"}"    "false"
+      expect "${labelled "a--b"}" "false"
+      expect "${labelled "A"}"    "false"
+      expect "${labelled "a.b"}"  "false"
+      expect "${labelled "a_b"}"  "false"
+      expect "${labelled "a{"}"   "false"
+      expect "${labelled "a`"}"   "false"
+      expect "${labelled "a:"}"   "false"
+      expect "${labelled "a/"}"   "false"
+      expect "${labelled "${text.repeat 32 "a-"}a"}" "false"
+      expect "${labelled "a b"}"  "false"
+      expect "${labelled "café"}" "false"
+
+let counting :=
+  | () ->
+    with it "counts labels when every one is a label"
+      expect (counted "a") "1"
+      expect (counted "api.main.shop") "3"
+      expect (counted "a.b.c.d.e")     "5"
+      expect (counted "a.${text.repeat 63 "b"}") "2"
+    with it "counts nothing when one is not a label"
+      expect (counted "")      "none"
+      expect (counted ".")     "none"
+      expect (counted "a.")    "none"
+      expect (counted ".a")    "none"
+      expect (counted "a..b")  "none"
+      expect (counted "a.B")   "none"
+      expect (counted "a.-b")  "none"
+      expect (counted "a-.b")  "none"
+      expect (counted "a/b")   "none"
+      expect (counted "a.b c") "none"
+
+let suffixing :=
+  | () ->
+    with it "appends the number within 63 bytes"
+      expect (suffixed 2  "main") "main-2"
+      expect (suffixed 0  "main") "main-0"
+      expect (suffixed 10 "main") "main-10"
+      expect (suffixed 2  "-")    "-2"
+      expect (suffixed 100 (text.repeat 63 "a")) "${text.repeat 59 "a"}-100"
+      expect (suffixed 4294967295 "main") "main-4294967295"
+      expect (suffixed 12 (text.repeat 63 "a")) "${text.repeat 60 "a"}-12"
+    with it "never gives back the label it was given"
+      expect (suffixed 2  "${text.repeat 61 "a"}-2")   "${text.repeat 60 "a"}-2"
+      expect (suffixed 2  "${text.repeat 60 "a"}-2")   "${text.repeat 59 "a"}-2"
+      expect (suffixed 10 "${text.repeat 60 "a"}-10")  "${text.repeat 59 "a"}-10"
+      expect (suffixed 2  "${text.repeat 59 "a"}-b-2") "${text.repeat 59 "a"}-2"
+      expect (suffixed 3  "${text.repeat 61 "a"}-2")   "${text.repeat 61 "a"}-3"
+    with it "does not double a hyphen left by the cut"
+      expect (suffixed 2 "${text.repeat 60 "a"}-bb") "${text.repeat 60 "a"}-2"
