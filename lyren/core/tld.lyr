@@ -1,0 +1,60 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  num.(u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.std.(text, text.ascii)
+
+let {pub} tld := (
+  | localhost
+  | test
+  | internal
+)
+
+let {pub} text_of : tld -> str :=
+  | localhost -> "localhost"
+  | test      -> "test"
+  | internal  -> "internal"
+
+let {pub} parse : str -> option tld :=
+  | written -> named (undotted (text.trim written))
+
+let {pub} explain : str -> string / alloc, fail oom :=
+  | written -> "`${written}` is not a TLD jiyu assigns names under; ${choices}"
+
+let choices :
+  str :=
+  "write one of .localhost, .test, or .internal, which no site on the internet can have"
+
+let {pub} covers : tld -> str -> bool :=
+  | it host -> match text.drop_end (text_of it) host with
+    | none      -> false
+    | some rest -> decide_bool (str.len rest = 0) ∨ text.ends "." rest
+
+let {pub} browsers_resolve : tld -> bool :=
+  | localhost -> true
+  | _         -> false
+
+let undotted : str -> str :=
+  | written ->
+    match str.slice (dots (str.bytes written) 0) (str.len written) written with
+      | ok rest -> rest
+      | err _   -> written
+
+let dots : bytes -> u32 -> u32 :=
+  | data i when i < slice.len data -> match data[i] with
+    | 46 -> dots data (i + 1)
+    | _  -> i
+  | _ i -> i
+
+let named : str -> option tld :=
+  | wanted when ascii.same wanted "localhost" -> some localhost
+  | wanted when ascii.same wanted "test"      -> some test
+  | wanted when ascii.same wanted "internal"  -> some internal
+  | _                                         -> none

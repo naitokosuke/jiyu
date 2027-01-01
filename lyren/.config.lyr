@@ -5,6 +5,7 @@ let dev   := profile (name := "dev", backend := native)
 let steps := [
   task (name := "lint",  action := lint),
   task (name := "label", action := test "tests/label.lyr"),
+  task (name := "tld",   action := test "tests/tld.lyr"),
 ]
 
 let {pub} root := workspace (

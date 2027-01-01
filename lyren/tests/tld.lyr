@@ -1,0 +1,55 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.core.tld.(
+  browsers_resolve, covers, explain, localhost, parse, test, text_of
+)
+let env.std.(testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "is written with or without its dot"
+      expect (read "test")      "test"
+      expect (read ".test")     "test"
+      expect (read "TEST")      "test"
+      expect (read " .Test ")   "test"
+      expect (read "internal")  "internal"
+      expect (read "localhost") "localhost"
+    with it "refuses a TLD someone else can have"
+      expect (read "local")  "refused"
+      expect (read "com")    "refused"
+      expect (read "dev")    "refused"
+      expect (read "")       "refused"
+      expect (read ".")      "refused"
+      expect (read "test.")  "refused"
+      expect (read "a.test") "refused"
+      expect (read "lan")    "refused"
+    with it "says which TLDs it takes"
+      expect "${text.starts "`dev` is not a TLD" (string.view (refusal "dev"))}" "true"
+      expect
+        "${text.has ".localhost, .test, or .internal" (string.view (refusal "dev"))}"
+        "true"
+    with it "lets browsers resolve only localhost themselves"
+      expect "${browsers_resolve localhost}" "true"
+      expect "${browsers_resolve test}" "false"
+    with it "covers its own names and no others"
+      expect "${covers test "test"}"     "true"
+      expect "${covers test "app.test"}" "true"
+      expect "${covers test "main.shop.test"}"   "true"
+      expect "${covers test "attacker.example"}" "false"
+      expect "${covers test "contest"}"       "false"
+      expect "${covers test "test.example"}"  "false"
+      expect "${covers test "app.localhost"}" "false"
+      expect "${covers test ""}" "false"
+
+let refusal : string -> string / alloc, fail oom :=
+  | written -> explain (string.view written)
+
+let read : string -> string / alloc, fail oom :=
+  | written -> match parse (string.view written) with
+    | some it -> "${text_of it}"
+    | none    -> "refused"
