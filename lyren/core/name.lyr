@@ -1,0 +1,101 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.package.label
+let env.package.tld.(text_of, tld)
+let env.std.(list, list.(cons, list, nil), option, text)
+
+let {pub} max_labels : u32 := 4
+
+let {pub} worktree_labels : u32 := 2
+
+let {pub} name := (
+  first : string,
+  rest  : list string,
+)
+
+let {pub} checkout := (
+  repo         : string,
+  branch       : option string,
+  worktree_dir : string,
+  subdir       : option string,
+)
+
+let {pub} origin := (
+  | git   checkout
+  | plain string
+)
+
+let {pub} host : tld -> ref name -> string / alloc, fail oom :=
+  | under it -> "${list.look dotted "${it.first}." it.rest}${text_of under}"
+
+let dotted : string -> ref string -> string / alloc, fail oom :=
+  | made part -> "${made}${part}."
+
+let {pub} with_suffix : u32 -> name -> name / alloc, fail oom :=
+  | n it -> name (first := label.with_suffix n (string.view it.first), rest := it.rest,)
+
+let {pub} is_within : tld -> str -> bool :=
+  | under host ->
+    host
+      |> text.drop_end (text_of under)
+      |> option.and_then (text.drop_end ".")
+      |> option.and_then label.count_labels
+      |> option.fold false few
+
+let few : u32 -> bool :=
+  | count -> decide_bool (count ≤ max_labels)
+
+let {pub} base_name : ref origin -> name / alloc, fail oom :=
+  | (plain dir) -> name (first := label.normalize (string.view dir), rest := nil)
+  | (git from)  -> (
+    let repo   := label.normalize (string.view from.repo);
+    let branch := label.normalize (branch_or_directory from);
+    match ref from.subdir with
+      | some dir ->
+        name (
+          first := label.normalize (string.view dir),
+          rest  := cons (branch, cons (repo, nil)),
+        )
+      | none     -> name (first := branch, rest := cons (repo, nil))
+  )
+
+let branch_or_directory : ref checkout -> str :=
+  | from -> match ref from.branch with
+    | some branch -> string.view branch
+    | none        -> string.view from.worktree_dir
+
+let {pub} repo_name_from_remote : str -> option str :=
+  | url -> (
+    let trimmed := text.trim url;
+    let data    := str.bytes trimmed;
+    let end     := without_slashes data (str.len trimmed);
+    match str.slice (last_part data end) end trimmed with
+      | err _   -> none
+      | ok last -> named (option.or_value last (text.drop_end ".git" last))
+  )
+
+let named : str -> option str :=
+  | ""   -> none
+  | name -> some name
+
+let without_slashes : bytes -> u32 -> u32 :=
+  | data end when (0 < end) ∧ (end ≤ slice.len data) -> match data[end - 1] with
+    | 47 -> without_slashes data (end - 1)
+    | _  -> end
+  | _ end -> end
+
+let last_part : bytes -> u32 -> u32 :=
+  | data end when (0 < end) ∧ (end ≤ slice.len data) -> match data[end - 1] with
+    | 47 -> end
+    | 58 -> end
+    | _  -> last_part data (end - 1)
+  | _ end -> end

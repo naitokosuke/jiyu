@@ -1,0 +1,118 @@
+let env.core.(
+  bool.(bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  option.(none, option, some),
+  text.(string),
+)
+let env.deps.(
+  core.name.(
+    base_name, checkout, git, host, is_within, name, origin, plain,
+    repo_name_from_remote, with_suffix
+  ),
+  core.tld.(localhost, test),
+)
+let env.std.(list.(cons, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    naming ()
+    joining ()
+    containing ()
+    reading_remotes ()
+
+let shop : option string -> option string -> origin / alloc, fail oom :=
+  | branch subdir ->
+    git (
+      checkout (
+        repo         := "shop",
+        branch       := branch,
+        worktree_dir := "shop-fix-cart",
+        subdir       := subdir,
+      )
+    )
+
+let named : origin -> string / alloc, fail oom :=
+  | from -> (
+    let it := base_name from;
+    host localhost it
+  )
+
+let naming :=
+  | () ->
+    with it "gives a root process its branch and repository"
+      expect (named (shop (some "fix/cart") none)) "fix-cart.shop.localhost"
+    with it "does not omit the default branch"
+      expect (named (shop (some "main") none)) "main.shop.localhost"
+    with it "puts the directory of a subdirectory process first"
+      expect (
+        named (shop (some "new-checkout") (some "api"))
+      ) "api.new-checkout.shop.localhost"
+    with it "uses the worktree directory for a detached HEAD"
+      expect (named (shop none none)) "shop-fix-cart.shop.localhost"
+    with it "gives a plain directory one label"
+      expect (named (plain "My Site")) "my-site.localhost"
+    with it "puts a suffix on the first label"
+      expect (suffixed (shop (some "main") (some "api"))) "api-2.main.shop.localhost"
+
+let suffixed : origin -> string / alloc, fail oom :=
+  | from -> (
+    let it := with_suffix 2 (base_name from);
+    host localhost it
+  )
+
+let joining :=
+  | () -> with it "joins the labels and puts the TLD after them"
+    expect (joined (name (first := "shop", rest := nil))) "shop.test"
+    expect (
+      joined (name (first := "api", rest := cons ("fix-cart", cons ("shop", nil))))
+    ) "api.fix-cart.shop.test"
+
+let joined : name -> string / alloc, fail oom :=
+  | it -> host test it
+
+let within : string -> bool :=
+  | written -> is_within localhost (string.view written)
+
+let containing :=
+  | () ->
+    with it "holds a host with up to four labels before the TLD"
+      expect "${within "a.localhost"}" "true"
+      expect "${within "main.shop.localhost"}" "true"
+      expect "${within "api-2.main.shop.localhost"}" "true"
+      expect "${within "a.b.c.d.localhost"}"         "true"
+      expect "${is_within test "main.shop.test"}"    "true"
+    with it "holds no other host"
+      expect "${within "a.b.c.d.e.localhost"}" "false"
+      expect "${within "localhost"}"    "false"
+      expect "${within ".localhost"}"   "false"
+      expect "${within "alocalhost"}"   "false"
+      expect "${within "a.test"}"       "false"
+      expect "${within "a.localhost."}" "false"
+      expect "${within "a..localhost"}" "false"
+      expect "${within "Main.shop.localhost"}" "false"
+      expect "${within "-a.localhost"}"        "false"
+      expect "${within "a_b.localhost"}"       "false"
+      expect "${within ""}" "false"
+
+let repository : string -> string / alloc, fail oom :=
+  | url -> match repo_name_from_remote (string.view url) with
+    | some found -> "${found}"
+    | none       -> "none"
+
+let reading_remotes :=
+  | () ->
+    with it "reads the repository name from a remote URL"
+      expect (repository "https://github.com/acme/shop.git") "shop"
+      expect (repository "https://github.com/acme/shop")     "shop"
+      expect (repository "https://github.com/acme/shop/")    "shop"
+      expect (repository " https://github.com/acme/shop// ") "shop"
+      expect (repository "git@github.com:acme/shop.git")     "shop"
+      expect (repository "ssh://git@github.com/acme/shop")   "shop"
+      expect (repository "/srv/git/shop.git") "shop"
+      expect (repository "git@host:shop.git") "shop"
+      expect (repository "shop") "shop"
+    with it "reads no name where the URL has none"
+      expect (repository "") "none"
+      expect (repository "https://github.com/acme/.git") "none"
