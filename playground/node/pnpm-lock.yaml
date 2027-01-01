@@ -49,7 +49,7 @@ importers:
         version: 8.5.5(react-router@8.5.5(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
       isbot:
         specifier: ^5
-        version: 5.2.10
+        version: 5.2.11
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -3265,8 +3265,8 @@ packages:
   isarray@1.0.0:
     resolution: {integrity: sha512-VLghIWNM6ELQzo7zwmcg0NmTVyWKYjvIeM83yjp0wRDTmUnrM678fQbcKBo6n2CJEF0szoG//ytg+TKla89ALQ==}
 
-  isbot@5.2.10:
-    resolution: {integrity: sha512-G18wm+mqNVou0gJWI3C0pZpQgthPB76+kD/JufOnM6HuZQztf89su8ntHxEFEAaWspw0YEhZy4kdv6VPWgYvnQ==}
+  isbot@5.2.11:
+    resolution: {integrity: sha512-22Lg6uLwfQPNqjulvjskVLChvo+TFSJfLnogwydkWvsZuC+02IPYn35QRWakC5vLe12lssc0Ua3lCtjwzxuN5w==}
     engines: {node: '>=18'}
 
   jiti@2.7.0:
@@ -6063,7 +6063,7 @@ snapshots:
       dedent: 1.7.2
       es-module-lexer: 2.3.2
       exit-hook: 5.1.0
-      isbot: 5.2.10
+      isbot: 5.2.11
       jsesc: 3.1.0
       lodash: 4.18.1
       p-map: 7.1.1
@@ -7785,7 +7785,7 @@ snapshots:
 
   isarray@1.0.0: {}
 
-  isbot@5.2.10: {}
+  isbot@5.2.11: {}
 
   jiti@2.7.0: {}
 
