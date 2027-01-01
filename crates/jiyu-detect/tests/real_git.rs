@@ -137,13 +137,19 @@ impl Sandbox {
     }
 
     fn agrees_with_git(&self, placement: &Placement) {
+        let git = self.placed_as_git_does(placement);
+        let worktree = placement.worktree.as_deref().expect("a worktree");
+        assert_eq!(repository(worktree), Some(git.common_dir), "common git dir");
+    }
+
+    fn placed_as_git_does(&self, placement: &Placement) -> Git {
         let git = self
             .rev_parse(&placement.dir)
             .unwrap_or_else(|| panic!("git sees no repository at {}", placement.dir.display()));
         let worktree = placement.worktree.as_deref().expect("a worktree");
         assert_eq!(worktree, git.toplevel, "worktree root");
-        assert_eq!(repository(worktree), Some(git.common_dir), "common git dir");
         assert_eq!(placement.branch, git.branch, "checked-out branch");
+        git
     }
 
     fn not_a_repository_to_git(&self, dir: &Path) {
@@ -328,6 +334,43 @@ fn a_gwq_style_sibling_worktree() {
     let main = place(&shop);
     assert_eq!(host(&main), "main.shop.localhost");
     assert_eq!(repository(&shop), repository(&sibling), "one repository");
+}
+
+#[test]
+fn a_directory_that_only_claims_another_repository_has_none() {
+    let Some(sb) = Sandbox::new() else { return };
+    let shop = sb.repo("src/shop");
+    let sibling = sb.worktree_add(&shop, "src/shop---fix", &["-b", "fix"]);
+    let git_dir = shop.join(".git");
+    assert_eq!(repository(&sibling), Some(git_dir.clone()));
+
+    let pointed = sb.path("downloads/pointed");
+    fs::create_dir_all(&pointed).unwrap();
+    fs::write(pointed.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+    assert_eq!(repository(&pointed), None, "a gitfile naming the main git dir");
+
+    let as_linked = sb.path("downloads/as-linked");
+    fs::create_dir_all(&as_linked).unwrap();
+    let linked = fs::read_to_string(sibling.join(".git")).unwrap();
+    fs::write(as_linked.join(".git"), linked).unwrap();
+    assert_eq!(
+        repository(&as_linked),
+        None,
+        "a copy of a linked worktree's gitfile"
+    );
+
+    let shared = sb.path("downloads/shared");
+    fs::create_dir_all(shared.join(".git")).unwrap();
+    fs::write(shared.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(shared.join(".git/commondir"), format!("{}\n", git_dir.display())).unwrap();
+    assert_eq!(
+        repository(&shared),
+        None,
+        "a git dir of its own naming another as its common dir"
+    );
+
+    assert_eq!(repository(&shop), Some(git_dir.clone()));
+    assert_eq!(repository(&sibling), Some(git_dir));
 }
 
 #[test]
@@ -563,7 +606,14 @@ fn a_separate_git_dir_names_the_repository_after_the_git_dir_as_git_worktree_lis
             host: "api.feat-hero.blob.localhost",
         },
     );
-    sb.agrees_with_git(&placement);
+    sb.placed_as_git_does(&placement);
+    assert_eq!(
+        repository(&work),
+        None,
+        "a separate git dir keeps no record of its worktree to check the gitfile against"
+    );
+    sb.git(&work, &["config", "core.worktree", work.to_str().unwrap()]);
+    assert_eq!(repository(&work), Some(store.clone()));
     let listed = sb.git(&work, &["worktree", "list", "--porcelain"]);
     assert_eq!(
         listed.lines().next(),
