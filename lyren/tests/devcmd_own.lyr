@@ -1,0 +1,88 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.devcmd.(create, dev_commands, extended, find, find_at)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "leaves only the own extension of a script out of its name"
+      expect (
+        registered "node server.dev.js" "/usr/local/bin/node server.dev.js"
+      ) "node server.dev.js"
+      expect (registered "node server.dev.js" "node server.prod.js") "nothing"
+      expect (registered "node server.dev.js" "node server.js") "nothing"
+    with it "lets users register their own commands"
+      expect (registered "ruby server.rb" "ruby server.rb") "ruby server.rb"
+      expect (
+        registered "./bin/server" "/src/shop/bin/server --port 4000"
+      ) "./bin/server"
+      expect (registered "node server.js" "node server.js --watch") "node server.js"
+      expect (registered "   " "node server.js") "nothing"
+    with it "matches uvicorn started as the documentation of FastAPI says"
+      expect (
+        preset
+          "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-python3.14-uvicorn-0.51.0/bin/.uvicorn-wrapped main:app --reload --host 127.0.0.1 --port 8100"
+      ) "uvicorn"
+      expect (
+        preset
+          "/src/shop/.venv/bin/python /src/shop/.venv/bin/uvicorn main:app --reload"
+      ) "uvicorn"
+      expect (
+        preset
+          "/nix/store/x-python3-3.14.7-env/bin/python -m uvicorn main:app --reload --port 8102"
+      ) "python -m uvicorn"
+    with it "matches presets that were not turned off and commands a project adds"
+      expect (found_in (create (cons (" cargo run ", nil)) nil) "cargo run") "nothing"
+      expect (found_in (create (cons ("cargo", nil)) nil) "cargo run") "cargo run"
+      expect (
+        found_in (
+          extended (cons ("make serve", nil)) (create (cons ("cargo run", nil)) nil)
+        ) "make serve"
+      ) "make serve"
+      expect (
+        found_in (
+          extended (cons ("make serve", nil)) (create (cons ("cargo run", nil)) nil)
+        ) "pnpm dev"
+      ) "pnpm dev"
+      expect (found_in (create (cons ("cargo run", nil)) nil) "make serve") "nothing"
+      expect (
+        found_in (
+          create (cons ("manage.py runserver", nil)) (
+            cons ("python manage.py runserver", nil)
+          )
+        ) "/usr/bin/python3.12 manage.py runserver"
+      ) "python manage.py runserver"
+
+let argv : ref string -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil (string.view line))
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let lineage : list string -> list (list string) / alloc, fail oom :=
+  | lines -> list.reverse (list.look stepped nil lines)
+
+let stepped :
+  list (list string) -> ref string -> list (list string) / alloc, fail oom :=
+  | so_far line -> cons (argv line, so_far)
+
+let traced : list string -> string / alloc, fail oom :=
+  | lines -> match find_at (lineage lines) (create nil nil) with
+    | some met -> "${met.step} ${met.command}"
+    | none     -> "nothing"
+
+let preset : string -> string / alloc, fail oom :=
+  | line -> found_in (create nil nil) line
+
+let registered : string -> string -> string / alloc, fail oom :=
+  | command line -> found_in (create nil (cons (command, nil))) line
+
+let found_in : dev_commands -> string -> string / alloc, fail oom :=
+  | commands line -> match find (lineage (cons (line, nil))) commands with
+    | some command -> command
+    | none         -> "nothing"

@@ -1,0 +1,108 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.devcmd.(identity, shown)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "shows a command line by its program and script names"
+      expect (
+        seen "/usr/local/bin/node --no-warnings /opt/pnpm/bin/pnpm.cjs dev"
+      ) "pnpm dev"
+      expect (seen "/opt/homebrew/bin/cargo run --release") "cargo run --release"
+      expect (
+        seen "/usr/bin/python3 /src/shop/manage.py runserver"
+      ) "manage.py runserver"
+      expect (seen "") ""
+    with it "leaves only the own extension of a script out of its name"
+      expect (seen "node api.server.js") "api.server"
+      expect (seen "node /src/api.worker.mjs") "api.worker"
+      expect (seen "node /opt/pnpm/bin/pnpm.cjs dev") "pnpm dev"
+      expect (seen "node server.ts")    "server"
+      expect (seen "node /src/x.ts.js") "x.ts"
+      expect (seen "node /src/tool-cli-wrapped.js") "tool-cli"
+      expect (seen "node /src/tool-wrapped-cli.js") "tool"
+      expect (seen "python /src/.tool-cli")         "tool"
+      expect (seen "python /src/.py")     "py"
+      expect (seen "python Serve.PY now") "Serve.PY now"
+      expect (seen "python .py now")      "python .py now"
+      expect (
+        seen "python3 /nix/store/x/bin/.uvicorn-wrapped main:app"
+      ) "uvicorn main:app"
+      expect (seen "/usr/bin/3.12 x") "3.12 x"
+    with it "takes a command with a flag added for the same command"
+      expect (
+        same "php artisan serve" "php artisan serve --port=8001"
+      ) "php artisan serve"
+      expect (
+        same "php artisan serve --port=8001" "php artisan serve --port 8002"
+      ) "php artisan serve"
+      expect (same "pnpm dev" "pnpm dev --host") "pnpm dev"
+      expect (same "ruby server.rb" "ruby server.rb --port 3001") "ruby server.rb"
+      expect (
+        same "python -m uvicorn main:app" "python -m uvicorn main:app --reload"
+      ) "python -m uvicorn main:app"
+      expect (
+        same "/opt/homebrew/bin/php artisan serve" "php artisan serve"
+      ) "php artisan serve"
+      expect (same "node /src/shop/node_modules/.bin/vite --port 5174" "vite") "vite"
+    with it "leaves a port given as a plain argument out of which server it is"
+      expect (
+        same "python -m http.server 8000" "python -m http.server 8001"
+      ) "python -m http.server"
+      expect (
+        same "manage.py runserver 8200" "manage.py runserver 8300"
+      ) "manage.py runserver"
+      expect (
+        same
+          "/usr/bin/python3 -m http.server 8000 --bind 127.0.0.1"
+          "/opt/homebrew/bin/python3.12 -m http.server 8001 --bind 127.0.0.1"
+      ) "python -m http.server"
+      expect (
+        same
+          "/usr/bin/python3 /src/shop/manage.py runserver 8200"
+          "python /src/shop/manage.py runserver 8300 --noreload"
+      ) "manage.py runserver"
+      expect (
+        same "ruby serve.rb 4599" "ruby serve.rb 4601 --quiet --other"
+      ) "ruby serve.rb"
+      expect (same "go run ./cmd/api 9000" "go run ./cmd/api 9001") "go run ./cmd/api"
+      expect (same "python -c 80 81" "python -c 80 82") "python -c 80"
+      expect (same "ruby 8a.rb" "ruby 8a.rb 8") "ruby 8a.rb"
+      expect (same "" "   ") ""
+    with it "keeps the commands of two dev servers two commands"
+      expect (same "pnpm dev"       "php artisan serve") "differ"
+      expect (same "pnpm dev"       "pnpm start")        "differ"
+      expect (same "npm run dev"    "npm run api")       "differ"
+      expect (same "ruby server.rb" "ruby worker.rb")    "differ"
+      expect (same "python -m http.server" "python -m uvicorn") "differ"
+      expect (same "uvicorn main:app" "uvicorn app.main:app") "differ"
+      expect (same "npm run dev" "pnpm dev") "differ"
+      expect (same "rails s" "bundle exec rails s") "differ"
+    with it "takes two servers that differ only in an option or a number for one command"
+      expect (same "pnpm --filter web dev" "pnpm --filter api dev") "pnpm"
+      expect (same "cargo run -p web"      "cargo run -p api")      "cargo run"
+      expect (same "node app.js 1"         "node app.js 2")         "app"
+
+let argv : ref string -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil (string.view line))
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let seen : string -> string / alloc, fail oom :=
+  | line -> text.join " " (shown (argv line))
+
+let same : str -> str -> string / alloc, fail oom :=
+  | one other -> (
+    let first  := text.join " " (identity one);
+    let second := text.join " " (identity other);
+    match string.view first with
+      | it when it = string.view second -> first
+      | _                               -> "differ"
+  )

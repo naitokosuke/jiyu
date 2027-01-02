@@ -1,0 +1,357 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.std.(list, list.(cons, list, nil), text, text.ascii)
+
+let {pub} presets : () -> list string / alloc, fail oom :=
+  | () -> list.build 22 preset
+
+let preset : u32 -> string / alloc, fail oom :=
+  | 0  -> "vp run dev"
+  | 1  -> "pnpm dev"
+  | 2  -> "pnpm run dev"
+  | 3  -> "npm run dev"
+  | 4  -> "yarn dev"
+  | 5  -> "yarn run dev"
+  | 6  -> "bun dev"
+  | 7  -> "bun run dev"
+  | 8  -> "vite"
+  | 9  -> "vite dev"
+  | 10 -> "vp dev"
+  | 11 -> "next dev"
+  | 12 -> "nuxt dev"
+  | 13 -> "astro dev"
+  | 14 -> "wrangler dev"
+  | 15 -> "cargo run"
+  | 16 -> "go run"
+  | 17 -> "python -m http.server"
+  | 18 -> "uvicorn"
+  | 19 -> "python -m uvicorn"
+  | 20 -> "manage.py runserver"
+  | _  -> "php artisan serve"
+
+let {pub} command := (
+  text  : string,
+  words : list string,
+)
+
+let {pub} dev_commands := (commands : list command,)
+
+let {pub} found := (
+  step    : u32,
+  command : string,
+)
+
+let {pub} create : ref (list string) -> list string -> dev_commands / alloc, fail oom :=
+  | disabled registered -> (
+    let enabled := list.filter (left_on disabled) (presets ());
+    dev_commands (commands := parsed_all nil (list.append registered enabled),)
+  )
+
+let {pub} extended :
+  list string -> ref dev_commands -> dev_commands / alloc, fail oom :=
+  | more it -> (
+    let base := list.look kept nil it.commands;
+    dev_commands (commands := parsed_all base more,)
+  )
+
+let {pub} find :
+  ref (list (list string)) -> ref dev_commands -> option string / alloc, fail oom :=
+  | lineage it -> match find_at lineage it with
+    | some at -> some at.command
+    | none    -> none
+
+let {pub} find_at :
+  ref (list (list string)) -> ref dev_commands -> option found / alloc, fail oom :=
+  | lineage it -> match list.look (searched it) (looking 0) lineage with
+    | met at    -> some at
+    | looking _ -> none
+
+let search := (
+  | looking u32
+  | met     found
+)
+
+let searched :
+  ref dev_commands -> search -> ref (list string) -> search / alloc, fail oom :=
+  | _ (met at) _ -> met at
+  | it (looking step) argv -> (
+    let words := normalize argv;
+    match list.look (matching (ref words)) none it.commands with
+      | some text -> met (found (step := step, command := text))
+      | none      -> looking (step + 1)
+  )
+
+let matching :
+  ref (list string) -> option string -> ref command ->
+    option string / alloc, fail oom :=
+  | _ (some text) _ -> some text
+  | argv none it    -> match matches it argv with
+    | true  -> some "${it.text}"
+    | false -> none
+
+let following := (
+  | differs
+  | nothing
+  | an_option
+  | a_word
+)
+
+let matches : ref command -> ref (list string) -> bool :=
+  | it argv -> match (follows it.words argv, only_options_follow it.words) with
+    | (differs, _)   -> false
+    | (a_word, true) -> false
+    | _              -> true
+
+let follows : ref (list string) -> ref (list string) -> following :=
+  | nil nil -> nothing
+  | nil (cons (next, _)) -> match text.starts "-" (string.view next) with
+    | true  -> an_option
+    | false -> a_word
+  | (cons (word, words)) (cons (given, argv))
+    when string.view word = string.view given -> follows words argv
+  | _ _ -> differs
+
+let only_options_follow : ref (list string) -> bool :=
+  | cons (only, nil) when string.view only = "vite" -> true
+  | _                                               -> false
+
+let left_on : ref (list string) -> ref string -> bool :=
+  | disabled it -> match list.any (names (string.view it)) disabled with
+    | true  -> false
+    | false -> true
+
+let names : str -> ref string -> bool :=
+  | wanted written when text.trim (string.view written) = wanted -> true
+  | _ _ -> false
+
+let kept : list command -> ref command -> list command / alloc, fail oom :=
+  | so_far it -> cons (command (text := "${it.text}", words := copy it.words), so_far)
+
+let parsed_all : list command -> list string -> list command / alloc, fail oom :=
+  | reversed texts -> list.reverse (list.fold parsed reversed texts)
+
+let parsed : list command -> string -> list command / alloc, fail oom :=
+  | so_far written -> match normalize (split (string.view written)) with
+    | nil   -> so_far
+    | words -> cons (command (text := written, words := words), so_far)
+
+let split : str -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil line)
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let copy : ref (list string) -> list string / alloc, fail oom :=
+  | words -> list.reverse (list.look copied nil words)
+
+let copied : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let {pub} identity : str -> list string / alloc, fail oom :=
+  | written -> match normalize (split written) with
+    | nil -> nil
+    | cons (program, rest) -> (
+      let (_, id) := list.fold identified (taking, cons (program, nil)) rest;
+      list.reverse id
+    )
+
+let reading := (
+  | taking
+  | taking_next
+  | finished
+)
+
+let identified :
+  (reading, list string) -> string -> (reading, list string) / alloc, fail oom :=
+  | (finished,    id) _    -> (finished, id)
+  | (taking_next, id) word -> (taking, cons (word, id))
+  | (taking,      id) word -> match kind (string.view word) with
+    | names_what_runs -> (taking_next, cons (word, id))
+    | option_word     -> (finished, id)
+    | number          -> (taking,   id)
+    | plain_word      -> (taking, cons (word, id))
+
+let word_kind := (
+  | names_what_runs
+  | option_word
+  | number
+  | plain_word
+)
+
+let kind : str -> word_kind :=
+  | "-m" -> names_what_runs
+  | "-c" -> names_what_runs
+  | word when text.starts "-" word -> option_word
+  | word -> match ascii.span is_digit word with
+    | ("", _) -> plain_word
+    | (_, "") -> number
+    | _       -> plain_word
+
+let is_digit : ascii.class -> bool :=
+  | ascii.digit -> true
+  | _           -> false
+
+let {pub} normalize : ref (list string) -> list string / alloc, fail oom :=
+  | argv -> match folded_script argv with
+    | some folded -> folded
+    | none        -> unfolded argv
+
+let unfolded : ref (list string) -> list string / alloc, fail oom :=
+  | nil -> nil
+  | cons (first, rest) -> (
+    let program := program_name (string.view first);
+    let after   := after_options (string.view program) false rest;
+    match (is_runtime (string.view program), names_next (ref after)) with
+      | (true, true) -> cons (program, after)
+      | _            -> cons (program, copy rest)
+  )
+
+let names_next : ref (list string) -> bool :=
+  | cons (word, _) -> not_followed_by_a_script (string.view word)
+  | nil            -> false
+
+let {pub} folded_script : ref (list string) -> option (list string) / alloc, fail oom :=
+  | nil -> none
+  | cons (first, rest) -> (
+    let runtime := program_name (string.view first);
+    match is_runtime (string.view runtime) with
+      | false -> none
+      | true  -> match after_options (string.view runtime) false rest with
+        | nil -> none
+        | cons (script, more) -> match is_script (string.view script) with
+          | false -> none
+          | true  -> some (cons (script_name (string.view script), more))
+  )
+
+let after_options : str -> bool -> ref (list string) -> list string / alloc, fail oom :=
+  | runtime true (cons (_, rest)) -> after_options runtime false rest
+  | runtime false (cons (word, rest)) when is_runtime_option (string.view word) ->
+    after_options runtime (takes_a_value runtime (string.view word)) rest
+  | _ _ words -> copy words
+
+let is_runtime : str -> bool :=
+  | "node"   -> true
+  | "bun"    -> true
+  | "deno"   -> true
+  | "python" -> true
+  | _        -> false
+
+let not_followed_by_a_script : str -> bool :=
+  | "-m" -> true
+  | "-c" -> true
+  | _    -> false
+
+let is_runtime_option : str -> bool :=
+  | "-m" -> false
+  | "-c" -> false
+  | word -> text.starts "-" word
+
+let takes_a_value : str -> str -> bool :=
+  | "node" "-r"        -> true
+  | "node" "--require" -> true
+  | "node" "--import"  -> true
+  | "node" "--loader"  -> true
+  | "node" "--experimental-loader" -> true
+  | "node" "-C"           -> true
+  | "node" "--conditions" -> true
+  | "bun" "-r"            -> true
+  | "bun" "--preload"     -> true
+  | "bun" "--require"     -> true
+  | "bun" "--import"      -> true
+  | "python" "-W"         -> true
+  | "python" "-X"         -> true
+  | _ _ -> false
+
+let {pub} shown : ref (list string) -> list string / alloc, fail oom :=
+  | argv -> match folded_script argv with
+    | some words -> based words
+    | none       -> based (copy argv)
+
+let based : list string -> list string / alloc, fail oom :=
+  | nil -> nil
+  | cons (program, rest) -> cons ("${last_segment (string.view program)}", rest)
+
+let last_segment : str -> str :=
+  | path -> match text.cut_last "/" path with
+    | some (_, last) -> last
+    | none           -> path
+
+let program_name : str -> string / alloc, fail oom :=
+  | path -> (
+    let name := ascii.lower (last_segment path);
+    let short : string := "${unversioned (string.view name)}";
+    match str.len (string.view short) with
+      | 0 -> name
+      | _ -> short
+  )
+
+let unversioned : str -> str :=
+  | name -> match str.slice 0 (solid (str.bytes name) (str.len name)) name with
+    | ok cut -> cut
+    | err _  -> name
+
+let solid : bytes -> u32 -> u32 :=
+  | data end when (0 < end) ∧ (end ≤ slice.len data) ->
+    match version_byte data[end - 1] with
+      | true  -> solid data (end - 1)
+      | false -> end
+  | _ end -> end
+
+let version_byte : u8 -> bool :=
+  | 46   -> true
+  | byte -> is_digit (ascii.class_of byte)
+
+let is_script : str -> bool / alloc, fail oom :=
+  | word -> match (text.has "/" word, unextended word) with
+    | (true, _)       -> true
+    | (false, some _) -> true
+    | (false, none)   -> is_python_script word
+
+let is_python_script : str -> bool / alloc, fail oom :=
+  | file -> (
+    let small := ascii.lower file;
+    match text.drop_end ".py" (string.view small) with
+      | none    -> false
+      | some "" -> false
+      | some _  -> true
+  )
+
+let unextended : str -> option str :=
+  | file ->
+    match (
+      text.drop_end ".js"  file,
+      text.drop_end ".cjs" file,
+      text.drop_end ".mjs" file
+    ) with
+      | (some stem, _, _)       -> some stem
+      | (none, some stem, _)    -> some stem
+      | (none, none, some stem) -> some stem
+      | (none, none, none)      -> text.drop_end ".ts" file
+
+let script_name : str -> string / alloc, fail oom :=
+  | path -> (
+    let file := shown_file (last_segment path);
+    match (is_python_script file, unextended file) with
+      | (true, _)          -> "${file}"
+      | (false, some stem) -> "${without "-wrapped" (without "-cli" stem)}"
+      | (false, none)      -> "${without "-wrapped" (without "-cli" file)}"
+  )
+
+let shown_file : str -> str :=
+  | file -> match text.drop_start "." file with
+    | some rest -> rest
+    | none      -> file
+
+let without : str -> str -> str :=
+  | part word -> match text.drop_end part word with
+    | some front -> front
+    | none       -> word

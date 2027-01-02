@@ -1,0 +1,132 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.devcmd.(create, dev_commands, extended, find, find_at)
+
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "matches a dev server under a registered command"
+      expect (
+        traced (
+          cons (
+            "/nix/store/x-bun/bin/bun --watch server.ts",
+            cons (
+              "sh -c bun --watch server.ts",
+              cons ("/nix/store/x-vite-plus/bin/vp run dev", cons ("-zsh", nil))
+            )
+          )
+        )
+      ) "2 vp run dev"
+      expect (
+        traced (
+          cons (
+            "/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js",
+            cons ("sh -c vite", cons ("/nix/store/x-vite-plus/bin/vp run dev", nil))
+          )
+        )
+      ) "0 vite"
+    with it "matches python by name whatever its path and version"
+      expect (
+        preset
+          "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -m http.server 8932 --bind 127.0.0.1"
+      ) "python -m http.server"
+      expect (preset "python3.12 -m http.server") "python -m http.server"
+    with it "matches neither test servers nor apps"
+      expect (
+        traced (
+          cons (
+            "/src/jiyu/target/debug/deps/detection-0af0bb06e2a413a0 --exact helper_http_server",
+            cons (
+              "/src/jiyu/target/debug/deps/detection-0af0bb06e2a413a0",
+              cons ("/nix/store/x-cargo/bin/cargo test -p jiyu --test detection", nil)
+            )
+          )
+        )
+      ) "nothing"
+      expect (preset "/Applications/Orca.app/Contents/MacOS/Orca") "nothing"
+    with it "lets arguments follow a registered command"
+      expect (
+        traced (cons ("/src/shop/target/debug/api", cons ("cargo run --bin api", nil)))
+      ) "1 cargo run"
+      expect (preset "cargo runner") "nothing"
+    with it "names a script run by a runtime by the script"
+      expect (
+        preset "/usr/local/bin/node --no-warnings /opt/pnpm/bin/pnpm.cjs dev"
+      ) "pnpm dev"
+      expect (
+        preset "node /usr/lib/node_modules/npm/bin/npm-cli.js run dev"
+      ) "npm run dev"
+      expect (preset "/opt/bun run dev") "bun run dev"
+    with it "does not hide the script behind an option that takes a value"
+      expect (
+        preset "/usr/bin/node -r dotenv/config /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (
+        preset
+          "node --import tsx -C development --require ./env.cjs /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (
+        preset
+          "node --loader tsx --experimental-loader b --conditions c /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (preset "python3 -W ignore manage.py runserver") "manage.py runserver"
+      expect (preset "python3 -X dev -m uvicorn main:app")    "python -m uvicorn"
+      expect (
+        preset "python3 -X dev -W ignore -m http.server 8000"
+      ) "python -m http.server"
+      expect (
+        preset "bun -r ./preload.ts /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (
+        preset
+          "/opt/bun --preload a.ts --require b.ts --import c.ts /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+    with it "leaves the next word to be the script after an option without a value"
+      expect (
+        preset "node --inspect --import=tsx /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (preset "python3 -u -B manage.py runserver") "manage.py runserver"
+      expect (
+        preset "bun --hot --preload=./a.ts /src/app/node_modules/.bin/next dev"
+      ) "next dev"
+      expect (preset "python3 -r manage.py runserver") "manage.py runserver"
+      expect (preset "node -r") "nothing"
+      expect (registered "bun --hot" "/opt/bun --hot")     "bun --hot"
+      expect (registered "bun --hot" "/opt/bun run build") "nothing"
+      expect (preset "deno -X dev -m uvicorn main:app") "nothing"
+      expect (preset "python3 -X") "nothing"
+
+let argv : ref string -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil (string.view line))
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let lineage : list string -> list (list string) / alloc, fail oom :=
+  | lines -> list.reverse (list.look stepped nil lines)
+
+let stepped :
+  list (list string) -> ref string -> list (list string) / alloc, fail oom :=
+  | so_far line -> cons (argv line, so_far)
+
+let traced : list string -> string / alloc, fail oom :=
+  | lines -> match find_at (lineage lines) (create nil nil) with
+    | some met -> "${met.step} ${met.command}"
+    | none     -> "nothing"
+
+let preset : string -> string / alloc, fail oom :=
+  | line -> found_in (create nil nil) line
+
+let registered : string -> string -> string / alloc, fail oom :=
+  | command line -> found_in (create nil (cons (command, nil))) line
+
+let found_in : dev_commands -> string -> string / alloc, fail oom :=
+  | commands line -> match find (lineage (cons (line, nil))) commands with
+    | some command -> command
+    | none         -> "nothing"

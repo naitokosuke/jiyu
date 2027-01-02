@@ -1,0 +1,144 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.devcmd.(create, dev_commands, find, find_at, normalize)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "matches the reload worker through its parent"
+      expect (among (cons (worker (), nil))) "nothing"
+      expect (
+        among (
+          cons (
+            worker (),
+            cons (
+              argv
+                "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-uvicorn/bin/.uvicorn-wrapped main:app --reload",
+              nil
+            )
+          )
+        )
+      ) "1 uvicorn"
+    with it "takes neither a module nor a string of code for a script"
+      expect (
+        preset "/usr/bin/python3 -m http.server 8932 --bind 127.0.0.1"
+      ) "python -m http.server"
+      expect (
+        text.join " | " (normalize (code ()))
+      ) "python | -c | import runpy; runpy.run_path('/src/shop/manage.py')"
+    with it "names a program without its version and keeps options before what it runs apart"
+      expect (
+        text.join " | " (normalize (worker ()))
+      ) "python | -c | from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) | --multiprocessing-fork"
+      expect (text.join " | " (normalize (argv "python3 -u foo")))  "python | -u | foo"
+      expect (text.join " | " (normalize (argv "/usr/bin/3.12 x"))) "3.12 | x"
+      expect (text.join " | " (normalize (argv "R2 x"))) "r | x"
+      expect (text.join " | " (normalize (argv "deno /src/serve.ts now"))) "serve | now"
+      expect (
+        text.join " | " (normalize (argv "ruby /src/serve.ts now"))
+      ) "ruby | /src/serve.ts | now"
+    with it "names a python entry point by the script"
+      expect (
+        registered
+          "gunicorn" "/src/shop/.venv/bin/python /src/shop/.venv/bin/gunicorn app:app"
+      ) "gunicorn"
+      expect (
+        registered
+          "flask run" "/usr/bin/python3.12 /src/shop/.venv/bin/flask run --debug"
+      ) "flask run"
+      expect (
+        registered
+          "manage.py runserver" "/usr/bin/python3.12 /src/shop/manage.py runserver 8000"
+      ) "manage.py runserver"
+    with it "matches Django started as its own documentation says"
+      expect (
+        preset "/nix/store/x-python3-3.14.7-env/bin/python3.14 manage.py runserver 8200"
+      ) "manage.py runserver"
+      expect (
+        preset "/src/shop/.venv/bin/python /src/shop/manage.py runserver"
+      ) "manage.py runserver"
+      expect (preset "/usr/bin/python3 manage.py migrate")   "nothing"
+      expect (preset "/usr/bin/python3 MANAGE.PY runserver") "nothing"
+    with it "matches Laravel started as its own documentation says"
+      expect (
+        among (
+          cons (
+            argv
+              "/nix/store/x-php-with-extensions-8.4.25/bin/php -S 127.0.0.1:8001 /src/shop/vendor/laravel/framework/src/Illuminate/Foundation/Console/../resources/server.php",
+            cons (argv "php artisan serve --port=8001", cons (argv "-zsh", nil))
+          )
+        )
+      ) "1 php artisan serve"
+      expect (
+        preset
+          "/nix/store/x-php-with-extensions-8.4.25/bin/php -S 127.0.0.1:8001 /src/shop/vendor/laravel/framework/src/Illuminate/Foundation/Console/../resources/server.php"
+      ) "nothing"
+      expect (preset "php artisan migrate") "nothing"
+    with it "does not widen what matches by folding a python script"
+      expect (
+        registered "manage.py runserver" "/usr/bin/python3 /src/shop/seed.py"
+      ) "nothing"
+      expect (
+        registered "manage.py runserver" "/usr/bin/python3 /src/shop/manage.py test"
+      ) "nothing"
+      expect (preset "/usr/bin/python3 /src/shop/.venv/bin/pytest -x") "nothing"
+      expect (preset "/usr/bin/python3 /src/shop/app.py") "nothing"
+
+let worker : () -> list string / alloc, fail oom :=
+  | () -> list.build 5 worker_word
+
+let worker_word : u32 -> string / alloc, fail oom :=
+  | 0 -> "/nix/store/x-python3-3.14.7-env/bin/python3.14"
+  | 1 -> "-s"
+  | 2 -> "-c"
+  | 3 ->
+    "from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7)"
+  | _ -> "--multiprocessing-fork"
+
+let code : () -> list string / alloc, fail oom :=
+  | () -> list.build 3 code_word
+
+let code_word : u32 -> string / alloc, fail oom :=
+  | 0 -> "/usr/bin/python3"
+  | 1 -> "-c"
+  | _ -> "import runpy; runpy.run_path('/src/shop/manage.py')"
+
+let among : list (list string) -> string / alloc, fail oom :=
+  | steps -> match find_at steps (create nil nil) with
+    | some met -> "${met.step} ${met.command}"
+    | none     -> "nothing"
+
+let argv : ref string -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil (string.view line))
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let lineage : list string -> list (list string) / alloc, fail oom :=
+  | lines -> list.reverse (list.look stepped nil lines)
+
+let stepped :
+  list (list string) -> ref string -> list (list string) / alloc, fail oom :=
+  | so_far line -> cons (argv line, so_far)
+
+let traced : list string -> string / alloc, fail oom :=
+  | lines -> match find_at (lineage lines) (create nil nil) with
+    | some met -> "${met.step} ${met.command}"
+    | none     -> "nothing"
+
+let preset : string -> string / alloc, fail oom :=
+  | line -> found_in (create nil nil) line
+
+let registered : string -> string -> string / alloc, fail oom :=
+  | command line -> found_in (create nil (cons (command, nil))) line
+
+let found_in : dev_commands -> string -> string / alloc, fail oom :=
+  | commands line -> match find (lineage (cons (line, nil))) commands with
+    | some command -> command
+    | none         -> "nothing"

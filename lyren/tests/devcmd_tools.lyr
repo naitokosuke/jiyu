@@ -1,0 +1,115 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.devcmd.(create, dev_commands, find, find_at, presets)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "starts from the commands people type"
+      expect (
+        text.join ", " (presets ())
+      ) "vp run dev, pnpm dev, pnpm run dev, npm run dev, yarn dev, yarn run dev, bun dev, bun run dev, vite, vite dev, vp dev, next dev, nuxt dev, astro dev, wrangler dev, cargo run, go run, python -m http.server, uvicorn, python -m uvicorn, manage.py runserver, php artisan serve"
+    with it "matches the package manager scripts people type"
+      expect (preset "pnpm dev")     "pnpm dev"
+      expect (preset "pnpm run dev") "pnpm run dev"
+      expect (preset "npm run dev")  "npm run dev"
+      expect (
+        preset
+          "/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-1.22.22/bin/yarn dev"
+      ) "yarn dev"
+      expect (
+        preset
+          "/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-berry-4.18.1/bin/yarn run dev"
+      ) "yarn run dev"
+      expect (preset "bun dev")     "bun dev"
+      expect (preset "bun run dev") "bun run dev"
+      expect (preset "go run ./cmd/api") "go run"
+    with it "matches the framework clis people type whatever starts them"
+      expect (node "vite@7.3.6/node_modules/vite/bin/vite.js" "") "vite"
+      expect (node "vite@7.3.6/node_modules/vite/bin/vite.js" "--port 5174") "vite"
+      expect (node "vite@7.3.6/node_modules/vite/bin/vite.js" "dev") "vite dev"
+      expect (node "vite-plus@0.3.3/node_modules/vite-plus/bin/vp" "dev") "vp dev"
+      expect (
+        node "next@16.3.5/node_modules/next/dist/bin/next" "dev -p 3005"
+      ) "next dev"
+      expect (node "nuxt@4.5.2/node_modules/nuxt/bin/nuxt.mjs" "dev") "nuxt dev"
+      expect (node "astro@5.18.2/node_modules/astro/astro.js"  "dev") "astro dev"
+    with it "finds wrangler above the processes it starts"
+      expect (
+        traced (
+          cons (
+            "/src/shop/node_modules/.pnpm/@cloudflare+workerd-darwin-arm64@1.20261023.1/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary --experimental --socket-addr=entry=localhost:8799 --control-fd=3",
+            cons (
+              "/nix/store/x-nodejs-slim-26.12.1/bin/node --no-warnings /src/shop/node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/wrangler-dist/cli.js dev --local --port 8799",
+              cons (
+                "node /src/shop/worker/node_modules/.bin/../../../node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/bin/wrangler.js dev --local --port 8799",
+                nil
+              )
+            )
+          )
+        )
+      ) "2 wrangler dev"
+    with it "matches neither tests nor builds nor previews"
+      expect (preset "pnpm test")      "nothing"
+      expect (preset "pnpm build")     "nothing"
+      expect (preset "pnpm run build") "nothing"
+      expect (preset "npm test")       "nothing"
+      expect (preset "npm run build")  "nothing"
+      expect (
+        preset
+          "/nix/store/x-nodejs-24.21.0/bin/node /nix/store/x-yarn-1.22.22/bin/yarn build"
+      ) "nothing"
+      expect (preset "bun test") "nothing"
+      expect (preset "bun run build") "nothing"
+      expect (node "vite@7.3.6/node_modules/vite/bin/vite.js"    "build")   "nothing"
+      expect (node "vite@7.3.6/node_modules/vite/bin/vite.js"    "preview") "nothing"
+      expect (node "vitest@4.0.0/node_modules/vitest/vitest.mjs" "")        "nothing"
+      expect (node "vitest@4.0.0/node_modules/vitest/vitest.mjs" "--ui")    "nothing"
+      expect (node "next@16.3.5/node_modules/next/dist/bin/next" "build")   "nothing"
+      expect (node "next@16.3.5/node_modules/next/dist/bin/next" "start")   "nothing"
+      expect (node "nuxt@4.5.2/node_modules/nuxt/bin/nuxt.mjs"   "build")   "nothing"
+      expect (node "astro@5.18.2/node_modules/astro/astro.js"    "build")   "nothing"
+      expect (
+        node "wrangler@4.156.0/node_modules/wrangler/bin/wrangler.js" "deploy"
+      ) "nothing"
+
+let node : str -> str -> string / alloc, fail oom :=
+  | script args -> (
+    let line : string :=
+      "node /src/shop/node_modules/.bin/../../node_modules/.pnpm/${script} ${args}";
+    found_in (create nil nil) line
+  )
+
+let argv : ref string -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words worded nil (string.view line))
+
+let worded : list string -> str -> list string / alloc, fail oom :=
+  | so_far word -> cons ("${word}", so_far)
+
+let lineage : list string -> list (list string) / alloc, fail oom :=
+  | lines -> list.reverse (list.look stepped nil lines)
+
+let stepped :
+  list (list string) -> ref string -> list (list string) / alloc, fail oom :=
+  | so_far line -> cons (argv line, so_far)
+
+let traced : list string -> string / alloc, fail oom :=
+  | lines -> match find_at (lineage lines) (create nil nil) with
+    | some met -> "${met.step} ${met.command}"
+    | none     -> "nothing"
+
+let preset : string -> string / alloc, fail oom :=
+  | line -> found_in (create nil nil) line
+
+let registered : string -> string -> string / alloc, fail oom :=
+  | command line -> found_in (create nil (cons (command, nil))) line
+
+let found_in : dev_commands -> string -> string / alloc, fail oom :=
+  | commands line -> match find (lineage (cons (line, nil))) commands with
+    | some command -> command
+    | none         -> "nothing"
