@@ -66,10 +66,12 @@ let steps := [
   task (name := "detect_git",       action := test "tests/detect_git.lyr"),
   task (name := "detect_reftable",  action := test "tests/detect_reftable.lyr"),
   task (name := "detect_reftable_blocks", action := test "tests/detect_reftable_blocks.lyr"),
+  task (name := "pki_terms", action := test "tests/pki_terms.lyr"),
+  task (name := "pki_scope", action := test "tests/pki_scope.lyr"),
 ]
 
 let {pub} root := workspace (
-  members := [member (name := "api", path := "api"), member (name := "core", path := "core"), member (name := "detect", path := "detect")],
+  members := [member (name := "api", path := "api"), member (name := "core", path := "core"), member (name := "detect", path := "detect"), member (name := "pki", path := "pki")],
   profiles := [dev, profile (name := "release", backend := native)],
   tasks    := [task (name := "check", after := steps), ..steps],
   dialect  := full,

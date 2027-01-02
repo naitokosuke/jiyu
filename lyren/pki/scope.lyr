@@ -1,0 +1,200 @@
+let env.core.(
+  arith.(rem),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u32),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.package.terms
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(v4, v6),
+  num.u32, slice, text,
+)
+
+let {pub} scope := (
+  names     : list string,
+  addresses : list string,
+)
+
+let {pub} facts := (
+  common_names  : string,
+  organizations : string,
+  self_issued   : bool,
+  algorithm     : string,
+  self_signed   : bool,
+  authority     : bool,
+  permitted     : string,
+)
+
+let {pub} jiyus_signature : str := "ecdsa-with-SHA256"
+
+let copied : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far item -> cons ("${item}", so_far)
+
+let dotted : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far item -> cons (".${item}", so_far)
+
+let again : ref (list string) -> list string / alloc, fail oom :=
+  | items -> list.reverse (list.look copied nil items)
+
+let {pub} tlds : ref scope -> list string / alloc, fail oom :=
+  | it -> again (ref it.names)
+
+let {pub} said : ref scope -> string / alloc, fail oom :=
+  | it -> "${names_said it} and for ${addresses_said it}"
+
+let names_said : ref scope -> string / alloc, fail oom :=
+  | it -> match ref it.names with
+    | nil -> "any name"
+    | _   -> (
+      let under := list.reverse (list.look dotted nil (ref it.names));
+      "names under ${terms.listed (ref under)}"
+    )
+
+let addresses_said : ref scope -> string / alloc, fail oom :=
+  | it -> match (ref it.addresses, is_loopback_only it) with
+    | (nil, _)  -> "any IP address"
+    | (_, true) -> "the loopback addresses"
+    | _         -> terms.listed (ref it.addresses)
+
+let without : str -> ref (list string) -> option (list string) / alloc, fail oom :=
+  | _ nil -> none
+  | wanted (cons (first, rest)) when string.view first = wanted -> some (again rest)
+  | wanted (cons (first, rest)) -> match without wanted rest with
+    | some left -> some (cons ("${first}", left))
+    | none      -> none
+
+let matches : ref (list string) -> list string -> bool / alloc, fail oom :=
+  | nil nil -> true
+  | nil _   -> false
+  | (cons (wanted, rest)) had -> match without (string.view wanted) (ref had) with
+    | some left -> matches rest left
+    | none      -> false
+
+let {pub} is_loopback_only : ref scope -> bool / alloc, fail oom :=
+  | it -> (
+    let loopback := cons ("${"127.0.0.1/32"}", cons ("${"::1/128"}", nil));
+    matches (ref loopback) (again (ref it.addresses))
+  )
+
+let {pub} is_exactly : ref (list string) -> ref scope -> bool / alloc, fail oom :=
+  | wanted it -> match is_loopback_only it with
+    | true  -> matches wanted (again (ref it.names))
+    | false -> false
+
+let digits := (
+  | fine (list u32, u32, option u32)
+  | spoiled
+)
+
+let digit : ref u8 -> option u32 :=
+  | c when (48 ≤ u8 c) ∧ (u8 c ≤ 57)  -> some (u32 (u8 c) - 48)
+  | c when (97 ≤ u8 c) ∧ (u8 c ≤ 102) -> some (u32 (u8 c) - 87)
+  | _                                 -> none
+
+let paired : digits -> ref u8 -> digits / alloc, fail oom :=
+  | (fine (words, size, half)) c -> match (digit c, half) with
+    | (some high, none)     -> fine (words, size, some high)
+    | (some low, some high) ->
+      fine (grouped words size ((high * 16) + low), size + 1, none)
+    | (none, _) -> spoiled
+  | spoiled _ -> spoiled
+
+let grouped : list u32 -> u32 -> u32 -> list u32 / alloc, fail oom :=
+  | (cons (word, rest)) size byte when 0 < rem size 4 ->
+    cons ((word * 256) + byte, rest)
+  | words _ byte -> cons (byte, words)
+
+let ones : u32 -> ref u32 -> u32 :=
+  | so_far word -> so_far + u32.count_ones (u32 word)
+
+let odd : u32 -> result string string / alloc, fail oom :=
+  | size -> err "the root's name constraints hold an IP subtree of ${size} bytes"
+
+let {pub} subnet : str -> result string string / alloc, fail oom :=
+  | hex -> match slice.look paired (fine (nil, 0, none)) (str.bytes hex) with
+    | fine (words, size, none) -> match (size, list.reverse words) with
+      | (8, cons (at, cons (mask, _))) ->
+        ok "${address.text (v4 at)}/${u32.count_ones mask}"
+      | (32, cons (a, cons (b, rest))) -> wide size a b rest
+      | _                              -> odd size
+    | _                        -> err "the root's name constraints cannot be read"
+
+let wide : u32 -> u32 -> u32 -> list u32 -> result string string / alloc, fail oom :=
+  | _ a b (cons (c, cons (d, masks))) ->
+    ok "${address.text (v6 (a, b, c, d))}/${list.look ones 0 (ref masks)}"
+  | size _ _ _ -> odd size
+
+let gathering := (
+  | gathered scope
+  | refused  string
+)
+
+let {pub} scope_of : str -> result scope string / alloc, fail oom :=
+  | permitted ->
+    match text.lines subtree (
+      gathered (scope (names := nil, addresses := nil))
+    ) permitted with
+      | gathered it ->
+        ok (
+          scope (names := list.reverse it.names, addresses := list.reverse it.addresses)
+        )
+      | refused why -> err why
+
+let subtree : gathering -> str -> gathering / alloc, fail oom :=
+  | (refused why) _    -> refused why
+  | (gathered it) line ->
+    match (text.drop_start "dns:" line, text.drop_start "ip:" line) with
+      | (some name, _)   ->
+        gathered (
+          scope (names := cons ("${name}", it.names), addresses := it.addresses)
+        )
+      | (none, some hex) -> match subnet hex with
+        | ok net  ->
+          gathered (scope (names := it.names, addresses := cons (net, it.addresses)))
+        | err why -> refused why
+      | (none, none)     -> refused "the root's name constraints permit ${line}"
+
+let {pub} check :
+  ref (list string) -> ref facts -> result scope string / alloc, fail oom :=
+  | wanted it ->
+    match (
+      decide_bool (string.view it.common_names  = "jiyu Local Root CA\n"),
+      decide_bool (string.view it.organizations = "jiyu\n"),
+    ) with
+      | (true, true) -> issued wanted it
+      | _ ->
+        err
+          "the root is \"${text.trim (string.view it.common_names)}\", not jiyu's \"${terms.root_name}\""
+
+let issued : ref (list string) -> ref facts -> result scope string / alloc, fail oom :=
+  | wanted it ->
+    match (
+      it.self_issued,
+      decide_bool (string.view it.algorithm = jiyus_signature),
+      it.self_signed,
+      it.authority,
+    ) with
+      | (false, _, _, _) -> err "the root is not self-issued"
+      | (_, false, _, _) ->
+        err
+          "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots"
+      | (_, _, false, _) -> err "the root is not signed by its own key"
+      | (_, _, _, false) -> err "the root is not a CA certificate"
+      | _ -> match scope_of (string.view it.permitted) with
+        | err why -> err why
+        | ok held -> bounded wanted held
+
+let bounded : ref (list string) -> scope -> result scope string / alloc, fail oom :=
+  | wanted held -> match is_exactly wanted (ref held) with
+    | true  -> ok held
+    | false ->
+      err
+        "the root can vouch for ${said (ref held)}, not only for ${terms.permitted_scope wanted}"

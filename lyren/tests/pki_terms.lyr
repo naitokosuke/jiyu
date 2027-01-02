@@ -1,0 +1,196 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(pki.terms)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(v4, v6),
+  testing.(expect, it, suite),
+  text,
+)
+
+let yes : bool -> string / alloc, fail oom :=
+  | true  -> "yes"
+  | false -> "no"
+
+let one : str -> list string / alloc, fail oom :=
+  | name -> cons ("${name}", nil)
+
+let two : str -> str -> list string / alloc, fail oom :=
+  | first second -> cons ("${first}", one second)
+
+let three : str -> str -> str -> list string / alloc, fail oom :=
+  | first second third -> cons ("${first}", two second third)
+
+let said : list string -> string / alloc, fail oom :=
+  | items -> terms.listed (ref items)
+
+let scope : list string -> string / alloc, fail oom :=
+  | tlds -> terms.permitted_scope (ref tlds)
+
+let recorded : list string -> string / alloc, fail oom :=
+  | tlds -> terms.permitted_list (ref tlds)
+
+let tree : string -> ref terms.subtree -> string / alloc, fail oom :=
+  | so_far (terms.dns name)       -> "${so_far}[dns:${name}]"
+  | so_far (terms.net (at, size)) -> "${so_far}[ip:${address.text at}/${size}]"
+
+let bound : str -> string / alloc, fail oom :=
+  | permitted -> (
+    let found := terms.constraints_for permitted;
+    "${list.look tree "" (ref found.permitted)} but ${list.look tree "" (ref found.excluded)}"
+  )
+
+let extension : str -> string / alloc, fail oom :=
+  | permitted -> (
+    let found := terms.constraints_for permitted;
+    match terms.constraint_text (ref found) with
+      | terms.unconstrained    -> "none"
+      | terms.constrained it   -> it
+      | terms.unwritable  name -> "cannot write ${name}"
+  )
+
+let kind : str -> string / alloc, fail oom :=
+  | host -> match terms.alternative_of host with
+    | terms.host_name    -> "name"
+    | terms.host_address -> "address"
+    | terms.unnameable   -> "neither"
+
+let main :=
+  | () -> with suite
+    with it "names the files and the authorities as the Rust crate does"
+      expect
+        "${terms.root_file} ${terms.intermediate_file} ${terms.intermediate_key_file}"
+        "root.pem intermediate.pem intermediate.key"
+      expect
+        "${terms.intermediate_enclave_file} ${terms.permitted_file} ${terms.lock_file}"
+        "intermediate.enclave permitted lock"
+      expect
+        "${terms.root_name}, ${terms.network_root_name}, ${terms.browser_root_name}"
+        "jiyu Local Root CA, jiyu Network Root CA, jiyu Browser Root CA"
+      expect
+        "${terms.intermediate_name} of ${terms.organization}"
+        "jiyu Local Intermediate CA of jiyu"
+      expect
+        "${terms.ca_lifetime} ${terms.leaf_lifetime} ${terms.backdated} ${terms.common_name_limit}"
+        "315360000 604800 3600 64"
+    with it "keeps a leaf until an hour before it ends"
+      expect (yes (terms.still_good 100 10000 100))   "yes"
+      expect (yes (terms.still_good 100 10000 99))    "no"
+      expect (yes (terms.still_good 100 10000 6399))  "yes"
+      expect (yes (terms.still_good 100 10000 6400))  "no"
+      expect (yes (terms.still_good 100 10000 20000)) "no"
+    with it "records what a machine root may vouch for"
+      expect (
+        recorded (two "localhost" "test")
+      ) "dns:localhost\ndns:test\nip:127.0.0.1/32\nip:::1/128\n"
+      expect (recorded nil) "ip:127.0.0.1/32\nip:::1/128\n"
+      expect "${terms.network_list}" "dns:local\n"
+    with it "lists names the way a sentence does"
+      expect (said nil) ""
+      expect (said (one ".localhost")) ".localhost"
+      expect (said (two ".localhost" ".test")) ".localhost and .test"
+      expect (said (three ".a" ".b" ".c")) ".a, .b and .c"
+    with it "says what a root is allowed"
+      expect (scope nil) "the loopback addresses"
+      expect (
+        scope (one "localhost")
+      ) "names under .localhost and for the loopback addresses"
+      expect (
+        scope (two "localhost" "test")
+      ) "names under .localhost and .test and for the loopback addresses"
+    with it "reads the record into subtrees"
+      expect (
+        bound "dns:localhost\ndns:test\nip:127.0.0.1/32\nip:::1/128\n"
+      ) "[dns:localhost][dns:test][ip:127.0.0.1/32][ip:::1/128] but "
+      expect (bound "dns:local\n") "[dns:local] but [ip:0.0.0.0/0][ip:::/0]"
+      expect (bound "") " but "
+      expect (bound "ip:10.0.0.0/8\n") "[ip:10.0.0.0/8] but "
+      expect (bound "dns:local\nip:nowhere/8\n") "[dns:local] but "
+      expect (
+        bound "dns:local\nip:10.0.0.0/x\n"
+      ) "[dns:local] but [ip:0.0.0.0/0][ip:::/0]"
+      expect (
+        bound "dns:local\nip:10.0.0.0\nmail:x\n"
+      ) "[dns:local] but [ip:0.0.0.0/0][ip:::/0]"
+      expect (
+        bound "dns:local\nip:10.0.0.0/300\n"
+      ) "[dns:local] but [ip:0.0.0.0/0][ip:::/0]"
+      expect (
+        bound "dns:local\nip:10.0.0.0/256\n"
+      ) "[dns:local] but [ip:0.0.0.0/0][ip:::/0]"
+      expect (bound "dns:local\nip:10.0.0.0/255\n") "[dns:local] but "
+      expect (
+        bound "ip:10.0.0.0/33\nip:10.0.0.0/32\nip:::/129\nip:::/128\nip:1.2.3.4/256\n"
+      ) "[ip:10.0.0.0/32][ip:::/128] but "
+    with it "writes the subtrees for OpenSSL"
+      expect (
+        extension "dns:localhost\nip:127.0.0.1/32\nip:::1/128\n"
+      ) "critical,permitted;DNS:localhost,permitted;IP:127.0.0.1/255.255.255.255,permitted;IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      expect (
+        extension "dns:local\n"
+      ) "critical,permitted;DNS:local,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"
+      expect (extension "") "none"
+      expect (
+        extension "ip:10.1.0.0/9\nip:fd00::/40\n"
+      ) "critical,permitted;IP:10.1.0.0/255.128.0.0,permitted;IP:fd00::/ffff:ffff:ff00::"
+      expect (
+        extension "dns:local,permitted;DNS:com\n"
+      ) "cannot write local,permitted;DNS:com"
+      expect (extension "dns:\n") "cannot write "
+    with it "takes only small letters, digits, dots and hyphens for a subtree"
+      expect (yes (terms.is_plain "fix-cart.shop0.localhost9")) "yes"
+      expect (yes (terms.is_plain "az"))   "yes"
+      expect (yes (terms.is_plain ""))     "no"
+      expect (yes (terms.is_plain "Shop")) "no"
+      expect (yes (terms.is_plain "a,b"))  "no"
+      expect (yes (terms.is_plain "a/b"))  "no"
+      expect (yes (terms.is_plain "a:b"))  "no"
+      expect (yes (terms.is_plain "a`b"))  "no"
+      expect (yes (terms.is_plain "a{b"))  "no"
+      expect (yes (terms.is_plain "a b"))  "no"
+    with it "makes a mask of as many ones as the prefix"
+      expect
+        "${terms.ones 0} ${terms.ones 1} ${terms.ones 8} ${terms.ones 31} ${terms.ones 32} ${terms.ones 33}"
+        "0 2147483648 4278190080 4294967294 4294967295 4294967295"
+      expect (address.text (terms.mask (v4 0) 24)) "255.255.255.0"
+      expect (address.text (terms.mask (v6 (0, 0, 0, 0)) 1)) "8000::"
+      expect (
+        address.text (terms.mask (v6 (0, 0, 0, 0)) 65)
+      ) "ffff:ffff:ffff:ffff:8000::"
+      expect (address.text (terms.mask (v6 (0, 0, 0, 0)) 32)) "ffff:ffff::"
+      expect (
+        address.text (terms.mask (v6 (0, 0, 0, 0)) 128)
+      ) "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      expect (address.text (terms.mask (v4 0) 0)) "0.0.0.0"
+      expect (address.text (terms.mask (v6 (0, 0, 0, 0)) 33)) "ffff:ffff:8000::"
+      expect (address.text (terms.mask (v6 (0, 0, 0, 0)) 64)) "ffff:ffff:ffff:ffff::"
+      expect (
+        address.text (terms.mask (v6 (0, 0, 0, 0)) 97)
+      ) "ffff:ffff:ffff:ffff:ffff:ffff:8000:0"
+    with it "writes the extensions of an authority and of a leaf"
+      expect (terms.ca_basic 1) "critical,CA:TRUE,pathlen:1"
+      expect (terms.ca_basic 0) "critical,CA:TRUE,pathlen:0"
+      expect
+        "${terms.ca_usage} ${terms.leaf_usage} ${terms.server_only} ${terms.key_identifier}"
+        "critical,keyCertSign,cRLSign critical,digitalSignature serverAuth hash"
+    with it "tells an address from a name"
+      expect (kind "main.shop.localhost") "name"
+      expect (kind "127.0.0.1")   "address"
+      expect (kind "::1")         "address"
+      expect (kind "*.localhost") "name"
+      expect (kind "shop.localhost,DNS:example.com") "name"
+      expect (kind "caf\u{e9}.localhost") "neither"
+      expect (kind "") "name"
+      expect (kind "shop localhost")      "neither"
+      expect (kind "shop\tlocalhost")     "neither"
+      expect (kind "shop\u{7f}localhost") "neither"
+      expect (kind "Shop_1.localhost")    "name"

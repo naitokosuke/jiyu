@@ -1,0 +1,213 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u16, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(address, v4, v6),
+  num.u16, num.u32, slice, text, text.ascii,
+)
+
+let {pub} root_file : str := "root.pem"
+
+let {pub} intermediate_file : str := "intermediate.pem"
+
+let {pub} intermediate_key_file : str := "intermediate.key"
+
+let {pub} intermediate_enclave_file : str := "intermediate.enclave"
+
+let {pub} permitted_file : str := "permitted"
+
+let {pub} lock_file : str := "lock"
+
+let {pub} root_name : str := "jiyu Local Root CA"
+
+let {pub} network_root_name : str := "jiyu Network Root CA"
+
+let {pub} browser_root_name : str := "jiyu Browser Root CA"
+
+let {pub} intermediate_name : str := "jiyu Local Intermediate CA"
+
+let {pub} organization : str := "jiyu"
+
+let {pub} ca_lifetime : u64 := 315360000
+
+let {pub} leaf_lifetime : u64 := 604800
+
+let {pub} backdated : u64 := 3600
+
+let {pub} renew_before : u64 := 3600
+
+let {pub} common_name_limit : u32 := 64
+
+let {pub} still_good : u64 -> u64 -> u64 -> bool :=
+  | not_before not_after now ->
+    decide_bool ((not_before ≤ now) ∧ (now + renew_before < not_after))
+
+let {pub} permitted_list : ref (list string) -> string / alloc, fail oom :=
+  | tlds -> "${list.look line "" tlds}ip:127.0.0.1/32\nip:::1/128\n"
+
+let line : string -> ref string -> string / alloc, fail oom :=
+  | so_far tld -> "${so_far}dns:${tld}\n"
+
+let {pub} network_list : str := "dns:local\n"
+
+let {pub} listed : ref (list string) -> string / alloc, fail oom :=
+  | nil -> ""
+  | (cons (first, rest)) -> gathered "${first}" rest
+
+let gathered : string -> ref (list string) -> string / alloc, fail oom :=
+  | so_far nil                 -> so_far
+  | so_far (cons (last, nil))  -> "${so_far} and ${last}"
+  | so_far (cons (next, rest)) -> gathered "${so_far}, ${next}" rest
+
+let {pub} permitted_scope : ref (list string) -> string / alloc, fail oom :=
+  | nil  -> "the loopback addresses"
+  | tlds -> (
+    let names := list.reverse (list.look dotted nil tlds);
+    "names under ${listed (ref names)} and for the loopback addresses"
+  )
+
+let dotted : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far tld -> cons (".${tld}", so_far)
+
+let {pub} subtree := (
+  | dns string
+  | net (address, u32)
+)
+
+let {pub} bounds := (
+  permitted : list subtree,
+  excluded  : list subtree,
+)
+
+let reading := (
+  found     : list subtree,
+  addresses : bool,
+)
+
+let {pub} constraints_for : str -> bounds / alloc, fail oom :=
+  | permitted -> (
+    let read := text.lines entry (reading (found := nil, addresses := false)) permitted;
+    let excluded := shut read;
+    bounds (permitted := list.reverse read.found, excluded := excluded)
+  )
+
+let unspecified : address := v6 (0, 0, 0, 0)
+
+let shut : ref reading -> list subtree / alloc, fail oom :=
+  | it -> match (ref it.found, it.addresses) with
+    | (nil, _)  -> nil
+    | (_, true) -> nil
+    | _         -> cons (net (v4 0, 0), cons (net (unspecified, 0), nil))
+
+let entry : reading -> str -> reading / alloc, fail oom :=
+  | so_far line -> match (text.drop_start "dns:" line, text.drop_start "ip:" line) with
+    | (some name, _)    ->
+      reading (
+        found     := cons (dns "${name}", so_far.found),
+        addresses := so_far.addresses,
+      )
+    | (none, some cidr) -> match text.cut "/" cidr with
+      | some (written, prefix) -> match u16.parse prefix with
+        | ok size when size < 256 ->
+          reading (found := with_net written (u32 size) so_far.found, addresses := true)
+        | _                       -> so_far
+      | none -> so_far
+    | (none, none) -> so_far
+
+let with_net : str -> u32 -> list subtree -> list subtree / alloc, fail oom :=
+  | written size found ->
+    match with (attempt address.problem) (address.parse written) with
+      | ok at when fitting at size -> cons (net (at, size), found)
+      | _                          -> found
+
+let fitting : address -> u32 -> bool :=
+  | (v4 _) size -> decide_bool (size ≤ 32)
+  | (v6 _) size -> decide_bool (size ≤ 128)
+
+let every : u32 := 4294967295
+
+let {pub} ones : u32 -> u32 :=
+  | size when size < 32 -> every - (every >> size)
+  | _                   -> every
+
+let part : u32 -> u32 -> u32 :=
+  | size skipped -> ones (size - u32.least size skipped)
+
+let {pub} mask : address -> u32 -> address :=
+  | (v4 _) size -> v4 (ones size)
+  | (v6 _) size -> v6 (part size 0, part size 32, part size 64, part size 96)
+
+let {pub} written := (
+  | unconstrained
+  | constrained string
+  | unwritable  string
+)
+
+let {pub} constraint_text : ref bounds -> written / alloc, fail oom :=
+  | it -> match ref it.permitted with
+    | nil -> unconstrained
+    | _   ->
+      list.look (shown "excluded") (
+        list.look (shown "permitted") (constrained "critical") (ref it.permitted)
+      ) (ref it.excluded)
+
+let shown : str -> written -> ref subtree -> written / alloc, fail oom :=
+  | side (constrained so_far) (dns name) -> match is_plain (string.view name) with
+    | true  -> constrained "${so_far},${side};DNS:${name}"
+    | false -> unwritable "${name}"
+  | side (constrained so_far) (net (at, size)) ->
+    constrained "${so_far},${side};IP:${address.text at}/${address.text (mask at size)}"
+  | _ other _ -> other
+
+let {pub} is_plain : str -> bool :=
+  | ""   -> false
+  | name -> slice.all plain (str.bytes name)
+
+let plain : ref u8 -> bool :=
+  | c -> match (u8 c, ascii.class_of (u8 c)) with
+    | (_, ascii.lower_letter) -> true
+    | (_, ascii.digit)        -> true
+    | (45, _)                 -> true
+    | (46, _)                 -> true
+    | _                       -> false
+
+let {pub} ca_basic : u32 -> string / alloc, fail oom :=
+  | path_len -> "critical,CA:TRUE,pathlen:${path_len}"
+
+let {pub} ca_usage : str := "critical,keyCertSign,cRLSign"
+
+let {pub} leaf_usage : str := "critical,digitalSignature"
+
+let {pub} server_only : str := "serverAuth"
+
+let {pub} key_identifier : str := "hash"
+
+let {pub} alternative := (
+  | host_name
+  | host_address
+  | unnameable
+)
+
+let {pub} alternative_of : str -> alternative :=
+  | host -> match with (attempt address.problem) (address.parse host) with
+    | ok _  -> host_address
+    | err _ -> match slice.all printed (str.bytes host) with
+      | true  -> host_name
+      | false -> unnameable
+
+let printed : ref u8 -> bool :=
+  | c -> match ascii.class_of (u8 c) with
+    | ascii.beyond  -> false
+    | ascii.control -> false
+    | ascii.blank   -> false
+    | _             -> true

@@ -1,0 +1,7 @@
+let env.std.build.(lib, package)
+
+let terms     := lib (name := "terms")
+
+let scope     := lib (name := "scope", deps := [terms])
+
+let {pub} pki := package (targets := [terms, scope],)

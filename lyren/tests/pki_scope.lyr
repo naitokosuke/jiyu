@@ -1,0 +1,286 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(pki.scope, pki.scope.(facts))
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(v4, v6),
+  testing.(expect, it, suite),
+  text,
+)
+
+let one : str -> list string / alloc, fail oom :=
+  | name -> cons ("${name}", nil)
+
+let two : str -> str -> list string / alloc, fail oom :=
+  | first second -> cons ("${first}", one second)
+
+let yes : bool -> string / alloc, fail oom :=
+  | true  -> "yes"
+  | false -> "no"
+
+let v4_loopback : str := "ip:7f000001ffffffff\n"
+
+let v6_loopback :
+  str := "ip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+
+let reading : str -> string / alloc, fail oom :=
+  | permitted -> match scope.scope_of permitted with
+    | ok it   -> scope.said (ref it)
+    | err why -> "refused: ${why}"
+
+let loopback_only : str -> string / alloc, fail oom :=
+  | permitted -> match scope.scope_of permitted with
+    | ok it -> yes (scope.is_loopback_only (ref it))
+    | err _ -> "refused"
+
+let exactly : list string -> str -> string / alloc, fail oom :=
+  | wanted permitted -> match scope.scope_of permitted with
+    | ok it -> yes (scope.is_exactly (ref wanted) (ref it))
+    | err _ -> "refused"
+
+let names : str -> string / alloc, fail oom :=
+  | permitted -> match scope.scope_of permitted with
+    | ok it -> (
+      let found := scope.tlds (ref it);
+      "[${text.join "," (ref found)}]"
+    )
+    | err _ -> "refused"
+
+let net : str -> string / alloc, fail oom :=
+  | hex -> match scope.subnet hex with
+    | ok it   -> it
+    | err why -> "refused: ${why}"
+
+let root : (str, str, bool, str, bool, bool, str) -> facts / alloc, fail oom :=
+  | (name, organization, self_issued, algorithm, self_signed, authority, permitted) ->
+    facts (
+      common_names  := "${name}",
+      organizations := "${organization}",
+      self_issued   := self_issued,
+      algorithm     := "${algorithm}",
+      self_signed   := self_signed,
+      authority     := authority,
+      permitted     := "${permitted}",
+    )
+
+let checked : list string -> facts -> string / alloc, fail oom :=
+  | wanted it -> match scope.check (ref wanted) (ref it) with
+    | ok held -> "fine: ${scope.said (ref held)}"
+    | err why -> why
+
+let local :
+  str :=
+  "dns:localhost\nip:7f000001ffffffff\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+
+let jiyus : str -> facts / alloc, fail oom :=
+  | permitted ->
+    root (
+      "jiyu Local Root CA\n",
+      "jiyu\n",
+      true,
+      "ecdsa-with-SHA256",
+      true,
+      true,
+      permitted,
+    )
+
+let named : (str, str) -> facts / alloc, fail oom :=
+  | (name, organization) ->
+    root (name, organization, true, "ecdsa-with-SHA256", true, true, local)
+
+let made : (bool, str, bool, bool, str) -> string / alloc, fail oom :=
+  | (self_issued, algorithm, self_signed, authority, permitted) ->
+    checked (one "localhost") (
+      root (
+        "jiyu Local Root CA\n",
+        "jiyu\n",
+        self_issued,
+        algorithm,
+        self_signed,
+        authority,
+        permitted,
+      )
+    )
+
+let both :
+  str :=
+  "dns:test\ndns:localhost\nip:7f000001ffffffff\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+
+let wider :
+  str :=
+  "dns:localhost\nip:7f000000ff000000\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+
+let main :=
+  | () -> with suite
+    with it "reads subnets from address and mask bytes"
+      expect (net "7f000001ffffffff") "127.0.0.1/32"
+      expect (net "7f000000ff000000") "127.0.0.0/8"
+      expect (net "0000000000000000") "0.0.0.0/0"
+      expect (net "c0a80100ffffff80") "192.168.1.0/25"
+      expect (net "0a090000ffff0000") "10.9.0.0/16"
+      expect (
+        net "00000000000000000000000000000001ffffffffffffffffffffffffffffffff"
+      ) "::1/128"
+      expect (
+        net "fd000000000000000000000000000000ff000000000000000000000000000000"
+      ) "fd00::/8"
+      expect (
+        net "20010db8000000010000000000000000ffffffffffffffff8000000000000000"
+      ) "2001:db8:0:1::/65"
+      expect (
+        net "0000000000000000000000000000000000000000000000000000000000000000"
+      ) "::/0"
+    with it "refuses subnets that are not four or sixteen bytes"
+      expect (
+        net ""
+      ) "refused: the root's name constraints hold an IP subtree of 0 bytes"
+      expect (
+        net "7f0000"
+      ) "refused: the root's name constraints hold an IP subtree of 3 bytes"
+      expect (
+        net "7f000001ffffffff00"
+      ) "refused: the root's name constraints hold an IP subtree of 9 bytes"
+      expect (
+        net "7f000001fffffff"
+      ) "refused: the root's name constraints cannot be read"
+      expect (
+        net "7g000001ffffffff"
+      ) "refused: the root's name constraints cannot be read"
+      expect (
+        net "7f00000/ffffffff"
+      ) "refused: the root's name constraints cannot be read"
+      expect (
+        net "7f00000:ffffffff"
+      ) "refused: the root's name constraints cannot be read"
+      expect (
+        net "7f00000`ffffffff"
+      ) "refused: the root's name constraints cannot be read"
+      expect (
+        net "7F000001ffffffff"
+      ) "refused: the root's name constraints cannot be read"
+    with it "says what a scope allows"
+      expect (reading "")    "any name and for any IP address"
+      expect (reading local) "names under .localhost and for the loopback addresses"
+      expect (
+        reading both
+      ) "names under .test and .localhost and for the loopback addresses"
+      expect (reading "dns:localhost\n") "names under .localhost and for any IP address"
+      expect (reading v4_loopback) "any name and for 127.0.0.1/32"
+      expect (reading wider) "names under .localhost and for 127.0.0.0/8 and ::1/128"
+      expect (
+        reading "dns:localhost\nother:4\n"
+      ) "refused: the root's name constraints permit other:4"
+      expect (
+        reading "dns:localhost\nip:7f\n"
+      ) "refused: the root's name constraints hold an IP subtree of 1 bytes"
+      expect (
+        reading "ip:7f\nother:4\n"
+      ) "refused: the root's name constraints hold an IP subtree of 1 bytes"
+    with it "lists the names only when constrained"
+      expect (names "")    "[]"
+      expect (names local) "[localhost]"
+      expect (names both)  "[test,localhost]"
+      expect (names v4_loopback) "[]"
+    with it "knows the loopback addresses in either order"
+      expect (loopback_only local) "yes"
+      expect (
+        loopback_only
+          "ip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\nip:7f000001ffffffff\n"
+      ) "yes"
+      expect (loopback_only v4_loopback) "no"
+      expect (loopback_only v6_loopback) "no"
+      expect (loopback_only "") "no"
+      expect (loopback_only "ip:7f000001ffffffff\nip:7f000001ffffffff\n") "no"
+      expect (
+        loopback_only
+          "ip:7f000001ffffffff\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\nip:7f000001ffffffff\n"
+      ) "no"
+      expect (loopback_only wider) "no"
+    with it "matches exactly the wanted names"
+      expect (exactly (one "localhost") local) "yes"
+      expect (exactly (one "test") local) "no"
+      expect (exactly nil local) "no"
+      expect (exactly (two "localhost" "test")      local) "no"
+      expect (exactly (two "localhost" "test")      both)  "yes"
+      expect (exactly (two "test"      "localhost") both)  "yes"
+      expect (exactly (two "localhost" "localhost") both)  "no"
+      expect (exactly (one "localhost") "dns:localhost\nip:7f000001ffffffff\n") "no"
+      expect (
+        exactly
+          nil
+          "ip:7f000001ffffffff\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+      ) "yes"
+      expect (exactly nil "") "no"
+      expect (exactly (one "localhost") "dns:localhost\nip:7f\n") "refused"
+    with it "accepts jiyu's own root"
+      expect (
+        checked (one "localhost") (jiyus local)
+      ) "fine: names under .localhost and for the loopback addresses"
+      expect (
+        checked (two "localhost" "test") (jiyus both)
+      ) "fine: names under .test and .localhost and for the loopback addresses"
+    with it "refuses a root that is not jiyu's"
+      expect (
+        checked (one "localhost") (named ("Someone Else\n", "jiyu\n"))
+      ) "the root is \"Someone Else\", not jiyu's \"jiyu Local Root CA\""
+      expect (
+        checked (one "localhost") (named ("jiyu Local Root CA\n", "other\n"))
+      ) "the root is \"jiyu Local Root CA\", not jiyu's \"jiyu Local Root CA\""
+      expect (
+        checked (one "localhost") (
+          named ("jiyu Local Root CA\njiyu Local Root CA\n", "jiyu\n")
+        )
+      ) "the root is \"jiyu Local Root CA\njiyu Local Root CA\", not jiyu's \"jiyu Local Root CA\""
+      expect (
+        checked (one "localhost") (named ("", "jiyu\n"))
+      ) "the root is \"\", not jiyu's \"jiyu Local Root CA\""
+    with it "refuses a root made another way, first reason first"
+      expect (
+        made (false, "ecdsa-with-SHA256", true, true, local)
+      ) "the root is not self-issued"
+      expect (
+        made (true, "ecdsa-with-SHA384", true, true, local)
+      ) "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots"
+      expect (
+        made (true, "ecdsa-with-SHA256", false, true, local)
+      ) "the root is not signed by its own key"
+      expect (
+        made (true, "ecdsa-with-SHA256", true, false, local)
+      ) "the root is not a CA certificate"
+      expect (
+        made (false, "rsa", false, false, "other:4\n")
+      ) "the root is not self-issued"
+      expect (
+        made (true, "rsa", false, false, "other:4\n")
+      ) "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots"
+      expect (
+        made (true, "ecdsa-with-SHA256", false, false, "other:4\n")
+      ) "the root is not signed by its own key"
+      expect (
+        made (true, "ecdsa-with-SHA256", true, false, "other:4\n")
+      ) "the root is not a CA certificate"
+      expect (
+        made (true, "ecdsa-with-SHA256", true, true, "other:4\n")
+      ) "the root's name constraints permit other:4"
+    with it "refuses a root that vouches for more or less than asked"
+      expect (
+        checked (one "localhost") (jiyus "")
+      ) "the root can vouch for any name and for any IP address, not only for names under .localhost and for the loopback addresses"
+      expect (
+        checked (one "test") (jiyus local)
+      ) "the root can vouch for names under .localhost and for the loopback addresses, not only for names under .test and for the loopback addresses"
+      expect (
+        checked (one "localhost") (jiyus wider)
+      ) "the root can vouch for names under .localhost and for 127.0.0.0/8 and ::1/128, not only for names under .localhost and for the loopback addresses"
+      expect (
+        checked nil (jiyus local)
+      ) "the root can vouch for names under .localhost and for the loopback addresses, not only for the loopback addresses"
