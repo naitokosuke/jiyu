@@ -1,0 +1,185 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, mut, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.judge,
+  core.judge.(exclusion, facts, range),
+  core.proxy,
+  core.server.(server_id),
+)
+let env.std.(
+  cmp,
+  cmp.(ordering),
+  list,
+  list.(cons, list, nil),
+  net.address.(address, v4, v6),
+)
+
+let {pub} socket := (
+  pid          : u32,
+  process_name : string,
+  executable   : string,
+  host         : address,
+  port         : u16,
+)
+
+let {pub} process := (
+  pid        : u32,
+  uid        : option u32,
+  started_at : option u64,
+  cwd        : option string,
+)
+
+let {pub} reservation := (
+  port    : u16,
+  project : string,
+)
+
+let {pub} scene := (
+  sockets   : list socket,
+  processes : list process,
+  own_pid   : u32,
+  own_uid   : u32,
+  held      : list reservation,
+)
+
+let {pub} candidate := (
+  id           : server_id,
+  process_name : string,
+  executable   : string,
+  hosts        : list address,
+  cwd          : option string,
+  started_at   : option u64,
+)
+
+let {pub} sorted := (
+  servers  : list candidate,
+  excluded : list (candidate, exclusion),
+)
+
+let {pub} connect_address : ref candidate -> option address :=
+  | it -> proxy.connect_address it.hosts
+
+let seen := (candidate, option u32)
+
+let {pub} sort : range -> ref scene -> sorted / alloc, fail oom :=
+  | picked it -> (
+    let grouped := list.sort by_id (list.look (joined it) nil it.sockets);
+    let (servers, excluded) := list.fold (placed picked it) (nil, nil) grouped;
+    sorted (servers := list.reverse servers, excluded := list.reverse excluded)
+  )
+
+let by_pid : ref server_id -> ref server_id -> ordering :=
+  | one other -> cmp.ord_u32.compare one.pid other.pid
+
+let by_port : ref server_id -> ref server_id -> ordering :=
+  | one other -> cmp.ord_u16.compare one.port other.port
+
+let by_id : ref seen -> ref seen -> ordering :=
+  | (one, _) (other, _) -> cmp.then by_port by_pid one.id other.id
+
+let joined : ref scene -> list seen -> ref socket -> list seen / alloc, fail oom :=
+  | it so_far heard ->
+    match (answers_for_held it heard, process_of heard.pid it.processes) with
+      | (false, some runs) -> match list.any (is_of heard) so_far with
+        | true  -> list.map (also_at heard) so_far
+        | false -> cons ((fresh heard runs, runs.uid), so_far)
+      | _                  -> so_far
+
+let answers_for_held : ref scene -> ref socket -> bool :=
+  | it heard when heard.pid = it.own_pid -> match project_on heard.port it.held with
+    | some _ -> true
+    | none   -> false
+  | _ _ -> false
+
+let project_on : u16 -> ref {r} (list reservation) -> option (ref {r} string) :=
+  | _ nil -> none
+  | port (cons (first, later)) -> match decide_bool (first.port = port) with
+    | true  -> some first.project
+    | false -> project_on port later
+
+let process_of : u32 -> ref {r} (list process) -> option (ref {r} process) :=
+  | _ nil -> none
+  | pid (cons (first, later)) -> match decide_bool (first.pid = pid) with
+    | true  -> some first
+    | false -> process_of pid later
+
+let is_of : ref socket -> ref seen -> bool :=
+  | heard (found, _) -> is_at heard found
+
+let is_at : ref socket -> ref candidate -> bool :=
+  | heard found ->
+    decide_bool ((heard.pid = found.id.pid) ∧ (heard.port = found.id.port))
+
+let fresh : ref socket -> ref process -> candidate / alloc, fail oom :=
+  | heard runs ->
+    candidate (
+      id           := server_id (pid := heard.pid, port := heard.port),
+      process_name := "${heard.process_name}",
+      executable   := "${heard.executable}",
+      hosts        := cons (heard.host, nil),
+      cwd          := copied runs.cwd,
+      started_at   := runs.started_at,
+    )
+
+let copied : ref (option string) -> option string / alloc, fail oom :=
+  | some written -> some "${written}"
+  | none         -> none
+
+let also_at : ref socket -> seen -> seen / alloc, fail oom :=
+  | heard (found, uid) ->
+    match (is_at heard found, list.any (is_host heard.host) found.hosts) with
+      | (true, false) -> (
+        let next := mut found;
+        next.hosts := list.append (cons (heard.host, nil)) next.hosts;
+        (next, uid)
+      )
+      | _             -> (found, uid)
+
+let is_host : address -> ref address -> bool :=
+  | (v4 one) (v4 other) -> decide_bool (one = other)
+  | (v6 (a, b, c, d)) (v6 (e, f, g, h)) ->
+    decide_bool ((a = e) ∧ (b = f) ∧ (c = g) ∧ (d = h))
+  | _ _ -> false
+
+let sorting := (list candidate, list (candidate, exclusion))
+
+let placed : range -> ref scene -> sorting -> seen -> sorting / alloc, fail oom :=
+  | picked it (servers, excluded) (found, uid) -> (
+    let known := facts_of it uid found;
+    match judge.judge picked known with
+      | judge.excluded why -> (servers, cons ((found, why), excluded))
+      | _                  -> (cons (found, servers), excluded)
+  )
+
+let facts_of : ref scene -> option u32 -> ref candidate -> facts / alloc, fail oom :=
+  | it uid found ->
+    facts (
+      is_own_process := decide_bool (found.id.pid = it.own_pid),
+      is_own_user    := is_user it.own_uid uid,
+      cwd_known      := is_known found.cwd,
+      process_name   := "${found.process_name}",
+      port           := found.id.port,
+      reserved_for   := copied_project (project_on found.id.port it.held),
+      tied           := false,
+      ignored_by     := none,
+      started        := none,
+    )
+
+let is_user : u32 -> option u32 -> bool :=
+  | own (some uid) -> decide_bool (uid = own)
+  | _ none         -> false
+
+let is_known : ref (option string) -> bool :=
+  | some _ -> true
+  | none   -> false
+
+let copied_project : option (ref string) -> option string / alloc, fail oom :=
+  | some project -> some "${project}"
+  | none         -> none

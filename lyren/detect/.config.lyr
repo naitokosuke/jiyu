@@ -1,7 +1,13 @@
 let env.std.build.(external, lib, package)
 
+let judge        := external (package := "core", name := "judge")
+
+let proxy        := external (package := "core", name := "proxy")
+
 let server       := external (package := "core", name := "server")
 
-let settle       := lib (name := "settle", deps := [server])
+let settle       := lib (name := "settle",    deps := [server])
 
-let {pub} detect := package (targets := [settle],)
+let candidate    := lib (name := "candidate", deps := [judge, proxy, server])
+
+let {pub} detect := package (targets := [settle, candidate],)

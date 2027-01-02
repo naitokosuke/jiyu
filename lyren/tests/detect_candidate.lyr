@@ -1,0 +1,359 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, mut, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.judge, detect.candidate,
+  detect.candidate.(candidate, process, reservation, scene, socket),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(address, v4, v6),
+  testing.(expect, it, suite),
+  text,
+)
+
+let daemon : u32 := 10
+
+let me : u32 := 501
+
+let local : address := v4 0x7f000001
+
+let every : address := v4 0
+
+let local6 : address := v6 (0, 0, 0, 1)
+
+let every6 : address := v6 (0, 0, 0, 0)
+
+let quiet : () -> scene :=
+  | () ->
+    scene (
+      sockets   := nil,
+      processes := nil,
+      own_pid   := daemon,
+      own_uid   := me,
+      held      := nil
+    )
+
+let hears : u32 -> str -> address -> u16 -> scene -> scene / alloc, fail oom :=
+  | pid name host port it -> (
+    let heard := socket (
+      pid          := pid,
+      process_name := "${name}",
+      executable   := "/opt/homebrew/bin/${name}",
+      host         := host,
+      port         := port,
+    );
+    let next := mut it;
+    next.sockets := list.append (cons (heard, nil)) next.sockets;
+    next
+  )
+
+let runs : u32 -> scene -> scene / alloc, fail oom :=
+  | pid it -> known pid (some me) (some "/src/shop") 1 it
+
+let known :
+  u32 -> option u32 -> option string -> u64 -> scene -> scene / alloc, fail oom :=
+  | pid uid cwd since it -> (
+    let found := process (pid := pid, uid := uid, started_at := some since, cwd := cwd);
+    let next  := mut it;
+    next.processes := cons (found, next.processes);
+    next
+  )
+
+let holds : u16 -> str -> scene -> scene / alloc, fail oom :=
+  | port project it -> (
+    let next := mut it;
+    next.held := cons (reservation (port := port, project := "${project}"), next.held);
+    next
+  )
+
+let shown : scene -> string / alloc, fail oom :=
+  | it -> (
+    let found := candidate.sort judge.macos_ephemeral it;
+    "${text.join " " (list.reverse (list.look server nil found.servers))} | ${text.join ", " (list.reverse (list.look left_out nil found.excluded))}"
+  )
+
+let server : list string -> ref candidate -> list string / alloc, fail oom :=
+  | so_far it -> cons ("${it.id.pid}:${it.id.port}", so_far)
+
+let left_out :
+  list string -> ref (candidate, judge.exclusion) -> list string / alloc, fail oom :=
+  | so_far (it, why) -> cons ("${it.id.pid}:${it.id.port} ${tag why}", so_far)
+
+let tag : ref judge.exclusion -> string / alloc, fail oom :=
+  | judge.own_process        -> "own"
+  | judge.other_user         -> "other user"
+  | judge.docker             -> "docker"
+  | judge.known_service name -> "service ${name}"
+  | judge.debugger _         -> "debugger"
+  | judge.unknown_directory  -> "no directory"
+  | judge.on_reserved_port project -> "held for ${project}"
+  | _                              -> "other"
+
+let reached : scene -> string / alloc, fail oom :=
+  | it -> (
+    let found := candidate.sort judge.macos_ephemeral it;
+    text.join ", " (list.reverse (list.look reach nil found.servers))
+  )
+
+let reach : list string -> ref candidate -> list string / alloc, fail oom :=
+  | so_far it -> match candidate.connect_address it with
+    | some host -> cons ("${list.size it.hosts} at ${address.text host}", so_far)
+    | none      -> cons ("nowhere", so_far)
+
+let carried : scene -> string / alloc, fail oom :=
+  | it -> (
+    let found := candidate.sort judge.macos_ephemeral it;
+    text.join ", " (list.reverse (list.look whole nil found.servers))
+  )
+
+let whole : list string -> ref candidate -> list string / alloc, fail oom :=
+  | so_far it ->
+    cons (
+      "${it.id.pid}:${it.id.port} ${it.process_name} ${it.executable} in ${place it.cwd} since ${start it.started_at}",
+      so_far
+    )
+
+let place : ref (option string) -> str :=
+  | some dir -> string.view dir
+  | none     -> "nowhere"
+
+let start : option u64 -> u64 :=
+  | some since -> since
+  | none       -> 0
+
+let main :=
+  | () -> with suite
+    with it "excludes a listener on a held port before anything connects to it"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" every 3000
+            |> runs 1
+            |> holds 3000 "shop"
+        )
+      ) " | 1:3000 held for shop"
+    with it "does not list the own listener of the daemon on a held port beside it"
+      expect (
+        shown (
+          quiet ()
+            |> hears daemon "jiyu" local 3000
+            |> hears daemon "jiyu" local6 3000
+            |> hears daemon "jiyu" local 443
+            |> runs daemon
+            |> holds 3000 "shop"
+        )
+      ) " | 10:443 own"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" local 3000
+            |> runs 1
+            |> holds 8080 "shop"
+        )
+      ) "1:3000 | "
+    with it "takes dual stack listeners for one server"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" every 5173
+            |> hears 1 "node" every6 5173
+            |> runs 1
+        )
+      ) "1:5173 | "
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" every 5173
+            |> hears 1 "node" every6 5173
+            |> runs 1
+        )
+      ) "2 at 127.0.0.1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local 5173
+            |> hears 1 "node" local 5173
+            |> runs 1
+        )
+      ) "1 at 127.0.0.1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 5173
+            |> hears 1 "node" every6 5173
+            |> runs 1
+        )
+      ) "2 at ::1"
+    with it "gives a dev server started with a debugger one url for the application"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" local 5173
+            |> hears 1 "node" local 9229
+            |> runs 1
+        )
+      ) "1:5173 | 1:9229 debugger"
+    with it "reaches listeners on ipv6 alone over the ipv6 loopback"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> runs 1
+        )
+      ) "1 at ::1"
+    with it "excludes the daemon, other users, docker and known services"
+      expect (
+        shown (
+          quiet ()
+            |> hears daemon "jiyu" local 443
+            |> hears 2 "node" local 3001
+            |> hears 3 "com.docker.backend" every 8080
+            |> hears 4 "redis-server" local 6380
+            |> hears 5 "node" local 5432
+            |> hears 6 "node" local 5173
+            |> runs daemon
+            |> known 2 (some 0) (some "/src/shop") 1
+            |> runs 3
+            |> runs 4
+            |> runs 5
+            |> runs 6
+        )
+      ) "6:5173 | 2:3001 other user, 3:8080 docker, 4:6380 service redis-server, 5:5432 service postgres, 10:443 own"
+    with it "leaves a beam process to what started it"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "beam.smp" local 4000
+            |> runs 1
+        )
+      ) "1:4000 | "
+    with it "excludes the own ports of rabbitmq whatever the process is called"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "beam.smp" local 5672
+            |> hears 2 "beam.smp" local 15672
+            |> hears 3 "beam.smp" local 25672
+            |> hears 4 "beam.smp" local 4369
+            |> runs 1
+            |> runs 2
+            |> runs 3
+            |> runs 4
+        )
+      ) " | 1:5672 service rabbitmq, 2:15672 service rabbitmq management, 3:25672 service rabbitmq distribution, 4:4369 service epmd"
+    with it "no longer excludes a process for where it runs from"
+      expect (
+        shown (
+          quiet ()
+            |> hears 737 "ControlCenter" every 7000
+            |> hears 2000 "node" local 5173
+            |> known 737 (some me) (some "/") 1
+            |> known 2000 (some me) (some "/Users/a/src/shop") 1
+        )
+      ) "737:7000 2000:5173 | "
+    with it "excludes a process whose owner or directory cannot be read"
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" local 3000
+            |> hears 2 "node" local 3001
+            |> known 1 none (some "/src/shop") 1
+            |> known 2 (some me) none 1
+        )
+      ) " | 1:3000 other user, 2:3001 no directory"
+    with it "carries what the socket and the process say about a candidate"
+      expect (
+        carried (
+          quiet ()
+            |> hears 1 "node" local 5173
+            |> known 1 (some me) (some "/Users/a/src/shop") 1700000000123456
+        )
+      ) "1:5173 node /opt/homebrew/bin/node in /Users/a/src/shop since 1700000000123456"
+    with it "takes two processes on one port for two candidates"
+      expect (
+        shown (
+          quiet ()
+            |> hears 2 "node" local 3000
+            |> hears 1 "node" local 3000
+            |> runs 1
+            |> runs 2
+        )
+      ) "1:3000 2:3000 | "
+      expect (
+        shown (
+          quiet ()
+            |> hears 1 "node" local 3001
+            |> hears 1 "node" local 3000
+            |> runs 1
+        )
+      ) "1:3000 1:3001 | "
+    with it "drops exited processes"
+      expect (shown (quiet () |> hears 7 "node" local 3000)) " | "
+      expect (
+        shown (
+          quiet ()
+            |> hears 7 "node" local 3000
+            |> runs 8
+        )
+      ) " | "
+    with it "gathers the addresses of each server apart and each of them once"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local 3000
+            |> hears 1 "node" every 3001
+            |> hears 2 "node" every6 3000
+            |> runs 1
+            |> runs 2
+        )
+      ) "1 at 127.0.0.1, 1 at 127.0.0.1, 1 at ::1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> hears 1 "node" local6 3000
+            |> runs 1
+        )
+      ) "1 at ::1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> hears 1 "node" (v6 (1, 0, 0, 1)) 3000
+            |> runs 1
+        )
+      ) "2 at ::1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> hears 1 "node" (v6 (0, 1, 0, 1)) 3000
+            |> runs 1
+        )
+      ) "2 at ::1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> hears 1 "node" (v6 (0, 0, 1, 1)) 3000
+            |> runs 1
+        )
+      ) "2 at ::1"
+      expect (
+        reached (
+          quiet ()
+            |> hears 1 "node" local6 3000
+            |> hears 1 "node" every6 3000
+            |> hears 1 "node" local 3000
+            |> runs 1
+        )
+      ) "3 at 127.0.0.1"
