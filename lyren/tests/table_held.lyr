@@ -1,0 +1,343 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(base_name, checkout, git, host, name),
+  core.table.(
+    assign, assign_sparing, capacity, copy_key, create, default_limit, empty, for_run,
+    forget_ended, from_records, full, full_reason, get, held_by, holders, invariant,
+    is_empty, key, look, look_kept, nth, on_port, place, process, reclaim, record,
+    rekey, release, remember_run, reserve, reserve_sparing, same_key, same_process,
+    set_device, size, stop, stop_all, table, taking, took
+  ),
+  core.tld.(localhost),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "takes all matching keys back at once"
+      expect (
+        reclaimed (three_rows ())
+      ) "took a.shop.localhost api.a.shop.localhost, left b.shop.localhost running@1"
+    with it "finds a name again by any process that holds it"
+      expect (holder_of 8519 8100 (reloaded ())) "main"
+      expect (holder_of 8623 8100 (reloaded ())) "main"
+      expect (holder_of 8623 8101 (reloaded ())) "nobody"
+      expect (holder_of 9    8100 (reloaded ())) "nobody"
+      expect (shown (reloaded ())) "main.shop.localhost running@2 by 8519 by 8623"
+      expect (
+        holder_of 8623 8100 (
+          release (at "main" "/src/shop" 8100) (pid 8623) (reloaded ())
+        )
+      ) "nobody"
+      expect (
+        holder_of 8519 8100 (
+          release (at "main" "/src/shop" 8100) (pid 8623) (reloaded ())
+        )
+      ) "main"
+      expect (
+        shown (release (at "main" "/src/shop" 1) (pid 8623) (reloaded ()))
+      ) "main.shop.localhost running@2 by 8519 by 8623"
+      expect (
+        holder_of 8519 8100 (
+          after (
+            assign (at "main" "/src/shop" 8100) (base "main" none) (
+              some (process (pid := 8519, started_at := 11))
+            ) 3 (empty ())
+          )
+        )
+      ) "nobody"
+    with it "lets one process on two ports hold two names"
+      expect (holder_of 8519 5173 (two_ports ())) "main:5173"
+      expect (holder_of 8519 3000 (two_ports ())) "main:3000"
+      expect (holder_of 8519 9999 (two_ports ())) "nobody"
+      expect (
+        shown (two_ports ())
+      ) "main.shop.localhost running@1 by 8519; main-2.shop.localhost running@1 by 8519"
+    with it "forgets processes that ended"
+      expect (
+        shown (
+          forget_ended (is_pid 1) (
+            put_by 2 "main" 8100 1 (put_by 1 "main" 8100 1 (empty ()))
+          )
+        )
+      ) "main.shop.localhost running@1 by 1"
+    with it "keeps a name held for a run out of the rows that are kept"
+      expect (
+        given (
+          reserve (run_key ()) (base "main" none) "pnpm dev" 2 (
+            put "main" "/src/shop" 5173 1 (empty ())
+          )
+        )
+      ) "main-2.shop.localhost first"
+      expect (
+        shown (run_held ())
+      ) "main.shop.localhost running@1; main-2.shop.localhost stopped@2 ran pnpm dev"
+      expect (kept (run_held ())) "main.shop.localhost running@1"
+      expect (
+        given (reserve (run_key ()) (base "main" none) "pnpm start" 3 (run_held ()))
+      ) "main-2.shop.localhost again"
+      expect (
+        shown (
+          after (reserve (run_key ()) (base "main" none) "pnpm start" 3 (run_held ()))
+        )
+      ) "main.shop.localhost running@1; main-2.shop.localhost stopped@3 ran pnpm start"
+      expect (
+        given (
+          reserve_sparing (branch_is "main") (run_key ()) (
+            base "main" none
+          ) "pnpm dev" 2 (one_stopped ())
+        )
+      ) "full"
+      expect (
+        given (reserve (run_key ()) (base "main" none) "pnpm dev" 2 (one_stopped ()))
+      ) "main.shop.localhost first, took main.shop.localhost"
+      expect (
+        shown (remember_run (at "main" "/src/shop" 5174) "vite" (run_held ()))
+      ) "main.shop.localhost running@1; main-2.shop.localhost stopped@2 ran pnpm dev"
+      expect (holder_of 8100 5173 (run_held ())) "nobody"
+      expect (
+        holder_of 5 5173 (
+          after (assign (run_key ()) (base "main" none) (some (pid 5)) 1 (empty ()))
+        )
+      ) "nobody"
+    with it "records the first processes that listen for a row and no more"
+      expect (
+        shown (crowded ())
+      ) "main.shop.localhost running@10 by 1 by 2 by 3 by 4 by 5 by 6 by 7 by 8"
+      expect (holder_of 8 5173 (crowded ())) "main:5173"
+      expect (holder_of 9 5173 (crowded ())) "nobody"
+      expect (holder_of 1 3000 (crowded ())) "nobody"
+    with it "keeps a device until another is known and never makes a row with it"
+      expect (
+        shown (set_device (at "main" "/src/shop" 5173) (some 7) (one_row ()))
+      ) "main.shop.localhost running@1 on 7"
+      expect (
+        shown (
+          one_row ()
+            |> set_device (at "main" "/src/shop" 5173) (some 7)
+            |> set_device (at "main" "/src/shop" 5173) none
+        )
+      ) "main.shop.localhost running@1 on 7"
+      expect (
+        shown (
+          one_row ()
+            |> set_device (at "main" "/src/shop" 5173) (some 7)
+            |> set_device (at "main" "/src/shop" 5173) (some 9)
+        )
+      ) "main.shop.localhost running@1 on 9"
+      expect (
+        shown (set_device (at "fix" "/src/shop" 3000) (some 7) (one_row ()))
+      ) "main.shop.localhost running@1"
+    with it "moves a row to another key unless that key has a row"
+      expect (
+        holder_of 8519 3001 (
+          rekey (at "main" "/src/shop" 3000) (at "main" "/src/shop" 3001) (two_ports ())
+        )
+      ) "main:3001"
+      expect (
+        shown (
+          rekey (at "main" "/src/shop" 3000) (at "main" "/src/shop" 3001) (two_ports ())
+        )
+      ) "main.shop.localhost running@1 by 8519; main-2.shop.localhost running@1 by 8519"
+      expect (
+        holder_of 8519 3000 (
+          rekey (at "main" "/src/shop" 3000) (at "main" "/src/shop" 5173) (two_ports ())
+        )
+      ) "main:3000"
+      expect (
+        holder_of 8519 5173 (
+          rekey (at "main" "/src/shop" 3000) (at "main" "/src/shop" 5173) (two_ports ())
+        )
+      ) "main:5173"
+      expect (
+        holder_of 8519 5173 (
+          rekey (at "main" "/src/shop" 3000) (at "main" "/src/shop" 3001) (two_ports ())
+        )
+      ) "main:5173"
+    with it "stops every server at once and keeps when each was used"
+      expect (
+        shown (stop_all (two_ports ()))
+      ) "main.shop.localhost stopped@1 by 8519; main-2.shop.localhost stopped@1 by 8519"
+
+let three_rows : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put "a" "/src/shop" 0 1
+      |> after_api "a"
+      |> put "b" "/src/shop" 0 1
+
+let after_api : str -> table -> table / alloc, fail oom :=
+  | branch it ->
+    after (
+      assign (at branch "/src/shop/apps/api" 0) (base branch (some "api")) none 1 it
+    )
+
+let reclaimed : table -> string / alloc, fail oom :=
+  | it -> (
+    let (left, gone) := reclaim (branch_is "a") it;
+    "took${list.fold taken "" gone}, left ${shown left}"
+  )
+
+let taken : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} ${host localhost it.entry.name}"
+
+let reloaded : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put_by 8519 "main" 8100 1
+      |> put_by 8623 "main" 8100 1
+      |> put_by 8623 "main" 8100 2
+
+let two_ports : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put_by 8519 "main" 5173 1
+      |> put_by 8519 "main" 3000 1
+
+let holder_of : u32 -> u16 -> table -> string / alloc, fail oom :=
+  | by here it -> match held_by (pid by) here it with
+    | none -> "nobody"
+    | some found -> match (ref found.place.branch, ref found.slot) with
+      | (some branch, on_port 8100)  -> "${branch}"
+      | (some branch, on_port there) -> "${branch}:${u16 there}"
+      | _                            -> "another slot"
+
+let is_pid : u32 -> ref process -> bool :=
+  | wanted it -> same_process (pid wanted) it
+
+let run_key : () -> key / alloc, fail oom :=
+  | () ->
+    key (
+      place := place (
+        worktree := some "/src/shop",
+        branch   := some "main",
+        dir      := "/src/shop"
+      ),
+      slot := for_run (process (pid := 8100, started_at := 1789000000000000)),
+    )
+
+let run_held : () -> table / alloc, fail oom :=
+  | () ->
+    after (
+      reserve (run_key ()) (base "main" none) "pnpm dev" 2 (
+        put "main" "/src/shop" 5173 1 (empty ())
+      )
+    )
+
+let one_stopped : () -> table / alloc, fail oom :=
+  | () ->
+    create 1
+      |> put "main" "/src/shop" 5173 1
+      |> stop (at "main" "/src/shop" 5173) 1
+
+let kept : table -> string / alloc, fail oom :=
+  | it -> look_kept line "" it
+
+let crowded : () -> table / alloc, fail oom :=
+  | () -> list.fold listened (empty ()) (list.build 10 counted)
+
+let counted : u32 -> u32 :=
+  | n -> n + 1
+
+let listened : table -> u32 -> table / alloc, fail oom :=
+  | it by ->
+    after (
+      assign (at "main" "/src/shop" 5173) (base "main" none) (some (pid by)) (u64 by) it
+    )
+
+let one_row : () -> table / alloc, fail oom :=
+  | () -> put "main" "/src/shop" 5173 1 (empty ())
+
+let branch_is : str -> ref key -> bool :=
+  | wanted it -> match ref it.place.branch with
+    | some branch -> match string.view branch with
+      | found when found = wanted -> true
+      | _                         -> false
+    | none -> false
+
+let at : str -> str -> u16 -> key / alloc, fail oom :=
+  | branch dir here ->
+    key (
+      place := place (
+        worktree := some "/src/shop",
+        branch   := some "${branch}",
+        dir      := "${dir}"
+      ),
+      slot := on_port here,
+    )
+
+let base : str -> option string -> name / alloc, fail oom :=
+  | branch subdir ->
+    base_name (
+      git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := subdir,
+        )
+      )
+    )
+
+let pid : u32 -> process :=
+  | n -> process (pid := n, started_at := 10)
+
+let put : str -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | branch dir here now it ->
+    after (assign (at branch dir here) (base branch none) none now it)
+
+let put_by : u32 -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | by branch here now it ->
+    after (
+      assign (at branch "/src/shop" here) (base branch none) (some (pid by)) now it
+    )
+
+let after : taking -> table :=
+  | took (next, _) -> next
+  | full same      -> same
+
+let given : taking -> string / alloc, fail oom :=
+  | full _ -> "full"
+  | took (_, granted) ->
+    "${host localhost granted.name}${newness granted.first}${list.fold lost "" granted.reclaimed}"
+
+let newness : bool -> str :=
+  | true  -> " first"
+  | false -> " again"
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let shown : table -> string / alloc, fail oom :=
+  | it -> look line "" it
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | "" it     -> row it
+  | so_far it -> "${so_far}; ${row it}"
+
+let row : ref record -> string / alloc, fail oom :=
+  | it ->
+    "${host localhost it.entry.name} ${state it.entry.running}@${it.entry.last_used}${list.look holder "" it.entry.processes}${ran it.entry.run_command}${on it.entry.device}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let on : ref (option u64) -> string / alloc, fail oom :=
+  | some device -> " on ${u64 device}"
+  | none        -> ""

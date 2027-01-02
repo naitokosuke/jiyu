@@ -1,0 +1,512 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, mut, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.name
+let env.package.name.(name)
+let env.std.(
+  cmp,
+  cmp.(equal, flags, ordering, words),
+  list,
+  list.(cons, list, nil),
+  num.u32, num.u64,
+)
+
+let {pub} default_limit : u32 := 500
+
+let {pub} holders : u32 := 8
+
+let {pub} full_reason :
+  str :=
+  "every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row"
+
+let {pub} place := (
+  worktree : option string,
+  branch   : option string,
+  dir      : string,
+)
+
+let {pub} process := (
+  pid        : u32,
+  started_at : u64,
+)
+
+let {pub} slot := (
+  | on_port u16
+  | nth     u32
+  | for_run process
+)
+
+let {pub} key := (
+  place : place,
+  slot  : slot,
+)
+
+let {pub} entry := (
+  base        : name,
+  name        : name,
+  running     : bool,
+  last_used   : u64,
+  processes   : list process,
+  run_command : option string,
+  device      : option u64,
+)
+
+let {pub} record := (
+  key   : key,
+  entry : entry,
+)
+
+let {pub} assigned := (
+  name      : name,
+  first     : bool,
+  reclaimed : list record,
+)
+
+let {pub} table := (
+  rows  : list record,
+  limit : u32,
+)
+
+let {pub} taking := (
+  | took (table, assigned)
+  | full table
+)
+
+let {pub} create : u32 -> table :=
+  | limit -> table (rows := nil, limit := limit)
+
+let {pub} empty : () -> table :=
+  | () -> create default_limit
+
+let {pub} size : ref table -> u32 :=
+  | it -> list.size it.rows
+
+let {pub} is_empty : ref table -> bool :=
+  | it -> decide_bool (list.size it.rows = 0)
+
+let {pub} capacity : ref table -> u32 :=
+  | it -> it.limit
+
+let {pub} look : (b -> ref record -> b / e) -> b -> ref table -> b / e :=
+  | step start it -> list.look step start it.rows
+
+let {pub} look_kept : (b -> ref record -> b / e) -> b -> ref table -> b / e :=
+  | step start it -> list.look (unless_held step) start it.rows
+
+let unless_held : (b -> ref record -> b / e) -> b -> ref record -> b / e :=
+  | step so_far it -> match ref it.key.slot with
+    | for_run _ -> so_far
+    | _         -> step so_far it
+
+let {pub} records : ref table -> list record / alloc, fail oom :=
+  | it -> list.reverse (list.look snapshot nil it.rows)
+
+let snapshot : list record -> ref record -> list record / alloc, fail oom :=
+  | so_far it ->
+    cons (record (key := copy_key it.key, entry := copy_entry it.entry), so_far)
+
+let {pub} get : ref key -> ref table -> option entry / alloc, fail oom :=
+  | at it -> list.look (entry_at at) none it.rows
+
+let entry_at :
+  ref key -> option entry -> ref record -> option entry / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | at none it -> match same_key at it.key with
+    | true  -> some (copy_entry it.entry)
+    | false -> none
+
+let copy_entry : ref entry -> entry / alloc, fail oom :=
+  | it ->
+    entry (
+      base        := name.copy it.base,
+      name        := name.copy it.name,
+      running     := it.running,
+      last_used   := it.last_used,
+      processes   := list.reverse (list.look also nil it.processes),
+      run_command := copy_text   it.run_command,
+      device      := copy_device it.device,
+    )
+
+let also : list process -> ref process -> list process / alloc, fail oom :=
+  | so_far it -> cons (held it, so_far)
+
+let copy_device : ref (option u64) -> option u64 :=
+  | some device -> some (u64 device)
+  | none        -> none
+
+let keyed : ref key -> ref record -> bool :=
+  | at it -> same_key at it.key
+
+let {pub} held_by : process -> u16 -> ref table -> option key / alloc, fail oom :=
+  | by wanted it -> list.look (holding by wanted) none it.rows
+
+let holding :
+  process -> u16 -> option key -> ref record -> option key / alloc, fail oom :=
+  | _ _ (some found) _ -> some found
+  | by wanted none it  ->
+    match (listens wanted it.key.slot, holds by it.entry.processes) with
+      | (true, true) -> some (copy_key it.key)
+      | _            -> none
+
+let listens : u16 -> ref slot -> bool :=
+  | wanted (on_port here) -> decide_bool (u16 here = wanted)
+  | _ _ -> false
+
+let holds : process -> ref (list process) -> bool :=
+  | by them -> list.any (same_process by) them
+
+let {pub} same_process : process -> ref process -> bool :=
+  | one other ->
+    decide_bool (one.pid = other.pid) ∧ decide_bool (one.started_at = other.started_at)
+
+let {pub} same_key : ref key -> ref key -> bool :=
+  | one other -> same_slot one.slot other.slot ∧ same_place one.place other.place
+
+let same_slot : ref slot -> ref slot -> bool :=
+  | (on_port one) (on_port other) -> decide_bool (u16 one = u16 other)
+  | (nth     one) (nth     other) -> decide_bool (u32 one = u32 other)
+  | (for_run one) (for_run other) -> same_process (held one) other
+  | _ _ -> false
+
+let held : ref process -> process :=
+  | it -> process (pid := it.pid, started_at := it.started_at)
+
+let same_place : ref place -> ref place -> bool :=
+  | one other ->
+    decide_bool (string.view one.dir = string.view other.dir)
+      ∧ same_text one.branch other.branch
+      ∧ same_text one.worktree other.worktree
+
+let same_text : ref (option string) -> ref (option string) -> bool :=
+  | none none               -> true
+  | (some one) (some other) -> decide_bool (string.view one = string.view other)
+  | _ _ -> false
+
+let {pub} copy_key : ref key -> key / alloc, fail oom :=
+  | it ->
+    key (
+      place := place (
+        worktree := copy_text it.place.worktree,
+        branch   := copy_text it.place.branch,
+        dir      := "${it.place.dir}",
+      ),
+      slot := copy_slot it.slot,
+    )
+
+let copy_text : ref (option string) -> option string / alloc, fail oom :=
+  | some written -> some "${written}"
+  | none         -> none
+
+let copy_slot : ref slot -> slot :=
+  | on_port here -> on_port (u16 here)
+  | nth count    -> nth (u32 count)
+  | for_run by   -> for_run (held by)
+
+let {pub} assign :
+  key -> ref name -> option process -> u64 -> table -> taking / alloc, fail oom :=
+  | at base by now it -> assign_sparing never at base by now it
+
+let {pub} assign_sparing :
+  (ref key -> bool) -> key -> ref name -> option process -> u64 -> table ->
+    taking / alloc, fail oom :=
+  | spare at base by now it -> take spare at base by true now it
+
+let {pub} reserve :
+  key -> ref name -> str -> u64 -> table -> taking / alloc, fail oom :=
+  | at base command now it -> reserve_sparing never at base command now it
+
+let {pub} reserve_sparing :
+  (ref key -> bool) -> key -> ref name -> str -> u64 -> table ->
+    taking / alloc, fail oom :=
+  | spare at base command now it -> (
+    let again := copy_key at;
+    match take spare at base none false now it with
+      | full same            -> full same
+      | took (next, granted) -> took (remember_run again command next, granted)
+  )
+
+let never : ref key -> bool :=
+  | _ -> false
+
+let {pub} remember_run : ref key -> str -> table -> table / alloc, fail oom :=
+  | at command it ->
+    table (rows := list.map (run_at at command) it.rows, limit := it.limit)
+
+let run_at : ref key -> str -> record -> record / alloc, fail oom :=
+  | at command it -> match same_key at it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.entry.run_command := some "${command}";
+      changed
+    )
+
+let {pub} set_device : ref key -> option u64 -> table -> table / alloc, fail oom :=
+  | _ none it -> it
+  | at (some device) it ->
+    table (rows := list.map (device_at at device) it.rows, limit := it.limit)
+
+let device_at : ref key -> u64 -> record -> record :=
+  | at device it -> match same_key at it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.entry.device := some device;
+      changed
+    )
+
+let take :
+  (ref key -> bool) -> key -> ref name -> option process -> bool -> u64 -> table ->
+    taking / alloc, fail oom :=
+  | spare at base by running now it -> match get (ref at) (ref it) with
+    | some found -> (
+      let granted := assigned (
+        name      := name.copy found.name,
+        first     := false,
+        reclaimed := nil
+      );
+      let rows := list.map (used_at (ref at) by running now) it.rows;
+      took (table (rows := rows, limit := it.limit), granted)
+    )
+    | none -> match make_room spare it with
+      | (crowded, none) -> full crowded
+      | (roomy, some reclaimed) -> (
+        let given := unique base 1 roomy.limit roomy.rows;
+        let fresh := record (
+          key   := at,
+          entry := entry (
+            base        := name.copy base,
+            name        := name.copy given,
+            running     := running,
+            last_used   := now,
+            processes   := joined by nil,
+            run_command := none,
+            device      := none,
+          ),
+        );
+        let rows := list.append (cons (fresh, nil)) roomy.rows;
+        took (
+          table (rows := rows, limit := roomy.limit),
+          assigned (name := given, first := true, reclaimed := reclaimed)
+        )
+      )
+
+let used_at :
+  ref key -> option process -> bool -> u64 -> record -> record / alloc, fail oom :=
+  | at by running now it -> match same_key at it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.entry.running := running;
+      changed.entry.last_used := now;
+      changed.entry.processes := joined by changed.entry.processes;
+      changed
+    )
+
+let joined : option process -> list process -> list process / alloc, fail oom :=
+  | none them -> them
+  | (some by) them -> match (holds by them, room_for_holder them) with
+    | (false, true) -> list.append (cons (by, nil)) them
+    | _             -> them
+
+let room_for_holder : ref (list process) -> bool :=
+  | them when list.size them < holders -> true
+  | _                                  -> false
+
+let unique : ref name -> u32 -> u32 -> ref (list record) -> name / alloc, fail oom :=
+  | base n most rows when n < most -> (
+    let candidate := host base n;
+    match list.any (named candidate) rows with
+      | false -> candidate
+      | true  -> unique base (n + 1) most rows
+  )
+  | base n _ _ -> host base n
+
+let {pub} host : ref name -> u32 -> name / alloc, fail oom :=
+  | base 1 -> name.copy base
+  | base n -> name.with_suffix n (name.copy base)
+
+let named : ref name -> ref record -> bool :=
+  | wanted it -> name.same wanted it.entry.name
+
+let make_room :
+  (ref key -> bool) -> table -> (table, option (list record)) / alloc, fail oom :=
+  | _ it when list.size it.rows < it.limit -> (it, some nil)
+  | spare it -> match list.look (oldest spare) none it.rows with
+    | none -> (it, none)
+    | some least -> (
+      let (gone, rows) := list.fold (without spare least) (nil, nil) it.rows;
+      (table (rows := list.reverse rows, limit := it.limit), some gone)
+    )
+
+let oldest : (ref key -> bool) -> option u64 -> ref record -> option u64 :=
+  | spare so_far it -> match (it.entry.running, spare it.key, so_far) with
+    | (false, false, none)       -> some it.entry.last_used
+    | (false, false, some least) -> some (u64.least it.entry.last_used least)
+    | _                          -> so_far
+
+let without :
+  (ref key -> bool) -> u64 -> (list record, list record) -> record ->
+    (list record, list record) / alloc, fail oom :=
+  | spare least (nil, rows) it -> match (it.entry.running, spare it.key) with
+    | (false, false) when it.entry.last_used = least -> (cons (it, nil), rows)
+    | _                                              -> (nil, cons (it, rows))
+  | _ _ (gone, rows) it -> (gone, cons (it, rows))
+
+let {pub} rekey : ref key -> key -> table -> table / alloc, fail oom :=
+  | from to it -> match list.any (keyed (ref to)) it.rows with
+    | true  -> it
+    | false -> table (rows := list.map (moved from (ref to)) it.rows, limit := it.limit)
+
+let moved : ref key -> ref key -> record -> record / alloc, fail oom :=
+  | from to it -> match same_key from it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.key := copy_key to;
+      changed
+    )
+
+let {pub} stop : ref key -> u64 -> table -> table / alloc, fail oom :=
+  | at now it -> table (rows := list.map (stopped_at at now) it.rows, limit := it.limit)
+
+let stopped_at : ref key -> u64 -> record -> record :=
+  | at now it -> match same_key at it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.entry.running := false;
+      changed.entry.last_used := now;
+      changed
+    )
+
+let {pub} release : ref key -> process -> table -> table / alloc, fail oom :=
+  | at by it -> table (rows := list.map (released at by) it.rows, limit := it.limit)
+
+let released : ref key -> process -> record -> record / alloc, fail oom :=
+  | at by it -> match same_key at it.key with
+    | false -> it
+    | true  -> (
+      let changed := mut it;
+      changed.entry.processes := list.filter (other_than by) changed.entry.processes;
+      changed
+    )
+
+let other_than : process -> ref process -> bool :=
+  | by it -> match same_process by it with
+    | true  -> false
+    | false -> true
+
+let {pub} forget_ended :
+  (ref process -> bool / e) -> table -> table / e, alloc, fail oom :=
+  | alive it -> table (rows := list.map (living alive) it.rows, limit := it.limit)
+
+let living : (ref process -> bool / e) -> record -> record / e, alloc, fail oom :=
+  | alive it -> (
+    let changed := mut it;
+    changed.entry.processes := list.filter alive changed.entry.processes;
+    changed
+  )
+
+let {pub} stop_all : table -> table / alloc, fail oom :=
+  | it -> table (rows := list.map idle it.rows, limit := it.limit)
+
+let idle : record -> record :=
+  | it -> (
+    let changed := mut it;
+    changed.entry.running := false;
+    changed
+  )
+
+let {pub} reclaim :
+  (ref key -> bool / e) -> table -> (table, list record) / e, alloc, fail oom :=
+  | gone it -> (
+    let (lost, rows) := list.fold (parted gone) (nil, nil) it.rows;
+    (table (rows := list.reverse rows, limit := it.limit), list.reverse lost)
+  )
+
+let parted :
+  (ref key -> bool / e) -> (list record, list record) -> record ->
+    (list record, list record) / e, alloc, fail oom :=
+  | gone (lost, rows) it -> match gone it.key with
+    | true  -> (cons (it, lost), rows)
+    | false -> (lost, cons (it, rows))
+
+let {pub} invariant : ref table -> bool :=
+  | it -> apart it.rows
+
+let apart : ref (list record) -> bool :=
+  | nil              -> true
+  | cons (it, later) -> each_once it.entry.processes ∧ alone it later ∧ apart later
+
+let alone : ref record -> ref (list record) -> bool :=
+  | it later -> list.all (differs it) later
+
+let differs : ref record -> ref record -> bool :=
+  | one other ->
+    match (same_key one.key other.key, name.same one.entry.name other.entry.name) with
+      | (false, false) -> true
+      | _              -> false
+
+let each_once : ref (list process) -> bool :=
+  | nil -> true
+  | cons (it, later) -> match holds (held it) later with
+    | true  -> false
+    | false -> each_once later
+
+let {pub} from_records : u32 -> list record -> table / alloc, fail oom :=
+  | limit records -> (
+    let once := unnumbered (list.sort by_place (once_each (numbered records)));
+    table (rows := within limit once, limit := limit)
+  )
+
+let numbered : list record -> list (record, u32) / alloc, fail oom :=
+  | records -> (
+    let places := list.build (list.size records) place_of;
+    list.zip places records
+  )
+
+let place_of : u32 -> u32 :=
+  | at -> at
+
+let unnumbered : list (record, u32) -> list record / alloc, fail oom :=
+  | tagged -> list.map untag tagged
+
+let untag : (record, u32) -> record :=
+  | (it, _) -> it
+
+let by_place : ref (record, u32) -> ref (record, u32) -> ordering :=
+  | (_, one) (_, other) -> words (u32 one) (u32 other)
+
+let by_use : ref (record, u32) -> ref (record, u32) -> ordering :=
+  | (one, _) (other, _) -> match flags one.entry.running other.entry.running with
+    | equal         -> cmp.ord_u64.compare one.entry.last_used other.entry.last_used
+    | apart_already -> apart_already
+
+let latest_first : ref (record, u32) -> ref (record, u32) -> ordering :=
+  | one other -> by_use other one
+
+let once_each : list (record, u32) -> list (record, u32) / alloc, fail oom :=
+  | tagged -> list.fold fresh_only nil (list.sort latest_first tagged)
+
+let fresh_only :
+  list (record, u32) -> (record, u32) -> list (record, u32) / alloc, fail oom :=
+  | kept (it, at) -> match list.all (unlike (ref it)) kept with
+    | true  -> cons ((it, at), kept)
+    | false -> kept
+
+let unlike : ref record -> ref (record, u32) -> bool :=
+  | it (other, _) -> differs it other
+
+let within : u32 -> list record -> list record / alloc, fail oom :=
+  | limit records -> (
+    let excess := u32.greatest (list.size records) limit - limit;
+    let spared := list.drop excess (list.sort by_use (numbered records));
+    unnumbered (list.sort by_place spared)
+  )

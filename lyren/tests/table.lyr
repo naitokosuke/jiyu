@@ -1,0 +1,258 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(base_name, checkout, git, host, name),
+  core.table.(
+    assign, assign_sparing, capacity, copy_key, create, default_limit, empty, for_run,
+    forget_ended, from_records, full, full_reason, get, held_by, holders, invariant,
+    is_empty, key, look, look_kept, nth, on_port, place, process, reclaim, record,
+    rekey, release, remember_run, reserve, reserve_sparing, same_key, same_process,
+    set_device, size, stop, stop_all, table, taking, took
+  ),
+  core.tld.(localhost),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "reports the first assignment once"
+      expect (emptiness (empty ())) "empty, 0 of 500"
+      expect (
+        given (assign (at "main" "/src/shop" 0) (base "main" none) none 1 (empty ()))
+      ) "main.shop.localhost first"
+      expect (emptiness (put "main" "/src/shop" 0 1 (empty ()))) "not empty, 1 of 500"
+      expect (
+        given (
+          assign (at "main" "/src/shop" 0) (base "main" none) none 3 (
+            empty ()
+              |> put "main" "/src/shop" 0 1
+              |> stop (at "main" "/src/shop" 0) 2
+          )
+        )
+      ) "main.shop.localhost again"
+      expect (
+        shown (
+          empty ()
+            |> put "main" "/src/shop" 0 1
+            |> stop (at "main" "/src/shop" 0) 2
+            |> put "main" "/src/shop" 0 3
+        )
+      ) "main.shop.localhost running@3"
+    with it "numbers collisions in order"
+      expect (
+        shown (colliding ())
+      ) "fix-cart.shop.localhost running@1; fix-cart-2.shop.localhost running@2; fix-cart-3.shop.localhost running@3"
+      expect (
+        based (at "fix_cart" "/src/shop" 0) (colliding ())
+      ) "fix-cart.shop.localhost"
+      expect (based (at "fix_cart" "/src/shop" 1) (colliding ())) "no row"
+    with it "gives a base that looks suffixed a name of its own"
+      expect (
+        shown (
+          empty ()
+            |> put "release-2" "/src/shop" 0 1
+            |> put "release" "/src/shop" 0 2
+            |> put "release" "/src/other" 0 4
+        )
+      ) "release-2.shop.localhost running@1; release.shop.localhost running@2; release-3.shop.localhost running@4"
+    with it "numbers a second server in the same directory"
+      expect (
+        shown (
+          empty ()
+            |> after_api 0 1
+            |> after_api 1 2
+        )
+      ) "api.main.shop.localhost running@1; api-2.main.shop.localhost running@2"
+    with it "lets stopped names still block collisions"
+      expect (
+        shown (
+          empty ()
+            |> put "fix/cart" "/src/shop" 0 1
+            |> stop (at "fix/cart" "/src/shop" 0) 2
+            |> stop (at "fix/cart" "/src/shop" 1) 9
+            |> put "fix_cart" "/src/shop" 0 3
+        )
+      ) "fix-cart.shop.localhost stopped@2; fix-cart-2.shop.localhost running@3"
+    with it "lets the least recently used stopped name go over the limit"
+      expect (
+        given (assign (at "c" "/src/shop" 0) (base "c" none) none 5 (two_stopped 3 4))
+      ) "c.shop.localhost first, took a.shop.localhost"
+      expect (
+        shown (put "c" "/src/shop" 0 5 (two_stopped 3 4))
+      ) "b.shop.localhost stopped@4; c.shop.localhost running@5"
+      expect (
+        shown (put "c" "/src/shop" 0 5 (two_stopped 4 3))
+      ) "a.shop.localhost stopped@4; c.shop.localhost running@5"
+      expect (
+        shown (put "c" "/src/shop" 0 5 (two_stopped 4 4))
+      ) "b.shop.localhost stopped@4; c.shop.localhost running@5"
+      expect (
+        given (
+          assign_sparing (branch_is "a") (
+            at "c" "/src/shop" 0
+          ) (base "c" none) none 5 (two_stopped 3 4)
+        )
+      ) "c.shop.localhost first, took b.shop.localhost"
+      expect (
+        given (
+          assign (at "c" "/src/shop" 0) (base "c" none) none 5 (
+            put "b" "/src/shop" 0 9 (two_stopped 3 4)
+          )
+        )
+      ) "c.shop.localhost first, took a.shop.localhost"
+    with it "refuses rather than renames when every row is a running server"
+      expect (
+        given (assign (at "b" "/src/shop" 0) (base "b" none) none 2 (one_running ()))
+      ) "full"
+      expect (
+        shown (
+          after (assign (at "b" "/src/shop" 0) (base "b" none) none 2 (one_running ()))
+        )
+      ) "a.shop.localhost running@1"
+      expect
+        "${full_reason}"
+        "every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row"
+      expect (
+        given (
+          assign (at "b" "/src/shop" 0) (base "b" none) none 4 (
+            stop (at "a" "/src/shop" 0) 3 (one_running ())
+          )
+        )
+      ) "b.shop.localhost first, took a.shop.localhost"
+      expect (
+        given (
+          assign_sparing (branch_is "a") (at "b" "/src/shop" 0) (base "b" none) none 4 (
+            stop (at "a" "/src/shop" 0) 3 (one_running ())
+          )
+        )
+      ) "full"
+      expect "${default_limit} ${holders}" "500 8"
+
+let emptiness : table -> string / alloc, fail oom :=
+  | it -> match is_empty it with
+    | true  -> "empty, ${size it} of ${capacity it}"
+    | false -> "not empty, ${size it} of ${capacity it}"
+
+let colliding : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put "fix/cart" "/src/shop" 0 1
+      |> put "fix_cart" "/src/shop" 0 2
+      |> put "fix-cart" "/src/shop" 0 3
+
+let based : key -> table -> string / alloc, fail oom :=
+  | wanted it -> match get wanted it with
+    | some found -> host localhost found.base
+    | none       -> "no row"
+
+let after_api : u16 -> u64 -> table -> table / alloc, fail oom :=
+  | here now it ->
+    after (
+      assign (
+        at "main" "/src/shop/apps/api" here
+      ) (base "main" (some "api")) none now it
+    )
+
+let two_stopped : u64 -> u64 -> table / alloc, fail oom :=
+  | first second ->
+    create 2
+      |> put "a" "/src/shop" 0 1
+      |> put "b" "/src/shop" 0 2
+      |> stop (at "a" "/src/shop" 0) first
+      |> stop (at "b" "/src/shop" 0) second
+
+let one_running : () -> table / alloc, fail oom :=
+  | () -> put "a" "/src/shop" 0 1 (create 1)
+
+let branch_is : str -> ref key -> bool :=
+  | wanted it -> match ref it.place.branch with
+    | some branch -> match string.view branch with
+      | found when found = wanted -> true
+      | _                         -> false
+    | none -> false
+
+let at : str -> str -> u16 -> key / alloc, fail oom :=
+  | branch dir here ->
+    key (
+      place := place (
+        worktree := some "/src/shop",
+        branch   := some "${branch}",
+        dir      := "${dir}"
+      ),
+      slot := on_port here,
+    )
+
+let base : str -> option string -> name / alloc, fail oom :=
+  | branch subdir ->
+    base_name (
+      git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := subdir,
+        )
+      )
+    )
+
+let pid : u32 -> process :=
+  | n -> process (pid := n, started_at := 10)
+
+let put : str -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | branch dir here now it ->
+    after (assign (at branch dir here) (base branch none) none now it)
+
+let put_by : u32 -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | by branch here now it ->
+    after (
+      assign (at branch "/src/shop" here) (base branch none) (some (pid by)) now it
+    )
+
+let after : taking -> table :=
+  | took (next, _) -> next
+  | full same      -> same
+
+let given : taking -> string / alloc, fail oom :=
+  | full _ -> "full"
+  | took (_, granted) ->
+    "${host localhost granted.name}${newness granted.first}${list.fold lost "" granted.reclaimed}"
+
+let newness : bool -> str :=
+  | true  -> " first"
+  | false -> " again"
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let shown : table -> string / alloc, fail oom :=
+  | it -> look line "" it
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | "" it     -> row it
+  | so_far it -> "${so_far}; ${row it}"
+
+let row : ref record -> string / alloc, fail oom :=
+  | it ->
+    "${host localhost it.entry.name} ${state it.entry.running}@${it.entry.last_used}${list.look holder "" it.entry.processes}${ran it.entry.run_command}${on it.entry.device}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let on : ref (option u64) -> string / alloc, fail oom :=
+  | some device -> " on ${u64 device}"
+  | none        -> ""

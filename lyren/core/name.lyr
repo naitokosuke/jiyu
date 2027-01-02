@@ -99,3 +99,22 @@ let last_part : bytes -> u32 -> u32 :=
     | 58 -> end
     | _  -> last_part data (end - 1)
   | _ end -> end
+
+let {pub} same : ref name -> ref name -> bool :=
+  | one other ->
+    match decide_bool (string.view one.first = string.view other.first) with
+      | false -> false
+      | true  -> same_labels one.rest other.rest
+
+let same_labels : ref (list string) -> ref (list string) -> bool :=
+  | nil nil -> true
+  | (cons (one, more)) (cons (other, others))
+    when string.view one = string.view other -> same_labels more others
+  | _ _ -> false
+
+let {pub} copy : ref name -> name / alloc, fail oom :=
+  | it ->
+    name (first := "${it.first}", rest := list.reverse (list.look copied nil it.rest))
+
+let copied : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far it -> cons ("${it}", so_far)

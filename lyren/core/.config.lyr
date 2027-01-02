@@ -46,4 +46,6 @@ let judge    := lib (name := "judge")
 
 let devcmd   := lib (name := "devcmd")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login, judge, devcmd],)
+let table    := lib (name := "table", deps := [name])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login, judge, devcmd, table],)

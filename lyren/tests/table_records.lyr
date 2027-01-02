@@ -1,0 +1,280 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(base_name, checkout, git, host, name),
+  core.table.(
+    assign, assign_sparing, capacity, copy_key, create, default_limit, empty, entry,
+    for_run, forget_ended, from_records, full, full_reason, get, held_by, holders,
+    invariant, is_empty, key, look, look_kept, nth, on_port, place, process, reclaim,
+    record, records, rekey, release, remember_run, reserve, reserve_sparing, same_key,
+    same_process, set_device, size, slot, stop, stop_all, table, taking, took
+  ),
+  core.tld.(localhost),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "reads its own rows back as they were"
+      expect (
+        shown (reread 500 (two_rows ()))
+      ) "a.shop.localhost running@1; b.shop.localhost running@2 by 7 ran pnpm dev on 3"
+      expect "${size (from_records 3 nil)}" "0"
+    with it "keeps the running and the recent when loading past the capacity"
+      expect (
+        shown (reread 2 (used 9 4))
+      ) "a.shop.localhost stopped@9; c.shop.localhost running@3"
+      expect (
+        shown (reread 2 (used 4 9))
+      ) "b.shop.localhost stopped@9; c.shop.localhost running@3"
+      expect (
+        shown (reread 2 (used 4 4))
+      ) "b.shop.localhost stopped@4; c.shop.localhost running@3"
+      expect (shown (reread 1 (used 9 4))) "c.shop.localhost running@3"
+      expect (
+        shown (reread 3 (used 9 4))
+      ) "a.shop.localhost stopped@9; b.shop.localhost stopped@4; c.shop.localhost running@3"
+      expect (sound (reread 2 (used 9 4))) "sound"
+    with it "keeps the order of the rows it keeps when loading past the capacity"
+      expect (
+        shown (reread 3 (four ()))
+      ) "a.shop.localhost running@1; b.shop.localhost stopped@9; d.shop.localhost stopped@7"
+    with it "reads a key or a name only once, from the row used last"
+      expect (sound (shared 1 2)) "unsound"
+      expect (shown    (reread 500 (shared 1 2))) "a.shop.localhost stopped@2"
+      expect (shown    (reread 500 (shared 2 1))) "a.shop.localhost stopped@2"
+      expect (branches (reread 500 (shared 1 2))) " b"
+      expect (branches (reread 500 (shared 2 1))) " a"
+      expect (branches (reread 500 (shared 2 2))) " a"
+      expect (sound    (reread 500 (shared 1 2))) "sound"
+      expect (sound (doubled ())) "unsound"
+      expect (shown (reread 500 (doubled ()))) "a.shop.localhost stopped@1"
+      expect (sound (two_rows ())) "sound"
+    with it "takes a process that is listed twice for a broken row"
+      expect (sound (listing (cons (pid 7, cons (pid 7, nil))))) "unsound"
+      expect (sound (listing (cons (pid 7, cons (pid 8, cons (pid 7, nil)))))) "unsound"
+      expect (sound (listing (cons (pid 7, cons (pid 8, nil))))) "sound"
+    with it "tells two keys apart by the place and the slot"
+      expect (alike (at "a" "/src/shop" 1) (at "a" "/src/shop" 1)) "same"
+      expect (alike (at "a" "/src/shop" 1) (at "a" "/src/shop" 2)) "differ"
+      expect (alike (at "a" "/src/shop" 1) (at "b" "/src/shop" 1)) "differ"
+      expect (alike (at "a" "/src/shop" 1) (at "a" "/src/blog" 1)) "differ"
+      expect (alike (slotted (nth 1) (some "a")) (slotted (nth 1) (some "a"))) "same"
+      expect (alike (slotted (nth 1) (some "a")) (slotted (nth 2) (some "a"))) "differ"
+      expect (
+        alike (slotted (nth 1) (some "a")) (slotted (on_port 1) (some "a"))
+      ) "differ"
+      expect (alike (slotted (nth 1) (some "a")) (slotted (nth 1) none)) "differ"
+      expect (alike (slotted (nth 1) none) (slotted (nth 1) none)) "same"
+      expect (
+        alike (slotted (for_run (pid 1)) none) (slotted (for_run (pid 1)) none)
+      ) "same"
+      expect (
+        alike (slotted (for_run (pid 1)) none) (slotted (for_run (pid 2)) none)
+      ) "differ"
+      expect (alike (slotted (for_run (pid 1)) none) (slotted (nth 1) none)) "differ"
+      expect (
+        alike (slotted (for_run (pid 1)) none) (
+          slotted (for_run (process (pid := 1, started_at := 11))) none
+        )
+      ) "differ"
+      expect (alike (unplaced (some "/src/shop")) (unplaced (some "/src/shop"))) "same"
+      expect (
+        alike (unplaced (some "/src/shop")) (unplaced (some "/src/blog"))
+      ) "differ"
+      expect (alike (unplaced (some "/src/shop")) (unplaced none)) "differ"
+      expect (alike (copy_key (slotted (nth 3) none)) (slotted (nth 3) none)) "same"
+      expect (
+        alike (
+          copy_key (slotted (for_run (pid 3)) none)
+        ) (slotted (for_run (pid 3)) none)
+      ) "same"
+      expect (alike (copy_key (at "a" "/src/shop" 1)) (at "a" "/src/shop" 1)) "same"
+
+let reread : u32 -> table -> table / alloc, fail oom :=
+  | limit it -> from_records limit (records it)
+
+let two_rows : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put "a" "/src/shop" 0 1
+      |> put_by 7 "b" 0 2
+      |> remember_run (at "b" "/src/shop" 0) "pnpm dev"
+      |> set_device (at "b" "/src/shop" 0) (some 3)
+
+let used : u64 -> u64 -> table / alloc, fail oom :=
+  | first second ->
+    empty ()
+      |> put "a" "/src/shop" 0 1
+      |> put "b" "/src/shop" 0 2
+      |> put "c" "/src/shop" 0 3
+      |> stop (at "a" "/src/shop" 0) first
+      |> stop (at "b" "/src/shop" 0) second
+
+let four : () -> table / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put "a" "/src/shop" 0 1
+      |> put "b" "/src/shop" 0 2
+      |> put "c" "/src/shop" 0 3
+      |> put "d" "/src/shop" 0 4
+      |> stop (at "b" "/src/shop" 0) 9
+      |> stop (at "c" "/src/shop" 0) 5
+      |> stop (at "d" "/src/shop" 0) 7
+
+let written : key -> u64 -> list process -> record / alloc, fail oom :=
+  | under used_at them ->
+    record (
+      key   := under,
+      entry := entry (
+        base        := base "a" none,
+        name        := base "a" none,
+        running     := false,
+        last_used   := used_at,
+        processes   := them,
+        run_command := none,
+        device      := none,
+      ),
+    )
+
+let shared : u64 -> u64 -> table / alloc, fail oom :=
+  | first second ->
+    table (
+      rows := cons (
+        written (at "a" "/src/shop" 0) first nil,
+        cons (written (at "b" "/src/shop" 0) second nil, nil)
+      ),
+      limit := 500,
+    )
+
+let doubled : () -> table / alloc, fail oom :=
+  | () ->
+    table (
+      rows := cons (
+        written (at "a" "/src/shop" 0) 1 nil,
+        cons (written (at "a" "/src/shop" 0) 1 nil, nil)
+      ),
+      limit := 500,
+    )
+
+let listing : list process -> table / alloc, fail oom :=
+  | them ->
+    table (rows := cons (written (at "a" "/src/shop" 0) 1 them, nil), limit := 500)
+
+let sound : table -> string / alloc, fail oom :=
+  | it -> match invariant it with
+    | true  -> "sound"
+    | false -> "unsound"
+
+let branches : table -> string / alloc, fail oom :=
+  | it -> look branch "" it
+
+let branch : string -> ref record -> string / alloc, fail oom :=
+  | so_far it -> match ref it.key.place.branch with
+    | some found -> "${so_far} ${found}"
+    | none       -> "${so_far} none"
+
+let slotted : slot -> option string -> key / alloc, fail oom :=
+  | under branch_name ->
+    key (
+      place := place (worktree := none, branch := branch_name, dir := "/src/shop"),
+      slot  := under,
+    )
+
+let unplaced : option string -> key / alloc, fail oom :=
+  | worktree ->
+    key (
+      place := place (worktree := worktree, branch := none, dir := "/src/shop"),
+      slot  := nth 0,
+    )
+
+let alike : key -> key -> string / alloc, fail oom :=
+  | one other -> match same_key one other with
+    | true  -> "same"
+    | false -> "differ"
+
+let at : str -> str -> u16 -> key / alloc, fail oom :=
+  | branch dir here ->
+    key (
+      place := place (
+        worktree := some "/src/shop",
+        branch   := some "${branch}",
+        dir      := "${dir}"
+      ),
+      slot := on_port here,
+    )
+
+let base : str -> option string -> name / alloc, fail oom :=
+  | branch subdir ->
+    base_name (
+      git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := subdir,
+        )
+      )
+    )
+
+let pid : u32 -> process :=
+  | n -> process (pid := n, started_at := 10)
+
+let put : str -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | branch dir here now it ->
+    after (assign (at branch dir here) (base branch none) none now it)
+
+let put_by : u32 -> str -> u16 -> u64 -> table -> table / alloc, fail oom :=
+  | by branch here now it ->
+    after (
+      assign (at branch "/src/shop" here) (base branch none) (some (pid by)) now it
+    )
+
+let after : taking -> table :=
+  | took (next, _) -> next
+  | full same      -> same
+
+let given : taking -> string / alloc, fail oom :=
+  | full _ -> "full"
+  | took (_, granted) ->
+    "${host localhost granted.name}${newness granted.first}${list.fold lost "" granted.reclaimed}"
+
+let newness : bool -> str :=
+  | true  -> " first"
+  | false -> " again"
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let shown : table -> string / alloc, fail oom :=
+  | it -> look line "" it
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | "" it     -> row it
+  | so_far it -> "${so_far}; ${row it}"
+
+let row : ref record -> string / alloc, fail oom :=
+  | it ->
+    "${host localhost it.entry.name} ${state it.entry.running}@${it.entry.last_used}${list.look holder "" it.entry.processes}${ran it.entry.run_command}${on it.entry.device}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let on : ref (option u64) -> string / alloc, fail oom :=
+  | some device -> " on ${u64 device}"
+  | none        -> ""

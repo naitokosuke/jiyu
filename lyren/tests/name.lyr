@@ -1,5 +1,5 @@
 let env.core.(
-  bool.(bool),
+  bool.(bool, false, true),
   effect.(fail),
   failure.(oom),
   mem.(alloc),
@@ -8,8 +8,8 @@ let env.core.(
 )
 let env.deps.(
   core.name.(
-    base_name, checkout, git, host, is_within, name, origin, plain,
-    repo_name_from_remote, with_suffix
+    base_name, checkout, copy, git, host, is_within, name, origin, plain,
+    repo_name_from_remote, same, with_suffix
   ),
   core.tld.(localhost, test),
 )
@@ -21,6 +21,7 @@ let main :=
     joining ()
     containing ()
     reading_remotes ()
+    comparing ()
 
 let shop : option string -> option string -> origin / alloc, fail oom :=
   | branch subdir ->
@@ -116,3 +117,31 @@ let reading_remotes :=
     with it "reads no name where the URL has none"
       expect (repository "") "none"
       expect (repository "https://github.com/acme/.git") "none"
+
+let alike : origin -> origin -> string / alloc, fail oom :=
+  | one other -> (
+    let first  := base_name one;
+    let second := copy (base_name other);
+    match same first second with
+      | true  -> "same"
+      | false -> "${host localhost first} is not ${host localhost second}"
+  )
+
+let comparing :=
+  | () -> with it "tells two names apart label by label"
+    expect (alike (shop (some "main") none) (shop (some "main") none)) "same"
+    expect (
+      alike (shop (some "main") (some "api")) (shop (some "main") (some "api"))
+    ) "same"
+    expect (
+      alike (shop (some "main") none) (shop (some "fix") none)
+    ) "main.shop.localhost is not fix.shop.localhost"
+    expect (
+      alike (shop (some "main") (some "api")) (shop (some "main") none)
+    ) "api.main.shop.localhost is not main.shop.localhost"
+    expect (
+      alike (shop (some "main") none) (shop (some "main") (some "main"))
+    ) "main.shop.localhost is not main.main.shop.localhost"
+    expect (
+      alike (shop (some "main") (some "api")) (shop (some "fix") (some "api"))
+    ) "api.main.shop.localhost is not api.fix.shop.localhost"
