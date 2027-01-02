@@ -93,8 +93,8 @@ let {pub} up :
     up_asking always_present id by from to process_name now it
 
 let {pub} up_asking :
-  (ref key -> ref entry -> presence) -> server_id -> behind -> placement -> upstream ->
-    string -> u64 -> registry -> arriving / alloc, fail oom :=
+  (ref key -> ref entry -> presence / e) -> server_id -> behind -> placement ->
+    upstream -> string -> u64 -> registry -> arriving / e, alloc, fail oom :=
   | ask id by from to process_name now it ->
     match list.look (name_at id) none it.servers with
       | some called ->
@@ -122,9 +122,9 @@ let same_id : server_id -> ref server_id -> bool :=
   | one other -> decide_bool (one.pid = other.pid) ∧ decide_bool (one.port = other.port)
 
 let arrive :
-  (ref key -> ref entry -> presence) -> server_id -> behind -> name -> placement ->
+  (ref key -> ref entry -> presence / e) -> server_id -> behind -> name -> placement ->
     upstream -> string -> u64 -> table -> list running -> list reservation ->
-    arriving / alloc, fail oom :=
+    arriving / e, alloc, fail oom :=
   | ask id by base from to process_name now rows servers promises -> (
     let here := key (
       place := place (
@@ -265,16 +265,17 @@ let {pub} reserve :
   | mark command from now it -> reserve_asking always_present mark command from now it
 
 let {pub} reserve_asking :
-  (ref key -> ref entry -> presence) -> process -> str -> placement -> u64 ->
-    registry -> promising / alloc, fail oom :=
+  (ref key -> ref entry -> presence / e) -> process -> str -> placement -> u64 ->
+    registry -> promising / e, alloc, fail oom :=
   | ask mark command from now it ->
     promise ask mark command (
       name.base_name (ref from.origin)
     ) from now it.names it.servers it.promises
 
 let promise :
-  (ref key -> ref entry -> presence) -> process -> str -> name -> placement -> u64 ->
-    table -> list running -> list reservation -> promising / alloc, fail oom :=
+  (ref key -> ref entry -> presence / e) -> process -> str -> name -> placement ->
+    u64 -> table -> list running -> list reservation ->
+    promising / e, alloc, fail oom :=
   | ask mark command base from now rows servers promises -> (
     let here := key (
       place := place (
@@ -409,39 +410,66 @@ let unused :
 let in_use : ref (list running) -> ref (list reservation) -> ref key -> bool :=
   | servers promises row -> list.any (on row) servers ∨ kept_for promises row
 
+let side := (
+  | near
+  | far
+)
+
+let more := (
+  | whatever
+  | same_slot
+  | same_command
+)
+
 let free_row_here :
-  (ref key -> ref entry -> presence) -> ref key -> ref name -> ref table ->
-    ref (list running) -> ref (list reservation) -> option key / alloc, fail oom :=
+  (ref key -> ref entry -> presence / e) -> ref key -> ref name -> ref table ->
+    ref (list running) -> ref (list reservation) -> option key / e, alloc, fail oom :=
   | ask at base rows servers promises -> (
-    let free := unused_row base servers promises;
-    match latest (both free (in_place at.place)) rows with
-      | some (here, _) -> some here
-      | none -> (
-        let left := both free (left_behind ask at.place);
-        match latest (both left (in_slot at.slot)) rows with
+    let id := nil;
+    match latest (fits ask at base servers promises (ref id) near whatever) rows with
+      | some (old, _) -> some old
+      | none ->
+        match latest (
+          fits ask at base servers promises (ref id) far same_slot
+        ) rows with
           | some (old, _) -> some old
-          | none -> match latest left rows with
-            | some (old, _) -> some old
-            | none          -> none
-      )
+          | none ->
+            match latest (
+              fits ask at base servers promises (ref id) far whatever
+            ) rows with
+              | some (old, _) -> some old
+              | none          -> none
   )
 
 let row_for_run :
-  (ref key -> ref entry -> presence) -> ref key -> ref name -> str -> ref table ->
+  (ref key -> ref entry -> presence / e) -> ref key -> ref name -> str -> ref table ->
     ref (list running) -> ref (list reservation) ->
-    option (key, name) / alloc, fail oom :=
+    option (key, name) / e, alloc, fail oom :=
   | ask at base command rows servers promises -> (
-    let id   := devcmd.identity command;
-    let free := unused_row base servers promises;
-    match latest (both (both free (in_place at.place)) (ran (ref id))) rows with
-      | some here -> some here
-      | none -> (
-        let left := both free (left_behind ask at.place);
-        match latest (both left (ran (ref id))) rows with
+    let id := devcmd.identity command;
+    match latest (
+      fits ask at base servers promises (ref id) near same_command
+    ) rows with
+      | some old -> some old
+      | none     ->
+        match latest (
+          fits ask at base servers promises (ref id) far same_command
+        ) rows with
           | some old -> some old
-          | none     -> latest left rows
-      )
+          | none     ->
+            latest (fits ask at base servers promises (ref id) far whatever) rows
   )
+
+let fits :
+  (ref key -> ref entry -> presence / e) -> ref key -> ref name -> ref (list running) ->
+    ref (list reservation) -> ref (list string) -> side -> more -> ref record ->
+    bool / e, alloc, fail oom :=
+  | ask at base servers promises id where also row ->
+    match unused_row base servers promises row with
+      | false -> false
+      | true  -> match on_side ask at.place where row with
+        | false -> false
+        | true  -> meets at id also row
 
 let unused_row :
   ref name -> ref (list running) -> ref (list reservation) -> ref record -> bool :=
@@ -450,28 +478,24 @@ let unused_row :
       | (true, false) -> true
       | _             -> false
 
-let in_place : ref place -> ref record -> bool :=
-  | here row -> table.same_place here row.key.place
-
-let left_behind :
-  (ref key -> ref entry -> presence) -> ref place -> ref record -> bool :=
-  | ask here row -> match table.same_place here row.key.place with
-    | true  -> false
-    | false -> match ask row.key row.entry with
+let on_side :
+  (ref key -> ref entry -> presence / e) -> ref place -> side -> ref record ->
+    bool / e :=
+  | ask at where row -> match (table.same_place at row.key.place, where) with
+    | (true, near)  -> true
+    | (true, far)   -> false
+    | (false, near) -> false
+    | (false, far)  -> match ask row.key row.entry with
       | gone -> true
       | _    -> false
 
-let in_slot : ref table.slot -> ref record -> bool :=
-  | wanted row -> table.same_slot wanted row.key.slot
-
-let ran : ref (list string) -> ref record -> bool / alloc, fail oom :=
-  | id row -> match ref row.entry.run_command with
+let meets :
+  ref key -> ref (list string) -> more -> ref record -> bool / alloc, fail oom :=
+  | _ _ whatever _     -> true
+  | at _ same_slot row -> table.same_slot at.slot row.key.slot
+  | _ id same_command row -> match ref row.entry.run_command with
     | some last -> name.same_labels (ref (devcmd.identity (string.view last))) id
     | none      -> false
-
-let both :
-  (ref record -> bool / e) -> (ref record -> bool / e) -> ref record -> bool / e :=
-  | one other row -> one row ∧ other row
 
 let latest :
   (ref record -> bool / e) -> ref table -> option (key, name) / e, alloc, fail oom :=
