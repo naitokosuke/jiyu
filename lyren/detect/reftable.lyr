@@ -1,0 +1,288 @@
+let env.core.(
+  arith.(div, rem),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.package.git
+let env.std.(encoding.utf8, num.u64, slice, text)
+
+let {pub} block : u64 := 4096
+
+let {pub} record := (
+  | absent
+  | deleted
+  | object
+  | symbolic string
+)
+
+let {pub} search := (
+  | looking
+  | settled (option record)
+)
+
+let {pub} names_a_table : str -> bool :=
+  | ""   -> false
+  | name -> match (text.starts "." name, text.has "/" name) with
+    | (false, false) -> true
+    | _              -> false
+
+let {pub} spent : u64 -> u64 -> option u64 :=
+  | left size -> charged left (u64.greatest size block)
+
+let charged : u64 -> u64 -> option u64 :=
+  | left size when size ≤ left -> some (left - size)
+  | _ _ -> none
+
+let {pub} layered : str -> search -> bytes -> search / alloc, fail oom :=
+  | _ (settled known) _ -> settled known
+  | key looking table   -> match lookup table key with
+    | some absent -> looking
+    | known       -> settled known
+
+let {pub} concluded : search -> option record :=
+  | looking       -> some absent
+  | settled known -> known
+
+let {pub} head : ref (option record) -> git.checked_out / alloc, fail oom :=
+  | (some object)            -> git.detached
+  | (some (symbolic target)) -> git.of_reference (string.view target)
+  | _                        -> git.unknown
+
+let {pub} has : ref (option record) -> option bool :=
+  | (some object)       -> some true
+  | (some (symbolic _)) -> some true
+  | (some _)            -> some false
+  | none                -> none
+
+let shape := (
+  header : u32,
+  footer : u32,
+  hash   : u32,
+)
+
+let reading := (hash : u32,)
+
+let frame   := (
+  records_end : u32,
+  block_end   : u32,
+  size        : u32,
+  common      : u32,
+)
+
+let mode := (
+  | opening
+  | between
+  | inside frame
+)
+
+let spot := (
+  at   : u32,
+  mode : mode,
+)
+
+let outcome := (
+  | going spot
+  | met   record
+  | broken
+)
+
+let four :
+  u32 -> bytes ->
+    (option (ref u8), option (ref u8), option (ref u8), option (ref u8)) :=
+  | at data -> (
+    slice.at at data,
+    slice.at (at + 1) data,
+    slice.at (at + 2) data,
+    slice.at (at + 3) data
+  )
+
+let shape_of : bytes -> option shape :=
+  | table -> match (four 0 table, slice.at 4 table) with
+    | ((some 82, some 69, some 70, some 84), some 1) ->
+      some (shape (header := 24, footer := 68, hash := 20))
+    | ((some 82, some 69, some 70, some 84), some 2) -> match four 24 table with
+      | (some 115, some 104, some 97, some 49) ->
+        some (shape (header := 28, footer := 72, hash := 20))
+      | (some 115, some 50, some 53, some 54)  ->
+        some (shape (header := 28, footer := 72, hash := 32))
+      | _                                      -> none
+    | _                                              -> none
+
+let {pub} lookup : bytes -> str -> option record / alloc, fail oom :=
+  | table key -> match shape_of table with
+    | some form when form.footer ≤ slice.len table -> (
+      let it := reading (hash := form.hash);
+      walk (ref it) table (str.bytes key) (slice.len table - form.footer) form.header (
+        spot (at := form.header, mode := opening)
+      )
+    )
+    | _                                            -> none
+
+let walk :
+  ref reading -> bytes -> bytes -> u32 -> u32 -> spot ->
+    option record / alloc, fail oom :=
+  | it table key end i here when (i < end) ∧ (i < here.at) ->
+    walk it table key end (i + 1) here
+  | it table key end i here when i < end -> match step it table key end here with
+    | going next -> walk it table key end (i + 1) next
+    | met known  -> some known
+    | broken     -> none
+  | _ _ _ _ _ _ -> some absent
+
+let step : ref reading -> bytes -> bytes -> u32 -> spot -> outcome / alloc, fail oom :=
+  | it table key end here -> match (here.mode, four here.at table) with
+    | (inside within, _)           -> entry it table key here.at within
+    | (between, (some 0, _, _, _)) -> going (spot (at := here.at + 1, mode := between))
+    | (opening, (some 114, some high, some middle, some low)) ->
+      framed table end here.at (sized high middle low)
+    | (between, (some 114, some high, some middle, some low)) ->
+      framed table end here.at (here.at + sized high middle low)
+    | _                                                       -> met absent
+
+let sized : ref u8 -> ref u8 -> ref u8 -> u32 :=
+  | high middle low -> joined (joined (joined nothing high) middle) low
+
+let nothing : u32 := 0
+
+let joined : u32 -> ref u8 -> u32 :=
+  | so_far byte -> (so_far * 256) + u32 byte
+
+let wide : u32 -> bytes -> option u32 :=
+  | at data -> match slice.at at data with
+    | some byte -> some (u32 byte)
+    | none      -> none
+
+let framed : bytes -> u32 -> u32 -> u32 -> outcome :=
+  | table end at block_end when (at + 4 < block_end) ∧ (block_end ≤ end) ->
+    match (slice.at (block_end - 2) table, slice.at (block_end - 1) table) with
+      | (some high, some low) when tail high low ≤ block_end ->
+        after (
+          frame (
+            records_end := block_end - tail high low,
+            block_end   := block_end,
+            size        := nothing,
+            common      := nothing,
+          )
+        ) (at + 4)
+      | _                                                    -> broken
+  | _ _ _ _ -> broken
+
+let tail : ref u8 -> ref u8 -> u32 :=
+  | high low -> 2 + (3 * joined (joined nothing high) low)
+
+let after : frame -> u32 -> outcome :=
+  | within at when at < within.records_end ->
+    going (spot (at := at, mode := inside within))
+  | within _ -> going (spot (at := within.block_end, mode := between))
+
+let varint : bytes -> u32 -> u32 -> u64 -> option (u64, u32) :=
+  | data limit i so_far when i < limit -> match wide i data with
+    | some byte when byte < 128 -> some (so_far + u64 byte, i + 1)
+    | some byte when so_far + u64 byte < 144115188075855999 ->
+      varint data limit (i + 1) ((so_far + u64 byte - 127) * 128)
+    | _                                                     -> none
+  | _ _ _ _ -> none
+
+let taken : u32 -> u32 -> u64 -> option u32 :=
+  | limit at size when size ≤ u64 (limit - at) -> some (at + u32 size)
+  | _ _ _ -> none
+
+let named := (
+  prefix : u32,
+  from   : u32,
+  until  : u32,
+  kind   : u64,
+)
+
+let entry :
+  ref reading -> bytes -> bytes -> u32 -> frame -> outcome / alloc, fail oom :=
+  | it table key at within -> match heading table within at with
+    | some (name, at_value) ->
+      match valued it table within.records_end at_value name.kind with
+        | some (known, next) -> judged table key within name known next
+        | none               -> broken
+    | none -> broken
+
+let heading : bytes -> frame -> u32 -> option (named, u32) :=
+  | table within at -> match varint table within.records_end at 0 with
+    | some (prefix, at_packed) when prefix ≤ u64 within.size ->
+      suffixed table within.records_end (u32 prefix) (
+        varint table within.records_end at_packed 0
+      )
+    | _                                                      -> none
+
+let suffixed : bytes -> u32 -> u32 -> option (u64, u32) -> option (named, u32) :=
+  | table limit prefix (some (packed, from)) ->
+    match taken limit from (div packed 8) with
+      | some until -> match varint table limit until 0 with
+        | some (_, at_value) ->
+          some (
+            named (
+              prefix := prefix,
+              from   := from,
+              until  := until,
+              kind   := rem packed 8
+            ),
+            at_value
+          )
+        | none -> none
+      | none -> none
+  | _ _ _ none -> none
+
+let valued :
+  ref reading -> bytes -> u32 -> u32 -> u64 -> option (record, u32) / alloc, fail oom :=
+  | _ _ _ at 0      -> some (deleted, at)
+  | it _ limit at 1 -> landed object (taken limit at (u64 it.hash))
+  | it _ limit at 2 -> landed object (taken limit at (u64 it.hash * 2))
+  | _ table limit at 3 -> match varint table limit at 0 with
+    | some (size, from) -> match taken limit from size with
+      | some next ->
+        match utf8.decode (slice.take (next - from) (slice.drop from table)) with
+          | ok target -> some (symbolic "${target}", next)
+          | err _     -> none
+      | none -> none
+    | none -> none
+  | _ _ _ _ _ -> none
+
+let landed : record -> option u32 -> option (record, u32) :=
+  | known (some next) -> some (known, next)
+  | _ none            -> none
+
+let order := (
+  | less u32
+  | same
+  | more_than
+)
+
+let judged : bytes -> bytes -> frame -> named -> record -> u32 -> outcome :=
+  | table key within name known next -> match against table key within.common name with
+    | same      -> met known
+    | more_than -> met absent
+    | less common ->
+      after (
+        frame (
+          records_end := within.records_end,
+          block_end   := within.block_end,
+          size        := name.prefix + (name.until - name.from),
+          common      := common,
+        )
+      ) next
+
+let against : bytes -> bytes -> u32 -> named -> order :=
+  | _ _ common name when common < name.prefix -> less common
+  | table key _ name -> compared table key name.prefix name.from name.until
+
+let compared : bytes -> bytes -> u32 -> u32 -> u32 -> order :=
+  | table key at i until when i < until  -> match (wide i table, wide at key) with
+    | (some one, some other) when one   < other -> less at
+    | (some one, some other) when other < one   -> more_than
+    | (some _, some _) -> compared table key (at + 1) (i + 1) until
+    | _                -> more_than
+  | _ key at _ _ when at < slice.len key -> less at
+  | _ _ _ _ _ -> same

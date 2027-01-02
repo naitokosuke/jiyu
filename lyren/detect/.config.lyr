@@ -1,27 +1,29 @@
 let env.std.build.(external, lib, package)
 
-let compat       := external (package := "core", name := "compat")
+let compat    := external (package := "core", name := "compat")
 
-let judge        := external (package := "core", name := "judge")
+let judge     := external (package := "core", name := "judge")
 
-let learned      := external (package := "core", name := "probe")
+let learned   := external (package := "core", name := "probe")
 
-let proxy        := external (package := "core", name := "proxy")
+let proxy     := external (package := "core", name := "proxy")
 
-let server       := external (package := "core", name := "server")
+let server    := external (package := "core", name := "server")
 
-let settle       := lib (name := "settle",    deps := [server])
+let settle    := lib (name := "settle",    deps := [server])
 
-let candidate    := lib (name := "candidate", deps := [judge, proxy, server])
+let candidate := lib (name := "candidate", deps := [judge, proxy, server])
 
-let page         := lib (name := "page",      deps := [compat])
+let page      := lib (name := "page",      deps := [compat])
 
-let protocol     := lib (name := "protocol",  deps := [learned, server])
+let protocol  := lib (name := "protocol",  deps := [learned, server])
 
-let name         := external (package := "core", name := "name")
+let name      := external (package := "core", name := "name")
 
-let registry     := external (package := "core", name := "registry")
+let registry  := external (package := "core", name := "registry")
 
-let git          := lib (name := "git", deps := [name, registry, server])
+let git       := lib (name := "git",      deps := [name, registry, server])
 
-let {pub} detect := package (targets := [settle, candidate, page, protocol, git],)
+let reftable  := lib (name := "reftable", deps := [git])
+
+let {pub} detect := package (targets := [settle, candidate, page, protocol, git, reftable],)
