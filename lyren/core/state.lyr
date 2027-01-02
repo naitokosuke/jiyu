@@ -1,0 +1,583 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, mut, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.approval
+let env.package.(
+  approval.(approvals, project, standing),
+  health.(check, failing, health, item, notice, standard_ports, turned_off, working),
+  name.(git, name, origin, plain),
+  ports.(ports, tied),
+  registry.(behind, came, no_room, presence, refused, registry, running, told),
+  routes.(backend, route, routes),
+  server.(placement, server_id, upstream),
+  table.(entry, key, process, record),
+  tld.(tld),
+  view.(
+    assigned, event, excluded_server, health_status, no_standard_ports, over_the_limit,
+    place_gone, problem, reclaimed, recovered, running_server, servers, stopped_name,
+    table_full, user, whose
+  ),
+)
+let env.package.health
+let env.package.name
+let env.package.ports
+let env.package.registry
+let env.package.routes
+let env.package.table
+let env.package.view
+let env.std.(cmp, cmp.(ordering), list, list.(cons, list, nil))
+
+let {pub} withheld_reason :
+  str := "jiyu does not have ports 80 and 443, so a URL for it would reach nothing"
+
+let {pub} seen := (
+  placement    : placement,
+  upstream     : upstream,
+  process_name : string,
+  run          : option process,
+  process      : option process,
+)
+
+let {pub} msg := (
+  | up       (server_id, seen, bool)
+  | down     server_id
+  | excluded (server_id, string, string, whose)
+  | reclaim  (list key)
+  | checked  (item, check)
+  | declined (list item, bool)
+)
+
+let {pub} announcement := (
+  url      : string,
+  host     : string,
+  upstream : upstream,
+)
+
+let {pub} effects := (
+  persist         : bool,
+  choices_changed : bool,
+  events          : list event,
+  announcements   : list announcement,
+  notices         : list notice,
+)
+
+let {pub} held_back := (
+  id   : server_id,
+  seen : seen,
+)
+
+let {pub} state := (
+  servers  : registry,
+  excluded : list excluded_server,
+  withheld : list held_back,
+  parts    : health,
+  tied     : ports,
+  approved : approvals,
+  under    : tld,
+)
+
+let {pub} holding := (
+  | held   view.reserved
+  | unheld view.not_reserved
+)
+
+let {pub} create : registry -> health -> ports -> approvals -> tld -> state :=
+  | servers parts tied approved under ->
+    state (
+      servers  := servers,
+      excluded := nil,
+      withheld := nil,
+      parts    := parts,
+      tied     := tied,
+      approved := approved,
+      under    := under,
+    )
+
+let nothing : () -> effects :=
+  | () ->
+    effects (
+      persist         := false,
+      choices_changed := false,
+      events          := nil,
+      announcements   := nil,
+      notices         := nil,
+    )
+
+let {pub} url : tld -> ref name -> string / alloc, fail oom :=
+  | under called -> "https://${name.host under called}"
+
+let {pub} change_ports :
+  ports.change -> state -> (state, list tied) / alloc, fail oom :=
+  | change it -> (
+    let next := mut it;
+    next.tied := ports.apply change next.tied;
+    let all := list.reverse (ports.look listed nil (ref next.tied));
+    (next, all)
+  )
+
+let listed : list tied -> ref u16 -> ref string -> list tied / alloc, fail oom :=
+  | so_far port dir -> cons (tied (port := u16 port, dir := "${dir}"), so_far)
+
+let {pub} approve :
+  project -> option string -> u64 -> state -> (state, standing) / alloc, fail oom :=
+  | asked rewritten_from now it -> (
+    let again := project (
+      root       := "${asked.root}",
+      repository := copy_text (ref asked.repository),
+      digest     := "${asked.digest}",
+    );
+    let next := mut it;
+    let (made, _) := approval.apply asked rewritten_from now next.approved;
+    next.approved := made;
+    let stands := approval.standing_of (ref again) (ref next.approved);
+    (next, stands)
+  )
+
+let copy_text : ref (option string) -> option string / alloc, fail oom :=
+  | some written -> some "${written}"
+  | none         -> none
+
+let assigns_urls : ref state -> bool :=
+  | it -> match health.is_ok standard_ports (ref it.parts) with
+    | some false -> false
+    | _          -> true
+
+let {pub} reserve :
+  (ref key -> ref entry -> presence / e) -> (process -> bool / e) -> process -> str ->
+    placement -> u64 -> state -> (state, holding, effects) / e, alloc, fail oom :=
+  | ask alive mark command from now it -> match assigns_urls (ref it) with
+    | false -> (it, unheld no_standard_ports, nothing ())
+    | true  -> (
+      let next := mut (swept alive none it);
+      match registry.reserve_asking ask mark command from now next.servers with
+        | refused same -> (
+          next.servers := same;
+          (next, unheld table_full, nothing ())
+        )
+        | told (names, given) -> (
+          next.servers := names;
+          let answer := view.reserved (
+            url  := url next.under (ref given.name),
+            host := name.host next.under (ref given.name),
+          );
+          let told_of := mut (nothing ());
+          told_of.persist := taken (ref given.reclaimed);
+          told_of.events := list.fold (
+            taken_back next.under over_the_limit
+          ) nil given.reclaimed;
+          (next, held answer, told_of)
+        )
+    )
+
+let taken : ref (list record) -> bool :=
+  | nil -> false
+  | _   -> true
+
+let taken_back :
+  tld -> view.reclaim -> list event -> record -> list event / alloc, fail oom :=
+  | under why so_far it ->
+    noted (reclaimed (url under (ref it.entry.name), some why)) so_far
+
+let noted : a -> list a -> list a / alloc, fail oom :=
+  | last before -> list.append (cons (last, nil)) before
+
+let swept :
+  (process -> bool / e) -> option process -> state -> state / e, alloc, fail oom :=
+  | alive carried it -> (
+    let next := mut it;
+    let (names, _) := registry.sweep_reserved (
+      still alive carried (ref next.withheld)
+    ) next.servers;
+    next.servers := names;
+    next
+  )
+
+let still :
+  (process -> bool / e) -> option process -> ref (list held_back) -> process ->
+    bool / e :=
+  | alive carried waiting mark -> match alive mark with
+    | true  -> true
+    | false -> is_mark mark carried ∨ list.any (carries mark) waiting
+
+let carries : process -> ref held_back -> bool :=
+  | mark it -> is_mark mark it.seen.run
+
+let is_mark : process -> option process -> bool :=
+  | mark (some other) -> table.same_process mark (ref other)
+  | _ none            -> false
+
+let {pub} step :
+  (ref key -> ref entry -> presence / e) -> (process -> bool / e) -> msg -> u64 ->
+    state -> (state, effects) / e, alloc, fail oom :=
+  | _ _ (declined (items, choice)) _ it -> (
+    let next := mut it;
+    next.parts := health.set_declined items choice next.parts;
+    let chosen := mut (nothing ());
+    chosen.choices_changed := true;
+    (next, chosen)
+  )
+  | ask alive (checked (part, found)) now it  -> (
+    let next   := mut it;
+    let was_ok := health.is_ok part (ref next.parts);
+    let cause  := cause_of (ref found);
+    let (parts, heard) := health.report part found next.parts;
+    next.parts := parts;
+    let so_far := mut (nothing ());
+    so_far.notices := noticed heard;
+    so_far.events := moved (health.name part) was_ok cause;
+    match (part, assigns_urls (ref next)) with
+      | (standard_ports, true) -> assign_withheld ask alive now next so_far
+      | _                      -> (next, so_far)
+  )
+  | ask alive (up (id, saw, announce)) now it -> (
+    let next := mut it;
+    next.excluded := list.filter (other_excluded id) next.excluded;
+    match assigns_urls (ref next) with
+      | false -> (
+        let others := list.filter (other_withheld id) next.withheld;
+        next.withheld := noted (held_back (id := id, seen := saw)) others;
+        (next, nothing ())
+      )
+      | true  -> (
+        let ready := swept alive saw.run next;
+        let (after, heard, saved) := assign ask id saw announce now ready (nothing ());
+        let so_far := mut heard;
+        so_far.persist := saved;
+        (after, so_far)
+      )
+  )
+  | _ _ (down id) now it -> (
+    let next := mut it;
+    next.excluded := list.filter (other_excluded id) next.excluded;
+    next.withheld := list.filter (other_withheld id) next.withheld;
+    let (names, found) := registry.down id now next.servers;
+    next.servers := names;
+    let so_far := mut (nothing ());
+    match found with
+      | some was when was.last -> (
+        let address := url next.under (ref was.running.name);
+        so_far.events := cons (view.stopped address, nil);
+        so_far.persist := true;
+        (next, so_far)
+      )
+      | _                      -> (next, so_far)
+  )
+  | _ _ (excluded (id, process_name, reason, by)) _ it -> (
+    let next   := mut it;
+    let others := list.filter (other_excluded id) next.excluded;
+    next.withheld := list.filter (other_withheld id) next.withheld;
+    next.excluded := noted (
+      excluded_server (
+        pid          := id.pid,
+        port         := id.port,
+        process_name := process_name,
+        reason       := reason,
+        whose        := by,
+      )
+    ) others;
+    (next, nothing ())
+  )
+  | _ _ (reclaim keys) _ it -> (
+    let next := mut it;
+    let (names, lost) := registry.reclaim (among (ref keys)) next.servers;
+    next.servers := names;
+    let so_far := mut (nothing ());
+    so_far.persist := taken (ref lost);
+    so_far.events := list.fold (taken_back next.under place_gone) nil lost;
+    (next, so_far)
+  )
+
+let among : ref (list key) -> ref key -> bool :=
+  | keys at -> list.any (table.same_key at) keys
+
+let cause_of : ref check -> option string / alloc, fail oom :=
+  | working            -> none
+  | (failing    cause) -> some "${cause}"
+  | (turned_off cause) -> some "${cause}"
+
+let noticed : option notice -> list notice / alloc, fail oom :=
+  | some it -> cons (it, nil)
+  | none    -> nil
+
+let moved : str -> option bool -> option string -> list event / alloc, fail oom :=
+  | part (some false) none  -> cons (recovered "${part}", nil)
+  | _ (some false) (some _) -> nil
+  | _ _ none                -> nil
+  | part _ (some cause)     -> cons (problem ("${part}", cause), nil)
+
+let other_excluded : server_id -> ref excluded_server -> bool :=
+  | id it -> match decide_bool (it.pid = id.pid) ∧ decide_bool (it.port = id.port) with
+    | true  -> false
+    | false -> true
+
+let other_withheld : server_id -> ref held_back -> bool :=
+  | id it ->
+    match decide_bool (it.id.pid = id.pid) ∧ decide_bool (it.id.port = id.port) with
+      | true  -> false
+      | false -> true
+
+let assign_withheld :
+  (ref key -> ref entry -> presence / e) -> (process -> bool / e) -> u64 -> state ->
+    effects -> (state, effects) / e, alloc, fail oom :=
+  | ask alive now it so_far -> (
+    let next    := mut (swept alive none it);
+    let waiting := next.withheld;
+    next.withheld := nil;
+    let (after, heard, saved) := list.fold (assign_next ask now) (
+      next,
+      so_far,
+      false
+    ) waiting;
+    let all := mut heard;
+    all.persist := saved;
+    (after, all)
+  )
+
+let assign_next :
+  (ref key -> ref entry -> presence / e) -> u64 -> (state, effects, bool) ->
+    held_back -> (state, effects, bool) / e, alloc, fail oom :=
+  | ask now (it, so_far, saved) waiting -> (
+    let (after, heard, changed) :=
+      assign ask waiting.id waiting.seen false now it so_far;
+    (after, heard, saved ∨ changed)
+  )
+
+let assign :
+  (ref key -> ref entry -> presence / e) -> server_id -> seen -> bool -> u64 -> state ->
+    effects -> (state, effects, bool) / e, alloc, fail oom :=
+  | ask id saw announce now it so_far -> (
+    let next := mut it;
+    let to   := saw.upstream;
+    match registry.up_asking ask id (
+      behind (run := saw.run, process := saw.process)
+    ) saw.placement saw.upstream saw.process_name now next.servers with
+      | no_room same -> (
+        next.servers := same;
+        (next, so_far, false)
+      )
+      | came (names, how) -> (
+        next.servers := names;
+        match how.joined with
+          | true  -> (next, so_far, how.changed)
+          | false -> (
+            let heard   := mut so_far;
+            let address := url next.under (ref how.assigned.name);
+            let lost    := list.fold (
+              taken_back next.under over_the_limit
+            ) heard.events how.assigned.reclaimed;
+            heard.events := noted (assigned (address, how.assigned.first)) lost;
+            heard.announcements := announced (
+              how.assigned.first ∧ announce
+            ) next.under (ref how.assigned.name) to heard.announcements;
+            (next, heard, how.changed)
+          )
+      )
+  )
+
+let announced :
+  bool -> tld -> ref name -> upstream -> list announcement ->
+    list announcement / alloc, fail oom :=
+  | false _ _ _ so_far -> so_far
+  | true under called to so_far ->
+    noted (
+      announcement (
+        url      := url under called,
+        host     := name.host under called,
+        upstream := to
+      )
+    ) so_far
+
+let {pub} routes_of : ref state -> routes / alloc, fail oom :=
+  | it -> (
+    let idle := table.look (kept_route it.under) nil (ref it.servers.names);
+    routes.from (
+      list.reverse (list.look (running_route it.under) idle it.servers.servers)
+    )
+  )
+
+let kept_route :
+  tld -> list (string, route) -> ref record -> list (string, route) / alloc, fail oom :=
+  | under so_far it -> cons ((name.host under it.entry.name, routes.stopped), so_far)
+
+let running_route :
+  tld -> list (string, route) -> ref running ->
+    list (string, route) / alloc, fail oom :=
+  | under so_far it -> (
+    let to := backend (upstream := it.upstream, pid := it.id.pid);
+    cons ((name.host under it.name, routes.running to), so_far)
+  )
+
+let {pub} view_of : ref state -> servers / alloc, fail oom :=
+  | it ->
+    servers (
+      running := list.reverse (table.look (running_row it) nil (ref it.servers.names)),
+      stopped := list.reverse (
+        table.look (stopped_row it.under) nil (ref it.servers.names)
+      ),
+      excluded := list.reverse (
+        list.look waiting (list.look refused_one nil it.excluded) it.withheld
+      ),
+      health     := list.map shown_status (health.statuses (ref it.parts)),
+      reserved   := nil,
+      reapprove  := nil,
+      unapproved := nil,
+      network    := none,
+    )
+
+let shown_status : health.status -> health_status / alloc, fail oom :=
+  | it -> view.status_of (ref it)
+
+let refused_one :
+  list excluded_server -> ref excluded_server ->
+    list excluded_server / alloc, fail oom :=
+  | so_far it ->
+    cons (
+      excluded_server (
+        pid          := it.pid,
+        port         := it.port,
+        process_name := "${it.process_name}",
+        reason       := "${it.reason}",
+        whose        := held_whose it.whose,
+      ),
+      so_far
+    )
+
+let held_whose : ref whose -> whose :=
+  | user        -> user
+  | view.jiyu   -> view.jiyu
+  | view.system -> view.system
+
+let waiting :
+  list excluded_server -> ref held_back -> list excluded_server / alloc, fail oom :=
+  | so_far it ->
+    cons (
+      excluded_server (
+        pid          := it.id.pid,
+        port         := it.id.port,
+        process_name := "${it.seen.process_name}",
+        reason       := "${withheld_reason}",
+        whose        := user,
+      ),
+      so_far
+    )
+
+let stopped_row :
+  tld -> list stopped_name -> ref record -> list stopped_name / alloc, fail oom :=
+  | under so_far it -> match it.entry.running with
+    | true  -> so_far
+    | false ->
+      cons (
+        stopped_name (
+          url       := url under it.entry.name,
+          place     := place_of it.key (kept_repo it),
+          last_used := it.entry.last_used,
+        ),
+        so_far
+      )
+
+let kept_repo : ref record -> option string / alloc, fail oom :=
+  | it -> match ref it.key.place.worktree with
+    | some _ -> some (list.look later "${it.entry.base.first}" it.entry.base.rest)
+    | none   -> none
+
+let later : string -> ref string -> string / alloc, fail oom :=
+  | _ it -> "${it}"
+
+let place_of : ref key -> option string -> view.place / alloc, fail oom :=
+  | at repo ->
+    view.place (
+      worktree := copy_text at.place.worktree,
+      repo     := repo,
+      branch   := copy_text at.place.branch,
+      dir      := "${at.place.dir}",
+    )
+
+let running_row :
+  ref state -> list running_server -> ref record ->
+    list running_server / alloc, fail oom :=
+  | it so_far row -> (
+    let order := list.sort by_start (
+      list.look (started row.key) nil it.servers.servers
+    );
+    match first_of (ref order) with
+      | none -> so_far
+      | some first -> (
+        let pids := pids_of order;
+        list.look (shown_server it row first (ref pids)) so_far it.servers.servers
+      )
+  )
+
+let started :
+  ref key -> list (u64, u32) -> ref running -> list (u64, u32) / alloc, fail oom :=
+  | at so_far it -> match table.same_key at it.key with
+    | true  -> cons ((it.since, it.id.pid), so_far)
+    | false -> so_far
+
+let by_start : ref (u64, u32) -> ref (u64, u32) -> ordering :=
+  | one other -> cmp.then by_pid by_since one other
+
+let by_since : ref (u64, u32) -> ref (u64, u32) -> ordering :=
+  | (one, _) (other, _) -> cmp.ord_u64.compare one other
+
+let by_pid : ref (u64, u32) -> ref (u64, u32) -> ordering :=
+  | (_, one) (_, other) -> cmp.ord_u32.compare one other
+
+let first_of : ref (list (u64, u32)) -> option u32 :=
+  | cons ((_, pid), _) -> some (u32 pid)
+  | nil                -> none
+
+let pids_of : list (u64, u32) -> list u32 / alloc, fail oom :=
+  | order -> list.sort by_number (list.map second order)
+
+let second : (u64, u32) -> u32 :=
+  | (_, pid) -> pid
+
+let shown_server :
+  ref state -> ref record -> u32 -> ref (list u32) -> list running_server ->
+    ref running -> list running_server / alloc, fail oom :=
+  | it row first pids so_far server ->
+    match table.same_key row.key server.key ∧ decide_bool (server.id.pid = first) with
+      | false -> so_far
+      | true  ->
+        cons (
+          running_server (
+            url             := url it.under server.name,
+            collides_with   := collision it row.entry.base server.name,
+            branch_now      := none,
+            rejected        := none,
+            refused_upgrade := none,
+            network_url     := none,
+            place           := place_of server.key (repo_of server.origin),
+            pid             := first,
+            pids            := list.reverse (list.look again nil pids),
+            port            := server.id.port,
+            process_name    := "${server.process_name}",
+          ),
+          so_far
+        )
+
+let repo_of : ref origin -> option string / alloc, fail oom :=
+  | git from -> some "${from.repo}"
+  | plain _  -> none
+
+let collision : ref state -> ref name -> ref name -> option string / alloc, fail oom :=
+  | it base called -> match name.same base called with
+    | true  -> none
+    | false -> match table.look (named base) false (ref it.servers.names) with
+      | true  -> some (url it.under base)
+      | false -> none
+
+let named : ref name -> bool -> ref record -> bool :=
+  | wanted found it -> found ∨ name.same wanted it.entry.name
+
+let again : list u32 -> ref u32 -> list u32 / alloc, fail oom :=
+  | so_far pid -> cons (u32 pid, so_far)
+
+let by_number : ref u32 -> ref u32 -> ordering :=
+  | one other -> cmp.ord_u32.compare one other

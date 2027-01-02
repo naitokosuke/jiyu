@@ -1,0 +1,382 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.approval,
+  core.approval.(approved, changed, project, unapproved),
+  core.health,
+  core.health.(failing, notice, turned_off, working),
+  core.name.(checkout, git),
+  core.ports,
+  core.ports.(tie, tied, untie, untie_all),
+  core.registry,
+  core.registry.(always_present),
+  core.routes,
+  core.server.(http, placement, server_id, upstream),
+  core.state.(
+    announcement, approve, change_ports, checked, create, declined, down, effects,
+    excluded, held, msg, reclaim, reserve, routes_of, seen, state, step, unheld, up,
+    view_of
+  ),
+  core.table,
+  core.table.(key, on_port, place, process, record),
+  core.tld,
+  core.tld.(localhost),
+  core.view,
+  core.view.(
+    assigned, event, excluded_server, health_status, over_the_limit, place_gone,
+    problem, reclaimed, recovered, running_server, stopped_name
+  ),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  testing.(expect, it, suite),
+)
+
+let main :=
+  | () -> with suite
+    with it "gives out no URL while the standard ports are missing"
+      expect (said    (held_back ())) "nothing"
+      expect (running (held_back ())) ""
+      expect (
+        refused (held_back ())
+      ) "2:3002 node (user): jiyu does not have ports 80 and 443, so a URL for it would reach nothing"
+      expect (stopped (held_back ())) "https://main.shop.localhost since 2"
+    with it "names the servers held back when the ports come back, and only then"
+      expect (
+        said (
+          (
+            broken ()
+              |> go 1 3001 "main" 2
+              |> quiet
+          )
+            |> check health.standard_ports (failing "still gone") 3
+            |> check health.trust working 4
+            |> check health.standard_ports working 5
+        )
+      ) "nothing; nothing; save, recovered standard ports, assigned https://main.shop.localhost first"
+      expect (
+        running (
+          broken ()
+            |> go 1 3001 "main" 2
+            |> check health.standard_ports (failing "still gone") 3
+            |> check health.trust working 4
+        )
+      ) ""
+      expect (
+        refused (
+          broken ()
+            |> go 1 3001 "main" 2
+            |> check health.standard_ports working 3
+        )
+      ) ""
+      expect (
+        running (
+          broken ()
+            |> go 1 3001 "main" 2
+            |> check health.standard_ports working 3
+        )
+      ) "https://main.shop.localhost by 1 of 1 on 3001"
+    with it "holds back each server once and forgets one that stopped or was excluded"
+      expect (
+        said (
+          (
+            broken ()
+              |> go 1 3001 "main" 2
+              |> go 1 3001 "fix" 3
+              |> go 2 3002 "main" 3
+              |> stop 2 3002 4
+              |> go 3 3003 "web" 4
+              |> quiet
+          ) |> check health.standard_ports working 5
+        )
+      ) "save, recovered standard ports, assigned https://fix.shop.localhost first, assigned https://web.shop.localhost first"
+      expect (
+        refused (
+          broken ()
+            |> go 1 3001 "main" 2
+            |> shut_out 1 3001 "mine"
+            |> shut_out 1 3001 "ours"
+        )
+      ) "1:3001 postgres (jiyu): ours"
+      expect (
+        refused (
+          begin ()
+            |> shut_out 9 5432 "mine"
+            |> shut_out 8 5432 "other"
+            |> shut_out 9 5433 "third"
+            |> go 9 5432 "main" 1
+        )
+      ) "8:5432 postgres (jiyu): other; 9:5433 postgres (jiyu): third"
+      expect (
+        refused (
+          begin ()
+            |> shut_out 9 5432 "mine"
+            |> stop 9 5432 3
+        )
+      ) ""
+      expect (
+        said (
+          (
+            broken ()
+              |> go 1 3001 "main" 2
+              |> go 1 3002 "fix" 3
+              |> go 2 3001 "web" 3
+              |> quiet
+          ) |> check health.standard_ports working 5
+        )
+      ) "save, recovered standard ports, assigned https://main.shop.localhost first, assigned https://fix.shop.localhost first, assigned https://web.shop.localhost first"
+
+let broken : () -> (state, string) / alloc, fail oom :=
+  | () -> begin () |> check health.standard_ports (failing "something took them") 1
+
+let held_back : () -> (state, string) / alloc, fail oom :=
+  | () -> (
+    begin ()
+      |> check health.standard_ports working 1
+      |> go 1 3001 "main" 1
+      |> stop 1 3001 2
+      |> check health.standard_ports (
+        failing "launchd did not hand over ports 80 and 443"
+      ) 3
+      |> quiet
+  ) |> go 2 3002 "fix" 4
+
+let shut_out :
+  u32 -> u16 -> str -> (state, string) -> (state, string) / alloc, fail oom :=
+  | pid port reason so_far ->
+    sent anybody (
+      excluded (
+        server_id (pid := pid, port := port),
+        "postgres",
+        "${reason}",
+        view.jiyu
+      )
+    ) 2 so_far
+
+let begin : () -> (state, string) / alloc, fail oom :=
+  | () -> sized 500
+
+let sized : u32 -> (state, string) / alloc, fail oom :=
+  | rows -> (
+    create (
+      registry.create (table.create rows)
+    ) (health.empty ()) (ports.empty ()) (approval.empty ()) localhost,
+    ""
+  )
+
+let sent :
+  (process -> bool) -> msg -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | alive m now (it, log) -> (
+    let (next, did) := step always_present alive m now it;
+    (next, noted log (done did))
+  )
+
+let go :
+  u32 -> u16 -> str -> u64 -> (state, string) -> (state, string) / alloc, fail oom :=
+  | pid port branch now so_far ->
+    sent anybody (
+      up (server_id (pid := pid, port := port), saw pid port branch none, true)
+    ) now so_far
+
+let go_under :
+  u32 -> u16 -> u32 -> str -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | pid port mark branch now so_far ->
+    sent anybody (
+      up (
+        server_id (pid := pid, port := port),
+        saw pid port branch (some (run mark)),
+        true
+      )
+    ) now so_far
+
+let stop : u32 -> u16 -> u64 -> (state, string) -> (state, string) / alloc, fail oom :=
+  | pid port now so_far ->
+    sent anybody (down (server_id (pid := pid, port := port))) now so_far
+
+let check :
+  health.item -> health.check -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | part found now so_far -> sent anybody (checked (part, found)) now so_far
+
+let hold :
+  (process -> bool) -> u32 -> str -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | alive mark branch now (it, log) -> (
+    let from := shop branch;
+    match reserve always_present alive (run mark) "pnpm dev" from now it with
+      | (next, held given, did) -> (
+        next,
+        noted log "held ${given.url} as ${given.host}, ${done did}"
+      )
+      | (next, unheld why, did) -> (next, noted log "${view.why_not why}, ${done did}")
+  )
+
+let saw : u32 -> u16 -> str -> option process -> seen / alloc, fail oom :=
+  | pid port branch mark ->
+    seen (
+      placement    := shop branch,
+      upstream     := upstream (host := v4 0x7f000001, port := port, scheme := http),
+      process_name := "node",
+      run          := mark,
+      process      := some (run pid),
+    )
+
+let run : u32 -> process :=
+  | pid -> process (pid := pid, started_at := u64 pid)
+
+let shop : str -> placement / alloc, fail oom :=
+  | branch ->
+    placement (
+      worktree := some "/src/shop",
+      branch   := some "${branch}",
+      dir      := "/src/shop",
+      origin   := git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := none,
+        )
+      ),
+      device := none,
+    )
+
+let anybody : process -> bool :=
+  | _ -> true
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
+
+let also : string -> string -> string / alloc, fail oom :=
+  | "" entry     -> entry
+  | so_far entry -> "${so_far}, ${entry}"
+
+let done : effects -> string / alloc, fail oom :=
+  | it -> (
+    let saved  := flagged "save" it.persist "";
+    let chosen := flagged "choices" it.choices_changed saved;
+    let events := list.fold happened  chosen it.events;
+    let opened := list.fold announced events it.announcements;
+    match list.fold warned opened it.notices with
+      | ""  -> "nothing"
+      | all -> all
+  )
+
+let flagged : str -> bool -> string -> string / alloc, fail oom :=
+  | word true so_far -> also so_far "${word}"
+  | _ false so_far   -> so_far
+
+let happened : string -> event -> string / alloc, fail oom :=
+  | so_far (assigned (address, true))  -> also so_far "assigned ${address} first"
+  | so_far (assigned (address, false)) -> also so_far "assigned ${address} again"
+  | so_far (view.stopped address)      -> also so_far "stopped ${address}"
+  | so_far (reclaimed (address, some place_gone))     ->
+    also so_far "reclaimed ${address} gone"
+  | so_far (reclaimed (address, some over_the_limit)) ->
+    also so_far "reclaimed ${address} over the limit"
+  | so_far (reclaimed (address, none))  -> also so_far "reclaimed ${address}"
+  | so_far (problem   (part,    cause)) -> also so_far "problem ${part}: ${cause}"
+  | so_far (recovered part)             -> also so_far "recovered ${part}"
+
+let announced : string -> announcement -> string / alloc, fail oom :=
+  | so_far it -> also so_far "announce ${it.url} as ${it.host} to ${it.upstream.port}"
+
+let warned : string -> notice -> string / alloc, fail oom :=
+  | so_far it -> also so_far "notice ${health.name it.item}: ${it.cause}"
+
+let said : (state, string) -> string :=
+  | (_, log) -> log
+
+let quiet : (state, string) -> (state, string) / alloc, fail oom :=
+  | (it, _) -> (it, "")
+
+let running : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold server "" all.running
+  )
+
+let server : string -> running_server -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${it.url} by ${it.pid} of${list.fold spaced "" it.pids} on ${it.port}${clash it.collides_with}"
+
+let spaced : string -> u32 -> string / alloc, fail oom :=
+  | so_far pid -> "${so_far} ${pid}"
+
+let clash : option string -> string / alloc, fail oom :=
+  | some other -> " beside ${other}"
+  | none       -> ""
+
+let stopped : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold idle "" all.stopped
+  )
+
+let idle : string -> stopped_name -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.url} since ${it.last_used}"
+
+let refused : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold outside "" all.excluded
+  )
+
+let outside : string -> excluded_server -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far "${it.pid}:${it.port} ${it.process_name} (${owner it.whose}): ${it.reason}"
+
+let owner : view.whose -> str :=
+  | view.user   -> "user"
+  | view.jiyu   -> "jiyu"
+  | view.system -> "system"
+
+let parts : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold part "" all.health
+  )
+
+let part : string -> health_status -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${it.item} ${well it.ok}${told " because " it.cause}${told ", fix with " it.fix}${word " declined" it.declined}${word " lost" it.lost}"
+
+let well : bool -> str :=
+  | true  -> "ok"
+  | false -> "broken"
+
+let told : str -> option string -> string / alloc, fail oom :=
+  | before (some written) -> "${before}${written}"
+  | _ none                -> ""
+
+let word : str -> bool -> str :=
+  | shown true -> shown
+  | _ false    -> ""
+
+let route : str -> (state, string) -> string / alloc, fail oom :=
+  | host (it, _) -> (
+    let all    := routes_of (ref it);
+    let wanted := "${host}";
+    match routes.backend_of (ref wanted) (ref all) with
+      | some found -> "running ${found.pid} on ${found.upstream.port}"
+      | none -> match routes.find (ref wanted) (ref all) with
+        | some _ -> "stopped"
+        | none   -> "none"
+  )

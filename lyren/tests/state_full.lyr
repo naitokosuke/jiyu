@@ -1,0 +1,332 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.approval,
+  core.approval.(approved, changed, project, unapproved),
+  core.health,
+  core.health.(failing, notice, turned_off, working),
+  core.name.(checkout, git),
+  core.ports,
+  core.ports.(tie, tied, untie, untie_all),
+  core.registry,
+  core.registry.(always_present),
+  core.routes,
+  core.server.(http, placement, server_id, upstream),
+  core.state.(
+    announcement, approve, change_ports, checked, create, declined, down, effects,
+    excluded, held, msg, reclaim, reserve, routes_of, seen, state, step, unheld, up,
+    view_of
+  ),
+  core.table,
+  core.table.(key, on_port, place, process, record),
+  core.tld,
+  core.tld.(localhost),
+  core.view,
+  core.view.(
+    assigned, event, excluded_server, health_status, over_the_limit, place_gone,
+    problem, reclaimed, recovered, running_server, stopped_name
+  ),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  testing.(expect, it, suite),
+)
+
+let main :=
+  | () -> with suite
+    with it "assigns no URL and holds no name when the table is full of running servers"
+      expect (
+        said (
+          crowded ()
+            |> go 3 3000 "one-too-many" 3
+            |> hold anybody 4 "held" 4
+        )
+      ) "nothing; every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row, nothing"
+      expect (
+        route "one-too-many.shop.localhost" (crowded () |> go 3 3000 "one-too-many" 3)
+      ) "none"
+      expect (
+        running (crowded () |> go 3 3000 "one-too-many" 3)
+      ) "https://b1.shop.localhost by 1 of 1 on 3000; https://b2.shop.localhost by 2 of 2 on 3000"
+    with it "makes room for a name held for a run and says what it took back"
+      expect (
+        said (
+          (
+            sized 2
+              |> go 1 3000 "b1" 1
+              |> stop 1 3000 2
+              |> go 2 3000 "b2" 3
+              |> quiet
+          ) |> hold anybody 4 "held" 5
+        )
+      ) "held https://held.shop.localhost as held.shop.localhost, save, reclaimed https://b1.shop.localhost over the limit"
+    with it "changes nothing to save when a server it does not know goes down"
+      expect (said (begin () |> stop 1 1 1)) "nothing"
+    with it "records the device a place is on with its name"
+      expect (device (begin () |> sent anybody (up_on_device 42) 1)) "on 42"
+      expect (device (begin () |> go 1 3001 "main" 1)) "on none"
+
+let crowded : () -> (state, string) / alloc, fail oom :=
+  | () ->
+    sized 2
+      |> go 1 3000 "b1" 1
+      |> go 2 3000 "b2" 2
+      |> quiet
+
+let up_on_device : u64 -> msg / alloc, fail oom :=
+  | on -> (
+    let from := shop "main";
+    up (
+      server_id (pid := 1, port := 3001),
+      seen (
+        placement := placement (
+          worktree := from.worktree,
+          branch   := from.branch,
+          dir      := from.dir,
+          origin   := from.origin,
+          device   := some on,
+        ),
+        upstream     := upstream (host := v4 0x7f000001, port := 3001, scheme := http),
+        process_name := "node",
+        run          := none,
+        process      := some (run 1),
+      ),
+      true
+    )
+  )
+
+let device : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.fold placed "" (table.records (ref it.servers.names))
+
+let placed : string -> record -> string / alloc, fail oom :=
+  | so_far it -> match it.entry.device with
+    | some on -> noted so_far "on ${on}"
+    | none    -> noted so_far "on none"
+
+let begin : () -> (state, string) / alloc, fail oom :=
+  | () -> sized 500
+
+let sized : u32 -> (state, string) / alloc, fail oom :=
+  | rows -> (
+    create (
+      registry.create (table.create rows)
+    ) (health.empty ()) (ports.empty ()) (approval.empty ()) localhost,
+    ""
+  )
+
+let sent :
+  (process -> bool) -> msg -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | alive m now (it, log) -> (
+    let (next, did) := step always_present alive m now it;
+    (next, noted log (done did))
+  )
+
+let go :
+  u32 -> u16 -> str -> u64 -> (state, string) -> (state, string) / alloc, fail oom :=
+  | pid port branch now so_far ->
+    sent anybody (
+      up (server_id (pid := pid, port := port), saw pid port branch none, true)
+    ) now so_far
+
+let go_under :
+  u32 -> u16 -> u32 -> str -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | pid port mark branch now so_far ->
+    sent anybody (
+      up (
+        server_id (pid := pid, port := port),
+        saw pid port branch (some (run mark)),
+        true
+      )
+    ) now so_far
+
+let stop : u32 -> u16 -> u64 -> (state, string) -> (state, string) / alloc, fail oom :=
+  | pid port now so_far ->
+    sent anybody (down (server_id (pid := pid, port := port))) now so_far
+
+let check :
+  health.item -> health.check -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | part found now so_far -> sent anybody (checked (part, found)) now so_far
+
+let hold :
+  (process -> bool) -> u32 -> str -> u64 -> (state, string) ->
+    (state, string) / alloc, fail oom :=
+  | alive mark branch now (it, log) -> (
+    let from := shop branch;
+    match reserve always_present alive (run mark) "pnpm dev" from now it with
+      | (next, held given, did) -> (
+        next,
+        noted log "held ${given.url} as ${given.host}, ${done did}"
+      )
+      | (next, unheld why, did) -> (next, noted log "${view.why_not why}, ${done did}")
+  )
+
+let saw : u32 -> u16 -> str -> option process -> seen / alloc, fail oom :=
+  | pid port branch mark ->
+    seen (
+      placement    := shop branch,
+      upstream     := upstream (host := v4 0x7f000001, port := port, scheme := http),
+      process_name := "node",
+      run          := mark,
+      process      := some (run pid),
+    )
+
+let run : u32 -> process :=
+  | pid -> process (pid := pid, started_at := u64 pid)
+
+let shop : str -> placement / alloc, fail oom :=
+  | branch ->
+    placement (
+      worktree := some "/src/shop",
+      branch   := some "${branch}",
+      dir      := "/src/shop",
+      origin   := git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := none,
+        )
+      ),
+      device := none,
+    )
+
+let anybody : process -> bool :=
+  | _ -> true
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
+
+let also : string -> string -> string / alloc, fail oom :=
+  | "" entry     -> entry
+  | so_far entry -> "${so_far}, ${entry}"
+
+let done : effects -> string / alloc, fail oom :=
+  | it -> (
+    let saved  := flagged "save" it.persist "";
+    let chosen := flagged "choices" it.choices_changed saved;
+    let events := list.fold happened  chosen it.events;
+    let opened := list.fold announced events it.announcements;
+    match list.fold warned opened it.notices with
+      | ""  -> "nothing"
+      | all -> all
+  )
+
+let flagged : str -> bool -> string -> string / alloc, fail oom :=
+  | word true so_far -> also so_far "${word}"
+  | _ false so_far   -> so_far
+
+let happened : string -> event -> string / alloc, fail oom :=
+  | so_far (assigned (address, true))  -> also so_far "assigned ${address} first"
+  | so_far (assigned (address, false)) -> also so_far "assigned ${address} again"
+  | so_far (view.stopped address)      -> also so_far "stopped ${address}"
+  | so_far (reclaimed (address, some place_gone))     ->
+    also so_far "reclaimed ${address} gone"
+  | so_far (reclaimed (address, some over_the_limit)) ->
+    also so_far "reclaimed ${address} over the limit"
+  | so_far (reclaimed (address, none))  -> also so_far "reclaimed ${address}"
+  | so_far (problem   (part,    cause)) -> also so_far "problem ${part}: ${cause}"
+  | so_far (recovered part)             -> also so_far "recovered ${part}"
+
+let announced : string -> announcement -> string / alloc, fail oom :=
+  | so_far it -> also so_far "announce ${it.url} as ${it.host} to ${it.upstream.port}"
+
+let warned : string -> notice -> string / alloc, fail oom :=
+  | so_far it -> also so_far "notice ${health.name it.item}: ${it.cause}"
+
+let said : (state, string) -> string :=
+  | (_, log) -> log
+
+let quiet : (state, string) -> (state, string) / alloc, fail oom :=
+  | (it, _) -> (it, "")
+
+let running : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold server "" all.running
+  )
+
+let server : string -> running_server -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${it.url} by ${it.pid} of${list.fold spaced "" it.pids} on ${it.port}${clash it.collides_with}"
+
+let spaced : string -> u32 -> string / alloc, fail oom :=
+  | so_far pid -> "${so_far} ${pid}"
+
+let clash : option string -> string / alloc, fail oom :=
+  | some other -> " beside ${other}"
+  | none       -> ""
+
+let stopped : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold idle "" all.stopped
+  )
+
+let idle : string -> stopped_name -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.url} since ${it.last_used}"
+
+let refused : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold outside "" all.excluded
+  )
+
+let outside : string -> excluded_server -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far "${it.pid}:${it.port} ${it.process_name} (${owner it.whose}): ${it.reason}"
+
+let owner : view.whose -> str :=
+  | view.user   -> "user"
+  | view.jiyu   -> "jiyu"
+  | view.system -> "system"
+
+let parts : (state, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let all := view_of (ref it);
+    list.fold part "" all.health
+  )
+
+let part : string -> health_status -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${it.item} ${well it.ok}${told " because " it.cause}${told ", fix with " it.fix}${word " declined" it.declined}${word " lost" it.lost}"
+
+let well : bool -> str :=
+  | true  -> "ok"
+  | false -> "broken"
+
+let told : str -> option string -> string / alloc, fail oom :=
+  | before (some written) -> "${before}${written}"
+  | _ none                -> ""
+
+let word : str -> bool -> str :=
+  | shown true -> shown
+  | _ false    -> ""
+
+let route : str -> (state, string) -> string / alloc, fail oom :=
+  | host (it, _) -> (
+    let all    := routes_of (ref it);
+    let wanted := "${host}";
+    match routes.backend_of (ref wanted) (ref all) with
+      | some found -> "running ${found.pid} on ${found.upstream.port}"
+      | none -> match routes.find (ref wanted) (ref all) with
+        | some _ -> "stopped"
+        | none   -> "none"
+  )

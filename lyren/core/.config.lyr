@@ -52,4 +52,6 @@ let view     := lib (name := "view",     deps := [health, table])
 
 let registry := lib (name := "registry", deps := [devcmd, name, server, table])
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login, judge, devcmd, table, view, registry],)
+let state := lib (name := "state", deps := [approval, health, name, ports, registry, routes, server, table, tld, view])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login, judge, devcmd, table, view, registry, state],)
