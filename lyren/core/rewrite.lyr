@@ -1,0 +1,127 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.forward
+let env.package.forward.(forward)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(list),
+  map,
+  map.(map),
+  option, text,
+)
+
+let {pub} rewrite := (
+  origin  : option string,
+  referer : option string,
+)
+
+let {pub} says_nothing : ref rewrite -> bool :=
+  | it -> match (ref it.origin, ref it.referer) with
+    | (none, none) -> true
+    | _            -> false
+
+let {pub} rewrites := (by_project : map string rewrite,)
+
+let {pub} from : list (string, rewrite) -> rewrites / alloc, fail oom :=
+  | rows -> rewrites (by_project := list.fold pinned (map.empty ()) rows,)
+
+let {pub} is_empty : ref rewrites -> bool :=
+  | it -> decide_bool (map.size it.by_project = 0)
+
+let {pub} look :
+  (b -> ref string -> ref rewrite -> b / e) -> b -> ref rewrites -> b / e :=
+  | step start it -> map.look step start it.by_project
+
+let {pub} for_host :
+  str -> ref {r} rewrites -> option (ref {r} rewrite) / alloc, fail oom :=
+  | host it -> match project_of host with
+    | none -> none
+    | some project -> (
+      let key : string := "${project}";
+      map.get by_text key it.by_project
+    )
+
+let {pub} project_of : str -> option str :=
+  | host -> match text.cut_last "." (named host) with
+    | none -> none
+    | some (front, _) -> match last_label front with
+      | ""    -> none
+      | label -> some label
+
+let {pub} approved := (
+  rewrites   : map string rewrite,
+  allow_cors : list string,
+  forwards   : map string string,
+)
+
+let {pub} approves_nothing : ref approved -> bool :=
+  | it ->
+    map.look silent true it.rewrites
+      ∧ decide_bool (list.size it.allow_cors = 0)
+      ∧ decide_bool (map.size it.forwards = 0)
+
+let {pub} approved_by_host := (by_host : map string approved,)
+
+let {pub} approved_from :
+  list (string, approved) -> approved_by_host / alloc, fail oom :=
+  | rows -> approved_by_host (by_host := list.fold granted (map.empty ()) rows,)
+
+let {pub} look_hosts :
+  (b -> ref string -> ref approved -> b / e) -> b -> ref approved_by_host -> b / e :=
+  | step start it -> map.look step start it.by_host
+
+let {pub} rewrite_for :
+  ref string -> ref string -> ref {r} approved_by_host -> option (ref {r} rewrite) :=
+  | host api it -> match map.get by_text host it.by_host with
+    | none -> none
+    | some mine -> match map.get by_text api mine.rewrites with
+      | some found when says_nothing found -> none
+      | other -> other
+
+let {pub} forward_for :
+  ref string -> str -> ref approved_by_host -> option forward / alloc, fail oom :=
+  | host asked it -> match map.get by_text host it.by_host with
+    | none      -> none
+    | some mine -> forward.target mine.forwards asked
+
+let {pub} allows_cors : ref string -> str -> ref approved_by_host -> bool :=
+  | host api it -> match map.get by_text host it.by_host with
+    | none      -> false
+    | some mine -> list.any (is api) mine.allow_cors
+
+let pinned :
+  map string rewrite -> (string, rewrite) -> map string rewrite / alloc, fail oom :=
+  | kept (project, it) -> match says_nothing it with
+    | true  -> kept
+    | false -> map.put by_text project it kept
+
+let granted :
+  map string approved -> (string, approved) -> map string approved / alloc, fail oom :=
+  | kept (host, it) -> match approves_nothing it with
+    | true  -> kept
+    | false -> map.put by_text host it kept
+
+let silent : bool -> ref string -> ref rewrite -> bool :=
+  | so_far _ it -> so_far ∧ says_nothing it
+
+let is : str -> ref string -> bool :=
+  | wanted written -> decide_bool (string.view written = wanted)
+
+let named : str -> str :=
+  | host -> match text.cut ":" host with
+    | some (name, _) -> name
+    | none           -> host
+
+let last_label : str -> str :=
+  | front -> match text.cut_last "." front with
+    | some (_, label) -> label
+    | none            -> front
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)

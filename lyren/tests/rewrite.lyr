@@ -1,0 +1,188 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.forward.(climbs, not_a_url, to),
+  core.rewrite.(
+    allows_cors, approved, approved_by_host, approved_from, approves_nothing, for_host,
+    forward_for, from, is_empty, look, look_hosts, project_of, rewrite, rewrite_for,
+    rewrites, says_nothing
+  ),
+)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+  testing.(expect, it, suite),
+)
+
+let main :=
+  | () -> with suite
+    with it "covers every worktree of the project by one entry"
+      expect (origin_for "shop.localhost") "http://localhost:1111"
+      expect (origin_for "fix-cart.shop.localhost")     "http://localhost:1111"
+      expect (origin_for "api.fix-cart.shop.localhost") "http://localhost:1111"
+      expect (origin_for "shop.localhost:8443")         "http://localhost:1111"
+    with it "gives another project and a bare name nothing"
+      expect (origin_for "other.localhost") "none"
+      expect (origin_for "localhost") "none"
+      expect (origin_for "") "none"
+      expect (origin_for "blog.localhost") "none"
+      expect (origin_for ".localhost")     "none"
+    with it "names the project of a host"
+      expect (project "api.fix-cart.shop.localhost:8443") "shop"
+      expect (project "shop.test")    "shop"
+      expect (project "localhost")    "none"
+      expect (project "a..localhost") "none"
+    with it "is empty when no project pins anything"
+      expect "${is_empty (from nil)}" "true"
+      expect "${is_empty (from (cons (("blog", silent ()), nil)))}" "true"
+      expect "${is_empty (pins ())}" "false"
+      expect (look projects "" (pins ())) " shop"
+      expect "${says_nothing (silent ())}" "true"
+      expect "${says_nothing (to_origin "http://localhost:1111")}"   "false"
+      expect "${says_nothing (to_referer "http://localhost:1111/")}" "false"
+    with it "keeps an approved setting for its name and its API only"
+      expect (rewritten "auth.main.shop.localhost"    "auth") "no origin"
+      expect (rewritten "api.main.shop.localhost"     "api")  "http://localhost:3000"
+      expect (rewritten "api.main.shop.localhost"     "/api") "none"
+      expect (rewritten "api.fix-cart.shop.localhost" "api")  "none"
+      expect (rewritten "main.shop.localhost"         "/api") "none"
+      expect (rewritten "quiet.shop.localhost"        "api")  "none"
+      expect "${allows_cors "api.main.shop.localhost" "api" (settings ())}"  "true"
+      expect "${allows_cors "api.main.shop.localhost" "/api" (settings ())}" "false"
+      expect "${allows_cors "main.shop.localhost" "api" (settings ())}"      "false"
+      expect (
+        look_hosts projects_of "" (settings ())
+      ) " api.main.shop.localhost auth.main.shop.localhost cors.main.shop.localhost quiet.shop.localhost"
+    with it "keeps nothing of a name whose settings say nothing"
+      expect "${approves_nothing (only (cons (("/api", silent ()), nil)) nil)}" "true"
+      expect "${approves_nothing (only nil nil)}" "true"
+      expect "${approves_nothing (only nil (cons ("api", nil)))}" "false"
+      expect
+        "${approves_nothing (only (cons (("/api", silent ()), cons (("api", to_origin "http://localhost:3000"), nil))) nil)}"
+        "false"
+      expect "${approves_nothing (forwarding ())}" "false"
+    with it "keeps a forward alone, for its name only"
+      expect (
+        forwarded "main.shop.localhost" "/api/cart"
+      ) "https://dev-api.example.com/cart"
+      expect (forwarded "fix-cart.shop.localhost" "/api/cart") "none"
+      expect (forwarded "main.shop.localhost"     "/cart")     "none"
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)
+
+let silent : () -> rewrite :=
+  | () -> rewrite (origin := none, referer := none)
+
+let to_origin : string -> rewrite :=
+  | origin -> rewrite (origin := some origin, referer := none)
+
+let to_referer : string -> rewrite :=
+  | referer -> rewrite (origin := none, referer := some referer)
+
+let pins : () -> rewrites / alloc, fail oom :=
+  | () ->
+    from (
+      cons (
+        ("shop", to_origin "http://localhost:1111"),
+        cons (("blog", silent ()), nil)
+      )
+    )
+
+let origin_for : str -> string / alloc, fail oom :=
+  | host -> (
+    let table := pins ();
+    match for_host host table with
+      | some found -> shown found
+      | none       -> "none"
+  )
+
+let shown : ref rewrite -> string / alloc, fail oom :=
+  | it -> match ref it.origin with
+    | some origin -> "${origin}"
+    | none        -> "no origin"
+
+let project : str -> string / alloc, fail oom :=
+  | host -> match project_of host with
+    | some name -> "${name}"
+    | none      -> "none"
+
+let projects : string -> ref string -> ref rewrite -> string / alloc, fail oom :=
+  | seen name _ -> "${seen} ${name}"
+
+let projects_of : string -> ref string -> ref approved -> string / alloc, fail oom :=
+  | seen name _ -> "${seen} ${name}"
+
+let placed :
+  map string rewrite -> (string, rewrite) -> map string rewrite / alloc, fail oom :=
+  | kept (api, it) -> map.put by_text api it kept
+
+let only : list (string, rewrite) -> list string -> approved / alloc, fail oom :=
+  | rows cors ->
+    approved (
+      rewrites   := list.fold placed (map.empty ()) rows,
+      allow_cors := cors,
+      forwards   := map.empty ()
+    )
+
+let forwarding : () -> approved / alloc, fail oom :=
+  | () ->
+    approved (
+      rewrites   := map.empty (),
+      allow_cors := nil,
+      forwards   := map.put by_text "/api" "https://dev-api.example.com" (map.empty ())
+    )
+
+let settings : () -> approved_by_host / alloc, fail oom :=
+  | () -> (
+    let api : (string, approved) := (
+      "api.main.shop.localhost",
+      only (cons (("api", to_origin "http://localhost:3000"), nil)) (cons ("api", nil))
+    );
+    let main_ : (string, approved) := (
+      "main.shop.localhost",
+      only (cons (("/api", silent ()), nil)) nil
+    );
+    let auth : (string, approved) := (
+      "auth.main.shop.localhost",
+      only (cons (("auth", to_referer "http://localhost:3000/"), nil)) nil
+    );
+    let quiet : (string, approved) := (
+      "quiet.shop.localhost",
+      only (
+        cons (("api", silent ()), cons (("web", to_origin "http://localhost:1"), nil))
+      ) nil
+    );
+    let cors : (string, approved) := (
+      "cors.main.shop.localhost",
+      only nil (cons ("api", nil))
+    );
+    approved_from (
+      cons (api, cons (main_, cons (auth, cons (quiet, cons (cors, nil)))))
+    )
+  )
+
+let rewritten : string -> string -> string / alloc, fail oom :=
+  | host api -> (
+    let table := settings ();
+    match rewrite_for host api table with
+      | some found -> shown found
+      | none       -> "none"
+  )
+
+let forwarded : string -> str -> string / alloc, fail oom :=
+  | host asked ->
+    match forward_for host asked (
+      approved_from (cons (("main.shop.localhost", forwarding ()), nil))
+    ) with
+      | some (to url)      -> url
+      | some (not_a_url _) -> "not a URL"
+      | some climbs        -> "climbs"
+      | none               -> "none"
