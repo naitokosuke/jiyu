@@ -1,0 +1,126 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.devcmd,
+  core.judge.(
+    ask_what_started_it, debugger, dev_server, excluded, explain, facts, internal,
+    judge, macos_ephemeral, started
+  ),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "gives one wrangler dev one URL, for the port it prints"
+      expect (
+        ""
+          |> socket "node" 54947 0 (of_cli ())
+          |> socket "node" 54949 0 (of_cli ())
+          |> socket "workerd" 8787 0 (cons (proxy (), of_cli ()))
+          |> socket "workerd" 9230 0 (cons (proxy (), of_cli ()))
+          |> socket "workerd" 54952 0 (cons (user (), of_cli ()))
+          |> socket "workerd" 54953 0 (cons (user (), of_cli ()))
+          |> socket "workerd" 54955 0 (cons (user (), of_cli ()))
+      ) "54947 inside wrangler dev; 54949 inside wrangler dev; 8787 dev server; 9230 debugger node --inspect-brk; 54952 inside wrangler dev; 54953 inside wrangler dev; 54955 inside wrangler dev"
+    with it "keeps the URL of a dev server listening below its command on a port it chose"
+      expect (
+        ""
+          |> socket "node" 3005 9 (
+            one
+              "node /src/shop/apps/nextjs/node_modules/.bin/../next/dist/bin/next dev -p 3005"
+          )
+          |> socket "node" 3002 0 (
+            one "node /src/shop/apps/nuxt/node_modules/.bin/../nuxt/bin/nuxt.mjs dev"
+          )
+          |> socket "node" 3004 0 (
+            one
+              "node /src/shop/apps/sveltekit/node_modules/.bin/../vite/bin/vite.js dev"
+          )
+          |> socket "node" 4321 0 (
+            one "node /src/shop/apps/astro/node_modules/.bin/../astro/astro.js dev"
+          )
+      ) "3005 dev server; 3002 dev server; 3004 dev server; 4321 dev server"
+
+let of_cli : () -> list (list string) / alloc, fail oom :=
+  | () ->
+    cons (
+      words
+        "/nix/store/jgyjf44yzvph1ds7hyixlkjj9spzb3w1-nodejs-slim-26.13.0/bin/node --no-warnings /src/hello-worker/node_modules/wrangler/wrangler-dist/cli.js dev",
+      cons (
+        words "node ./node_modules/.bin/wrangler dev",
+        one "/bin/zsh -c ./node_modules/.bin/wrangler dev"
+      )
+    )
+
+let proxy : () -> list string / alloc, fail oom :=
+  | () ->
+    words
+      "/src/hello-worker/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary --experimental --socket-addr=entry=localhost:8787 --external-addr=loopback=127.0.0.1:54947 --control-fd=3 -"
+
+let user : () -> list string / alloc, fail oom :=
+  | () ->
+    words
+      "/src/hello-worker/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd serve --binary --experimental --socket-addr=entry=127.0.0.1:0 --external-addr=loopback=127.0.0.1:54949 --control-fd=3 - --inspector-addr=127.0.0.1:0 --debug-port=127.0.0.1:0"
+
+let one : str -> list (list string) / alloc, fail oom :=
+  | line -> cons (words line, nil)
+
+let words : str -> list string / alloc, fail oom :=
+  | line -> list.reverse (text.words word nil line)
+
+let word : list string -> str -> list string / alloc, fail oom :=
+  | so_far it -> cons ("${it}", so_far)
+
+let socket :
+  str -> u16 -> u32 -> list (list string) -> string -> string / alloc, fail oom :=
+  | name port listener lineage so_far -> (
+    let presets := devcmd.create (ref nil) nil;
+    let how     := match devcmd.find_at (ref lineage) (ref presets) with
+      | some at -> begun (some at.command) (other_step listener at.step)
+      | none    -> begun none false;
+    let it := facts (
+      is_own_process := false,
+      is_own_user    := true,
+      cwd_known      := true,
+      process_name   := "${name}",
+      port           := port,
+      reserved_for   := none,
+      tied           := false,
+      ignored_by     := none,
+      started        := some how,
+    );
+    noted so_far "${port} ${verdict (ref it)}"
+  )
+
+let other_step : u32 -> u32 -> bool :=
+  | listener step when listener = step -> false
+  | _ _ -> true
+
+let begun : option string -> bool -> started :=
+  | registered below ->
+    started (
+      by_run        := false,
+      registered_as := registered,
+      below         := below,
+      renamed_to    := none,
+      commands      := nil,
+    )
+
+let verdict : ref facts -> string / alloc, fail oom :=
+  | it -> match judge macos_ephemeral it with
+    | dev_server          -> "dev server"
+    | ask_what_started_it -> "ask what started it"
+    | excluded (internal command) -> "inside ${command}"
+    | excluded (debugger tool)    -> "debugger ${tool}"
+    | excluded why                -> explain why
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
