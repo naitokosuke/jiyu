@@ -65,14 +65,20 @@ A suite stays small: the native compiler takes about twelve tests in one file, a
 
 ## What Lyren does not have yet
 
-Checked against `lyren/std/surface.md` of lyren-lang/lyren on 2027-01-02
+Checked against lyren-lang/lyren at b0a9775e on 2027-01-02, by building and running, since `lyren/std/surface.md` still lists C calls as missing
 
-* TLS (`net.tls`) and a cryptography provider, which `jiyu-pki` and the HTTPS side of `jiyu-proxy` need
-* C calls (`foreign`) in the full dialect, which `jiyu-platform` needs for the keychain, launchd, systemd and notifications
+* TLS (`net.tls`) and a cryptography provider in the standard library, which `jiyu-pki` and the HTTPS side of `jiyu-proxy` need; an existing implementation can be called instead, see below
+* C calls (`foreign`) work on Apple silicon only, and only in a program without `async` or `net`: the compiler that takes `foreign` does not take `env.std.net.tcp`, and the one that takes TCP does not take `foreign`
+* A callback from C into Lyren, which `jiyu-platform` needs for notifications and which a TLS library needs for choosing a certificate by name unless C code does it
+* A library to link that is not a framework; it has to come through a linker wrapper in `LYREN_LD`
+* A foreign function that takes a slice next to an `i32`, or gives a 64-bit result from slices; the native compiler answered "unsupported type" for these, and took `u32` and a `u64` handle
 * An HTTP client, which `jiyu-proxy` needs to reach the dev servers; the standard library has a server only
 * TOML, and decoding a record from text without writing the decoder by hand, which the config and the store need
 
 So `jiyu-pki`, `jiyu-proxy`, `jiyu-platform` and the daemon in `jiyu` wait for these
+
+A trial on 2027-01-02 (not in this branch) served one HTTPS request from a Lyren program: OpenSSL 3.5 from the nixpkgs of `flake.lock`, behind a small C file that passes ciphertext and plaintext through memory buffers, so Lyren needs no callback
+TLS 1.3 and 1.2 both connected and the certificate verified; the sockets had to be blocking ones opened in C, for the reason above
 
 `jiyu-detect` still needs, before its modules can run against a machine
 
