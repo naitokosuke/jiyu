@@ -16,4 +16,6 @@ let ports   := lib (name := "ports")
 
 let unknown := lib (name := "unknown")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown],)
+let lan     := lib (name := "lan", deps := [label, routes])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan],)

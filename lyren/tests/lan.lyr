@@ -1,0 +1,152 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.(
+  core.lan.(assign, shared, upstream_hosts),
+  core.routes,
+  core.routes.(running, stopped),
+)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+  set,
+  set.(set),
+  testing.(expect, it, suite),
+  text,
+)
+
+let main :=
+  | () -> with suite
+    with it "joins the labels into one"
+      expect (given "fix-cart.shop.localhost" (fresh (three ()))) "fix-cart-shop.local"
+      expect (given "api.main.shop.localhost" (fresh (three ()))) "api-main-shop.local"
+      expect (given "site.localhost" (fresh (three ()))) "site.local"
+    with it "cuts a joined name longer than a label to one"
+      expect (
+        given (long ()) (fresh (hosts (cons (long (), nil))))
+      ) "${text.repeat 40 "a"}-${text.repeat 22 "b"}.local"
+    with it "gives two hosts that join into one name two names"
+      expect (given "a-b.c.localhost" (fresh (pair ()))) "a-b-c.local"
+      expect (given "a.b-c.localhost" (fresh (pair ()))) "a-b-c-2.local"
+    with it "gives a long name ending in its own suffix a second name"
+      expect (
+        every (
+          fresh (
+            hosts (
+              cons (
+                "${text.repeat 61 "a"}-2.localhost",
+                cons ("${text.repeat 61 "a"}.2.localhost", nil)
+              )
+            )
+          )
+        )
+      ) "${text.repeat 60 "a"}-2.local ${text.repeat 61 "a"}-2.local"
+    with it "moves a name another machine holds to the next suffix"
+      expect (
+        given "main.shop.localhost" (
+          assign (fresh (one ())) (one ()) "localhost" (
+            hosts (cons ("main-shop.local", nil))
+          )
+        )
+      ) "main-shop-2.local"
+    with it "lets a name given out stay when a host that sorts first arrives"
+      expect (given "a.b-c.localhost" (later ())) "a-b-c.local"
+      expect (given "a-b.c.localhost" (later ())) "a-b-c-2.local"
+    with it "shares no name between hosts and takes no refused one"
+      expect (
+        every (
+          assign (map.empty ()) (four ()) "localhost" (
+            hosts (cons ("a-b-c.local", cons ("a-b-c-3.local", nil)))
+          )
+        )
+      ) "a-b-c-2.local a-b-c-4.local a-b-c-5.local a-b-c-6.local"
+    with it "shares the same routes under the shared names"
+      expect (kept "main-shop.local") "stopped"
+      expect (kept "old-shop.local")  "nothing"
+      expect "${routes.size (lent ())}" "1"
+    with it "leads each shared name back to its host"
+      expect (
+        given "main-shop.local" (upstream_hosts (fresh (one ())))
+      ) "main.shop.localhost"
+
+let hosts : list string -> set string / alloc, fail oom :=
+  | names -> list.fold added (set.empty ()) names
+
+let added : set string -> string -> set string / alloc, fail oom :=
+  | seen name -> set.insert by_text name seen
+
+let fresh : set string -> map string string / alloc, fail oom :=
+  | names -> assign (map.empty ()) names "localhost" (set.empty ())
+
+let three : () -> set string / alloc, fail oom :=
+  | () ->
+    hosts (
+      cons (
+        "fix-cart.shop.localhost",
+        cons ("api.main.shop.localhost", cons ("site.localhost", nil))
+      )
+    )
+
+let pair : () -> set string / alloc, fail oom :=
+  | () -> hosts (cons ("a-b.c.localhost", cons ("a.b-c.localhost", nil)))
+
+let four : () -> set string / alloc, fail oom :=
+  | () ->
+    hosts (
+      cons (
+        "a-b.c.localhost",
+        cons (
+          "a.b-c.localhost",
+          cons ("a.b.c.localhost", cons ("a-b-c.localhost", nil))
+        )
+      )
+    )
+
+let one : () -> set string / alloc, fail oom :=
+  | () -> hosts (cons ("main.shop.localhost", nil))
+
+let long : () -> string / alloc, fail oom :=
+  | () -> "${text.repeat 40 "a"}.${text.repeat 40 "b"}.localhost"
+
+let later : () -> map string string / alloc, fail oom :=
+  | () ->
+    assign (
+      fresh (hosts (cons ("a.b-c.localhost", nil)))
+    ) (pair ()) "localhost" (set.empty ())
+
+let given : string -> map string string -> string / alloc, fail oom :=
+  | host names -> match map.get by_text host names with
+    | some name -> "${name}"
+    | none      -> "nothing"
+
+let every : map string string -> string / alloc, fail oom :=
+  | names -> text.join " " (list.sort by_text (map.look valued nil names))
+
+let valued : list string -> ref string -> ref string -> list string / alloc, fail oom :=
+  | seen _ name -> cons ("${name}", seen)
+
+let lent : () -> routes.routes / alloc, fail oom :=
+  | () ->
+    shared (
+      routes.from (
+        cons (
+          ("main.shop.localhost", stopped),
+          cons (("old.shop.localhost", stopped), nil)
+        )
+      )
+    ) (fresh (one ()))
+
+let kept : string -> string / alloc, fail oom :=
+  | name -> match routes.find name (lent ()) with
+    | some (running _) -> "running"
+    | some stopped     -> "stopped"
+    | none             -> "nothing"
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)

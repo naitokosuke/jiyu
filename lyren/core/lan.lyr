@@ -1,0 +1,106 @@
+let env.core.(
+  bool.(false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, some),
+  text.(str, string),
+)
+let env.package.label
+let env.package.routes
+let env.package.routes.(route, routes, running, stopped)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+  option, set,
+  set.(set),
+  text,
+)
+
+let {pub} tld : str := "local"
+
+let {pub} assign :
+  ref (map string string) -> ref (set string) -> str -> ref (set string) ->
+    map string string / alloc, fail oom :=
+  | previous hosts under refused -> (
+    let taken := set.look copied (set.empty ()) refused;
+    let kept  := set.look (keeping previous) (map.empty (), taken) hosts;
+    let (names, _) := set.look (naming under) kept hosts;
+    names
+  )
+
+let {pub} shared : ref routes -> ref (map string string) -> routes / alloc, fail oom :=
+  | local names -> routes.from (map.look (renamed local) nil names)
+
+let {pub} upstream_hosts :
+  ref (map string string) -> map string string / alloc, fail oom :=
+  | names -> map.look turned (map.empty ()) names
+
+let copied : set string -> ref string -> set string / alloc, fail oom :=
+  | taken name -> set.insert by_text "${name}" taken
+
+let keeping :
+  ref (map string string) -> (map string string, set string) -> ref string ->
+    (map string string, set string) / alloc, fail oom :=
+  | previous (names, taken) host -> match map.get by_text host previous with
+    | none -> (names, taken)
+    | some name -> match set.contains by_text name taken with
+      | true  -> (names, taken)
+      | false -> (
+        map.put by_text "${host}" "${name}" names,
+        set.insert by_text "${name}" taken
+      )
+
+let naming :
+  str -> (map string string, set string) -> ref string ->
+    (map string string, set string) / alloc, fail oom :=
+  | under (names, taken) host -> match map.contains by_text host names with
+    | true  -> (names, taken)
+    | false -> (
+      let base := joined under (string.view host);
+      let name := free (string.view base) taken (set.size taken) 1;
+      (map.put by_text "${host}" "${name}" names, set.insert by_text name taken)
+    )
+
+let free : str -> ref (set string) -> u32 -> u32 -> string / alloc, fail oom :=
+  | base _     0    n -> candidate base n
+  | base taken left n -> (
+    let name := candidate base n;
+    match set.contains by_text name taken with
+      | true  -> free base taken (left - 1) (n + 1)
+      | false -> name
+  )
+
+let candidate : str -> u32 -> string / alloc, fail oom :=
+  | base 1 -> "${base}.${tld}"
+  | base n -> "${label.with_suffix n base}.${tld}"
+
+let joined : str -> str -> string / alloc, fail oom :=
+  | under host -> (
+    let labels :=
+      host
+        |> text.drop_end under
+        |> option.and_then (text.drop_end ".")
+        |> option.or_value host;
+    let dashed := text.replace "." "-" labels;
+    label.normalize (string.view dashed)
+  )
+
+let renamed :
+  ref routes -> list (string, route) -> ref string -> ref string ->
+    list (string, route) / alloc, fail oom :=
+  | local rows host name -> match routes.find host local with
+    | some (running to) -> cons (("${name}", running to), rows)
+    | some stopped      -> cons (("${name}", stopped), rows)
+    | none              -> rows
+
+let turned :
+  map string string -> ref string -> ref string ->
+    map string string / alloc, fail oom :=
+  | hosts host name -> map.put by_text "${name}" "${host}" hosts
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)
