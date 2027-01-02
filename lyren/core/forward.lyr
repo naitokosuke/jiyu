@@ -1,0 +1,198 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.package.paths
+let env.std.(map, map.(map), option, slice, text, text.ascii)
+
+let {pub} forward := (
+  | to        string
+  | not_a_url string
+  | climbs
+)
+
+let found := (
+  length   : u32,
+  upstream : string,
+)
+
+let {pub} target : ref (map string string) -> str -> option forward / alloc, fail oom :=
+  | forwards asked -> (
+    let (path, query) := parted asked;
+    match map.look (longer path) none forwards with
+      | none     -> none
+      | some hit ->
+        some (sent_to (string.view hit.upstream) (after hit.length path) query)
+  )
+
+let {pub} origin : str -> str :=
+  | url -> match text.cut "://" url with
+    | none                -> url
+    | some (scheme, rest) -> head (str.len scheme + 3 + ended (str.bytes rest) 0) url
+
+let parted : str -> (str, option str) :=
+  | asked -> match text.cut "?" asked with
+    | some (path, query) -> (path, some query)
+    | none               -> (asked, none)
+
+let longer :
+  str -> option found -> ref string -> ref string -> option found / alloc, fail oom :=
+  | path best prefix upstream -> match (covered path (string.view prefix), best) with
+    | (some length, some held) when length < held.length -> some held
+    | (some length, _) -> some (found (length := length, upstream := "${upstream}"))
+    | (none, kept)     -> kept
+
+let covered : str -> str -> option u32 :=
+  | path prefix -> match paths.covers prefix path with
+    | true  -> some (str.len (paths.unslashed prefix))
+    | false -> none
+
+let after : u32 -> str -> str :=
+  | length path -> match str.slice length (str.len path) path with
+    | ok rest -> rest
+    | err _   -> ""
+
+let head : u32 -> str -> str :=
+  | length url -> match str.slice 0 length url with
+    | ok cut -> cut
+    | err _  -> url
+
+let sent_to : str -> str -> option str -> forward / alloc, fail oom :=
+  | upstream rest query -> match base upstream with
+    | none -> not_a_url "${upstream}"
+    | some root -> match climbing rest with
+      | true  -> climbs
+      | false -> to (sent root rest query)
+
+let sent : str -> str -> option str -> string / alloc, fail oom :=
+  | root rest (some query) -> "${root}${shown root rest}?${query}"
+  | root rest none         -> "${root}${shown root rest}"
+
+let shown : str -> str -> str :=
+  | root "" -> match text.cut "://" root with
+    | some (_, place) when text.has "/" place -> ""
+    | _                                       -> "/"
+  | _ rest  -> rest
+
+let base : str -> option str :=
+  | upstream -> match text.cut "://" upstream with
+    | some (scheme, rest) when web scheme ∧ named rest ∧ unmarked upstream ->
+      some (paths.unslashed upstream)
+    | _                                                                    -> none
+
+let web : str -> bool :=
+  | scheme -> ascii.same scheme "http" ∨ ascii.same scheme "https"
+
+let named : str -> bool :=
+  | ""   -> false
+  | rest -> match text.starts "/" rest with
+    | true  -> false
+    | false -> true
+
+let unmarked : str -> bool :=
+  | upstream ->
+    match (text.has "?" upstream, text.has "#" upstream, text.has " " upstream) with
+      | (false, false, false) -> true
+      | _                     -> false
+
+let ended : bytes -> u32 -> u32 :=
+  | data i when i < slice.len data -> match data[i] with
+    | 47 -> i
+    | 63 -> i
+    | 35 -> i
+    | _  -> ended data (i + 1)
+  | _ i -> i
+
+let name := (
+  | start
+  | one_dot
+  | two_dots
+  | word
+  | closed
+)
+
+let kind := (
+  | separator
+  | semicolon
+  | dot
+  | letter
+)
+
+let escape := (
+  | clear
+  | percent
+  | after_two
+  | after_three
+  | after_five
+)
+
+let scan := (
+  | climbed
+  | reading (name, escape)
+)
+
+let climbing : str -> bool :=
+  | rest -> match slice.look stepped (reading (start, clear)) (str.bytes rest) with
+    | climbed -> true
+    | reading (one_dot,  clear) -> true
+    | reading (two_dots, clear) -> true
+    | _                         -> false
+
+let stepped : scan -> ref u8 -> scan :=
+  | seen byte -> step seen (u8 byte)
+
+let step : scan -> u8 -> scan :=
+  | climbed _ -> climbed
+  | (reading (at, clear))       b   -> fresh at b
+  | (reading (at, percent))     50  -> reading (at, after_two)
+  | (reading (at, percent))     51  -> reading (at, after_three)
+  | (reading (at, percent))     53  -> reading (at, after_five)
+  | (reading (at, percent))     b   -> fresh (lettered at) b
+  | (reading (at, after_two))   101 -> decoded at dot
+  | (reading (at, after_two))   69  -> decoded at dot
+  | (reading (at, after_two))   102 -> decoded at separator
+  | (reading (at, after_two))   70  -> decoded at separator
+  | (reading (at, after_three)) 98  -> decoded at semicolon
+  | (reading (at, after_three)) 66  -> decoded at semicolon
+  | (reading (at, after_five))  99  -> decoded at separator
+  | (reading (at, after_five))  67  -> decoded at separator
+  | (reading (at, _)) b             -> fresh (lettered (lettered at)) b
+
+let fresh : name -> u8 -> scan :=
+  | at 37 -> reading (at, percent)
+  | at b  -> decoded at (kind_of b)
+
+let decoded : name -> kind -> scan :=
+  | at found -> match moved found at with
+    | none      -> climbed
+    | some next -> reading (next, clear)
+
+let lettered : name -> name :=
+  | closed -> closed
+  | _      -> word
+
+let moved : kind -> name -> option name :=
+  | separator one_dot  -> none
+  | separator two_dots -> none
+  | semicolon one_dot  -> none
+  | semicolon two_dots -> none
+  | separator _        -> some start
+  | _ closed           -> some closed
+  | semicolon _        -> some closed
+  | dot start          -> some one_dot
+  | dot one_dot        -> some two_dots
+  | _ _                -> some word
+
+let kind_of : u8 -> kind :=
+  | 47 -> separator
+  | 92 -> separator
+  | 59 -> semicolon
+  | 46 -> dot
+  | _  -> letter

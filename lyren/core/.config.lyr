@@ -24,4 +24,6 @@ let compat  := lib (name := "compat")
 
 let paths   := lib (name := "paths")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths],)
+let forward := lib (name := "forward", deps := [paths])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward],)

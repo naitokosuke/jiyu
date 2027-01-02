@@ -1,0 +1,201 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.forward.(climbs, forward, not_a_url, origin, target, to)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+  testing.(expect, it, suite),
+)
+
+let main :=
+  | () -> with suite
+    with it "puts the upstream in the place of the prefix"
+      expect (sent "/api/cart?x=1" (api ())) "https://dev-api.example.com/cart?x=1"
+      expect (sent "/api"     (api ())) "https://dev-api.example.com/"
+      expect (sent "/api?x=1" (api ())) "https://dev-api.example.com/?x=1"
+      expect (sent "/api/"    (api ())) "https://dev-api.example.com/"
+      expect (sent "/apis"    (api ())) "none"
+      expect (sent "/"        (api ())) "none"
+      expect (
+        sent "/api/cart" (one "/api/" "https://dev-api.example.com/api/")
+      ) "https://dev-api.example.com/api/cart"
+      expect (
+        sent "/api" (one "/api/" "https://dev-api.example.com/api/")
+      ) "https://dev-api.example.com/api"
+    with it "covers nothing by an empty prefix and everything by a slash"
+      expect (sent "/"     (one "" "https://dev-api.example.com")) "none"
+      expect (sent "/cart" (one "" "https://dev-api.example.com")) "none"
+      expect (sent "/api/cart?x=1" (one "" "https://dev-api.example.com")) "none"
+      expect (
+        sent "/cart?x=1" (one "/" "https://dev-api.example.com")
+      ) "https://dev-api.example.com/cart?x=1"
+      expect (
+        sent "/" (one "/" "https://dev-api.example.com")
+      ) "https://dev-api.example.com/"
+    with it "lets the longest prefix win"
+      expect (sent "/api/auth/login" (both ())) "https://auth.example.com/v1/login"
+      expect (sent "/api/authors"    (both ())) "https://dev-api.example.com/authors"
+      expect (sent "/"         (all ())) "http://localhost:8080/"
+      expect (sent "/cart"     (all ())) "http://localhost:8080/cart"
+      expect (sent "/api/cart" (all ())) "https://dev-api.example.com/cart"
+      expect (
+        sent "/api/cart" (
+          two "/api" "https://first.example.com" "/api/" "https://second.example.com"
+        )
+      ) "https://second.example.com/cart"
+    with it "says what is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "dev-api.example.com")
+      ) "dev-api.example.com is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "ftp://dev-api.example.com")
+      ) "ftp://dev-api.example.com is not a URL"
+      expect (sent "/api/cart" (one "/api" "https://"))     "https:// is not a URL"
+      expect (sent "/api/cart" (one "/api" "https:///api")) "https:///api is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "https://dev-api.example.com/?v=1")
+      ) "https://dev-api.example.com/?v=1 is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "https://dev-api.example.com/#top")
+      ) "https://dev-api.example.com/#top is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "https://dev api.example.com")
+      ) "https://dev api.example.com is not a URL"
+      expect (
+        sent "/api/cart" (one "/api" "HTTPS://dev-api.example.com")
+      ) "HTTPS://dev-api.example.com/cart"
+      expect (
+        sent "/api/cart" (one "/api" "Http://dev-api.example.com")
+      ) "Http://dev-api.example.com/cart"
+    with it "covers nothing by a prefix without a slash"
+      expect (sent "/api/cart" (one "api" "https://dev-api.example.com")) "none"
+      expect (sent "api/cart"  (one "api" "https://dev-api.example.com")) "none"
+    with it "does not send a path that would climb above the path of the upstream"
+      expect (sent "/api/.." (versioned ())) "climbs"
+      expect (sent "/api/../admin" (versioned ())) "climbs"
+      expect (sent "/api/cart/../../admin?x=1" (versioned ())) "climbs"
+      expect (sent "/api/./cart"       (versioned ())) "climbs"
+      expect (sent "/api/%2e%2e/admin" (versioned ())) "climbs"
+      expect (sent "/api/%2E%2e/admin" (versioned ())) "climbs"
+      expect (sent "/api/.%2e/admin"   (versioned ())) "climbs"
+      expect (sent "/api/%2e./admin"   (versioned ())) "climbs"
+      expect (sent "/api/%2e"        (versioned ())) "climbs"
+      expect (sent "/api/..%2fadmin" (versioned ())) "climbs"
+      expect (sent "/api/..%2Fadmin" (versioned ())) "climbs"
+      expect (sent "/api/..%5cadmin" (versioned ())) "climbs"
+      expect (sent "/api/..\\admin"  (versioned ())) "climbs"
+      expect (sent "/api/cart\\..\\..\\admin" (versioned ())) "climbs"
+      expect (sent "/api/..;/admin" (versioned ())) "climbs"
+      expect (sent "/api/%2e%2e%3bx/admin" (versioned ())) "climbs"
+      expect (sent "/api/.;x"         (versioned ())) "climbs"
+      expect (sent "/api/..%5Cadmin"  (versioned ())) "climbs"
+      expect (sent "/api/..%3b/admin" (versioned ())) "climbs"
+      expect (sent "/api/%2e%2e%3Bx/admin" (versioned ())) "climbs"
+      expect (sent "/api/cart/.." (versioned ())) "climbs"
+      expect (sent "/api/cart/."  (versioned ())) "climbs"
+      expect (sent "/api/a;x/.."  (versioned ())) "climbs"
+      expect (sent "/../admin" (one "/" "https://dev-api.example.com/v1")) "climbs"
+    with it "sends names with dots in them"
+      expect (sent "/api/a..b" (api ())) "https://dev-api.example.com/a..b"
+      expect (sent "/api/..."  (api ())) "https://dev-api.example.com/..."
+      expect (
+        sent "/api/.well-known/openid-configuration" (api ())
+      ) "https://dev-api.example.com/.well-known/openid-configuration"
+      expect (
+        sent "/api/v1.2/cart.json" (api ())
+      ) "https://dev-api.example.com/v1.2/cart.json"
+      expect (sent "/api/..a"       (api ())) "https://dev-api.example.com/..a"
+      expect (sent "/api/a.."       (api ())) "https://dev-api.example.com/a.."
+      expect (sent "/api/%2e%2e%2e" (api ())) "https://dev-api.example.com/%2e%2e%2e"
+      expect (sent "/api/a%2fb"     (api ())) "https://dev-api.example.com/a%2fb"
+      expect (
+        sent "/api/files/a%2F..b" (api ())
+      ) "https://dev-api.example.com/files/a%2F..b"
+      expect (
+        sent "/api/cart?next=/../admin" (api ())
+      ) "https://dev-api.example.com/cart?next=/../admin"
+      expect (sent "/api/a;..;b"  (api       ())) "https://dev-api.example.com/a;..;b"
+      expect (sent "/api/;.."     (api       ())) "https://dev-api.example.com/;.."
+      expect (sent "/api/%2"      (api       ())) "https://dev-api.example.com/%2"
+      expect (sent "/api/%zz"     (api       ())) "https://dev-api.example.com/%zz"
+      expect (sent "/api/%2g."    (api       ())) "https://dev-api.example.com/%2g."
+      expect (sent "/api/%G0"     (api       ())) "https://dev-api.example.com/%G0"
+      expect (sent "/api/%@e"     (api       ())) "https://dev-api.example.com/%@e"
+      expect (sent "/api/%`e"     (api       ())) "https://dev-api.example.com/%`e"
+      expect (sent "/api/%2:"     (api       ())) "https://dev-api.example.com/%2:"
+      expect (sent "/api/%2/"     (api       ())) "https://dev-api.example.com/%2/"
+      expect (sent "/api/%%2e"    (api       ())) "https://dev-api.example.com/%%2e"
+      expect (sent "/api/.%"      (api       ())) "https://dev-api.example.com/.%"
+      expect (sent "/api/.%2"     (api       ())) "https://dev-api.example.com/.%2"
+      expect (sent "/api/%2%2e"   (api       ())) "https://dev-api.example.com/%2%2e"
+      expect (sent "/api/%3e"     (api       ())) "https://dev-api.example.com/%3e"
+      expect (sent "/api/%5e"     (api       ())) "https://dev-api.example.com/%5e"
+      expect (sent "/api/%4e"     (api       ())) "https://dev-api.example.com/%4e"
+      expect (sent "/api/%2b"     (api       ())) "https://dev-api.example.com/%2b"
+      expect (sent "/api/%2c"     (api       ())) "https://dev-api.example.com/%2c"
+      expect (sent "/api/.%3f"    (api       ())) "https://dev-api.example.com/.%3f"
+      expect (sent "/api/.%5b"    (api       ())) "https://dev-api.example.com/.%5b"
+      expect (sent "/api/;%2e%2e" (api       ())) "https://dev-api.example.com/;%2e%2e"
+      expect (sent "/api/;x%/.."  (versioned ())) "climbs"
+      expect (sent "/api/;x%2/.." (versioned ())) "climbs"
+      expect (sent "/x/../api/cart" (api ())) "none"
+      expect (
+        sent "/api/.well-known/x" (
+          two
+            "/api/.well-known" "https://wk.example.com" "/api//"
+            "https://short.example.com"
+        )
+      ) "https://wk.example.com/x"
+      expect (sent "/api/cart" (one "/api" "http://h")) "http://h/cart"
+    with it "names the upstream without its path in the log"
+      expect
+        "${origin "https://dev-api.example.com/v1/cart?key=1"}"
+        "https://dev-api.example.com"
+      expect "${origin "http://localhost:8080"}"   "http://localhost:8080"
+      expect "${origin "http://localhost:8080?x"}" "http://localhost:8080"
+      expect "${origin "http://localhost:8080#x"}" "http://localhost:8080"
+      expect "${origin "x:///path"}" "x://"
+    with it "takes an origin to be the URL up to its path"
+      expect
+        "${origin "https://main.shop.localhost/cart?x=1"}" "https://main.shop.localhost"
+      expect "${origin "http://localhost:1111"}"  "http://localhost:1111"
+      expect "${origin "http://localhost:1111/"}" "http://localhost:1111"
+      expect "${origin "null"}" "null"
+      expect "${origin ""}"     ""
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)
+
+let one : string -> string -> map string string / alloc, fail oom :=
+  | prefix upstream -> map.put by_text prefix upstream (map.empty ())
+
+let two : string -> string -> string -> string -> map string string / alloc, fail oom :=
+  | prefix upstream other elsewhere ->
+    map.put by_text other elsewhere (one prefix upstream)
+
+let api : () -> map string string / alloc, fail oom :=
+  | () -> one "/api" "https://dev-api.example.com"
+
+let versioned : () -> map string string / alloc, fail oom :=
+  | () -> one "/api" "https://dev-api.example.com/v1"
+
+let both : () -> map string string / alloc, fail oom :=
+  | () ->
+    two "/api" "https://dev-api.example.com" "/api/auth" "https://auth.example.com/v1"
+
+let all : () -> map string string / alloc, fail oom :=
+  | () -> two "/" "http://localhost:8080" "/api" "https://dev-api.example.com"
+
+let sent : str -> map string string -> string / alloc, fail oom :=
+  | asked forwards -> match target forwards asked with
+    | some (to url)             -> url
+    | some (not_a_url upstream) -> "${upstream} is not a URL"
+    | some climbs               -> "climbs"
+    | none -> "none"
