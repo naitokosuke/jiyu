@@ -7,6 +7,6 @@
     "@ox-content/theme-paper": "3.16.4",
     "@ox-content/vite-plugin": "^3.10.2",
     "vite-plus": "1.12.0",
-    "void": "1.21.1"
+    "void": "1.22.0"
   }
 }
