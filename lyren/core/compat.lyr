@@ -1,0 +1,117 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.std.(encoding.utf8, list, list.(cons, list, nil), option, text)
+
+let {pub} max_body : u32 := 65536
+
+let {pub} framework := (
+  | vite
+  | webpack
+  | rails
+  | django
+)
+
+let {pub} known : () -> list framework / alloc, fail oom :=
+  | () -> list.build 4 nth
+
+let nth : u32 -> framework :=
+  | 0 -> vite
+  | 1 -> webpack
+  | 2 -> rails
+  | _ -> django
+
+let {pub} name : framework -> str :=
+  | vite    -> "Vite"
+  | webpack -> "webpack-dev-server"
+  | rails   -> "Rails"
+  | django  -> "Django"
+
+let {pub} file : framework -> str :=
+  | vite    -> "vite.config.ts (or .js, .mjs)"
+  | webpack -> "webpack.config.js"
+  | rails   -> "config/environments/development.rb"
+  | django  -> "settings.py"
+
+let {pub} setting : framework -> str :=
+  | vite    -> "server.allowedHosts"
+  | webpack -> "devServer.allowedHosts"
+  | rails   -> "config.hosts"
+  | django  -> "ALLOWED_HOSTS"
+
+let {pub} entry : framework -> str :=
+  | rails -> "/.*\\.localhost/"
+  | _     -> ".localhost"
+
+let {pub} diff : framework -> str :=
+  | vite    ->
+    " export default defineConfig({\n   server: {\n-    allowedHosts: [...],\n+    allowedHosts: [..., '.localhost'],\n   },\n })"
+  | webpack ->
+    " devServer: {\n-  allowedHosts: [...],\n+  allowedHosts: [..., '.localhost'],\n },"
+  | rails   ->
+    " Rails.application.configure do\n+  config.hosts << /.*\\.localhost/\n end"
+  | django  -> "-ALLOWED_HOSTS = [...]\n+ALLOWED_HOSTS = [..., \".localhost\"]"
+
+let status : framework -> u16 :=
+  | django -> 400
+  | _      -> 403
+
+let signature : framework -> str :=
+  | vite    -> "server.allowedHosts"
+  | webpack -> "Invalid Host header"
+  | rails   -> "Blocked hosts:"
+  | django  -> "ALLOWED_HOSTS"
+
+let {pub} entry_for : str -> framework -> string / alloc, fail oom :=
+  | host it -> in_tld host (entry it)
+
+let {pub} diff_for : str -> framework -> string / alloc, fail oom :=
+  | host it -> in_tld host (diff it)
+
+let {pub} change_for : str -> framework -> string / alloc, fail oom :=
+  | host it -> "add `${entry_for host it}` to `${setting it}` in ${file it}"
+
+let {pub} by_name : str -> option framework / alloc, fail oom :=
+  | wanted -> list.find (named wanted) (known ())
+
+let {pub} could_be_a_rejection : u16 -> bool :=
+  | 400 -> true
+  | 403 -> true
+  | _   -> false
+
+let {pub} detect : u16 -> bytes -> option framework / alloc, fail oom :=
+  | code body -> (
+    let page := utf8.decode_lossy body;
+    list.find (signed code (string.view page)) (known ())
+  )
+
+let named : str -> ref framework -> bool :=
+  | wanted it -> decide_bool (name (held it) = wanted)
+
+let signed : u16 -> str -> ref framework -> bool :=
+  | code page it ->
+    decide_bool (status (held it) = code) ∧ text.has (signature (held it)) page
+
+let in_tld : str -> str -> string / alloc, fail oom :=
+  | host written -> (
+    let dotted := ".${text.split "." last_named "" host}";
+    text.replace ".localhost" (string.view dotted) written
+  )
+
+let last_named : string -> str -> string / alloc, fail oom :=
+  | kept "" -> kept
+  | _ part  -> "${part}"
+
+let {pub} held : ref framework -> framework :=
+  | vite    -> vite
+  | webpack -> webpack
+  | rails   -> rails
+  | django  -> django

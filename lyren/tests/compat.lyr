@@ -1,0 +1,133 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.compat.(
+  by_name, change_for, could_be_a_rejection, detect, diff, diff_for, django, entry_for,
+  file, framework, held, known, name, rails, setting, vite, webpack
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "recognizes the host checks of common frameworks"
+      expect (
+        seen
+          403
+          "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\nTo allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js."
+      ) "Vite"
+      expect (seen 403 "Invalid Host header") "webpack-dev-server"
+      expect (
+        seen
+          403
+          "<h1>Blocked hosts: main.shop.localhost</h1><p>To allow requests to these hosts, make sure they are valid hostnames"
+      ) "Rails"
+      expect (
+        seen
+          400
+          "Invalid HTTP_HOST header: 'main.shop.localhost'. You may need to add 'main.shop.localhost' to ALLOWED_HOSTS."
+      ) "Django"
+    with it "names the TLD of the name turned away in the change"
+      expect
+        "${text.has "allowedHosts: [..., '.test']" (string.view (diff_for "main.shop.test" vite))}"
+        "true"
+      expect
+        "${text.has "/.*\\.test/" (string.view (diff_for "main.shop.test" rails))}"
+        "true"
+      expect (diff_for  "main.shop.localhost" django) "${diff django}"
+      expect (entry_for "main.shop.test."     vite)   ".test"
+      expect (entry_for "main.shop.test.."    rails)  "/.*\\.test/"
+      expect (entry_for "test" vite) ".test"
+      expect (entry_for ""     vite) "."
+    with it "says in words the line its diff adds"
+      expect (list.look (agreeing "main.shop.localhost") "" (known ())) ""
+      expect (list.look (agreeing "main.shop.test") "" (known ())) ""
+      expect (
+        change_for "main.shop.test" vite
+      ) "add `.test` to `server.allowedHosts` in vite.config.ts (or .js, .mjs)"
+      expect (
+        change_for "main.shop.localhost" webpack
+      ) "add `.localhost` to `devServer.allowedHosts` in webpack.config.js"
+      expect (
+        change_for "main.shop.test" rails
+      ) "add `/.*\\.test/` to `config.hosts` in config/environments/development.rb"
+      expect (
+        change_for "main.shop.localhost" django
+      ) "add `.localhost` to `ALLOWED_HOSTS` in settings.py"
+    with it "finds a framework by its name"
+      expect (list.look finding "" (known ())) " Vite webpack-dev-server Rails Django"
+      expect (found "Next.js") "none"
+    with it "lets other errors pass through"
+      expect (seen 403 "You are not logged in") "none"
+      expect (seen 200 "server.allowedHosts")   "none"
+      expect (seen 404 "Invalid Host header")   "none"
+      expect (seen 400 "Invalid Host header")   "none"
+      expect (seen 403 "ALLOWED_HOSTS")         "none"
+    with it "reads a body only for the statuses it recognizes"
+      expect (text.join "" (list.build 25 swept)) ""
+      expect "${could_be_a_rejection 400}" "true"
+      expect "${could_be_a_rejection 403}" "true"
+      expect "${could_be_a_rejection 404}" "false"
+
+let seen : u16 -> str -> string / alloc, fail oom :=
+  | code body -> match detect code (str.bytes body) with
+    | some it -> "${name it}"
+    | none    -> "none"
+
+let found : str -> string / alloc, fail oom :=
+  | wanted -> match by_name wanted with
+    | some it -> "${name it}"
+    | none    -> "none"
+
+let finding : string -> ref framework -> string / alloc, fail oom :=
+  | seen it -> "${seen} ${found (name (held it))}"
+
+let status : u32 -> u32 -> u16 :=
+  | from i when (from < 600) ∧ (i < 100) -> u16 (from + i)
+  | _ _ -> 0
+
+let disagreeing : string -> ref u16 -> string / alloc, fail oom :=
+  | seen code -> match (recognizable (u16 code), could_be_a_rejection (u16 code)) with
+    | (true, true)   -> seen
+    | (false, false) -> seen
+    | _              -> "${seen} ${code}"
+
+let recognizable : u16 -> bool / alloc, fail oom :=
+  | code ->
+    match "${seen code "server.allowedHosts"}${seen code "Invalid Host header"}${seen code "Blocked hosts:"}${seen code "ALLOWED_HOSTS"}" with
+      | "nonenonenonenone" -> false
+      | _                  -> true
+
+let first_added := (
+  | waiting
+  | added bool
+)
+
+let agreeing : str -> string -> ref framework -> string / alloc, fail oom :=
+  | host seen it -> (
+    let change := diff_for host (held it);
+    let wanted := entry_for host (held it);
+    match text.lines (
+      adding (string.view wanted) (field (setting (held it)))
+    ) waiting (string.view change) with
+      | added true -> seen
+      | _          -> "${seen} ${name (held it)}"
+  )
+
+let adding : str -> str -> first_added -> str -> first_added :=
+  | wanted part waiting line when text.starts "+" line ->
+    added (text.has wanted line ∧ text.has part line)
+  | _ _ seen _ -> seen
+
+let field : str -> str :=
+  | written -> match text.cut_last "." written with
+    | some (_, last) -> last
+    | none           -> written
+
+let swept : u32 -> string / alloc, fail oom :=
+  | part -> list.look disagreeing "" (list.build 20 (status (100 + 20 * part)))
