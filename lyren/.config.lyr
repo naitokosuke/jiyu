@@ -60,6 +60,8 @@ let steps := [
   task (name := "api_cors",         action := test "tests/api_cors.lyr"),
   task (name := "detect_settle",    action := test "tests/detect_settle.lyr"),
   task (name := "detect_candidate", action := test "tests/detect_candidate.lyr"),
+  task (name := "detect_page",      action := test "tests/detect_page.lyr"),
+  task (name := "detect_page_cap",  action := test "tests/detect_page_cap.lyr"),
 ]
 
 let {pub} root := workspace (

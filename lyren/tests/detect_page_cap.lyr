@@ -1,0 +1,70 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.compat, detect.page)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let told : page.answer -> string / alloc, fail oom :=
+  | page.page           -> "page"
+  | page.no_page status -> "no page ${status}"
+  | page.silent         -> "silent"
+
+let closed : string -> string / alloc, fail oom :=
+  | heard -> told (page.ended page.usual (str.bytes (string.view heard)))
+
+let open : string -> string / alloc, fail oom :=
+  | heard -> match page.so_far page.usual (str.bytes (string.view heard)) with
+    | page.wanting       -> "wanting"
+    | page.settled known -> told known
+
+let judged : str -> str -> string / alloc, fail oom :=
+  | head body -> match page.status_of head with
+    | some status -> told (page.verdict status head (str.bytes body))
+    | none        -> "no status"
+
+let vite :
+  str :=
+  "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\nTo allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js."
+
+let turned_away : str := "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n"
+
+let filled : u32 -> str -> string / alloc, fail oom :=
+  | room end -> "${turned_away}${text.repeat room "x"}${end}"
+
+let interim : u32 -> string / alloc, fail oom :=
+  | times ->
+    "${text.repeat times "HTTP/1.1 103 Early Hints\r\n\r\n"}HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi"
+
+let read : str -> str -> string / alloc, fail oom :=
+  | name head -> match page.header name head with
+    | some value -> value
+    | none       -> "none"
+
+let main :=
+  | () -> with suite
+    with it "reads a head longer than one read to its end"
+      expect (
+        open
+          "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session=${text.repeat 16384 "a"}\r\nContent-Length: 2\r\n\r\nhi"
+      ) "page"
+      expect (
+        open "HTTP/1.1 200 OK\r\nSet-Cookie: session=${text.repeat 65535 "a"}"
+      ) "silent"
+      expect (open (text.repeat 65536 "a")) "silent"
+      expect (open (text.repeat 65535 "a")) "wanting"
+    with it "waits for the body of what could be a rejection up to the cap"
+      expect (closed "${turned_away}${vite}") "page"
+      expect (open   "${turned_away}${vite}") "wanting"
+      expect (open   (filled 65517 "server.allowedHosts")) "page"
+      expect (open   (filled 65536 "server.allowedHosts")) "no page 403"
+      expect (closed (filled 65536 "server.allowedHosts")) "no page 403"
+      expect (open   (filled 65535 "")) "wanting"
+      expect (open   (filled 69632 "")) "no page 403"
+      expect (closed (filled 100   "")) "no page 403"
+      expect (open "HTTP/1.1 400 Bad Request\r\n\r\n") "wanting"

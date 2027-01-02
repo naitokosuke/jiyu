@@ -1,0 +1,227 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.compat, detect.page)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let told : page.answer -> string / alloc, fail oom :=
+  | page.page           -> "page"
+  | page.no_page status -> "no page ${status}"
+  | page.silent         -> "silent"
+
+let closed : string -> string / alloc, fail oom :=
+  | heard -> told (page.ended page.usual (str.bytes (string.view heard)))
+
+let open : string -> string / alloc, fail oom :=
+  | heard -> match page.so_far page.usual (str.bytes (string.view heard)) with
+    | page.wanting       -> "wanting"
+    | page.settled known -> told known
+
+let judged : str -> str -> string / alloc, fail oom :=
+  | head body -> match page.status_of head with
+    | some status -> told (page.verdict status head (str.bytes body))
+    | none        -> "no status"
+
+let vite :
+  str :=
+  "Blocked request. This host (\"web.main.shop.localhost\") is not allowed.\nTo allow this host, add \"web.main.shop.localhost\" to `server.allowedHosts` in vite.config.js."
+
+let turned_away : str := "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n"
+
+let filled : u32 -> str -> string / alloc, fail oom :=
+  | room end -> "${turned_away}${text.repeat room "x"}${end}"
+
+let interim : u32 -> string / alloc, fail oom :=
+  | times ->
+    "${text.repeat times "HTTP/1.1 103 Early Hints\r\n\r\n"}HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi"
+
+let read : str -> str -> string / alloc, fail oom :=
+  | name head -> match page.header name head with
+    | some value -> value
+    | none       -> "none"
+
+let tight : page.limits := page.limits (head := 64, body := 32, interim := 3)
+
+let shut : string -> string / alloc, fail oom :=
+  | heard -> told (page.ended tight (str.bytes (string.view heard)))
+
+let ajar : string -> string / alloc, fail oom :=
+  | heard -> match page.so_far tight (str.bytes (string.view heard)) with
+    | page.wanting       -> "wanting"
+    | page.settled known -> told known
+
+let refused : string -> string / alloc, fail oom :=
+  | body -> "HTTP/1.1 403 No\r\n\r\n${body}"
+
+let main :=
+  | () -> with suite
+    with it "asks for the page of a host"
+      expect (
+        page.request "web.main.shop.localhost"
+      ) "GET / HTTP/1.1\r\nHost: web.main.shop.localhost\r\nAccept: text/html\r\nUser-Agent: jiyu\r\nConnection: close\r\n\r\n"
+      expect "${page.limit_seconds}" "30"
+    with it "skips an interim answer before the page"
+      expect (
+        closed
+          "HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload; as=style\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi"
+      ) "page"
+      expect (
+        closed
+          "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n"
+      ) "no page 404"
+      expect (
+        open
+          "HTTP/1.1 199 Later\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      ) "page"
+      expect (
+        open
+          "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+      ) "wanting"
+      expect (
+        closed
+          "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+      ) "silent"
+    with it "takes a switching protocols answer nobody asked for as final"
+      expect (
+        closed "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\n"
+      ) "no page 101"
+      expect (
+        closed
+          "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+      ) "no page 200"
+      expect (closed "HTTP/1.1 99 Odd\r\nContent-Type: text/html\r\n\r\n") "page"
+    with it "takes whatever a browser would land on for a page"
+      expect (
+        judged "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8" ""
+      ) "page"
+      expect (
+        judged "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8" ""
+      ) "page"
+      expect (
+        judged
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html; charset=utf-8"
+          ""
+      ) "page"
+      expect (judged "HTTP/1.1 200 OK\r\ncontent-type:TEXT/HTML" "") "page"
+      expect (
+        judged "HTTP/1.1 200 OK\r\nContent-Type: application/json" "{}"
+      ) "no page 200"
+      expect (
+        judged "HTTP/1.1 200 OK\r\nContent-Type: application/text/html" ""
+      ) "no page 200"
+      expect (judged "HTTP/1.1 200 OK" "<html>") "no page 200"
+      expect (
+        judged
+          "HTTP/1.1 404 Not Found\r\nContent-Type: text/html" "<pre>Cannot GET /</pre>"
+      ) "no page 404"
+    with it "takes a redirect somewhere and a name turned away for a page"
+      expect (judged "HTTP/1.1 302 Found\r\nLocation: /login" "") "page"
+      expect (
+        judged
+          "HTTP/1.1 301 Moved Permanently\r\nlocation: https://app.example.test/" ""
+      ) "page"
+      expect (judged "HTTP/1.1 300 Choices\r\nLocation: /a"    "") "page"
+      expect (judged "HTTP/1.1 399 Odd\r\nLocation: /a"        "") "page"
+      expect (judged "HTTP/1.1 302 Found\r\nContent-Length: 0" "") "no page 302"
+      expect (judged "HTTP/1.1 302 Found\r\nLocation: "        "") "no page 302"
+      expect (judged "HTTP/1.1 404 Not Found\r\nLocation: /login"   "") "no page 404"
+      expect (judged "HTTP/1.1 299 Odd\r\nLocation: /login"         "") "no page 299"
+      expect (judged "HTTP/1.1 400 Bad Request\r\nLocation: /login" "") "no page 400"
+      expect (judged "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain" vite) "page"
+      expect (
+        judged "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html" "<h1>Forbidden</h1>"
+      ) "no page 403"
+    with it "reads the status out of the first line alone"
+      expect (judged "" "") "no status"
+      expect (judged "gibberish" "") "no status"
+      expect (judged "HTTP/1.1 OK\r\nContent-Type: text/html" "") "no status"
+      expect (judged "HTTP/1.1\r\n200 OK"  "") "no status"
+      expect (judged "HTTP/1.1 70000 Much" "") "no status"
+      expect (judged "HTTP/1.1   204   No Content" "") "no page 204"
+    with it "reads a header by its name in any case"
+      expect (
+        read "content-type" "HTTP/1.1 200 OK\r\nContent-Type:  text/html \r\nX: y"
+      ) "text/html"
+      expect (
+        read "CONTENT-TYPE" "HTTP/1.1 200 OK\r\ncontent-type: a\r\nContent-Type: b"
+      ) "a"
+      expect (read "x" "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n x : y:z") "y:z"
+      expect (read "http/1.1 200 ok" "HTTP/1.1 200 OK: yes\r\nA: b") "none"
+      expect (read "b" "HTTP/1.1 200 OK\r\nA\r\nB: c") "c"
+      expect (read "location" "HTTP/1.1 200 OK\r\nA: b") "none"
+    with it "recognizes a page and not an api as soon as the head is there"
+      expect (
+        open "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi"
+      ) "page"
+      expect (
+        open
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+      ) "no page 200"
+      expect (
+        open "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n"
+      ) "page"
+      expect (open "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r") "wanting"
+      expect (open "") "wanting"
+    with it "hears silence from what does not speak http"
+      expect (closed "+PONG\r\n") "silent"
+      expect (open   "+PONG\r\n") "wanting"
+      expect (closed "HTTP/1.1 OK\r\nContent-Type: text/html\r\n\r\nhi") "silent"
+      expect (open   "HTTP/1.1 OK\r\nContent-Type: text/html\r\n\r\nhi") "silent"
+      expect (closed "") "silent"
+    with it "stops following interim answers that never end"
+      expect (shut   (interim 2))  "page"
+      expect (shut   (interim 3))  "silent"
+      expect (ajar   (interim 3))  "silent"
+      expect (closed (interim 15)) "page"
+      expect (closed (interim 16)) "silent"
+    with it "gives up on a head that does not end within its limit"
+      expect (ajar (text.repeat 63 "a")) "wanting"
+      expect (ajar (text.repeat 64 "a")) "silent"
+      expect (ajar (text.repeat 65 "a")) "silent"
+      expect (shut (text.repeat 65 "a")) "silent"
+      expect (ajar "HTTP/1.1 103 Early Hints\r\n\r\n${text.repeat 63 "a"}") "wanting"
+      expect (ajar "HTTP/1.1 103 Early Hints\r\n\r\n${text.repeat 64 "a"}") "silent"
+      expect (ajar "\r\n\r\n") "silent"
+      expect (shut "\r\n\r\n") "silent"
+      expect (ajar "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r")   "wanting"
+      expect (ajar "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n") "page"
+    with it "waits for the body of what could be a rejection up to its limit"
+      expect (ajar (refused "")) "wanting"
+      expect (ajar (refused (text.repeat 31 "x"))) "wanting"
+      expect (ajar (refused (text.repeat 32 "x"))) "no page 403"
+      expect (ajar (refused "server.allowedHosts")) "wanting"
+      expect (shut (refused "server.allowedHosts")) "page"
+      expect (shut (refused "")) "no page 403"
+      expect (ajar (refused "server.allowedHosts${text.repeat 13 "x"}")) "page"
+      expect (ajar (refused "${text.repeat 13 "x"}server.allowedHosts")) "page"
+      expect (ajar (refused "${text.repeat 14 "x"}server.allowedHosts")) "no page 403"
+      expect (shut (refused "${text.repeat 14 "x"}server.allowedHosts")) "no page 403"
+      expect (shut (refused "${text.repeat 13 "x"}server.allowedHosts")) "page"
+      expect (ajar "HTTP/1.1 400 No\r\n\r\n${text.repeat 32 "x"}") "no page 400"
+    with it "judges a rejection behind an interim answer on its own body"
+      expect (
+        shut "HTTP/1.1 103 Early Hints\r\n\r\n${refused "server.allowedHosts"}"
+      ) "page"
+      expect (
+        ajar
+          "HTTP/1.1 103 Early Hints\r\n\r\n${refused "server.allowedHosts"}${text.repeat 13 "x"}"
+      ) "page"
+      expect (
+        ajar
+          "HTTP/1.1 103 Early Hints\r\n\r\n${refused (text.repeat 13 "x")}server.allowedHosts"
+      ) "page"
+      expect (
+        ajar
+          "HTTP/1.1 103 Early Hints\r\n\r\n${refused (text.repeat 14 "x")}server.allowedHosts"
+      ) "no page 403"
+      expect (
+        ajar "HTTP/1.1 103 Early Hints\r\n\r\n${refused (text.repeat 31 "x")}"
+      ) "wanting"
+    with it "takes a one letter location for somewhere"
+      expect (judged "HTTP/1.1 302 Found\r\nLocation: /" "") "page"

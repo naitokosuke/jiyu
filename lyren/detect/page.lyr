@@ -1,0 +1,169 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.deps.core.compat
+let env.std.(encoding.utf8, num.u16, slice, text, text.ascii)
+
+let {pub} limit_seconds : u32 := 30
+
+let {pub} limits := (
+  head    : u32,
+  body    : u32,
+  interim : u32,
+)
+
+let {pub} usual : limits := limits (
+  head    := 65536,
+  body    := compat.max_body,
+  interim := 16
+)
+
+let {pub} answer := (
+  | page
+  | no_page u16
+  | silent
+)
+
+let {pub} progress := (
+  | wanting
+  | settled answer
+)
+
+let {pub} request : str -> string / alloc, fail oom :=
+  | host ->
+    "GET / HTTP/1.1\r\nHost: ${host}\r\nAccept: text/html\r\nUser-Agent: jiyu\r\nConnection: close\r\n\r\n"
+
+let found := (
+  | nothing   u32
+  | final     answer
+  | rejection (u16, string, bytes)
+)
+
+let {pub} so_far : limits -> bytes -> progress / alloc, fail oom :=
+  | most data -> match scan most.interim data with
+    | nothing left when most.head ≤ left -> settled silent
+    | nothing _   -> wanting
+    | final known -> settled known
+    | rejection (status, head, body) when most.body ≤ slice.len body ->
+      settled (verdict status (string.view head) (slice.take most.body body))
+    | rejection _ -> wanting
+
+let {pub} ended : limits -> bytes -> answer / alloc, fail oom :=
+  | most data -> match scan most.interim data with
+    | nothing _   -> silent
+    | final known -> known
+    | rejection (status, head, body) ->
+      verdict status (string.view head) (slice.take most.body body)
+
+let scan : u32 -> bytes -> found / alloc, fail oom :=
+  | 0 _ -> final silent
+  | left data -> match head_end data 0 with
+    | none     -> nothing (slice.len data)
+    | some end -> (
+      let head := utf8.decode_lossy (slice.take end data);
+      let body := slice.drop (end + 4) data;
+      match status_of (string.view head) with
+        | none -> final silent
+        | some status ->
+          match (is_interim status, compat.could_be_a_rejection status) with
+            | (true, _)      -> scan (left - 1) body
+            | (false, true)  -> rejection (status, head, body)
+            | (false, false) -> final (verdict status (string.view head) (str.bytes ""))
+    )
+
+let is_interim : u16 -> bool :=
+  | 101    -> false
+  | status -> decide_bool ((100 ≤ status) ∧ (status < 200))
+
+let head_end : bytes -> u32 -> option u32 :=
+  | data i when i < slice.len data -> match ends_head data i with
+    | true  -> some i
+    | false -> head_end data (i + 1)
+  | _ _ -> none
+
+let ends_head : bytes -> u32 -> bool :=
+  | data i ->
+    match (
+      slice.at i data,
+      slice.at (i + 1) data,
+      slice.at (i + 2) data,
+      slice.at (i + 3) data
+    ) with
+      | (some 13, some 10, some 13, some 10) -> true
+      | _                                    -> false
+
+let {pub} verdict : u16 -> str -> bytes -> answer / alloc, fail oom :=
+  | status head body -> match is_a_page status head body with
+    | true  -> page
+    | false -> no_page status
+
+let is_a_page : u16 -> str -> bytes -> bool / alloc, fail oom :=
+  | status head body -> match (leads_on status head, compat.detect status body) with
+    | (true, _)       -> true
+    | (false, some _) -> true
+    | (false, none)   -> shows_html status head
+
+let leads_on : u16 -> str -> bool / alloc, fail oom :=
+  | status head when (300 ≤ status) ∧ (status < 400) ->
+    match header "location" head with
+      | some to -> decide_bool (0 < str.len (string.view to))
+      | none    -> false
+  | _ _ -> false
+
+let shows_html : u16 -> str -> bool / alloc, fail oom :=
+  | 403 _  -> false
+  | 404 _  -> false
+  | _ head -> match header "content-type" head with
+    | some value ->
+      text.starts "text/html" (string.view (ascii.lower (string.view value)))
+    | none -> false
+
+let spot := (
+  | ahead
+  | here
+  | read (option u16)
+)
+
+let {pub} status_of : str -> option u16 :=
+  | head -> match text.lines in_first ahead head with
+    | read known -> known
+    | _          -> none
+
+let in_first : spot -> str -> spot :=
+  | ahead line -> match text.words second ahead line with
+    | read known -> read known
+    | _          -> read none
+  | known _    -> known
+
+let second : spot -> str -> spot :=
+  | ahead _   -> here
+  | here word -> match u16.parse word with
+    | ok status -> read (some status)
+    | err _     -> read none
+  | known _   -> known
+
+let search := (
+  | status_line
+  | seeking
+  | held string
+)
+
+let {pub} header : str -> str -> option string / alloc, fail oom :=
+  | name head -> match text.lines (named name) status_line head with
+    | held value -> some value
+    | _          -> none
+
+let named : str -> search -> str -> search / alloc, fail oom :=
+  | _ status_line _   -> seeking
+  | _ (held value) _  -> held value
+  | name seeking line -> match text.cut ":" line with
+    | some (field, value) when ascii.same (text.trim field) name ->
+      held "${text.trim value}"
+    | _                                                          -> seeking
