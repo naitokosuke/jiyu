@@ -22,6 +22,7 @@ let steps := [
   task (name := "reserve",     action := test "tests/reserve.lyr"),
   task (name := "health",      action := test "tests/health.lyr"),
   task (name := "approval",    action := test "tests/approval.lyr"),
+  task (name := "cors",        action := test "tests/cors.lyr"),
   task (name := "health_rows", action := test "tests/health_rows.lyr"),
 ]
 

@@ -38,4 +38,6 @@ let health   := lib (name := "health")
 
 let approval := lib (name := "approval")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval],)
+let cors     := lib (name := "cors", deps := [name, proxy])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors],)

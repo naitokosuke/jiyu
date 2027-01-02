@@ -1,0 +1,271 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.cors.(
+  allowed, api_of, api_url, diagnose, exchange, explain, first, first_within,
+  no_allowed_origin, no_credentials, nothing_told, notified, notified_limit,
+  other_origin, preflight_status, reason, refusal, refused, several_origins, unknown,
+  verdict, wildcard
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "reads a cross origin answer as the browser reads it"
+      expect (read (cross none)) "no allowed origin"
+      expect (
+        read (cross (some "http://localhost:3000"))
+      ) "other origin, allowed http://localhost:3000"
+      expect (read (cross (some "https://main.shop.localhost")))   "allowed"
+      expect (read (cross (some " https://main.shop.localhost "))) "allowed"
+      expect (read (cross (some "*")))   "allowed"
+      expect (read (cross (some " * "))) "allowed"
+      expect (read (with_cookies none (some "*"))) "wildcard"
+      expect (
+        read (with_cookies none (some "https://main.shop.localhost"))
+      ) "no credentials"
+      expect (
+        read (with_cookies (some "false") (some "https://main.shop.localhost"))
+      ) "no credentials"
+      expect (
+        read (with_cookies (some " true ") (some "https://main.shop.localhost"))
+      ) "allowed"
+    with it "needs a 2xx for a preflight before anything else"
+      expect (read (preflight 404)) "preflight status, allowed http://localhost:3000"
+      expect (read (preflight 199)) "preflight status, allowed http://localhost:3000"
+      expect (read (preflight 300)) "preflight status, allowed http://localhost:3000"
+      expect (read (preflight 200)) "other origin, allowed http://localhost:3000"
+      expect (read (preflight 299)) "other origin, allowed http://localhost:3000"
+      expect (read (answered 404 "api.main.shop.localhost" (some "*"))) "allowed"
+    with it "refuses a page calling its own name only when the refusal names an origin"
+      expect (
+        read (answered 403 "main.shop.localhost" (some "http://localhost:3000"))
+      ) "other origin, allowed http://localhost:3000"
+      expect (
+        read (answered 400 "main.shop.localhost" (some "http://localhost:3000"))
+      ) "other origin, allowed http://localhost:3000"
+      expect (
+        read (answered 199 "main.shop.localhost" (some "http://localhost:3000"))
+      ) "other origin, allowed http://localhost:3000"
+      expect (read (answered 403 "main.shop.localhost" none)) "unknown"
+      expect (
+        read (answered 403 "main.shop.localhost" (some "https://main.shop.localhost"))
+      ) "unknown"
+      expect (
+        read (answered 200 "main.shop.localhost" (some "http://localhost:3000"))
+      ) "allowed"
+      expect (
+        read (answered 399 "main.shop.localhost" (some "http://localhost:3000"))
+      ) "allowed"
+    with it "leaves a request the browser does not check alone"
+      expect (read (moded (some "no-cors")  "api.main.shop.localhost")) "unknown"
+      expect (read (moded (some "navigate") "api.main.shop.localhost")) "unknown"
+      expect (read (moded (some "cors") "api.main.shop.localhost")) "no allowed origin"
+      expect (read (moded none "api.main.shop.localhost")) "no allowed origin"
+      expect (read (moded (some "no-cors") "main.shop.localhost")) "allowed"
+    with it "takes a list in the header as every origin it names"
+      expect (
+        read (cross (some "http://localhost:3000, http://localhost:5173"))
+      ) "other origin, allowed http://localhost:3000 http://localhost:5173"
+      expect (read (cross (some "null"))) "other origin"
+    with it "refuses a list that names the page for naming several"
+      expect (
+        read (cross (some "https://main.shop.localhost, http://localhost:3000"))
+      ) "several origins, allowed http://localhost:3000"
+      expect (
+        read (cross (some "http://localhost:3000 ,https://main.shop.localhost"))
+      ) "several origins, allowed http://localhost:3000"
+    with it "names the same api in every worktree"
+      expect (api_of "main.shop.localhost" "api.main.shop.localhost" "/v1") "api"
+      expect (
+        api_of "fix-cart.shop.localhost" "api.fix-cart.shop.localhost" "/v1"
+      ) "api"
+      expect (api_of "web.main.shop.localhost" "api.main.shop.localhost" "/") "api"
+      expect (api_of "shop.localhost" "api.shop.localhost" "/") "api.shop.localhost"
+      expect (api_of "main.shop.localhost" "main.shop.localhost" "/api/cart")  "/api"
+      expect (api_of "main.shop.localhost" "main.shop.localhost" "//api/cart") "/api"
+      expect (api_of "main.shop.localhost" "main.shop.localhost" "/") "/"
+      expect (api_of "main.shop.localhost" "main.shop.localhost" "")  "/"
+      expect (
+        api_of "web.main.shop.localhost" "main.shop.localhost" "/"
+      ) "main.shop.localhost"
+      expect (
+        api_of "main.shop.localhost" "api.dev.example.com" "/v1"
+      ) "api.dev.example.com"
+      expect (api_of "main.shop.localhost" "v2.api.main.shop.localhost" "/v1") "v2.api"
+    with it "names a server of the own worktree of the page only by a bare label"
+      expect (
+        api_of "main.shop.localhost" "api.shop.localhost" "/v1"
+      ) "api.shop.localhost"
+      expect (
+        api_of "web.fix-cart.shop.localhost" "api.shop.localhost" "/v1"
+      ) "api.shop.localhost"
+      expect (
+        api_of "main.shop.localhost" "api.fix-cart.shop.localhost" "/v1"
+      ) "api.fix-cart.shop.localhost"
+      expect (
+        api_of "main.shop.localhost" "api.main.blog.localhost" "/v1"
+      ) "api.main.blog.localhost"
+    with it "says with each reason what the browser minds"
+      expect (
+        explain preflight_status "https://main.shop.localhost" 404
+      ) "the preflight was answered with 404, and the browser sends the request only after a 2xx"
+      expect (
+        explain no_allowed_origin "https://main.shop.localhost" 404
+      ) "the answer allows no origin, so a page on https://main.shop.localhost cannot read it"
+      expect (
+        explain other_origin "https://main.shop.localhost" 404
+      ) "the answer allows another origin than https://main.shop.localhost"
+      expect (
+        explain wildcard "https://main.shop.localhost" 404
+      ) "the answer allows `*`, which does not cover a request sent with cookies"
+      expect (
+        explain no_credentials "https://main.shop.localhost" 404
+      ) "the answer allows https://main.shop.localhost but not with cookies (no `Access-Control-Allow-Credentials: true`)"
+      expect (
+        explain several_origins "https://main.shop.localhost" 200
+      ) "the answer names https://main.shop.localhost among several origins, and the browser accepts only a header that names exactly one"
+    with it "names a refusal by where the api is"
+      expect (
+        api_url (refusing "api" "api.main.shop.localhost")
+      ) "https://api.main.shop.localhost"
+      expect (
+        api_url (refusing "/api" "main.shop.localhost")
+      ) "https://main.shop.localhost/api"
+    with it "tells each pair once"
+      expect (tells "shop" "api"  (nothing_told ())) "first"
+      expect (tells "shop" "api"  (shop_told    ())) "told before"
+      expect (tells "shop" "/api" (shop_told    ())) "first"
+      expect (tells "blog" "api"  (shop_told    ())) "first"
+      expect (pairs (told "blog" "api" (shop_told ()))) "shop api, blog api"
+      expect (pairs (told "shop" "api" (shop_told ()))) "shop api"
+    with it "forgets the oldest pair past the limit"
+      expect "${notified_limit}" "500"
+      expect (pairs (within 2 "shop" "2" (two ()))) "shop 1, shop 2"
+      expect (pairs (within 3 "shop" "2" (two ()))) "shop 0, shop 1, shop 2"
+      expect (pairs (within 2 "shop" "1" (two ()))) "shop 0, shop 1"
+
+let cross : option string -> exchange / alloc, fail oom :=
+  | allow_origin -> answered 200 "api.main.shop.localhost" allow_origin
+
+let answered : u16 -> string -> option string -> exchange / alloc, fail oom :=
+  | status host allow_origin ->
+    exchange (
+      host              := host,
+      origin            := "https://main.shop.localhost",
+      mode              := some "cors",
+      preflight         := false,
+      credentials       := false,
+      status            := status,
+      allow_origin      := allow_origin,
+      allow_credentials := none,
+    )
+
+let moded : option string -> string -> exchange / alloc, fail oom :=
+  | mode host ->
+    exchange (
+      host              := host,
+      origin            := "https://main.shop.localhost",
+      mode              := mode,
+      preflight         := false,
+      credentials       := false,
+      status            := 200,
+      allow_origin      := none,
+      allow_credentials := none,
+    )
+
+let with_cookies : option string -> option string -> exchange / alloc, fail oom :=
+  | allow_credentials allow_origin ->
+    exchange (
+      host              := "api.main.shop.localhost",
+      origin            := "https://main.shop.localhost",
+      mode              := some "cors",
+      preflight         := false,
+      credentials       := true,
+      status            := 200,
+      allow_origin      := allow_origin,
+      allow_credentials := allow_credentials,
+    )
+
+let preflight : u16 -> exchange / alloc, fail oom :=
+  | status ->
+    exchange (
+      host              := "api.main.shop.localhost",
+      origin            := "https://main.shop.localhost",
+      mode              := some "cors",
+      preflight         := true,
+      credentials       := false,
+      status            := status,
+      allow_origin      := some "http://localhost:3000",
+      allow_credentials := none,
+    )
+
+let read : exchange -> string / alloc, fail oom :=
+  | it -> match diagnose it with
+    | unknown             -> "unknown"
+    | allowed             -> "allowed"
+    | refused (why, nil)  -> "${said why}"
+    | refused (why, them) -> "${said why}, allowed ${text.join " " them}"
+
+let said : reason -> str :=
+  | preflight_status  -> "preflight status"
+  | no_allowed_origin -> "no allowed origin"
+  | other_origin      -> "other origin"
+  | wildcard          -> "wildcard"
+  | no_credentials    -> "no credentials"
+  | several_origins   -> "several origins"
+
+let refusing : string -> string -> refusal / alloc, fail oom :=
+  | api host ->
+    refusal (
+      project     := "shop",
+      api         := api,
+      host        := host,
+      path        := "/api/cart",
+      method      := "GET",
+      origin      := "https://main.shop.localhost",
+      status      := 403,
+      preflight   := false,
+      reason      := other_origin,
+      allowed     := nil,
+      intercepted := false,
+    )
+
+let told : str -> str -> notified -> notified / alloc, fail oom :=
+  | project api it -> (
+    let (next, _) := first project api it;
+    next
+  )
+
+let tells : str -> str -> notified -> string / alloc, fail oom :=
+  | project api it -> match first project api it with
+    | (_, true)  -> "first"
+    | (_, false) -> "told before"
+
+let within : u32 -> str -> str -> notified -> notified / alloc, fail oom :=
+  | most project api it -> (
+    let (next, _) := first_within most project api it;
+    next
+  )
+
+let shop_told : () -> notified / alloc, fail oom :=
+  | () -> told "shop" "api" (nothing_told ())
+
+let two : () -> notified / alloc, fail oom :=
+  | () ->
+    nothing_told ()
+      |> told "shop" "0"
+      |> told "shop" "1"
+
+let pairs : notified -> string / alloc, fail oom :=
+  | it -> list.fold pair "" it.told
+
+let pair : string -> (string, string) -> string / alloc, fail oom :=
+  | "" (project, api)     -> "${project} ${api}"
+  | so_far (project, api) -> "${so_far}, ${project} ${api}"

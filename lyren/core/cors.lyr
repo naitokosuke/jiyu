@@ -1,0 +1,207 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.(name.(worktree_labels), proxy.(origin_host))
+let env.std.(list, list.(cons, list, nil), text)
+
+let {pub} exchange := (
+  host              : string,
+  origin            : string,
+  mode              : option string,
+  preflight         : bool,
+  credentials       : bool,
+  status            : u16,
+  allow_origin      : option string,
+  allow_credentials : option string,
+)
+
+let {pub} reason := (
+  | preflight_status
+  | no_allowed_origin
+  | other_origin
+  | wildcard
+  | no_credentials
+  | several_origins
+)
+
+let {pub} explain : reason -> str -> u16 -> string / alloc, fail oom :=
+  | preflight_status _ status  ->
+    "the preflight was answered with ${status}, and the browser sends the request only after a 2xx"
+  | no_allowed_origin origin _ ->
+    "the answer allows no origin, so a page on ${origin} cannot read it"
+  | other_origin origin _ -> "the answer allows another origin than ${origin}"
+  | wildcard _ _ ->
+    "the answer allows `*`, which does not cover a request sent with cookies"
+  | no_credentials origin _  ->
+    "the answer allows ${origin} but not with cookies (no `Access-Control-Allow-Credentials: true`)"
+  | several_origins origin _ ->
+    "the answer names ${origin} among several origins, and the browser accepts only a header that names exactly one"
+
+let {pub} verdict := (
+  | unknown
+  | allowed
+  | refused (reason, list string)
+)
+
+let ruling := (
+  | unclear
+  | fine
+  | against reason
+)
+
+let {pub} diagnose : ref exchange -> verdict / alloc, fail oom :=
+  | it -> (
+    let named := named_origins it;
+    match ruled it (decide_bool (list.size named = 0)) with
+      | unclear     -> unknown
+      | fine        -> allowed
+      | against why -> refused (why, named)
+  )
+
+let ruled : ref exchange -> bool -> ruling / alloc, fail oom :=
+  | it names_none -> match origin_host (string.view it.origin) with
+    | some page when string.view page = string.view it.host -> own it.status names_none
+    | _ -> match ref it.mode with
+      | some mode when string.view mode = "cors" -> crossing it
+      | some _ -> unclear
+      | none   -> crossing it
+
+let own : u16 -> bool -> ruling :=
+  | status _ when 199 < status ∧ status < 400 -> fine
+  | _ false -> against other_origin
+  | _ true  -> unclear
+
+let crossing : ref exchange -> ruling :=
+  | it -> match preflight_fails it.preflight it.status with
+    | true  -> against preflight_status
+    | false -> match ref it.allow_origin with
+      | none       -> against no_allowed_origin
+      | some value -> reading (text.trim (string.view value)) it
+
+let preflight_fails : bool -> u16 -> bool :=
+  | false _ -> false
+  | true status when 199 < status ∧ status < 300 -> false
+  | true _ -> true
+
+let reading : str -> ref exchange -> ruling :=
+  | "*" it -> match it.credentials with
+    | true  -> against wildcard
+    | false -> fine
+  | one it when one = string.view it.origin ->
+    match (it.credentials, with_credentials (ref it.allow_credentials)) with
+      | (true, false) -> against no_credentials
+      | _             -> fine
+  | several it ->
+    match text.split "," (among (string.view it.origin)) false several with
+      | true  -> against several_origins
+      | false -> against other_origin
+
+let with_credentials : ref (option string) -> bool :=
+  | some value -> decide_bool (text.trim (string.view value) = "true")
+  | none       -> false
+
+let among : str -> bool -> str -> bool :=
+  | page so_far piece -> so_far ∨ decide_bool (text.trim piece = page)
+
+let named_origins : ref exchange -> list string / alloc, fail oom :=
+  | it -> match ref it.allow_origin with
+    | none -> nil
+    | some value ->
+      list.reverse (
+        text.split "," (naming (string.view it.origin)) nil (string.view value)
+      )
+
+let naming : str -> list string -> str -> list string / alloc, fail oom :=
+  | page so_far piece -> match (text.trim piece, origin_host (text.trim piece)) with
+    | (_, none) -> so_far
+    | (one, some _) when one = page -> so_far
+    | (one, some _)                 -> cons ("${one}", so_far)
+
+let {pub} api_of : str -> str -> str -> string / alloc, fail oom :=
+  | page_host host path when page_host = host ->
+    match text.split "/" first_segment none path with
+      | some first -> "/${first}"
+      | none       -> "/"
+  | page_host host _ -> (
+    let mine  := labels host;
+    let total := list.size mine;
+    bare host total (beyond (labels page_host) mine)
+  )
+
+let first_segment : option string -> str -> option string / alloc, fail oom :=
+  | none ""    -> none
+  | none piece -> some "${piece}"
+  | found _    -> found
+
+let labels : str -> list string / alloc, fail oom :=
+  | host -> text.split "." label nil host
+
+let label : list string -> str -> list string / alloc, fail oom :=
+  | so_far piece -> cons ("${piece}", so_far)
+
+let beyond : list string -> list string -> list string :=
+  | (cons (theirs, page)) (cons (mine, rest))
+    when string.view theirs = string.view mine -> beyond page rest
+  | _ rest -> rest
+
+let bare : str -> u32 -> list string -> string / alloc, fail oom :=
+  | host _ nil -> "${host}"
+  | host total rest when list.size rest + 1 + worktree_labels ≤ total -> (
+    let front := list.reverse rest;
+    text.join "." front
+  )
+  | host _ _ -> "${host}"
+
+let {pub} refusal := (
+  project     : string,
+  api         : string,
+  host        : string,
+  path        : string,
+  method      : string,
+  origin      : string,
+  status      : u16,
+  preflight   : bool,
+  reason      : reason,
+  allowed     : list string,
+  intercepted : bool,
+)
+
+let {pub} api_url : ref refusal -> string / alloc, fail oom :=
+  | it -> match text.starts "/" (string.view it.api) with
+    | true  -> "https://${it.host}${it.api}"
+    | false -> "https://${it.host}"
+
+let {pub} notified_limit : u32 := 500
+
+let {pub} notified := (told : list (string, string),)
+
+let {pub} nothing_told : () -> notified :=
+  | () -> notified (told := nil,)
+
+let {pub} first : str -> str -> notified -> (notified, bool) / alloc, fail oom :=
+  | project api it -> first_within notified_limit project api it
+
+let {pub} first_within :
+  u32 -> str -> str -> notified -> (notified, bool) / alloc, fail oom :=
+  | most project api it -> match list.any (is project api) it.told with
+    | true  -> (it, false)
+    | false -> (
+      let newest : (string, string) := ("${project}", "${api}");
+      let told := list.append (cons (newest, nil)) (room most it.told);
+      (notified (told := told,), true)
+    )
+
+let room : u32 -> list (string, string) -> list (string, string) :=
+  | most told when list.size told < most -> told
+  | _ told -> list.drop 1 told
+
+let is : str -> str -> ref (string, string) -> bool :=
+  | project api (told_project, told_api) ->
+    decide_bool (string.view told_project = project)
+      ∧ decide_bool (string.view told_api = api)
