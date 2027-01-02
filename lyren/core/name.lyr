@@ -41,7 +41,7 @@ let dotted : string -> ref string -> string / alloc, fail oom :=
   | made part -> "${made}${part}."
 
 let {pub} with_suffix : u32 -> name -> name / alloc, fail oom :=
-  | n it -> name (first := label.with_suffix n (string.view it.first), rest := it.rest,)
+  | n it -> name (first := label.with_suffix n (string.view it.first), rest := it.rest)
 
 let {pub} is_within : tld -> str -> bool :=
   | under host ->
