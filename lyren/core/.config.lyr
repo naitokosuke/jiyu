@@ -1,39 +1,41 @@
 let env.std.build.(lib, package)
 
-let ignore  := lib (name := "ignore")
+let ignore   := lib (name := "ignore")
 
-let label   := lib (name := "label")
+let label    := lib (name := "label")
 
-let tld     := lib (name := "tld")
+let tld      := lib (name := "tld")
 
-let name    := lib (name := "name",   deps := [label, tld])
+let name     := lib (name := "name",   deps := [label, tld])
 
-let server  := lib (name := "server", deps := [name])
+let server   := lib (name := "server", deps := [name])
 
-let routes  := lib (name := "routes", deps := [server])
+let routes   := lib (name := "routes", deps := [server])
 
-let ports   := lib (name := "ports")
+let ports    := lib (name := "ports")
 
-let unknown := lib (name := "unknown")
+let unknown  := lib (name := "unknown")
 
-let lan     := lib (name := "lan",   deps := [label, routes])
+let lan      := lib (name := "lan",   deps := [label, routes])
 
-let probe   := lib (name := "probe", deps := [server])
+let probe    := lib (name := "probe", deps := [server])
 
-let compat  := lib (name := "compat")
+let compat   := lib (name := "compat")
 
-let paths   := lib (name := "paths")
+let paths    := lib (name := "paths")
 
-let forward := lib (name := "forward", deps := [paths])
+let forward  := lib (name := "forward", deps := [paths])
 
-let rewrite := lib (name := "rewrite", deps := [forward])
+let rewrite  := lib (name := "rewrite", deps := [forward])
 
-let proxy   := lib (name := "proxy",   deps := [rewrite])
+let proxy    := lib (name := "proxy",   deps := [rewrite])
 
-let unified := lib (name := "unified", deps := [paths, proxy])
+let unified  := lib (name := "unified", deps := [paths, proxy])
 
-let reserve := lib (name := "reserve", deps := [rewrite])
+let reserve  := lib (name := "reserve", deps := [rewrite])
 
-let health  := lib (name := "health")
+let health   := lib (name := "health")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health],)
+let approval := lib (name := "approval")
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval],)

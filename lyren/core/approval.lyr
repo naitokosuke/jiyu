@@ -1,0 +1,110 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.std.(list, list.(cons, list, nil), num.u64)
+
+let {pub} limit : u32 := 500
+
+let {pub} project := (
+  root       : string,
+  repository : option string,
+  digest     : string,
+)
+
+let {pub} approval := (
+  project : project,
+  at      : u64,
+)
+
+let {pub} approvals := (made : list approval,)
+
+let {pub} standing  := (
+  | approved
+  | changed
+  | unapproved
+)
+
+let {pub} empty : () -> approvals :=
+  | () -> approvals (made := nil,)
+
+let {pub} size : ref approvals -> u32 :=
+  | it -> list.size it.made
+
+let {pub} standing_of : ref project -> ref approvals -> standing :=
+  | asked it -> standing_at asked (string.view asked.digest) it
+
+let {pub} approves : ref project -> ref approvals -> bool :=
+  | asked it -> match standing_of asked it with
+    | approved -> true
+    | _        -> false
+
+let {pub} approve : project -> u64 -> approvals -> approvals / alloc, fail oom :=
+  | it now all -> approve_within limit it now all
+
+let {pub} approve_within :
+  u32 -> project -> u64 -> approvals -> approvals / alloc, fail oom :=
+  | most it now all -> (
+    let others := trimmed most (list.filter (elsewhere (ref it.root)) all.made);
+    let newest := approval (project := it, at := now);
+    approvals (made := list.append (cons (newest, nil)) others,)
+  )
+
+let {pub} apply :
+  project -> option string -> u64 -> approvals -> (approvals, bool) / alloc, fail oom :=
+  | it none now all          -> (approve it now all, true)
+  | it (some before) now all -> rewritten (string.view before) it now all
+
+let {pub} rewritten :
+  str -> project -> u64 -> approvals -> (approvals, bool) / alloc, fail oom :=
+  | before it now all -> match standing_at (ref it) before (ref all) with
+    | approved -> (approve it now all, true)
+    | _        -> (all, false)
+
+let standing_at : ref project -> str -> ref approvals -> standing :=
+  | asked digest it -> list.look (judged asked digest) unapproved it.made
+
+let judged : ref project -> str -> standing -> ref approval -> standing :=
+  | _ _ approved _ -> approved
+  | asked digest so_far it -> match same_project (ref it.project) asked with
+    | false -> so_far
+    | true  -> match decide_bool (string.view it.project.digest = digest) with
+      | true  -> approved
+      | false -> changed
+
+let same_project : ref project -> ref project -> bool :=
+  | made asked ->
+    match decide_bool (string.view made.root = string.view asked.root) with
+      | true  -> true
+      | false -> match (ref made.repository, ref asked.repository) with
+        | (some mine, some theirs) ->
+          decide_bool (string.view mine = string.view theirs)
+        | _                        -> false
+
+let elsewhere : ref string -> ref approval -> bool :=
+  | root it -> match decide_bool (string.view it.project.root = string.view root) with
+    | true  -> false
+    | false -> true
+
+let trimmed : u32 -> list approval -> list approval / alloc, fail oom :=
+  | most others when list.size others < most -> others
+  | _ others -> match list.look earliest none others with
+    | none -> others
+    | some least -> (
+      let (_, kept) := list.fold (spared least) (false, nil) others;
+      list.reverse kept
+    )
+
+let earliest : option u64 -> ref approval -> option u64 :=
+  | none it         -> some it.at
+  | (some least) it -> some (u64.least it.at least)
+
+let spared :
+  u64 -> (bool, list approval) -> approval -> (bool, list approval) / alloc, fail oom :=
+  | least (false, kept) it when it.at = least -> (true, kept)
+  | _ (gone, kept) it -> (gone, cons (it, kept))

@@ -1,0 +1,155 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.approval.(
+  apply, approval, approvals, approve, approve_within, approved, approves, changed,
+  empty, limit, project, rewritten, size, standing, standing_of, unapproved
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "approves a project for the content it was approved with"
+      expect (stands "/src/shop" (some "/src/shop/.git") "a" (empty ())) "unapproved"
+      expect (stands "/src/shop" (some "/src/shop/.git") "a" (shop  ())) "approved"
+      expect (stands "/src/shop" (some "/src/shop/.git") "b" (shop  ())) "changed"
+      expect (stands "/src/blog" (some "/src/blog/.git") "a" (shop  ())) "unapproved"
+    with it "approves a worktree with the approved content and not one without it"
+      expect (stands "/src/shop-fix"  (some "/src/shop/.git") "a" (shop ())) "approved"
+      expect (stands "/src/shop-edit" (some "/src/shop/.git") "b" (shop ())) "changed"
+      expect (
+        stands "/src/shop-edit" (some "/src/shop/.git") "b" (edited ())
+      ) "approved"
+      expect (stands "/src/shop-fix" (some "/src/shop/.git") "a" (edited ())) "approved"
+      expect (shown (edited ())) "/src/shop a at 1, /src/shop-edit b at 2"
+    with it "counts only the directory itself outside git"
+      expect (
+        stands "/tmp/b" none "x" (made "/tmp/a" none "x" 1 (empty ()))
+      ) "unapproved"
+      expect (stands "/tmp/a" none "x" (made "/tmp/a" none "x" 1 (empty ()))) "approved"
+      expect (
+        stands "/tmp/b" none "x" (made "/tmp/a" (some "/tmp/.git") "x" 1 (empty ()))
+      ) "unapproved"
+      expect (
+        stands "/tmp/b" (some "/tmp/.git") "x" (made "/tmp/a" none "x" 1 (empty ()))
+      ) "unapproved"
+    with it "keeps an approval over a rewrite by jiyu and grants none"
+      expect (rewriting "a" "/src/shop" "b" 2 (plain   ())) "carried: /src/shop b at 2"
+      expect (rewriting "c" "/src/shop" "d" 3 (rewrote ())) "refused: /src/shop b at 2"
+      expect (stands "/src/shop" none "d" (rewrote ())) "changed"
+      expect (rewriting "a" "/src/blog" "b" 4 (rewrote ())) "refused: /src/shop b at 2"
+    with it "always changes the record on setup and on a rewrite only from approved content"
+      expect (applying "/src/shop" "b" (some "a") 1 (empty ())) "refused: "
+      expect (applying "/src/shop" "a" none 2 (empty ())) "carried: /src/shop a at 2"
+      expect (
+        applying "/src/shop" "b" (some "a") 3 (made "/src/shop" none "a" 2 (empty ()))
+      ) "carried: /src/shop b at 3"
+    with it "replaces the approval of a root and keeps the others in order"
+      expect (
+        shown (made "/src/1" none "b" 9 (three ()))
+      ) "/src/0 a at 0, /src/2 a at 2, /src/1 b at 9"
+      expect (
+        shown (made "/src/3" none "a" 3 (three ()))
+      ) "/src/0 a at 0, /src/1 a at 1, /src/2 a at 2, /src/3 a at 3"
+    with it "lets the oldest approval go past the limit"
+      expect "${limit}" "500"
+      expect (
+        shown (within 3 "/src/3" 3 (three ()))
+      ) "/src/1 a at 1, /src/2 a at 2, /src/3 a at 3"
+      expect (
+        shown (within 3 "/src/1" 3 (three ()))
+      ) "/src/0 a at 0, /src/2 a at 2, /src/1 a at 3"
+      expect (
+        shown (within 4 "/src/3" 3 (three ()))
+      ) "/src/0 a at 0, /src/1 a at 1, /src/2 a at 2, /src/3 a at 3"
+      expect (
+        shown (within 3 "/src/3" 3 (made "/src/0" none "a" 5 (three ())))
+      ) "/src/2 a at 2, /src/0 a at 5, /src/3 a at 3"
+      expect "${size (within 3 "/src/3" 3 (three ()))}" "3"
+      expect (
+        shown (
+          within 3 "/src/3" 3 (
+            made "/src/0" none "a" 7 (empty ())
+              |> made "/src/1" none "a" 1
+              |> made "/src/2" none "a" 2
+          )
+        )
+      ) "/src/0 a at 7, /src/2 a at 2, /src/3 a at 3"
+    with it "keeps the approval just made past the limit though the clock went back"
+      expect (
+        shown (within 3 "/src/new" 50 (level ()))
+      ) "/src/1 a at 100, /src/2 a at 100, /src/new a at 50"
+
+let at : str -> option string -> str -> project / alloc, fail oom :=
+  | root repository digest ->
+    project (root := "${root}", repository := repository, digest := "${digest}")
+
+let made :
+  str -> option string -> str -> u64 -> approvals -> approvals / alloc, fail oom :=
+  | root repository digest now it -> approve (at root repository digest) now it
+
+let within : u32 -> str -> u64 -> approvals -> approvals / alloc, fail oom :=
+  | most root now it -> approve_within most (at root none "a") now it
+
+let shop : () -> approvals / alloc, fail oom :=
+  | () -> made "/src/shop" (some "/src/shop/.git") "a" 1 (empty ())
+
+let edited : () -> approvals / alloc, fail oom :=
+  | () -> made "/src/shop-edit" (some "/src/shop/.git") "b" 2 (shop ())
+
+let plain : () -> approvals / alloc, fail oom :=
+  | () -> made "/src/shop" none "a" 1 (empty ())
+
+let rewrote : () -> approvals / alloc, fail oom :=
+  | () -> (
+    let (next, _) := rewritten "a" (at "/src/shop" none "b") 2 (plain ());
+    next
+  )
+
+let three : () -> approvals / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> made "/src/0" none "a" 0
+      |> made "/src/1" none "a" 1
+      |> made "/src/2" none "a" 2
+
+let level : () -> approvals / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> made "/src/0" none "a" 100
+      |> made "/src/1" none "a" 100
+      |> made "/src/2" none "a" 100
+
+let stands : str -> option string -> str -> approvals -> string / alloc, fail oom :=
+  | root repository digest it -> (
+    let asked := at root repository digest;
+    match (standing_of asked it, approves asked it) with
+      | (approved, true)    -> "approved"
+      | (changed,    false) -> "changed"
+      | (unapproved, false) -> "unapproved"
+      | _                   -> "inconsistent"
+  )
+
+let rewriting : str -> str -> str -> u64 -> approvals -> string / alloc, fail oom :=
+  | before root digest now it -> outcome (rewritten before (at root none digest) now it)
+
+let applying :
+  str -> str -> option string -> u64 -> approvals -> string / alloc, fail oom :=
+  | root digest before now it -> outcome (apply (at root none digest) before now it)
+
+let outcome : (approvals, bool) -> string / alloc, fail oom :=
+  | (it, true)  -> "carried: ${shown it}"
+  | (it, false) -> "refused: ${shown it}"
+
+let shown : approvals -> string / alloc, fail oom :=
+  | it -> list.fold row "" it.made
+
+let row : string -> approval -> string / alloc, fail oom :=
+  | "" it     -> "${it.project.root} ${it.project.digest} at ${it.at}"
+  | so_far it -> "${so_far}, ${it.project.root} ${it.project.digest} at ${it.at}"
