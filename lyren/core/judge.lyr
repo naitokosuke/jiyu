@@ -1,0 +1,171 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.std.(list, list.(cons, list, nil))
+
+let {pub} exclusion := (
+  | own_process
+  | other_user
+  | docker
+  | known_service      string
+  | debugger           string
+  | unknown_directory
+  | on_reserved_port   string
+  | ignored            string
+  | ignored_by_project string
+  | not_registered     (list string)
+  | renamed            string
+  | internal           string
+)
+
+let {pub} explain : ref exclusion -> string / alloc, fail oom :=
+  | own_process -> "the jiyu daemon itself"
+  | other_user  -> "owned by another user"
+  | docker ->
+    "published by Docker, which names no project → tie the port with `jiyu register`"
+  | known_service name ->
+    "known non-HTTP service (${name}); an explicit start does not overrule this → tie the port with `jiyu register`"
+  | debugger name     -> "a debugger port (${name})"
+  | unknown_directory -> "working directory could not be read"
+  | on_reserved_port project ->
+    "listening on the port held for the unified origin of `${project}`, which jiyu answers on, so this server is unreachable through it → stop it listening on every interface (Vite: `server.host`, `--host`), or take the port out of `projects.${project}.rewrite` or out of its project config's `unified_origin`"
+  | ignored rule            -> "ignored by the config (${rule})"
+  | ignored_by_project rule -> "ignored by the project config (${rule})"
+  | not_registered commands ->
+    "not started by a dev command${ran commands} → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`"
+  | renamed title    ->
+    "does not say what it ran; it renamed itself \"${title}\" → start it with `jiyu run`, or tie the port with `jiyu register`"
+  | internal command ->
+    "a port the OS picked for a process `${command}` started below it, which it uses to reach its own processes → if this is the one to open, tie the port with `jiyu register`"
+
+let ran : ref (list string) -> string / alloc, fail oom :=
+  | nil               -> ""
+  | cons (first, nil) -> " (ran: ${first})"
+  | cons (first, cons (under, _)) -> " (ran: ${first}, under: ${under})"
+
+let {pub} is_docker : str -> bool :=
+  | "com.docker.backend" -> true
+  | "com.docker.vpnkit"  -> true
+  | "vpnkit"             -> true
+  | "docker-proxy"       -> true
+  | _                    -> false
+
+let {pub} is_known_service : str -> bool :=
+  | "postgres"        -> true
+  | "postmaster"      -> true
+  | "mysqld"          -> true
+  | "mariadbd"        -> true
+  | "redis-server"    -> true
+  | "valkey-server"   -> true
+  | "mongod"          -> true
+  | "memcached"       -> true
+  | "rabbitmq-server" -> true
+  | "epmd"            -> true
+  | "rust-analyzer"   -> true
+  | "gopls"           -> true
+  | "sshd"            -> true
+  | _                 -> false
+
+let {pub} service_at : u16 -> option str :=
+  | 5432  -> some "postgres"
+  | 3306  -> some "mysql"
+  | 6379  -> some "redis"
+  | 27017 -> some "mongodb"
+  | 11211 -> some "memcached"
+  | 5672  -> some "rabbitmq"
+  | 15672 -> some "rabbitmq management"
+  | 25672 -> some "rabbitmq distribution"
+  | 4369  -> some "epmd"
+  | _     -> none
+
+let {pub} debugger_at : u16 -> option str :=
+  | 9229 -> some "node --inspect"
+  | 9230 -> some "node --inspect-brk"
+  | 6499 -> some "node worker thread"
+  | _    -> none
+
+let {pub} range := (
+  first : u16,
+  last  : u16,
+)
+
+let {pub} macos_ephemeral : range := range (first := 49152, last := 65535)
+
+let {pub} linux_ephemeral : range := range (first := 32768, last := 60999)
+
+let {pub} started := (
+  by_run        : bool,
+  registered_as : option string,
+  below         : bool,
+  renamed_to    : option string,
+  commands      : list string,
+)
+
+let {pub} facts := (
+  is_own_process : bool,
+  is_own_user    : bool,
+  cwd_known      : bool,
+  process_name   : string,
+  port           : u16,
+  reserved_for   : option string,
+  tied           : bool,
+  ignored_by     : option string,
+  started        : option started,
+)
+
+let {pub} judgement := (
+  | dev_server
+  | excluded exclusion
+  | ask_what_started_it
+)
+
+let {pub} judge : range -> ref facts -> judgement / alloc, fail oom :=
+  | picked it -> match (it.is_own_process, ref it.reserved_for, it.tied) with
+    | (true, _, _)             -> excluded own_process
+    | (false, some project, _) -> excluded (on_reserved_port "${project}")
+    | (false, none, true)      -> dev_server
+    | (false, none, false) -> match cheap it with
+      | some found -> excluded found
+      | none -> match ref it.started with
+        | none     -> ask_what_started_it
+        | some how -> by_start (within picked it.port) how
+
+let cheap : ref facts -> option exclusion / alloc, fail oom :=
+  | it -> match (it.is_own_user, it.cwd_known) with
+    | (false, _)    -> some other_user
+    | (true, false) -> some unknown_directory
+    | (true, true)  -> by_name (string.view it.process_name) it
+
+let by_name : str -> ref facts -> option exclusion / alloc, fail oom :=
+  | name it -> match (is_docker name, is_known_service name) with
+    | (true, _)     -> some docker
+    | (false, true) -> some (known_service "${name}")
+    | (false, false) -> match (service_at it.port, debugger_at it.port) with
+      | (some service, _) -> some (known_service "${service}")
+      | (none, some tool) -> some (debugger "${tool}")
+      | (none, none) -> match ref it.ignored_by with
+        | some rule -> some (ignored "${rule}")
+        | none      -> none
+
+let within : range -> u16 -> bool :=
+  | picked port when picked.first ≤ port ∧ port ≤ picked.last -> true
+  | _ _ -> false
+
+let by_start : bool -> ref started -> judgement / alloc, fail oom :=
+  | os_picked how -> match (ref how.registered_as, how.below, os_picked) with
+    | (some command, true, true) -> excluded (internal "${command}")
+    | (some _, _, _)             -> dev_server
+    | (none, _, _) -> match (how.by_run, ref how.renamed_to) with
+      | (true, _)           -> dev_server
+      | (false, some title) -> excluded (renamed "${title}")
+      | (false, none) ->
+        excluded (not_registered (list.look copied nil how.commands |> list.reverse))
+
+let copied : list string -> ref string -> list string / alloc, fail oom :=
+  | so_far it -> cons ("${it}", so_far)

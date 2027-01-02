@@ -1,0 +1,308 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.judge.(
+  ask_what_started_it, debugger_at, dev_server, excluded, exclusion, explain, facts,
+  ignored_by_project, is_docker, is_known_service, judge, judgement, linux_ephemeral,
+  macos_ephemeral, not_registered, range, service_at, started
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "gives no url to a server on a port held for a unified origin"
+      expect (
+        judged (facing false (some "shop") true (plain "node" 3000 (some (run ()))))
+      ) "listening on the port held for the unified origin of `shop`, which jiyu answers on, so this server is unreachable through it → stop it listening on every interface (Vite: `server.host`, `--host`), or take the port out of `projects.shop.rewrite` or out of its project config's `unified_origin`"
+    with it "still takes the own listener of jiyu on that port as its own"
+      expect (
+        judged (facing true (some "shop") true (plain "jiyu" 3000 none))
+      ) "the jiyu daemon itself"
+    with it "takes a tied port for a dev server whatever else is true"
+      expect (
+        judged (
+          facing false none true (
+            unreadable false true (some "port 5432") "postgres" 5432
+          )
+        )
+      ) "dev server"
+    with it "lets the cheap facts decide before what started it is read"
+      expect (judged (plain "node" 5173 none)) "ask what started it"
+      expect (
+        judged (plain "postgres" 5432 none)
+      ) "known non-HTTP service (postgres); an explicit start does not overrule this → tie the port with `jiyu register`"
+      expect (
+        judged (plain "redis-server" 6379 (some (run ())))
+      ) "known non-HTTP service (redis-server); an explicit start does not overrule this → tie the port with `jiyu register`"
+      expect (
+        judged (plain "node" 6379 (some (run ())))
+      ) "known non-HTTP service (redis); an explicit start does not overrule this → tie the port with `jiyu register`"
+      expect (
+        judged (plain "docker-proxy" 5432 none)
+      ) "published by Docker, which names no project → tie the port with `jiyu register`"
+      expect (judged (plain "node" 9229 none)) "a debugger port (node --inspect)"
+      expect (
+        judged (unreadable false false (some "port 5173") "docker-proxy" 5173)
+      ) "owned by another user"
+      expect (
+        judged (unreadable true false (some "port 5173") "docker-proxy" 5173)
+      ) "working directory could not be read"
+      expect (
+        judged (unreadable true true (some "port 5173") "node" 5173)
+      ) "ignored by the config (port 5173)"
+      expect (
+        judged (unreadable true true (some "port 9229") "node" 9229)
+      ) "a debugger port (node --inspect)"
+    with it "lets what started it decide the rest"
+      expect (
+        judged (plain "node" 5173 (some (begun false none false none)))
+      ) "not started by a dev command (ran: node server.js) → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`"
+      expect (
+        judged (
+          plain "node" 5173 (some (begun false (some "node server.js") false none))
+        )
+      ) "dev server"
+      expect (
+        judged (
+          plain "node" 5173 (
+            some (begun false none false (some "puma 6.4 (tcp://0.0.0.0:3000) [shop]"))
+          )
+        )
+      ) "does not say what it ran; it renamed itself \"puma 6.4 (tcp://0.0.0.0:3000) [shop]\" → start it with `jiyu run`, or tie the port with `jiyu register`"
+      expect (
+        judged (plain "node" 5173 (some (begun true none false (some "puma"))))
+      ) "dev server"
+    with it "makes a picked port internal only for a registered command below the listener"
+      expect (
+        judged (
+          plain "node" 54952 (some (begun false (some "node server.js") false none))
+        )
+      ) "dev server"
+      expect (
+        judged (plain "node" 54952 (some (begun true none true none)))
+      ) "dev server"
+      expect (
+        judged (plain "node" 54952 (some (begun false (some "pnpm dev") true none)))
+      ) "a port the OS picked for a process `pnpm dev` started below it, which it uses to reach its own processes → if this is the one to open, tie the port with `jiyu register`"
+      expect (
+        judged (plain "node" 49151 (some (begun false (some "pnpm dev") true none)))
+      ) "dev server"
+      expect (
+        short (
+          judged (plain "node" 49152 (some (begun false (some "pnpm dev") true none)))
+        )
+      ) "a port the OS picked"
+      expect (
+        short (
+          judged (plain "node" 65535 (some (begun false (some "pnpm dev") true none)))
+        )
+      ) "a port the OS picked"
+    with it "takes the range the OS picks from as given"
+      expect (on_linux 32767) "dev server"
+      expect (on_linux 32768) "internal"
+      expect (on_linux 60999) "internal"
+      expect (on_linux 61000) "dev server"
+    with it "says what ran and under what for a server no dev command started"
+      expect (
+        explain (not_ran nil)
+      ) "not started by a dev command → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`"
+      expect (
+        explain (
+          not_ran (cons ("node server.js", cons ("pnpm dev", cons ("zsh", nil))))
+        )
+      ) "not started by a dev command (ran: node server.js, under: pnpm dev) → start it with `jiyu run -- <command>`, add the command to `dev_commands`, or tie the port with `jiyu register <port>`"
+      expect (
+        explain (ignored_by_project "port 3000")
+      ) "ignored by the project config (port 3000)"
+    with it "knows the processes of Docker and the services that do not speak HTTP"
+      expect (
+        names (
+          cons (
+            "com.docker.backend",
+            cons (
+              "com.docker.vpnkit",
+              cons ("vpnkit", cons ("docker-proxy", cons ("docker", nil)))
+            )
+          )
+        )
+      ) "docker docker docker docker other"
+      expect (
+        names (services_one ())
+      ) "service service service service service service service"
+      expect (
+        names (services_two ())
+      ) "service service service service service service other"
+    with it "knows the ports of services and debuggers"
+      expect (
+        ports (service_ports ())
+      ) "postgres, mysql, redis, mongodb, memcached, rabbitmq, rabbitmq management, rabbitmq distribution, epmd, none"
+      expect (
+        tools (debugger_ports ())
+      ) "node --inspect, node --inspect-brk, node worker thread, none"
+
+let plain : string -> u16 -> option started -> facts :=
+  | name port how ->
+    facts (
+      is_own_process := false,
+      is_own_user    := true,
+      cwd_known      := true,
+      process_name   := name,
+      port           := port,
+      reserved_for   := none,
+      tied           := false,
+      ignored_by     := none,
+      started        := how,
+    )
+
+let facing : bool -> option string -> bool -> facts -> facts :=
+  | mine reserved tied it ->
+    facts (
+      is_own_process := mine,
+      is_own_user    := it.is_own_user,
+      cwd_known      := it.cwd_known,
+      process_name   := it.process_name,
+      port           := it.port,
+      reserved_for   := reserved,
+      tied           := tied,
+      ignored_by     := it.ignored_by,
+      started        := it.started,
+    )
+
+let unreadable : bool -> bool -> option string -> string -> u16 -> facts :=
+  | own_user cwd_known rule name port ->
+    facts (
+      is_own_process := false,
+      is_own_user    := own_user,
+      cwd_known      := cwd_known,
+      process_name   := name,
+      port           := port,
+      reserved_for   := none,
+      tied           := false,
+      ignored_by     := rule,
+      started        := none,
+    )
+
+let run : () -> started :=
+  | () ->
+    started (
+      by_run        := true,
+      registered_as := none,
+      below         := false,
+      renamed_to    := none,
+      commands      := nil,
+    )
+
+let begun :
+  bool -> option string -> bool -> option string -> started / alloc, fail oom :=
+  | by_run registered below title ->
+    started (
+      by_run        := by_run,
+      registered_as := registered,
+      below         := below,
+      renamed_to    := title,
+      commands      := cons ("node server.js", nil),
+    )
+
+let judged : facts -> string / alloc, fail oom :=
+  | it -> match judge macos_ephemeral it with
+    | dev_server          -> "dev server"
+    | ask_what_started_it -> "ask what started it"
+    | excluded why        -> explain why
+
+let on_linux : u16 -> string / alloc, fail oom :=
+  | port -> (
+    let it := plain "node" port (some (begun false (some "pnpm dev") true none));
+    match judge linux_ephemeral it with
+      | dev_server          -> "dev server"
+      | ask_what_started_it -> "ask what started it"
+      | excluded _          -> "internal"
+  )
+
+let short : string -> string / alloc, fail oom :=
+  | said -> match text.cut " for " (string.view said) with
+    | some (front, _) -> "${front}"
+    | none            -> said
+
+let not_ran : list string -> exclusion :=
+  | commands -> not_registered commands
+
+let names : list string -> string / alloc, fail oom :=
+  | them -> list.fold name "" them
+
+let name : string -> string -> string / alloc, fail oom :=
+  | so_far it -> joined " " so_far (kind (string.view it))
+
+let kind : str -> str :=
+  | it -> match (is_docker it, is_known_service it) with
+    | (true, false)  -> "docker"
+    | (false, true)  -> "service"
+    | (false, false) -> "other"
+    | (true, true)   -> "both"
+
+let joined : str -> string -> str -> string / alloc, fail oom :=
+  | _ "" next      -> "${next}"
+  | by so_far next -> "${so_far}${by}${next}"
+
+let services_one : () -> list string / alloc, fail oom :=
+  | () -> list.build 7 service_one
+
+let service_one : u32 -> string / alloc, fail oom :=
+  | 0 -> "postgres"
+  | 1 -> "postmaster"
+  | 2 -> "mysqld"
+  | 3 -> "mariadbd"
+  | 4 -> "redis-server"
+  | 5 -> "valkey-server"
+  | _ -> "mongod"
+
+let services_two : () -> list string / alloc, fail oom :=
+  | () -> list.build 7 service_two
+
+let service_two : u32 -> string / alloc, fail oom :=
+  | 0 -> "memcached"
+  | 1 -> "rabbitmq-server"
+  | 2 -> "epmd"
+  | 3 -> "rust-analyzer"
+  | 4 -> "gopls"
+  | 5 -> "sshd"
+  | _ -> "redis"
+
+let service_ports : () -> list u16 / alloc, fail oom :=
+  | () -> list.build 10 service_port
+
+let service_port : u32 -> u16 :=
+  | 0 -> 5432
+  | 1 -> 3306
+  | 2 -> 6379
+  | 3 -> 27017
+  | 4 -> 11211
+  | 5 -> 5672
+  | 6 -> 15672
+  | 7 -> 25672
+  | 8 -> 4369
+  | _ -> 5433
+
+let debugger_ports : () -> list u16 / alloc, fail oom :=
+  | () -> cons (9229, cons (9230, cons (6499, cons (9231, nil))))
+
+let ports : list u16 -> string / alloc, fail oom :=
+  | them -> list.fold port "" them
+
+let port : string -> u16 -> string / alloc, fail oom :=
+  | so_far it -> match service_at it with
+    | some service -> joined ", " so_far service
+    | none         -> joined ", " so_far "none"
+
+let tools : list u16 -> string / alloc, fail oom :=
+  | them -> list.fold tool "" them
+
+let tool : string -> u16 -> string / alloc, fail oom :=
+  | so_far it -> match debugger_at it with
+    | some found -> joined ", " so_far found
+    | none       -> joined ", " so_far "none"

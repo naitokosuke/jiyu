@@ -42,4 +42,6 @@ let cors     := lib (name := "cors",  deps := [name, proxy])
 
 let login    := lib (name := "login", deps := [paths])
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login],)
+let judge    := lib (name := "judge")
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health, approval, cors, login, judge],)
