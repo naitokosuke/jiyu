@@ -4,6 +4,8 @@ let compat       := external (package := "core", name := "compat")
 
 let judge        := external (package := "core", name := "judge")
 
+let learned      := external (package := "core", name := "probe")
+
 let proxy        := external (package := "core", name := "proxy")
 
 let server       := external (package := "core", name := "server")
@@ -14,4 +16,6 @@ let candidate    := lib (name := "candidate", deps := [judge, proxy, server])
 
 let page         := lib (name := "page",      deps := [compat])
 
-let {pub} detect := package (targets := [settle, candidate, page],)
+let protocol     := lib (name := "protocol",  deps := [learned, server])
+
+let {pub} detect := package (targets := [settle, candidate, page, protocol],)

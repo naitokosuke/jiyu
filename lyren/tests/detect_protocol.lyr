@@ -1,0 +1,140 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.probe, core.server, detect.protocol,
+  detect.protocol.(
+    aborted, another, bad_request, broken_pipe, classification, classify, ended,
+    exchanged, filled, greeted, handshake_ms, heard, hung_up, left, other, plain_http,
+    quiet, reset, settled_plain, spoke, spoke_http, timed_out, timeouts, unexpected_end,
+    unshaken, usual, waited, went_away
+  ),
+)
+
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let class : classification -> string / alloc, fail oom :=
+  | protocol.web server.http  -> "http"
+  | protocol.web server.https -> "https"
+  | protocol.speaks_first     -> "speaks first"
+  | protocol.not_http         -> "not http"
+  | protocol.unresponsive     -> "unresponsive"
+  | protocol.closed           -> "closed"
+  | protocol.refused          -> "refused"
+
+let kind : heard -> string / alloc, fail oom :=
+  | spoke_http  -> "http"
+  | plain_http  -> "plain http"
+  | bad_request -> "400"
+  | other       -> "other"
+  | hung_up     -> "hung up"
+  | quiet       -> "quiet"
+
+let early : option classification -> string / alloc, fail oom :=
+  | some known -> class known
+  | none       -> "go on"
+
+let learned : classification -> string / alloc, fail oom :=
+  | known -> match protocol.answer known with
+    | probe.known (probe.web   server.http)        -> "web http"
+    | probe.known (probe.web   server.https)       -> "web https"
+    | probe.known (probe.other probe.speaks_first) -> "speaks first"
+    | probe.known (probe.other probe.answered)     -> "answered"
+    | probe.unknown -> "unknown"
+
+let fast : timeouts := timeouts (
+  greeting_ms            := 50,
+  answer_ms              := 300,
+  handshake_after_400_ms := 200
+)
+
+let main :=
+  | () -> with suite
+    with it "pins the request and the waits"
+      expect
+        "${protocol.request}"
+        "HEAD / HTTP/1.1\r\nConnection: close\r\nUser-Agent: jiyu-probe\r\n\r\n"
+      expect
+        "${usual.greeting_ms} ${usual.answer_ms} ${usual.handshake_after_400_ms}"
+        "150 1000 250"
+      expect "${protocol.status_line_start} ${protocol.recorded}" "12 5"
+    with it "takes a server that speaks first or leaves at once without asking"
+      expect (early (greeted spoke))  "speaks first"
+      expect (early (greeted left))   "closed"
+      expect (early (greeted waited)) "go on"
+    with it "takes the bytes that arrived for the answer however the rest fails to come"
+      expect (kind (exchanged (str.bytes "HTTP/1.1 400")  filled))    "400"
+      expect (kind (exchanged (str.bytes "HTTP/1.1 200")  filled))    "http"
+      expect (kind (exchanged (str.bytes "HTTP/1.1 4000") filled))    "http"
+      expect (kind (exchanged (str.bytes "HTTP/1 400")    ended))     "http"
+      expect (kind (exchanged (str.bytes "HTTP/1.0")      ended))     "http"
+      expect (kind (exchanged (str.bytes "HTTP/1.0")      timed_out)) "http"
+      expect (kind (exchanged (str.bytes "OK")   ended))     "other"
+      expect (kind (exchanged (str.bytes "OK")   timed_out)) "other"
+      expect (kind (exchanged (str.bytes "HTTP") timed_out)) "other"
+      expect (kind (exchanged (str.bytes "-ERR unknown") filled)) "other"
+      expect (kind (exchanged (str.bytes "XTTP/1.1 400") filled)) "other"
+      expect (kind (exchanged (str.bytes "") ended))     "hung up"
+      expect (kind (exchanged (str.bytes "") filled))    "hung up"
+      expect (kind (exchanged (str.bytes "") timed_out)) "quiet"
+    with it "tells a peer going from a handshake that failed otherwise"
+      expect (kind (unshaken (str.bytes "HTTP/") another)) "plain http"
+      expect (kind (unshaken (str.bytes "HTTP/") reset))   "plain http"
+      expect (kind (unshaken (str.bytes "HTTP")  another)) "other"
+      expect (kind (unshaken (str.bytes "")      another)) "other"
+      expect (kind (unshaken (str.bytes "") unexpected_end)) "hung up"
+      expect (kind (unshaken (str.bytes "") reset))       "hung up"
+      expect (kind (unshaken (str.bytes "") aborted))     "hung up"
+      expect (kind (unshaken (str.bytes "") broken_pipe)) "hung up"
+      expect "${went_away reset} ${went_away another}" "true false"
+    with it "does not ask plain http that answers the probe for tls"
+      expect (early (settled_plain spoke_http))  "http"
+      expect (early (settled_plain bad_request)) "go on"
+      expect (early (settled_plain other))       "go on"
+      expect (early (settled_plain hung_up))     "go on"
+      expect (early (settled_plain quiet))       "go on"
+      expect (early (settled_plain plain_http))  "go on"
+    with it "waits shorter for a handshake after a 400"
+      expect "${handshake_ms bad_request fast}"  "200"
+      expect "${handshake_ms quiet fast}"        "300"
+      expect "${handshake_ms other fast}"        "300"
+      expect "${handshake_ms hung_up usual}"     "1000"
+      expect "${handshake_ms bad_request usual}" "250"
+    with it "takes what answers http over tls for https"
+      expect "${class (classify hung_up spoke_http)}"      "https"
+      expect "${class (classify other spoke_http)}"        "https"
+      expect "${class (classify bad_request bad_request)}" "https"
+      expect "${class (classify bad_request spoke_http)}"  "https"
+      expect "${class (classify quiet bad_request)}"       "https"
+    with it "takes what refuses the probe or answers the client hello in plain for http"
+      expect "${class (classify bad_request plain_http)}" "http"
+      expect "${class (classify bad_request quiet)}"      "http"
+      expect "${class (classify bad_request hung_up)}"    "http"
+      expect "${class (classify bad_request other)}"      "http"
+      expect "${class (classify quiet plain_http)}"       "http"
+      expect "${class (classify other plain_http)}"       "http"
+    with it "takes another answer for not http"
+      expect "${class (classify other other)}"   "not http"
+      expect "${class (classify other quiet)}"   "not http"
+      expect "${class (classify other hung_up)}" "not http"
+      expect "${class (classify quiet other)}"   "not http"
+      expect "${class (classify hung_up other)}" "not http"
+    with it "retries a silent server later and takes the rest for closed"
+      expect "${class (classify quiet quiet)}"     "unresponsive"
+      expect "${class (classify hung_up hung_up)}" "closed"
+      expect "${class (classify quiet hung_up)}"   "closed"
+      expect "${class (classify hung_up quiet)}"   "closed"
+    with it "learns from each classification what the daemon goes on"
+      expect "${learned (protocol.web server.http)}"  "web http"
+      expect "${learned (protocol.web server.https)}" "web https"
+      expect "${learned protocol.speaks_first}"       "speaks first"
+      expect "${learned protocol.not_http}"     "answered"
+      expect "${learned protocol.unresponsive}" "unknown"
+      expect "${learned protocol.closed}"       "unknown"
+      expect "${learned protocol.refused}"      "unknown"

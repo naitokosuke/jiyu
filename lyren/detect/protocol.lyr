@@ -1,0 +1,129 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(bytes, str, string),
+)
+let env.deps.(core.probe, core.server.(http, https, scheme))
+let env.std.(encoding.utf8, slice, text)
+
+let {pub} classification := (
+  | web scheme
+  | speaks_first
+  | not_http
+  | unresponsive
+  | closed
+  | refused
+)
+
+let {pub} answer : classification -> probe.answer :=
+  | web how      -> probe.known (probe.web how)
+  | speaks_first -> probe.known (probe.other probe.speaks_first)
+  | not_http     -> probe.known (probe.other probe.answered)
+  | _            -> probe.unknown
+
+let {pub} timeouts := (
+  greeting_ms            : u32,
+  answer_ms              : u32,
+  handshake_after_400_ms : u32,
+)
+
+let {pub} usual : timeouts := timeouts (
+  greeting_ms            := 150,
+  answer_ms              := 1000,
+  handshake_after_400_ms := 250
+)
+
+let {pub} request :
+  str := "HEAD / HTTP/1.1\r\nConnection: close\r\nUser-Agent: jiyu-probe\r\n\r\n"
+
+let {pub} status_line_start : u32 := 12
+
+let {pub} recorded : u32 := 5
+
+let {pub} greeting := (
+  | spoke
+  | left
+  | waited
+)
+
+let {pub} greeted : greeting -> option classification :=
+  | spoke  -> some speaks_first
+  | left   -> some closed
+  | waited -> none
+
+let {pub} heard := (
+  | spoke_http
+  | plain_http
+  | bad_request
+  | other
+  | hung_up
+  | quiet
+)
+
+let {pub} stop := (
+  | filled
+  | timed_out
+  | ended
+)
+
+let {pub} exchanged : bytes -> stop -> heard / alloc, fail oom :=
+  | head timed_out when slice.len head = 0 -> quiet
+  | head _ when slice.len head = 0         -> hung_up
+  | head _ -> (
+    let line := utf8.decode_lossy head;
+    match (
+      text.starts "HTTP/" (string.view line),
+      is_400 (slice.len head) (string.view line)
+    ) with
+      | (false, _)    -> other
+      | (true, true)  -> bad_request
+      | (true, false) -> spoke_http
+  )
+
+let is_400 : u32 -> str -> bool :=
+  | 12 line -> text.ends " 400" line
+  | _ _     -> false
+
+let {pub} failure := (
+  | unexpected_end
+  | reset
+  | aborted
+  | broken_pipe
+  | another
+)
+
+let {pub} went_away : failure -> bool :=
+  | another -> false
+  | _       -> true
+
+let {pub} unshaken : bytes -> failure -> heard / alloc, fail oom :=
+  | first why ->
+    match (
+      text.starts "HTTP/" (string.view (utf8.decode_lossy first)),
+      went_away why
+    ) with
+      | (true, _)      -> plain_http
+      | (false, true)  -> hung_up
+      | (false, false) -> other
+
+let {pub} settled_plain : heard -> option classification :=
+  | spoke_http -> some (web http)
+  | _          -> none
+
+let {pub} handshake_ms : heard -> timeouts -> u32 :=
+  | bad_request most -> most.handshake_after_400_ms
+  | _ most           -> most.answer_ms
+
+let {pub} classify : heard -> heard -> classification :=
+  | _ spoke_http  -> web https
+  | _ bad_request -> web https
+  | _ plain_http  -> web http
+  | bad_request _ -> web http
+  | other _       -> not_http
+  | _ other       -> not_http
+  | quiet quiet   -> unresponsive
+  | _ _           -> closed
