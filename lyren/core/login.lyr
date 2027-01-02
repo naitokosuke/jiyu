@@ -1,0 +1,236 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.paths
+let env.std.(list, list.(cons, list, nil), net.query, num.u64, text, text.ascii)
+
+let {pub} window_ms : u64 := 600000
+
+let {pub} limit : u32 := 256
+
+let {pub} start := (
+  state  : string,
+  origin : string,
+  at     : u64,
+)
+
+let {pub} sight := (
+  host   : string,
+  origin : string,
+  at     : u64,
+)
+
+let {pub} logins := (
+  starts : list start,
+  seen   : list sight,
+)
+
+let {pub} delivery := (
+  | to     string
+  | choose (list string)
+  | guide
+)
+
+let {pub} empty : () -> logins :=
+  | () -> logins (starts := nil, seen := nil)
+
+let {pub} navigated : str -> str -> u64 -> logins -> logins / alloc, fail oom :=
+  | host origin now it -> navigated_within limit host origin now it
+
+let {pub} navigated_within :
+  u32 -> str -> str -> u64 -> logins -> logins / alloc, fail oom :=
+  | most host origin now it -> (
+    let kept   := forgot now it;
+    let others := list.filter (other_host host) kept.seen;
+    logins (starts := kept.starts, seen := sighted most host origin now others)
+  )
+
+let sighted : u32 -> str -> str -> u64 -> list sight -> list sight / alloc, fail oom :=
+  | most host origin now others when list.size others < most -> (
+    let newest := sight (host := "${host}", origin := "${origin}", at := now);
+    cons (newest, others)
+  )
+  | _ _ _ _ others -> others
+
+let {pub} started : str -> str -> u64 -> logins -> logins / alloc, fail oom :=
+  | state origin now it -> started_within limit state origin now it
+
+let {pub} started_within :
+  u32 -> str -> str -> u64 -> logins -> logins / alloc, fail oom :=
+  | most state origin now it -> (
+    let kept   := forgot now it;
+    let others := room most (list.filter (other_start state origin) kept.starts);
+    let newest := start (state := "${state}", origin := "${origin}", at := now);
+    logins (starts := list.append (cons (newest, nil)) others, seen := kept.seen)
+  )
+
+let room : u32 -> list start -> list start :=
+  | most starts when list.size starts < most -> starts
+  | _ starts -> list.drop 1 starts
+
+let {pub} deliver :
+  str -> ref (list string) -> ref (list string) -> u64 -> logins ->
+    (logins, delivery) / alloc, fail oom :=
+  | asked callbacks candidates now it ->
+    deliver_posted asked none callbacks candidates now it
+
+let {pub} deliver_posted :
+  str -> option str -> ref (list string) -> ref (list string) -> u64 -> logins ->
+    (logins, delivery) / alloc, fail oom :=
+  | asked form callbacks candidates now it -> (
+    let kept := forgot now it;
+    match named_state (query_of asked) form with
+      | none -> unnamed asked callbacks candidates kept
+      | some state -> (
+        let urls := list.reverse (
+          list.look (answering (string.view state) asked) nil kept.starts
+        );
+        let rest := logins (
+          starts := list.filter (other_state (string.view state)) kept.starts,
+          seen   := kept.seen,
+        );
+        match urls with
+          | nil              -> unnamed asked callbacks candidates rest
+          | cons (only, nil) -> (rest, to     only)
+          | several          -> (rest, choose several)
+      )
+  )
+
+let unnamed :
+  str -> ref (list string) -> ref (list string) -> logins ->
+    (logins, delivery) / alloc, fail oom :=
+  | asked callbacks candidates it ->
+    match list.any (covering (path_of asked)) callbacks with
+      | false -> (it, guide)
+      | true  -> (
+        let found := in_use asked candidates (ref it.seen);
+        (it, found)
+      )
+
+let in_use :
+  str -> ref (list string) -> ref (list sight) -> delivery / alloc, fail oom :=
+  | asked candidates seen ->
+    match list.reverse (list.look (recent asked seen) nil candidates) with
+      | nil -> choose (list.reverse (list.look (anywhere asked) nil candidates))
+      | cons (only, nil) -> to only
+      | several          -> choose several
+
+let recent :
+  str -> ref (list sight) -> list string -> ref string ->
+    list string / alloc, fail oom :=
+  | asked seen so_far host ->
+    match list.look (origin_at (string.view host)) none seen with
+      | none        -> so_far
+      | some origin -> cons ("${origin}${asked}", so_far)
+
+let origin_at : str -> option string -> ref sight -> option string / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | host none it when string.view it.host = host -> some "${it.origin}"
+  | _ none _ -> none
+
+let anywhere : str -> list string -> ref string -> list string / alloc, fail oom :=
+  | asked so_far host -> cons ("https://${host}${asked}", so_far)
+
+let answering :
+  str -> str -> list string -> ref start -> list string / alloc, fail oom :=
+  | state asked so_far it when string.view it.state = state ->
+    cons ("${it.origin}${asked}", so_far)
+  | _ _ so_far _ -> so_far
+
+let covering : str -> ref string -> bool :=
+  | path callback -> paths.covers (string.view callback) path
+
+let path_of : str -> str :=
+  | asked -> match text.cut "?" asked with
+    | some (path, _) -> path
+    | none           -> asked
+
+let query_of : str -> option str :=
+  | asked -> match text.cut "?" asked with
+    | some (_, written) -> some written
+    | none              -> none
+
+let named_state : option str -> option str -> option string / alloc, fail oom :=
+  | (some written) form -> match value "state" written with
+    | some state -> some state
+    | none       -> posted_state form
+  | none form -> posted_state form
+
+let posted_state : option str -> option string / alloc, fail oom :=
+  | some body -> value "state" body
+  | none      -> none
+
+let value : str -> str -> option string / alloc, fail oom :=
+  | name written -> (
+    let pairs := query.parse written;
+    query.value_of name pairs
+  )
+
+let forgot : u64 -> logins -> logins / alloc, fail oom :=
+  | now it ->
+    logins (
+      starts := list.filter (fresh_start now) it.starts,
+      seen   := list.filter (fresh_sight now) it.seen,
+    )
+
+let fresh_start : u64 -> ref start -> bool :=
+  | now it -> fresh now it.at
+
+let fresh_sight : u64 -> ref sight -> bool :=
+  | now it -> fresh now it.at
+
+let fresh : u64 -> u64 -> bool :=
+  | now at when u64.greatest now at - at < window_ms -> true
+  | _ _ -> false
+
+let other_host : str -> ref sight -> bool :=
+  | host it when string.view it.host = host -> false
+  | _ _ -> true
+
+let other_state : str -> ref start -> bool :=
+  | state it when string.view it.state = state -> false
+  | _ _ -> true
+
+let other_start : str -> str -> ref start -> bool :=
+  | state origin it -> other_state state it ∨ other_origin origin it
+
+let other_origin : str -> ref start -> bool :=
+  | origin it when string.view it.origin = origin -> false
+  | _ _ -> true
+
+let {pub} login_started : str -> str -> option string / alloc, fail oom :=
+  | location unified_origin -> match text.cut "?" (before_fragment location) with
+    | none -> none
+    | some (_, written) -> (
+      let pairs := query.parse written;
+      match query.value_of "redirect_uri" pairs with
+        | none -> none
+        | some redirect ->
+          match on_origin (string.view redirect) (paths.unslashed unified_origin) with
+            | false -> none
+            | true  -> query.value_of "state" pairs
+    )
+
+let before_fragment : str -> str :=
+  | location -> match text.cut "#" location with
+    | some (front, _) -> front
+    | none            -> location
+
+let on_origin : str -> str -> bool / alloc, fail oom :=
+  | redirect origin -> (
+    let mine   := ascii.lower origin;
+    let theirs := ascii.lower redirect;
+    match text.drop_start (string.view mine) (string.view theirs) with
+      | none      -> false
+      | some ""   -> true
+      | some rest -> text.starts "/" rest ∨ text.starts "?" rest
+  )
+
+let {pub} form_fields : str -> list (string, string) / alloc, fail oom :=
+  | form -> query.parse form

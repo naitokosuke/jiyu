@@ -1,0 +1,102 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.login.(form_fields, login_started)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "reads a login start as a redirect back to the unified origin"
+      expect (begun (authorize "a%2Bb")) "a+b"
+      expect (
+        begun
+          "https://auth.example.com/authorize?redirect_uri=http://LOCALHOST:3000&state=s#x"
+      ) "s"
+      expect (
+        begun
+          "https://auth.example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A30001%2Fcallback&state=s"
+      ) "no login"
+      expect (
+        begun
+          "https://auth.example.com/authorize?redirect_uri=https%3A%2F%2Fmain.shop.localhost%2Fcallback&state=s"
+      ) "no login"
+      expect (
+        begun
+          "https://auth.example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback"
+      ) "no login"
+      expect (begun "/dashboard") "no login"
+      expect (begun "https://auth.example.com/authorize?state=s") "no login"
+    with it "reads a query as a form writes it"
+      expect (fields "k=a+b%2Bc%2fd") "k=a b+c/d"
+      expect (fields "k=%zz%4%+1%")   "k=%zz%4% 1%"
+    with it "reads a form body as its decoded fields in order"
+      expect (
+        fields "code=a%2Fb&state=s+1&&flag&id_token="
+      ) "code=a/b state=s 1 flag= id_token="
+      expect (fields "") ""
+    with it "takes no redirect that only begins like the unified origin for a login start"
+      expect (redirecting "http://localhost:3000.evil.example/callback")   "no login"
+      expect (redirecting "http://localhost:3000@evil.example/callback")   "no login"
+      expect (redirecting "http://localhost:3000%5Cevil.example/callback") "no login"
+      expect (redirecting "http://localhost:3000%23callback") "no login"
+      expect (redirecting "https://localhost:3000/callback")  "no login"
+      expect (redirecting "http://localhost/callback")        "no login"
+      expect (redirecting "http://localhost:3000")        "s"
+      expect (redirecting "http://localhost:3000/")       "s"
+      expect (redirecting "http://localhost:3000?next=1") "s"
+      expect (
+        slashed
+          "https://auth.example.com/authorize?redirect_uri=http://localhost:3000&state=s"
+      ) "s"
+      expect (
+        slashed
+          "https://auth.example.com/authorize?redirect_uri=http://localhost:3000/&state=s"
+      ) "s"
+      expect (
+        slashed
+          "https://auth.example.com/authorize?redirect_uri=http://localhost:3000%3Fnext=1&state=s"
+      ) "s"
+    with it "reads a location up to its fragment and counts the first state"
+      expect (
+        begun
+          "https://auth.example.com/authorize#?redirect_uri=http://localhost:3000&state=s"
+      ) "no login"
+      expect (
+        begun
+          "https://auth.example.com/authorize?redirect_uri=http://localhost:3000&state=first&state=second"
+      ) "first"
+    with it "reads a state in utf-8 whole, encoded or not"
+      expect (begun (authorize "%E5%B1%B1%E7%94%B0")) "山田"
+      expect (begun (authorize "山田")) "山田"
+
+let authorize : str -> string / alloc, fail oom :=
+  | state ->
+    "https://auth.example.com/authorize?client_id=shop&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback&state=${state}"
+
+let begun : string -> string / alloc, fail oom :=
+  | location -> match login_started (string.view location) "http://localhost:3000" with
+    | some state -> state
+    | none       -> "no login"
+
+let slashed : str -> string / alloc, fail oom :=
+  | location -> match login_started location "http://localhost:3000/" with
+    | some state -> state
+    | none       -> "no login"
+
+let redirecting : str -> string / alloc, fail oom :=
+  | redirect_uri -> (
+    let location : string :=
+      "https://auth.example.com/authorize?redirect_uri=${redirect_uri}&state=s";
+    begun location
+  )
+
+let fields : str -> string / alloc, fail oom :=
+  | form -> list.fold field "" (form_fields form)
+
+let field : string -> (string, string) -> string / alloc, fail oom :=
+  | "" (key, value)     -> "${key}=${value}"
+  | so_far (key, value) -> "${so_far} ${key}=${value}"

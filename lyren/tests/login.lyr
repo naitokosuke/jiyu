@@ -1,0 +1,222 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.login.(
+  choose, deliver, deliver_posted, delivery, empty, guide, limit, logins, navigated,
+  navigated_within, start, sight, started, started_within, to, window_ms
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "gives two worktrees logging in close together each their own answer"
+      expect (
+        answer "/callback?code=2&state=b" 0 (both_started ())
+      ) "to https://fix.shop.localhost/callback?code=2&state=b"
+      expect (
+        answer "/callback?code=1&state=a" 0 (
+          after "/callback?code=2&state=b" 0 (both_started ())
+        )
+      ) "to https://main.shop.localhost/callback?code=1&state=a"
+      expect (
+        answer "/callback?code=1&state=a" 0 (
+          both_started ()
+            |> after "/callback?code=2&state=b" 0
+            |> after "/callback?code=1&state=a" 0
+        )
+      ) "choose https://main.shop.localhost/callback?code=1&state=a https://fix.shop.localhost/callback?code=1&state=a"
+    with it "sends a posted answer to the worktree its state names"
+      expect (
+        posted "/callback" "code=2&state=b&id_token=x" (both_started ())
+      ) "to https://fix.shop.localhost/callback"
+      expect (
+        posted "/callback" "state=b" (
+          after_posted "/callback" "code=2&state=b&id_token=x" (both_started ())
+        )
+      ) "choose https://main.shop.localhost/callback https://fix.shop.localhost/callback"
+      expect (
+        posted "/callback?state=a" "state=b" (both_started ())
+      ) "to https://main.shop.localhost/callback?state=a"
+      expect (
+        posted "/callback?code=1" "state=b" (both_started ())
+      ) "to https://fix.shop.localhost/callback?code=1"
+    with it "does not guess between two worktrees that both started with a state"
+      expect (
+        answer "/callback?code=1&state=fixed" 0 (same_state ())
+      ) "choose https://main.shop.localhost/callback?code=1&state=fixed https://fix.shop.localhost/callback?code=1&state=fixed"
+      expect (
+        answer "/other?state=fixed" 0 (
+          after "/callback?code=1&state=fixed" 0 (same_state ())
+        )
+      ) "guide"
+    with it "keeps a state a worktree starts again with as its own"
+      expect (
+        answer "/callback?state=fixed" 0 (
+          empty ()
+            |> started "fixed" "https://main.shop.localhost" 0
+            |> started "fixed" "https://main.shop.localhost" 0
+        )
+      ) "to https://main.shop.localhost/callback?state=fixed"
+    with it "gives an answer without a state to the one worktree in use"
+      expect (
+        answer "/callback?code=1" 0 (fix_seen ())
+      ) "to https://fix.shop.localhost/callback?code=1"
+      expect (
+        answer "/callback?code=1" 600000 (fix_seen ())
+      ) "choose https://main.shop.localhost/callback?code=1 https://fix.shop.localhost/callback?code=1"
+      expect (
+        answer "/callback?code=1" 599999 (fix_seen ())
+      ) "to https://fix.shop.localhost/callback?code=1"
+      expect (
+        answer "/callback?code=1" 0 (both_seen ())
+      ) "choose https://main.shop.localhost/callback?code=1 https://fix.shop.localhost/callback?code=1"
+    with it "forgets a state after ten minutes"
+      expect "${window_ms}" "600000"
+      expect (answer "/other?state=a" 600000 (one_started ())) "guide"
+      expect (
+        answer "/other?state=a" 599999 (one_started ())
+      ) "to https://main.shop.localhost/other?state=a"
+      expect (
+        answer "/other?state=a" 5 (
+          started "a" "https://main.shop.localhost" 9 (empty ())
+        )
+      ) "to https://main.shop.localhost/other?state=a"
+    with it "gives what is not an auth answer the guide page"
+      expect (answer "/" 0 (main_seen ())) "guide"
+      expect (answer "/callbacks" 0 (main_seen ())) "guide"
+      expect (answer "/api?state=unknown" 0 (main_seen ())) "guide"
+      expect (
+        answer "/callback/google?code=1" 0 (main_seen ())
+      ) "to https://main.shop.localhost/callback/google?code=1"
+    with it "takes no request for an auth answer with an empty callback"
+      expect (unguided "/" (main_seen ())) "guide"
+      expect (unguided "/callback?code=1" (main_seen ())) "guide"
+    with it "bounds what a page can make the proxy hold"
+      expect "${limit}" "256"
+      expect (
+        held (
+          empty ()
+            |> started_within 2 "0" "https://main.shop.localhost" 0
+            |> started_within 2 "1" "https://main.shop.localhost" 0
+            |> started_within 2 "2" "https://main.shop.localhost" 0
+        )
+      ) "started 1 2, seen"
+      expect (
+        held (
+          empty ()
+            |> started_within 2 "0" "https://main.shop.localhost" 0
+            |> started_within 2 "1" "https://main.shop.localhost" 0
+            |> started_within 2 "0" "https://main.shop.localhost" 0
+        )
+      ) "started 1 0, seen"
+      expect (
+        held (
+          empty ()
+            |> navigated_within 2 "0.shop.localhost" "https://0.shop.localhost" 0
+            |> navigated_within 2 "1.shop.localhost" "https://1.shop.localhost" 0
+            |> navigated_within 2 "2.shop.localhost" "https://2.shop.localhost" 0
+        )
+      ) "started, seen https://1.shop.localhost https://0.shop.localhost"
+      expect (
+        held (
+          empty ()
+            |> navigated_within 2 "0.shop.localhost" "https://0.shop.localhost" 0
+            |> navigated_within 2 "1.shop.localhost" "https://1.shop.localhost" 0
+            |> navigated_within 2 "0.shop.localhost" "http://0.shop.localhost" 0
+        )
+      ) "started, seen http://0.shop.localhost https://1.shop.localhost"
+    with it "restarts the window of a worktree opened again with the origin it was opened as"
+      expect (
+        answer "/callback?code=1" 600000 (
+          main_seen ()
+            |> navigated "main.shop.localhost" "http://main.shop.localhost" 300000
+        )
+      ) "to http://main.shop.localhost/callback?code=1"
+
+let callbacks : () -> list string / alloc, fail oom :=
+  | () -> cons ("/callback", nil)
+
+let candidates : () -> list string / alloc, fail oom :=
+  | () -> cons ("main.shop.localhost", cons ("fix.shop.localhost", nil))
+
+let main_seen : () -> logins / alloc, fail oom :=
+  | () -> navigated "main.shop.localhost" "https://main.shop.localhost" 0 (empty ())
+
+let fix_seen : () -> logins / alloc, fail oom :=
+  | () -> navigated "fix.shop.localhost" "https://fix.shop.localhost" 0 (empty ())
+
+let both_seen : () -> logins / alloc, fail oom :=
+  | () -> navigated "fix.shop.localhost" "https://fix.shop.localhost" 0 (main_seen ())
+
+let both_started : () -> logins / alloc, fail oom :=
+  | () ->
+    both_seen ()
+      |> started "a" "https://main.shop.localhost" 0
+      |> started "b" "https://fix.shop.localhost" 0
+
+let same_state : () -> logins / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> started "fixed" "https://main.shop.localhost" 0
+      |> started "fixed" "https://fix.shop.localhost" 0
+
+let one_started : () -> logins / alloc, fail oom :=
+  | () -> started "a" "https://main.shop.localhost" 0 (empty ())
+
+let answer : str -> u64 -> logins -> string / alloc, fail oom :=
+  | asked now it -> (
+    let (_, found) := deliver asked (callbacks ()) (candidates ()) now it;
+    said found
+  )
+
+let after : str -> u64 -> logins -> logins / alloc, fail oom :=
+  | asked now it -> (
+    let (next, _) := deliver asked (callbacks ()) (candidates ()) now it;
+    next
+  )
+
+let posted : str -> str -> logins -> string / alloc, fail oom :=
+  | asked form it -> (
+    let (_, found) := deliver_posted asked (some form) (callbacks ()) (
+      candidates ()
+    ) 0 it;
+    said found
+  )
+
+let after_posted : str -> str -> logins -> logins / alloc, fail oom :=
+  | asked form it -> (
+    let (next, _) := deliver_posted asked (some form) (callbacks ()) (
+      candidates ()
+    ) 0 it;
+    next
+  )
+
+let unguided : str -> logins -> string / alloc, fail oom :=
+  | asked it -> (
+    let (_, found) := deliver asked (cons ("", nil)) (candidates ()) 0 it;
+    said found
+  )
+
+let said : delivery -> string / alloc, fail oom :=
+  | to url      -> "to ${url}"
+  | choose urls -> "choose ${text.join " " urls}"
+  | guide       -> "guide"
+
+let held : logins -> string / alloc, fail oom :=
+  | it -> (
+    let states  := list.look state  "started" it.starts;
+    let origins := list.look origin "seen"    it.seen;
+    "${states}, ${origins}"
+  )
+
+let state : string -> ref start -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} ${it.state}"
+
+let origin : string -> ref sight -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} ${it.origin}"
