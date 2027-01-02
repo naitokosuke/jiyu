@@ -69,6 +69,24 @@ let main :=
           ) |> go 3 3003 "b3" 6
         )
       ) "save, reclaimed https://b1.shop.localhost over the limit, assigned https://b3.shop.localhost first, announce https://b3.shop.localhost as b3.shop.localhost to 3003"
+    with it "shows no URL beside a numbered one once its base name was taken back"
+      expect (
+        running (
+          begin ()
+            |> go 1 3001 "main" 1
+            |> go 2 3002 "main" 1
+            |> stop 1 3001 2
+        )
+      ) "https://main-2.shop.localhost by 2 of 2 on 3002 beside https://main.shop.localhost"
+      expect (
+        running (
+          begin ()
+            |> go 1 3001 "main" 1
+            |> go 2 3002 "main" 1
+            |> stop 1 3001 2
+            |> sent anybody (reclaim (cons (at "main" 3001, nil))) 3
+        )
+      ) "https://main-2.shop.localhost by 2 of 2 on 3002"
 
 let at : str -> u16 -> key / alloc, fail oom :=
   | branch port ->
