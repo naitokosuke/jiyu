@@ -235,3 +235,44 @@ let {pub} unfit :
     some
       "the names ${root_file} may vouch for are not the ones ${permitted_file} records"
   | _ _ -> none
+
+let {pub} file_mode : u32 := 384
+
+let {pub} dir_mode : u32 := 448
+
+let {pub} parent : str -> str :=
+  | path -> match text.cut_last "/" path with
+    | some ("",  _) -> "/"
+    | some (dir, _) -> dir
+    | none          -> "."
+
+let {pub} temporary : str -> u32 -> u32 -> string / alloc, fail oom :=
+  | path pid serial -> match text.cut_last "/" path with
+    | some (dir, name) -> "${dir}/.${name}.${pid}.${serial}.tmp"
+    | none             -> ".${path}.${pid}.${serial}.tmp"
+
+let {pub} is_gone : u32 -> bool :=
+  | 0 -> true
+  | 2 -> true
+  | _ -> false
+
+let {pub} problem := (
+  | missing    string
+  | unreadable (string, u32, string)
+  | uncreated  string
+  | unusable   (string, string)
+)
+
+let {pub} told : ref problem -> string / alloc, fail oom :=
+  | (missing dir) -> "no CA in ${dir}; `jiyu init` creates one"
+  | (unreadable (path, code, reason)) ->
+    "reading or writing ${path}: ${reason} (os error ${code})"
+  | (uncreated why)          -> "${why}"
+  | (unusable (dir, reason)) -> "the CA files in ${dir} are unusable: ${reason}"
+
+let {pub} ca_files : () -> list string / alloc, fail oom :=
+  | () -> (
+    let keys  := cons ("${intermediate_enclave_file}", cons ("${permitted_file}", nil));
+    let below := cons ("${intermediate_file}", cons ("${intermediate_key_file}", keys));
+    cons ("${root_file}", below)
+  )

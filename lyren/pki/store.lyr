@@ -1,0 +1,206 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.package.authority
+let env.package.(
+  authority.(authority, made),
+  terms.(missing, problem, uncreated, unreadable, unusable),
+)
+let env.package.private
+let env.package.terms
+let env.std.(list, list.(cons, list, nil))
+
+let at : str -> u32 -> problem / alloc, fail oom, state :=
+  | path code -> unreadable ("${path}", code, private.why code)
+
+let {pub} exists : str -> bool / alloc, fail oom :=
+  | dir -> (
+    let root := "${dir}/${terms.root_file}";
+    match private.kind (string.view root) with
+      | 1 -> true
+      | _ -> false
+  )
+
+let {pub} root_path : str -> string / alloc, fail oom :=
+  | dir -> "${dir}/${terms.root_file}"
+
+let locked : str -> result u32 problem / alloc, fail oom, state :=
+  | dir -> match private.create_dir dir with
+    | 0    -> (
+      let path := "${dir}/${terms.lock_file}";
+      let held := private.lock (string.view path) false;
+      match private.code_of held with
+        | 0    -> ok held
+        | code -> err (at (string.view path) code)
+    )
+    | code -> err (at dir code)
+
+let saved : str -> str -> str -> option problem / alloc, fail oom, state :=
+  | dir file text -> (
+    let path := "${dir}/${file}";
+    match private.write (string.view path) text with
+      | 0    -> none
+      | code -> some (at (string.view path) code)
+  )
+
+let dropped : str -> str -> option problem / alloc, fail oom, state :=
+  | dir file -> (
+    let path := "${dir}/${file}";
+    let code := private.remove (string.view path);
+    match terms.is_gone code with
+      | true  -> none
+      | false -> some (at (string.view path) code)
+  )
+
+let certified : str -> ref made -> option problem / alloc, fail oom, state :=
+  | dir it -> match saved dir terms.intermediate_file (string.view it.intermediate) with
+    | some why -> some why
+    | none     -> match saved dir terms.permitted_file (string.view it.permitted) with
+      | some why -> some why
+      | none     -> saved dir terms.root_file (string.view it.root)
+
+let placed : str -> ref made -> option problem / alloc, fail oom, state :=
+  | dir it -> match saved dir terms.intermediate_key_file (string.view it.key) with
+    | some why -> some why
+    | none     -> match dropped dir terms.intermediate_enclave_file with
+      | some why -> some why
+      | none     -> certified dir it
+
+let stored : str -> result made string -> option problem / alloc, fail oom, state :=
+  | _ (err why) -> some (uncreated why)
+  | dir (ok it) -> placed dir (ref it)
+
+let swept :
+  str -> option problem -> ref string -> option problem / alloc, fail oom, state :=
+  | _ (some why) _ -> some why
+  | dir none file  -> dropped dir (string.view file)
+
+let {pub} remove : str -> option problem / alloc, fail oom, state :=
+  | dir -> (
+    let files := terms.ca_files ();
+    list.look (swept dir) none (ref files)
+  )
+
+let {pub} kind := (
+  | machine (list string)
+  | network
+  | browser
+)
+
+let fresh : ref kind -> u64 -> result made string / alloc, fail oom, state :=
+  | (machine tlds) now -> authority.machine tlds now
+  | network now        -> authority.network now
+  | browser now        -> authority.browser now
+
+let {pub} generate :
+  str -> ref kind -> u64 -> result bool problem / alloc, fail oom, state :=
+  | dir wanted now -> match locked dir with
+    | err why -> err why
+    | ok held -> (
+      let done := match exists dir with
+        | true  -> ok false
+        | false -> match stored dir (fresh wanted now) with
+          | some why -> err why
+          | none     -> ok true;
+      private.close held;
+      done
+    )
+
+let {pub} renew :
+  str -> ref (list string) -> u64 -> option problem / alloc, fail oom, state :=
+  | dir tlds now -> match locked dir with
+    | err why -> some why
+    | ok held -> (
+      let done := match remove dir with
+        | some why -> some why
+        | none     -> stored dir (authority.machine tlds now);
+      private.close held;
+      done
+    )
+
+let {pub} permitted : str -> option string / alloc, fail oom, state :=
+  | dir -> (
+    let path := "${dir}/${terms.permitted_file}";
+    match private.read (string.view path) with
+      | ok text -> some text
+      | err _   -> none
+  )
+
+let text_of : str -> str -> result string problem / alloc, fail oom, state :=
+  | dir file -> (
+    let path := "${dir}/${file}";
+    match private.read (string.view path) with
+      | ok text  -> ok text
+      | err code -> err (at (string.view path) code)
+  )
+
+let key_of : str -> result string problem / alloc, fail oom, state :=
+  | dir -> (
+    let key     := "${dir}/${terms.intermediate_key_file}";
+    let enclave := "${dir}/${terms.intermediate_enclave_file}";
+    match (private.kind (string.view key), private.kind (string.view enclave)) with
+      | (1, _) -> text_of dir terms.intermediate_key_file
+      | (_, 1) ->
+        err (
+          unusable (
+            "${dir}",
+            "${terms.intermediate_enclave_file} holds a Secure Enclave key, which this port cannot use",
+          )
+        )
+      | _      -> text_of dir terms.intermediate_key_file
+  )
+
+let joined :
+  str -> (string, string, string) ->
+    result authority problem / alloc, fail oom, state :=
+  | dir (root, intermediate, key) -> (
+    let recorded := permitted dir;
+    let files    := (string.view root, string.view intermediate, string.view key);
+    let found    := match ref recorded with
+      | some text -> authority.load files (some (string.view text))
+      | none      -> authority.load files none;
+    match found with
+      | ok it   -> ok it
+      | err why -> err (unusable ("${dir}", why))
+  )
+
+let read : str -> result authority problem / alloc, fail oom, state :=
+  | dir -> match text_of dir terms.intermediate_file with
+    | err why -> err why
+    | ok intermediate -> match text_of dir terms.root_file with
+      | err why -> err why
+      | ok root -> match key_of dir with
+        | err why -> err why
+        | ok key  -> joined dir (root, intermediate, key)
+
+let {pub} load : str -> result authority problem / alloc, fail oom, state :=
+  | dir -> match exists dir with
+    | false -> err (missing "${dir}")
+    | true  -> (
+      let path  := "${dir}/${terms.lock_file}";
+      let held  := shared (string.view path);
+      let found := read dir;
+      released held;
+      found
+    )
+
+let shared : str -> option u32 :=
+  | path -> match private.kind path with
+    | 1 -> (
+      let held := private.lock path true;
+      match private.is_failed held with
+        | true  -> none
+        | false -> some held
+    )
+    | _ -> none
+
+let released : option u32 -> () :=
+  | (some held) -> private.close held
+  | none        -> ()

@@ -69,6 +69,18 @@ let fit : (bool, bool, bool) -> (bool, bool, bool) -> string / alloc, fail oom :
     | some why -> why
     | none     -> "fits"
 
+let gone : u32 -> string / alloc, fail oom :=
+  | code -> yes (terms.is_gone code)
+
+let files : () -> string / alloc, fail oom :=
+  | () -> (
+    let all := terms.ca_files ();
+    terms.listed (ref all)
+  )
+
+let why : terms.problem -> string / alloc, fail oom :=
+  | it -> terms.told (ref it)
+
 let main :=
   | () -> with suite
     with it "names the files and the authorities as the Rust crate does"
@@ -259,3 +271,32 @@ let main :=
       expect (
         fit (true, true, true) (true, false, false)
       ) "root.pem did not sign intermediate.pem"
+    with it "keeps private files to their owner"
+      expect "${terms.file_mode} ${terms.dir_mode}" "384 448"
+    with it "finds the directory of a path"
+      expect "${terms.parent "/a/b/key"}" "/a/b"
+      expect "${terms.parent "/key"}"     "/"
+      expect "${terms.parent "key"}"      "."
+      expect "${terms.parent "a/key"}"    "a"
+      expect "${terms.parent "/a/b/"}"    "/a/b"
+    with it "names a temporary file beside its target"
+      expect (terms.temporary "/a/b/key" 41 7) "/a/b/.key.41.7.tmp"
+      expect (terms.temporary "/key"     41 7) "/.key.41.7.tmp"
+      expect (terms.temporary "key"      1  0) ".key.1.0.tmp"
+    with it "takes a file that is not there as removed"
+      expect "${gone 0} ${gone 2} ${gone 1} ${gone 13} ${gone 3}" "yes yes no no no"
+    with it "says what went wrong as the Rust crate does"
+      expect (why (terms.missing "/x/ca")) "no CA in /x/ca; `jiyu init` creates one"
+      expect (
+        why (terms.unreadable ("/x/ca/root.pem", 13, "Permission denied"))
+      ) "reading or writing /x/ca/root.pem: Permission denied (os error 13)"
+      expect (
+        why (terms.uncreated "creating a certificate failed")
+      ) "creating a certificate failed"
+      expect (
+        why (terms.unusable ("/x/ca", "root.pem did not sign intermediate.pem"))
+      ) "the CA files in /x/ca are unusable: root.pem did not sign intermediate.pem"
+    with it "removes the files of an authority in the order of the Rust crate"
+      expect (
+        files ()
+      ) "root.pem, intermediate.pem, intermediate.key, intermediate.enclave and permitted"

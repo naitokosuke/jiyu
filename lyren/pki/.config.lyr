@@ -12,6 +12,10 @@ let cache     := lib (name := "cache", deps := [name, tld, terms])
 
 let x509      := lib (name := "x509")
 
+let private   := lib (name := "private",   deps := [terms])
+
 let authority := lib (name := "authority", deps := [cache, scope, terms, x509])
 
-let {pub} pki := package (targets := [terms, scope, cache, x509, authority],)
+let store     := lib (name := "store",     deps := [authority, private, terms])
+
+let {pub} pki := package (targets := [terms, scope, cache, x509, authority, private, store],)

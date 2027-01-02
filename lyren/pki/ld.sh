@@ -12,6 +12,8 @@ objects=$(mktemp -d "${TMPDIR:-/tmp}/jiyu-pki.XXXXXXXX")
 trap 'rm -r "$objects"' EXIT
 /usr/bin/xcrun clang -O2 -arch arm64 -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
   -I "$openssl/include" -c "$source_dir/bridge.c" -o "$objects/bridge.o"
-/usr/bin/xcrun ar -rcs "$objects/bridge.a" "$objects/bridge.o"
+/usr/bin/xcrun clang -O2 -arch arm64 -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
+  -c "$source_dir/files.c" -o "$objects/files.o"
+/usr/bin/xcrun ar -rcs "$objects/bridge.a" "$objects/bridge.o" "$objects/files.o"
 /usr/bin/ld "$@" "$objects/bridge.a" -L "$openssl/lib" -lssl -lcrypto -rpath "$openssl/lib" \
   -dead_strip_dylibs 2> >(grep -v 'was built for newer version' >&2)

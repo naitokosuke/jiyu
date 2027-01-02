@@ -1,0 +1,303 @@
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(u8, u32),
+  ptr.(unsafe),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.package.terms
+let env.std.(encoding.utf8, slice, vec)
+
+let apple := (
+  target     := "aarch64-macos",
+  convention := "aapcs64",
+  failure    := "infallible",
+)
+
+let c_pid : () -> u32 / unsafe := foreign (symbol := "jiyu_fs_pid", ..apple)
+
+let c_serial : () -> u32 / unsafe := foreign (symbol := "jiyu_fs_serial", ..apple)
+
+let c_mkdir : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_mkdir",
+  ..apple
+)
+
+let c_chmod : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_chmod",
+  ..apple
+)
+
+let c_kind : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_kind",
+  ..apple
+)
+
+let c_mode : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_mode",
+  ..apple
+)
+
+let c_open : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_open",
+  ..apple
+)
+
+let c_write : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_write",
+  ..apple
+)
+
+let c_read : mut (slice u8) -> u32 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_read",
+  ..apple
+)
+
+let c_sync : u32 -> u32 / unsafe := foreign (symbol := "jiyu_fs_sync", ..apple)
+
+let c_close : u32 -> u32 / unsafe := foreign (symbol := "jiyu_fs_close", ..apple)
+
+let c_flock : u32 -> u32 -> u32 / unsafe := foreign (symbol := "jiyu_fs_flock", ..apple)
+
+let c_unlink : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_unlink",
+  ..apple
+)
+
+let c_rmdir : u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_rmdir",
+  ..apple
+)
+
+let c_rename : slice u8 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_rename",
+  ..apple
+)
+
+let c_reason : mut (slice u8) -> u32 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_reason",
+  ..apple
+)
+
+let c_scratch : mut (slice u8) -> u32 -> u32 / unsafe := foreign (
+  symbol := "jiyu_fs_scratch",
+  ..apple
+)
+
+let failed : u32 := 2147483648
+
+let {pub} kind_file : u32 := 1
+
+let {pub} kind_dir : u32 := 2
+
+let {pub} kind : str -> u32 :=
+  | path -> with unsafe
+    c_kind 0 (str.bytes path)
+
+let {pub} mode : str -> u32 :=
+  | path -> with unsafe
+    c_mode 0 (str.bytes path)
+
+let {pub} remove : str -> u32 :=
+  | path -> with unsafe
+    c_unlink 0 (str.bytes path)
+
+let {pub} remove_dir : str -> u32 :=
+  | path -> with unsafe
+    c_rmdir 0 (str.bytes path)
+
+let {pub} close : u32 -> () :=
+  | fd -> (
+    let _ := with unsafe
+      c_close fd;
+    ()
+  )
+
+let make_dir : str -> u32 :=
+  | dir -> with unsafe
+    c_mkdir terms.dir_mode (str.bytes dir)
+
+let own_dir : str -> u32 :=
+  | dir -> with unsafe
+    c_chmod terms.dir_mode (str.bytes dir)
+
+let open_as : u32 -> str -> u32 :=
+  | how path -> with unsafe
+    c_open how (str.bytes path)
+
+let sync : u32 -> u32 :=
+  | fd -> with unsafe
+    c_sync fd
+
+let moved : str -> str -> u32 :=
+  | from to -> with unsafe
+    c_rename (str.bytes from) (str.bytes to)
+
+let flocked : u32 -> u32 -> u32 :=
+  | fd shared -> with unsafe
+    c_flock fd shared
+
+let next_name : str -> string / alloc, fail oom :=
+  | path -> (
+    let pid := with unsafe
+      c_pid ();
+    let serial := with unsafe
+      c_serial ();
+    terms.temporary path pid serial
+  )
+
+let settled : str -> u32 -> u32 :=
+  | _ 0 -> 0
+  | dir code -> match kind dir with
+    | 2 -> 0
+    | _ -> code
+
+let built : u32 -> str -> u32 :=
+  | 0 _ -> 63
+  | left dir -> match make_dir dir with
+    | 2    -> match built (left - 1) (terms.parent dir) with
+      | 0    -> settled dir (make_dir dir)
+      | code -> code
+    | code -> settled dir code
+
+let {pub} create_dir : str -> u32 :=
+  | dir -> match built (str.len dir) dir with
+    | 0    -> own_dir dir
+    | code -> code
+
+let {pub} put : u32 -> str -> u32 :=
+  | fd text -> with unsafe
+    c_write fd (str.bytes text)
+
+let filled : (u32 -> u32) -> u32 -> u32 :=
+  | fill fd -> (
+    let wrote  := fill fd;
+    let synced := sync fd;
+    close fd;
+    match wrote with
+      | 0    -> synced
+      | code -> code
+  )
+
+let landed : str -> str -> u32 -> u32 :=
+  | tmp path 0 -> moved tmp path
+  | _ _ code   -> code
+
+let kept : str -> u32 -> u32 :=
+  | _ 0 -> 0
+  | tmp code -> (
+    let _ := remove tmp;
+    code
+  )
+
+let lasting : str -> u32 :=
+  | dir -> match open_as 1 dir with
+    | fd when fd < failed -> (
+      let synced := sync fd;
+      close fd;
+      synced
+    )
+    | code -> code - failed
+
+let through : str -> str -> (u32 -> u32) -> u32 :=
+  | tmp path fill -> match open_as 3 tmp with
+    | fd when fd < failed -> match kept tmp (landed tmp path (filled fill fd)) with
+      | 0    -> lasting (terms.parent path)
+      | code -> code
+    | code -> code - failed
+
+let {pub} write_with : str -> (u32 -> u32) -> u32 / alloc, fail oom :=
+  | path fill -> match create_dir (terms.parent path) with
+    | 0    -> (
+      let tmp := next_name path;
+      through (string.view tmp) path fill
+    )
+    | code -> code
+
+let {pub} write : str -> str -> u32 / alloc, fail oom :=
+  | path text -> write_with path (| fd -> put fd text)
+
+let held : u32 -> u32 -> u32 :=
+  | fd 0    -> fd
+  | fd code -> (
+    close fd;
+    failed + code
+  )
+
+let shared_as : bool -> u32 :=
+  | true  -> 1
+  | false -> 0
+
+let {pub} lock : str -> bool -> u32 :=
+  | path shared -> match open_as 2 path with
+    | code when failed ≤ code -> code
+    | fd -> held fd (flocked fd (shared_as shared))
+
+let {pub} is_failed : u32 -> bool :=
+  | code when failed ≤ code -> true
+  | _                       -> false
+
+let {pub} code_of : u32 -> u32 :=
+  | code when failed ≤ code -> code - failed
+  | _                       -> 0
+
+let room : u32 := 16384
+
+let zeroed : u32 -> mut (vec u8) -> () / alloc, fail oom, state :=
+  | 0 _ -> ()
+  | left data -> match vec.push (u8 0) data with
+    | ok _  -> zeroed (left - 1) data
+    | err _ -> fail (oom ())
+
+let source := (
+  | file   u32
+  | reason u32
+  | scratch
+)
+
+let filling : mut (slice u8) -> source -> u32 :=
+  | out (file fd)     -> with unsafe
+    c_read out fd
+  | out (reason code) -> with unsafe
+    c_reason out code
+  | out scratch -> with unsafe
+    c_scratch out 0
+
+let drawn : source -> mut (vec u8) -> result string u32 / alloc, fail oom :=
+  | from out when room ≤ vec.len out -> match filling (mut out[0..room]) from with
+    | n when n ≤ room -> match utf8.decode (slice.take n (vec.view out)) with
+      | ok text -> ok "${text}"
+      | err _   -> err 92
+    | code -> err (code_of code)
+  | _ _ -> err 12
+
+let written : source -> result string u32 / alloc, fail oom, state :=
+  | from -> (
+    let desk := arena 70000;
+    let out  := mut (vec.empty_in desk ());
+    zeroed room out;
+    drawn from out
+  )
+
+let {pub} read : str -> result string u32 / alloc, fail oom, state :=
+  | path -> match open_as 0 path with
+    | fd when fd < failed -> (
+      let found := written (file fd);
+      close fd;
+      found
+    )
+    | code -> err (code - failed)
+
+let {pub} why : u32 -> string / alloc, fail oom, state :=
+  | code -> match written (reason code) with
+    | ok text -> text
+    | err _   -> ""
+
+let {pub} scratch_dir : () -> string / alloc, fail oom, state :=
+  | () -> match written scratch with
+    | ok dir -> dir
+    | err _  -> ""

@@ -1,0 +1,315 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(
+  pki.authority,
+  pki.authority.(authority),
+  pki.cache.(leaf),
+  pki.private, pki.store, pki.terms,
+)
+let env.std.(list.(cons, list, nil), testing.(expect, it, suite))
+
+let now : u64 := 1800000000
+
+let local : () -> store.kind / alloc, fail oom :=
+  | () -> store.machine (cons ("${"localhost"}", nil))
+
+let in_dir : ref string -> str -> string / alloc, fail oom :=
+  | dir file -> "${dir}/${file}"
+
+let kind_of : ref string -> str -> u32 / alloc, fail oom :=
+  | dir file -> (
+    let path := in_dir dir file;
+    private.kind (string.view path)
+  )
+
+let mode_of : ref string -> str -> u32 / alloc, fail oom :=
+  | dir file -> (
+    let path := in_dir dir file;
+    private.mode (string.view path)
+  )
+
+let text_of : ref string -> str -> string / alloc, fail oom, state :=
+  | dir file -> (
+    let path := in_dir dir file;
+    match private.read (string.view path) with
+      | ok text  -> text
+      | err code -> "error ${code}"
+  )
+
+let put : ref string -> str -> str -> u32 / alloc, fail oom :=
+  | dir file text -> (
+    let path := in_dir dir file;
+    private.write (string.view path) text
+  )
+
+let drop : ref string -> str -> u32 / alloc, fail oom :=
+  | dir file -> (
+    let path := in_dir dir file;
+    private.remove (string.view path)
+  )
+
+let rmdir_of : ref string -> str -> u32 / alloc, fail oom :=
+  | dir file -> (
+    let path := in_dir dir file;
+    private.remove_dir (string.view path)
+  )
+
+let mkdir_of : ref string -> str -> u32 / alloc, fail oom :=
+  | dir file -> (
+    let path := in_dir dir file;
+    private.create_dir (string.view path)
+  )
+
+let emptied : ref string -> u32 / alloc, fail oom, state :=
+  | dir -> (
+    let _ := store.remove (string.view dir);
+    let _ := drop dir "lock";
+    private.remove_dir (string.view dir)
+  )
+
+let made : ref string -> ref store.kind -> string / alloc, fail oom, state :=
+  | dir wanted -> match store.generate (string.view dir) wanted now with
+    | ok true  -> "made"
+    | ok false -> "kept"
+    | err why  -> terms.told (ref why)
+
+let loading : ref string -> string / alloc, fail oom, state :=
+  | dir -> match store.load (string.view dir) with
+    | ok _    -> "loaded"
+    | err why -> terms.told (ref why)
+
+let serving : ref string -> str -> string / alloc, fail oom, state :=
+  | dir host -> match store.load (string.view dir) with
+    | err why -> terms.told (ref why)
+    | ok from -> match authority.issue (ref from) host now with
+      | err why  -> why
+      | ok found ->
+        "${authority.vouched (string.view found.chain, string.view from.intermediate, string.view from.root) now host}"
+
+let matching : string -> str -> string -> string / alloc, fail oom :=
+  | wanted label found when string.view found = string.view wanted -> "${label}"
+  | _ _ found -> found
+
+let told : ref string -> str -> string -> string / alloc, fail oom :=
+  | dir _ found ->
+    matching "no CA in ${dir}; `jiyu init` creates one" "as the Rust crate says" found
+
+let told_path : ref string -> string -> string / alloc, fail oom :=
+  | dir found ->
+    matching
+      "reading or writing ${dir}/intermediate.pem: No such file or directory (os error 2)"
+      "the file is named" found
+
+let told_key : ref string -> string -> string / alloc, fail oom :=
+  | dir found ->
+    matching
+      "reading or writing ${dir}/intermediate.key: No such file or directory (os error 2)"
+      "the key is named" found
+
+let told_stuck : ref string -> string -> string / alloc, fail oom :=
+  | dir found ->
+    matching
+      "reading or writing ${dir}/intermediate.pem: Operation not permitted (os error 1)"
+      "the file is named" found
+
+let unusable : ref string -> str -> string -> string / alloc, fail oom :=
+  | dir reason found ->
+    matching "the CA files in ${dir} are unusable: ${reason}" reason found
+
+let fresh : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir  := private.scratch_dir ();
+    let ca   := "${dir}/jiyu/ca";
+    let kind := local ();
+    let done := made (ref ca) (ref kind);
+    let seen :=
+      "${done} ${kind_of (ref ca) "root.pem"}${kind_of (ref ca) "intermediate.pem"}${kind_of (ref ca) "intermediate.key"}${kind_of (ref ca) "permitted"}${kind_of (ref ca) "lock"}${kind_of (ref ca) "intermediate.enclave"} ${mode_of (ref ca) "root.pem"} ${mode_of (ref ca) "intermediate.pem"} ${mode_of (ref ca) "intermediate.key"} ${mode_of (ref ca) "permitted"} ${mode_of (ref ca) "lock"} ${private.mode (string.view ca)} ${mode_of (ref dir) "jiyu"}";
+    let rest :=
+      "${text_of (ref ca) "permitted"}${serving (ref ca) "main.shop.localhost"} ${yes (store.exists (string.view ca))}";
+    let gone := emptied (ref ca);
+    let _    := rmdir_of (ref dir) "jiyu";
+    "${seen} ${rest} ${gone} ${private.remove_dir (string.view dir)}"
+  )
+
+let yes : bool -> str :=
+  | true  -> "yes"
+  | false -> "no"
+
+let same : string -> string -> str :=
+  | one other when string.view one = string.view other -> "same"
+  | _ _ -> "other"
+
+let kept : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir    := private.scratch_dir ();
+    let kind   := local ();
+    let first  := made (ref dir) (ref kind);
+    let before := text_of (ref dir) "root.pem";
+    let again  := made (ref dir) (ref kind);
+    let lan    := made (ref dir) (ref store.network);
+    let after  := text_of (ref dir) "root.pem";
+    "${first} ${again} ${lan} ${same before after} ${emptied (ref dir)}"
+  )
+
+let kinds : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir  := private.scratch_dir ();
+    let lan  := made (ref dir) (ref store.network);
+    let seen :=
+      "${lan} ${text_of (ref dir) "permitted"}${serving (ref dir) "shop.local"} ${serving (ref dir) "shop.localhost"} ${authority.told (string.view (text_of (ref dir) "root.pem")) 0}";
+    let _    := emptied (ref dir);
+    let web  := made (ref dir) (ref store.browser);
+    let rest :=
+      "${web} [${text_of (ref dir) "permitted"}] ${serving (ref dir) "api.example.com"} ${authority.told (string.view (text_of (ref dir) "root.pem")) 0}";
+    "${seen}${rest}${emptied (ref dir)}"
+  )
+
+let absent : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir   := private.scratch_dir ();
+    let none  := told (ref dir) "; `jiyu init` creates one" (loading (ref dir));
+    let kind  := local ();
+    let _     := made (ref dir) (ref kind);
+    let _     := drop (ref dir) "intermediate.pem";
+    let named := loading (ref dir);
+    let _     := drop (ref dir) "root.pem";
+    let later := told (ref dir) "; `jiyu init` creates one" (loading (ref dir));
+    "${none}|${later}|${told_path (ref dir) named}|${emptied (ref dir)}"
+  )
+
+let mixed : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir     := private.scratch_dir ();
+    let other   := private.scratch_dir ();
+    let kind    := local ();
+    let _       := made (ref dir)   (ref kind);
+    let _       := made (ref other) (ref kind);
+    let own_key := text_of (ref dir) "intermediate.key";
+    let _       := put (ref dir) "intermediate.key" (
+      string.view (text_of (ref other) "intermediate.key")
+    );
+    let stolen := unusable (
+      ref dir
+    ) "intermediate.key is not the key of intermediate.pem" (loading (ref dir));
+    let _       := put (ref dir) "intermediate.key" "not a key";
+    let damaged := unusable (ref dir) "intermediate.key is not a private key" (
+      loading (ref dir)
+    );
+    let _     := put (ref dir) "intermediate.key" (string.view own_key);
+    let whole := loading (ref dir);
+    let _     := put (ref dir) "permitted" "dns:test\nip:127.0.0.1/32\nip:::1/128\n";
+    let wider := unusable (
+      ref dir
+    ) "the names root.pem may vouch for are not the ones permitted records" (
+      loading (ref dir)
+    );
+    let _    := drop (ref dir) "permitted";
+    let bare := loading (ref dir);
+    let _    := put (ref dir) "root.pem" (string.view (text_of (ref other) "root.pem"));
+    let rooted := unusable (ref dir) "root.pem did not sign intermediate.pem" (
+      loading (ref dir)
+    );
+    let _      := put (ref dir) "intermediate.pem" "not a certificate";
+    let broken := unusable (ref dir) "intermediate.pem is not a certificate" (
+      loading (ref dir)
+    );
+    let _ := emptied (ref other);
+    "${stolen}|${damaged}|${whole}|${wider}|${bare}|${rooted}|${broken}|${emptied (ref dir)}"
+  )
+
+let enclave : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir   := private.scratch_dir ();
+    let kind  := local ();
+    let _     := put (ref dir) "intermediate.enclave" "stale";
+    let first := made (ref dir) (ref kind);
+    let taken := kind_of (ref dir) "intermediate.enclave";
+    let _     := put (ref dir) "intermediate.enclave" "stale";
+    let both  := loading (ref dir);
+    let _     := drop (ref dir) "intermediate.key";
+    let only  := unusable (
+      ref dir
+    ) "intermediate.enclave holds a Secure Enclave key, which this port cannot use" (
+      loading (ref dir)
+    );
+    let _    := drop (ref dir) "intermediate.enclave";
+    let gone := loading (ref dir);
+    "${first} ${taken} ${both}|${only}|${told_key (ref dir) gone}|${emptied (ref dir)}"
+  )
+
+let renewed : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir    := private.scratch_dir ();
+    let kind   := local ();
+    let tlds   := cons ("${"localhost"}", cons ("${"test"}", nil));
+    let _      := made (ref dir) (ref kind);
+    let before := text_of (ref dir) "root.pem";
+    let signer := text_of (ref dir) "intermediate.pem";
+    let key    := text_of (ref dir) "intermediate.key";
+    let done   := match store.renew (string.view dir) (ref tlds) now with
+      | none     -> "renewed"
+      | some why -> terms.told (ref why);
+    let seen :=
+      "${done} ${same before (text_of (ref dir) "root.pem")} ${same signer (text_of (ref dir) "intermediate.pem")} ${same key (text_of (ref dir) "intermediate.key")} ${text_of (ref dir) "permitted"}${serving (ref dir) "shop.test"} ${loading (ref dir)}";
+    "${seen} ${emptied (ref dir)}"
+  )
+
+let removed : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir   := private.scratch_dir ();
+    let kind  := local ();
+    let _     := made (ref dir) (ref kind);
+    let first := match store.remove (string.view dir) with
+      | none     -> "removed"
+      | some why -> terms.told (ref why);
+    let seen :=
+      "${kind_of (ref dir) "root.pem"}${kind_of (ref dir) "intermediate.pem"}${kind_of (ref dir) "intermediate.key"}${kind_of (ref dir) "permitted"}${kind_of (ref dir) "lock"} ${yes (store.exists (string.view dir))}";
+    let again := match store.remove (string.view dir) with
+      | none     -> "removed"
+      | some why -> terms.told (ref why);
+    let _     := mkdir_of (ref dir) "intermediate.pem";
+    let stuck := match store.remove (string.view dir) with
+      | none     -> "removed"
+      | some why -> terms.told (ref why);
+    let _ := rmdir_of (ref dir) "intermediate.pem";
+    "${first} ${seen} ${again} ${told_stuck (ref dir) stuck} ${emptied (ref dir)}"
+  )
+
+let main :=
+  | () -> with suite
+    with it "writes a new authority with every file private and no root key"
+      expect (
+        fresh ()
+      ) "made 111110 384 384 384 384 384 448 448 dns:localhost\nip:127.0.0.1/32\nip:::1/128\n0 yes 0 0"
+    with it "keeps an authority that is already there"
+      expect (kept ()) "made kept kept same 0"
+    with it "writes the network and the browser authority"
+      expect (
+        kinds ()
+      ) "made dns:local\n0 47 jiyu Network Root CA\nmade [] 0 jiyu Browser Root CA\n0"
+    with it "says when there is no authority and names a file it cannot read"
+      expect (
+        absent ()
+      ) "as the Rust crate says|as the Rust crate says|the file is named|0"
+    with it "refuses files that do not belong together"
+      expect (
+        mixed ()
+      ) "intermediate.key is not the key of intermediate.pem|intermediate.key is not a private key|loaded|the names root.pem may vouch for are not the ones permitted records|loaded|root.pem did not sign intermediate.pem|intermediate.pem is not a certificate|0"
+    with it "takes away an enclave key when it makes an authority and uses none"
+      expect (
+        enclave ()
+      ) "made 0 loaded|intermediate.enclave holds a Secure Enclave key, which this port cannot use|the key is named|0"
+    with it "renews the authority as a whole"
+      expect (
+        renewed ()
+      ) "renewed other other other dns:localhost\ndns:test\nip:127.0.0.1/32\nip:::1/128\n0 loaded 0"
+    with it "removes every file and can be run again"
+      expect (removed ()) "removed 00001 no removed the file is named 0"

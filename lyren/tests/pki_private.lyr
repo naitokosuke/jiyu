@@ -1,0 +1,136 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(pki.private)
+let env.std.testing.(expect, it, suite)
+
+let content : str -> string / alloc, fail oom, state :=
+  | path -> match private.read path with
+    | ok text  -> text
+    | err code -> "error ${code}"
+
+let content_at : string -> string / alloc, fail oom, state :=
+  | path -> content (string.view path)
+
+let mode_at : string -> u32 :=
+  | path -> private.mode (string.view path)
+
+let kind_at : string -> u32 :=
+  | path -> private.kind (string.view path)
+
+let remove_at : string -> u32 :=
+  | path -> private.remove (string.view path)
+
+let remove_dir_at : string -> u32 :=
+  | path -> private.remove_dir (string.view path)
+
+let write_at : string -> str -> u32 / alloc, fail oom :=
+  | path text -> private.write (string.view path) text
+
+let lock_at : string -> bool -> u32 :=
+  | path shared -> private.lock (string.view path) shared
+
+let half : u32 -> u32 :=
+  | fd -> (
+    let _ := private.put fd "half";
+    28
+  )
+
+let owners : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir  := private.scratch_dir ();
+    let path := "${dir}/jiyu/ca/key";
+    let code := private.write (string.view path) "secret";
+    let seen :=
+      "${code} ${content (string.view path)} ${private.mode (string.view path)} ${mode_at "${dir}/jiyu/ca"} ${mode_at "${dir}/jiyu"}";
+    let _ := private.remove (string.view path);
+    let _ := remove_dir_at "${dir}/jiyu/ca";
+    let _ := remove_dir_at "${dir}/jiyu";
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let replaced : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir   := private.scratch_dir ();
+    let path  := "${dir}/record.json";
+    let first := private.write (string.view path) "old";
+    let again := private.write (string.view path) "new";
+    let seen  :=
+      "${first} ${again} ${content (string.view path)} ${private.mode (string.view path)} ${private.mode (string.view dir)}";
+    let _ := private.remove (string.view path);
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let failing : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir    := private.scratch_dir ();
+    let path   := "${dir}/record.json";
+    let before := private.write (string.view path) "before";
+    let failed := private.write_with (string.view path) half;
+    let seen   := "${before} ${failed} ${content (string.view path)}";
+    let _      := private.remove (string.view path);
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let blocked : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir    := private.scratch_dir ();
+    let path   := "${dir}/record.json";
+    let inside := "${dir}/blocked/inside";
+    let before := private.write (string.view path)   "before";
+    let made   := private.write (string.view inside) "x";
+    let landed := write_at "${dir}/blocked" "after";
+    let seen   :=
+      "${before} ${made} ${landed} ${content (string.view path)} ${content (string.view inside)}";
+    let _ := private.remove (string.view path);
+    let _ := private.remove (string.view inside);
+    let _ := remove_dir_at "${dir}/blocked";
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let missing : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir  := private.scratch_dir ();
+    let seen :=
+      "${content_at "${dir}/none"} ${kind_at "${dir}/none"} ${private.kind (string.view dir)} ${remove_at "${dir}/none"} ${private.why 2}";
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let locked : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let dir   := private.scratch_dir ();
+    let path  := "${dir}/lock";
+    let first := private.lock (string.view path) false;
+    let mode  := private.mode (string.view path);
+    private.close first;
+    let shared := private.lock (string.view path) true;
+    let second := private.lock (string.view path) true;
+    private.close shared;
+    private.close second;
+    let none := lock_at "${dir}/no/lock" false;
+    let seen :=
+      "${private.code_of first} ${mode} ${private.code_of shared} ${private.code_of second} ${private.code_of none}";
+    let _ := private.remove (string.view path);
+    "${seen} ${private.remove_dir (string.view dir)}"
+  )
+
+let main :=
+  | () -> with suite
+    with it "keeps the file and its directories to the owner alone"
+      expect (owners ()) "0 secret 384 448 448 0"
+    with it "replaces a file whole and leaves no temporary file"
+      expect (replaced ()) "0 0 new 384 448 0"
+    with it "leaves the previous file whole when a write fails"
+      expect (failing ()) "0 28 before 0"
+    with it "leaves what was there when a write cannot land"
+      expect (blocked ()) "0 0 21 before x 0"
+    with it "says what is missing"
+      expect (missing ()) "error 2 0 2 2 No such file or directory 0"
+    with it "locks a file that it creates for the owner alone"
+      expect (locked ()) "0 384 0 0 2 0"
