@@ -1,0 +1,89 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.package.rewrite
+let env.package.rewrite.(rewrite, rewrites)
+let env.std.(list, list.(cons, list, nil), num.u16, option, text, text.ascii)
+
+let {pub} port_of : str -> option u16 :=
+  | origin ->
+    match (text.drop_start "http://" origin, text.drop_start "https://" origin) with
+      | (some rest, _)    -> held (authority rest)
+      | (none, some rest) -> held (authority rest)
+      | (none, none)      -> none
+
+let {pub} is_loopback : str -> bool :=
+  | "localhost" -> true
+  | "127.0.0.1" -> true
+  | "::1"       -> true
+  | _           -> false
+
+let {pub} declaration := (
+  port    : u16,
+  project : string,
+  lost_to : option string,
+)
+
+let {pub} own : ref rewrites -> list (string, string) / alloc, fail oom :=
+  | pins -> list.reverse (rewrite.look pinned nil pins)
+
+let {pub} declared : list (string, string) -> list declaration / alloc, fail oom :=
+  | origins -> list.reverse (list.fold settled nil origins)
+
+let authority : str -> str :=
+  | rest -> match text.cut "/" rest with
+    | some (first, _) -> first
+    | none            -> rest
+
+let held : str -> option u16 :=
+  | written -> match text.cut_last ":" written with
+    | some (host, port) when local (unbracketed host) -> match u16.parse port with
+      | ok 0      -> none
+      | ok number -> some number
+      | err _     -> none
+    | _                                               -> none
+
+let local : str -> bool :=
+  | host -> ascii.same host "localhost" ∨ is_loopback host
+
+let unbracketed : str -> str :=
+  | host -> match text.drop_start "[" host |> option.and_then (text.drop_end "]") with
+    | some inner -> inner
+    | none       -> host
+
+let pinned :
+  list (string, string) -> ref string -> ref rewrite ->
+    list (string, string) / alloc, fail oom :=
+  | found project it -> match ref it.origin with
+    | some origin -> cons (("${project}", "${origin}"), found)
+    | none        -> found
+
+let settled :
+  list declaration -> (string, string) -> list declaration / alloc, fail oom :=
+  | made (project, origin) -> match port_of (string.view origin) with
+    | none -> made
+    | some port -> match list.any (same port (string.view project)) made with
+      | true  -> made
+      | false -> (
+        let holder := list.look (holding port) none made;
+        cons (declaration (port := port, project := project, lost_to := holder), made)
+      )
+
+let same : u16 -> str -> ref declaration -> bool :=
+  | port project it ->
+    decide_bool (it.port = port) ∧ decide_bool (string.view it.project = project)
+
+let holding :
+  u16 -> option string -> ref declaration -> option string / alloc, fail oom :=
+  | port none it when it.port = port -> match ref it.lost_to with
+    | some first -> some "${first}"
+    | none       -> some "${it.project}"
+  | _ found _ -> found

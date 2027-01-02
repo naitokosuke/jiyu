@@ -1,0 +1,148 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.reserve.(declaration, declared, is_loopback, own, port_of),
+  core.rewrite,
+  core.rewrite.(rewrite),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "takes a loopback origin with a port to be a port to hold"
+      expect (port "http://localhost:3000")   "3000"
+      expect (port "http://127.0.0.1:8080/")  "8080"
+      expect (port "https://[::1]:443")       "443"
+      expect (port "http://LOCALHOST:3000")   "3000"
+      expect (port "http://[localhost]:80/x") "80"
+      expect (port "https://localhost:65535") "65535"
+      expect (port "http://localhost:1")      "1"
+    with it "takes nothing else to be one"
+      expect (port "https://api.example.com")     "none"
+      expect (port "https://api.example.com:443") "none"
+      expect (port "http://localhost")       "none"
+      expect (port "localhost:3000")         "none"
+      expect (port "http://localhost:0")     "none"
+      expect (port "http://localhost:https") "none"
+      expect (port "http://localhost:65536") "none"
+      expect (port "http://localhost/:3000") "none"
+      expect (port "http://x[::1]:80")       "none"
+      expect (port "http://[::1]x:80")       "none"
+      expect (port "http://[[::1]]:80")      "none"
+      expect (port "http://[::1:80")         "none"
+      expect (port "http://::1]:80")         "none"
+      expect (port "http://[:80") "none"
+      expect (port "http://]:80") "none"
+      expect (port "http://:80")  "none"
+      expect (port "ftp://localhost:3000") "none"
+    with it "knows the three names of this machine"
+      expect "${is_loopback "localhost"}" "true"
+      expect "${is_loopback "127.0.0.1"}" "true"
+      expect "${is_loopback "::1"}"       "true"
+      expect "${is_loopback "Localhost"}" "false"
+      expect "${is_loopback "127.0.0.2"}" "false"
+    with it "gives every project that named a port a declaration"
+      expect (
+        standing (
+          declared (
+            own (
+              pins (
+                cons (
+                  ("shop", "http://localhost:3000"),
+                  cons (
+                    ("blog", "https://api.example.com"),
+                    cons (("docs", "http://127.0.0.1:4000"), nil)
+                  )
+                )
+              )
+            )
+          )
+        )
+      ) " docs:4000 shop:3000"
+    with it "gives one number to one project and tells the rest which"
+      expect (
+        standing (
+          declared (
+            own (
+              pins (
+                cons (
+                  ("shop", "http://localhost:3000"),
+                  cons (
+                    ("admin", "http://localhost:3000"),
+                    cons (("docs", "http://localhost:3000"), nil)
+                  )
+                )
+              )
+            )
+          )
+        )
+      ) " admin:3000 docs:3000<admin shop:3000<admin"
+    with it "lets the project that came first hold it and its worktrees share it"
+      expect (
+        standing (
+          declared (
+            cons (
+              ("shop", "http://localhost:3000"),
+              cons (
+                ("admin", "http://localhost:3000"),
+                cons (
+                  ("shop", "http://localhost:3000"),
+                  cons (("admin", "http://localhost:3000"), nil)
+                )
+              )
+            )
+          )
+        )
+      ) " shop:3000 admin:3000<shop"
+    with it "names the holder of a port and no holder of another"
+      expect (
+        standing (
+          declared (
+            cons (
+              ("shop", "http://localhost:3000"),
+              cons (
+                ("admin", "http://localhost:4000"),
+                cons (
+                  ("docs", "http://localhost:4000"),
+                  cons (("blog", "http://localhost:3000"), nil)
+                )
+              )
+            )
+          )
+        )
+      ) " shop:3000 admin:4000 docs:4000<admin blog:3000<shop"
+      expect (
+        standing (
+          declared (
+            cons (
+              ("shop", "http://localhost:3000"),
+              cons (("shop", "http://localhost:4000"), nil)
+            )
+          )
+        )
+      ) " shop:3000 shop:4000"
+      expect (standing (declared nil)) ""
+
+let port : str -> string / alloc, fail oom :=
+  | origin -> match port_of origin with
+    | some number -> "${number}"
+    | none        -> "none"
+
+let pins : list (string, string) -> rewrite.rewrites / alloc, fail oom :=
+  | rows -> rewrite.from (list.map pinning rows)
+
+let pinning : (string, string) -> (string, rewrite) :=
+  | (project, origin) -> (project, rewrite (origin := some origin, referer := none))
+
+let standing : list declaration -> string / alloc, fail oom :=
+  | made -> list.look shown "" made
+
+let shown : string -> ref declaration -> string / alloc, fail oom :=
+  | seen it -> match ref it.lost_to with
+    | some holder -> "${seen} ${it.project}:${it.port}<${holder}"
+    | none        -> "${seen} ${it.project}:${it.port}"
