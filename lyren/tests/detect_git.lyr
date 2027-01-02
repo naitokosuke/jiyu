@@ -1,0 +1,286 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.name, core.registry, core.server, core.tld, detect.git)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let head : git.checked_out -> string / alloc, fail oom :=
+  | git.branch name -> "branch ${name}"
+  | git.detached    -> "detached"
+  | git.unknown     -> "unknown"
+
+let said : option string -> string / alloc, fail oom :=
+  | some known -> known
+  | none       -> "none"
+
+let lent : option str -> string / alloc, fail oom :=
+  | some known -> "${known}"
+  | none       -> "none"
+
+let yes : bool -> string / alloc, fail oom :=
+  | true  -> "yes"
+  | false -> "no"
+
+let seen : registry.presence -> string / alloc, fail oom :=
+  | registry.present     -> "present"
+  | registry.unreachable -> "unreachable"
+  | registry.gone        -> "gone"
+
+let host : ref server.placement -> string / alloc, fail oom :=
+  | at -> name.host tld.localhost (ref (name.base_name (ref at.origin)))
+
+let shop : option string -> git.found / alloc, fail oom :=
+  | branch -> git.found (root := "/src/shop", repo := "shop", branch := branch)
+
+let in_shop : str -> server.placement / alloc, fail oom :=
+  | dir -> git.place dir (some 7) (some (shop (some "main")))
+
+let plainly : str -> server.placement / alloc, fail oom :=
+  | dir -> git.place dir none none
+
+let skipped : str -> server.placement -> string / alloc, fail oom :=
+  | command at -> match git.skip_serving_dir command (ref at) with
+    | some now -> "${host (ref now)} at ${now.dir}"
+    | none     -> "stays ${host (ref at)}"
+
+let gone : str -> git.refs -> string / alloc, fail oom :=
+  | name kept -> yes (git.branch_is_gone name (ref kept))
+
+let owned : u32 -> u32 -> string / alloc, fail oom :=
+  | one other -> (
+    let owners := cons (one, cons (other, nil));
+    yes (git.trusted 501 (ref owners))
+  )
+
+let still : option string -> bool -> git.checked_out -> string / alloc, fail oom :=
+  | wanted lost head -> seen (git.kept (ref wanted) lost (ref head))
+
+let named : server.placement -> string / alloc, fail oom :=
+  | at -> host (ref at)
+
+let serving : server.placement -> string / alloc, fail oom :=
+  | at -> yes (git.in_serving_dir (ref at))
+
+let repo : option string -> str -> string / alloc, fail oom :=
+  | url common -> git.repo_of (ref url) common
+
+let bare : str -> str -> server.placement / alloc, fail oom :=
+  | root repo ->
+    git.place root none (
+      some (git.found (root := "${root}", repo := "${repo}", branch := none))
+    )
+
+let device : option u64 -> string / alloc, fail oom :=
+  | some id -> "${id}"
+  | none    -> "none"
+
+let laid : server.placement -> string / alloc, fail oom :=
+  | at ->
+    "${at.dir} in ${said at.worktree} on ${said at.branch}, device ${device at.device}"
+
+let main :=
+  | () -> with suite
+    with it "reads the branch HEAD names"
+      expect (head (git.of_head "ref: refs/heads/fix/cart\n"))      "branch fix/cart"
+      expect (head (git.of_head "  ref:refs/heads/main  "))         "branch main"
+      expect (head (git.of_head "ref: refs/remotes/origin/main\n")) "detached"
+      expect (
+        head (git.of_head "4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+      ) "detached"
+      expect (head (git.of_head "")) "detached"
+      expect (head (git.of_reference "refs/heads/fix/cart")) "branch fix/cart"
+      expect (head (git.of_reference "refs/tags/v1")) "detached"
+      expect (head (git.of_reference "heads/main")) "detached"
+    with it "follows the pointer of a linked worktree"
+      expect (
+        lent (git.git_dir_of "gitdir: /src/shop/.git/worktrees/fix\n")
+      ) "/src/shop/.git/worktrees/fix"
+      expect (
+        lent (git.git_dir_of "  gitdir:../.git/modules/ui \n")
+      ) "../.git/modules/ui"
+      expect (lent (git.git_dir_of "/src/shop/.git")) "none"
+      expect (git.under "/src/fix" "/src/shop/.git") "/src/shop/.git"
+      expect (git.under "/src/fix" "../shop/.git")   "/src/fix/../shop/.git"
+    with it "finds the origin url among other sections and remotes"
+      expect (
+        said (
+          git.origin_url
+            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://example.com/them/up.git\n[remote \"origin\"]\n\turl = https://example.com/acme/shop-web.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n"
+        )
+      ) "https://example.com/acme/shop-web.git"
+      expect (said (git.origin_url "[remote 'origin']\nURL=a\n")) "a"
+      expect (said (git.origin_url "[ remote.origin ]\n url = b \n url = c\n")) "b"
+      expect (said (git.origin_url "[remote \"upstream\"]\n\turl = u\n"))       "none"
+      expect (said (git.origin_url "url = early\n[remote \"origin\"]\n"))       "none"
+      expect (
+        said (git.origin_url "[remote \"origin\"]\n[core]\n\turl = late\n")
+      ) "none"
+      expect (said (git.origin_url "[REMOTE \"origin\"]\n\turl = loud\n")) "none"
+      expect (said (git.origin_url "[remote \"origin\"\n\turl = open\n"))  "none"
+      expect (said (git.origin_url "remote \"origin\"]\n\turl = shut\n"))  "none"
+      expect (said (git.origin_url "")) "none"
+    with it "takes a commented remote for no remote"
+      expect (
+        said (
+          git.origin_url "[remote \"origin\"]\n#\turl = git@github.com:acme/old.git\n"
+        )
+      ) "none"
+      expect (
+        said (
+          git.origin_url "[remote \"origin\"]\n;\turl = git@github.com:acme/old.git\n"
+        )
+      ) "none"
+      expect (
+        said (
+          git.origin_url
+            "[remote \"origin\"]\n;\turl = git@github.com:acme/old.git\n\turl = git@github.com:acme/new.git\n"
+        )
+      ) "git@github.com:acme/new.git"
+    with it "knows a repository that keeps its refs in tables"
+      expect (yes (git.uses_reftable "[extensions]\n\trefStorage = reftable\n")) "yes"
+      expect (yes (git.uses_reftable "[Extensions]\n\trefstorage = RefTable\n")) "yes"
+      expect (yes (git.uses_reftable "[extensions]\n\trefStorage = files\n"))    "no"
+      expect (yes (git.uses_reftable "[core]\n\trefStorage = reftable\n"))       "no"
+      expect (yes (git.uses_reftable "[core]\n\tbare = false\n")) "no"
+    with it "reads where a git directory says its worktree is"
+      expect (said (git.core_worktree "[CORE]\n\tworktree = ../../ui\n")) "../../ui"
+      expect (said (git.core_worktree "[extensions]\n\tworktree = x\n"))  "none"
+    with it "finds a branch among packed refs"
+      expect (
+        yes (
+          git.packs
+            "fix/cart"
+            "# pack-refs with: peeled fully-peeled sorted \n4b825dc6 refs/heads/fix/cart\n4b825dc6 refs/heads/main\n"
+        )
+      ) "yes"
+      expect (
+        yes (
+          git.packs "main" "4b825dc6 refs/heads/fix/cart\n4b825dc6 refs/heads/main\n"
+        )
+      ) "yes"
+      expect (yes (git.packs "fix" "4b825dc6 refs/heads/fix/cart\n")) "no"
+      expect (yes (git.packs "v1" "4b825dc6 refs/tags/v1\n")) "no"
+      expect (yes (git.packs "main" "refs/heads/main\n")) "no"
+      expect (yes (git.packs "main" "")) "no"
+    with it "calls a branch gone only when no ref store keeps it"
+      expect (gone "main" git.loose) "no"
+      expect (gone "main" (git.tabled (some false))) "yes"
+      expect (gone "main" (git.tabled (some true)))  "no"
+      expect (gone "main" (git.tabled none)) "no"
+      expect (gone "main" git.stray_table) "no"
+      expect (gone "main" (git.packed "4b825dc6 refs/heads/main\n"))  "no"
+      expect (gone "main" (git.packed "4b825dc6 refs/heads/other\n")) "yes"
+      expect (gone "main" git.unpacked)   "yes"
+      expect (gone "main" git.unreadable) "no"
+    with it "trusts only what the current user owns"
+      expect (owned 501 501) "yes"
+      expect (owned 502 501) "no"
+      expect (owned 501 0)   "no"
+      expect (owned 0   0)   "no"
+    with it "calls a missing directory unreachable only when its file system went with it"
+      expect (seen (git.missing (some 7) (some 7))) "gone"
+      expect (seen (git.missing (some 7) (some 1))) "unreachable"
+      expect (seen (git.missing none (some 1))) "gone"
+      expect (seen (git.missing (some 7) none)) "gone"
+      expect (seen (git.missing none none)) "gone"
+    with it "keeps a worktree whose branch is still checked out"
+      expect (still (some "fix") true (git.branch "fix"))  "present"
+      expect (still (some "fix") true (git.branch "main")) "gone"
+      expect (still (some "fix") true (git.detached)) "gone"
+      expect (still (some "fix") true (git.unknown))  "gone"
+      expect (still (some "fix") false (git.branch "main")) "present"
+      expect (still (none) true (git.detached)) "present"
+    with it "names a directory by its last part"
+      expect (git.file_name "/src/shop")   "shop"
+      expect (git.file_name "/src/shop//") "shop"
+      expect (git.file_name "shop")        "shop"
+      expect (git.file_name "..")      "root"
+      expect (git.file_name "/")       "root"
+      expect (git.file_name "")        "root"
+      expect (git.file_name "/src/..") "root"
+      expect (lent (git.parent "/src/shop/")) "/src"
+      expect (lent (git.parent "/src")) "/"
+      expect (lent (git.parent "/"))    "none"
+      expect (lent (git.parent "shop")) "none"
+    with it "names a repository without a remote by its main worktree"
+      expect (git.main_worktree_name "/src/shop/.git")    "shop"
+      expect (git.main_worktree_name "/srv/git/shop.git") "shop"
+      expect (git.main_worktree_name "/srv/git/shop")     "shop"
+      expect (git.main_worktree_name "/.git") "root"
+      expect (git.main_worktree_name "/")     "root"
+      expect (
+        repo (some "git@github.com:acme/storefront.git") "/src/shop/.git"
+      ) "storefront"
+      expect (repo (some "") "/src/shop/.git") "shop"
+      expect (repo (none) "/src/shop/.git") "shop"
+    with it "places a directory in its worktree"
+      expect (named (in_shop "/src/shop")) "main.shop.localhost"
+      expect (named (in_shop "/src/shop/apps/api")) "api.main.shop.localhost"
+      expect (named (bare "/src/fix" "shop")) "fix.shop.localhost"
+      expect (named (plainly "/src/site")) "site.localhost"
+      expect (
+        laid (in_shop "/src/shop/apps/api")
+      ) "/src/shop/apps/api in /src/shop on main, device 7"
+      expect (laid (plainly "/src/site")) "/src/site in none on none, device none"
+    with it "looks past only a serving directory below the worktree"
+      expect (serving (in_shop "/src/shop/public"))   "yes"
+      expect (serving (in_shop "/src/shop/dist"))     "yes"
+      expect (serving (in_shop "/src/shop/build"))    "yes"
+      expect (serving (in_shop "/src/shop/www"))      "yes"
+      expect (serving (in_shop "/src/shop/apps/api")) "no"
+      expect (serving (bare "/src/public" "public")) "no"
+      expect (serving (plainly "/srv/public")) "yes"
+    with it "names a server a framework moved into public by the project"
+      expect (
+        skipped "/src/shop/apps/laravel" (in_shop "/src/shop/apps/laravel/public")
+      ) "laravel.main.shop.localhost at /src/shop/apps/laravel"
+    with it "renames a package that serves only when it was not chosen"
+      expect (
+        skipped "/src/shop/apps/www" (in_shop "/src/shop/apps/www")
+      ) "stays www.main.shop.localhost"
+      expect (
+        skipped "/src/shop" (in_shop "/src/shop/apps/www")
+      ) "stays www.main.shop.localhost"
+    with it "stays inside the directory the command ran in"
+      expect (
+        skipped "/src/somewhere-else" (in_shop "/src/shop/apps/api/public")
+      ) "stays public.main.shop.localhost"
+      expect (
+        skipped "/src/shop/apps/ap" (in_shop "/src/shop/apps/api/public")
+      ) "stays public.main.shop.localhost"
+      expect (
+        skipped "/src/site" (plainly "/src/site/public")
+      ) "site.localhost at /src/site"
+      expect (skipped "/" (plainly "/public")) "root.localhost at /"
+      expect (skipped "/srv" (plainly "/srv/www/public/x")) "stays x.localhost"
+      expect (
+        skipped "/elsewhere" (in_shop "/src/shop/public")
+      ) "stays public.main.shop.localhost"
+      expect (skipped "/" (plainly "public")) "stays public.localhost"
+      expect (
+        skipped "/srv/www" (plainly "/srv/www/public")
+      ) "www.localhost at /srv/www"
+    with it "tells a directory inside another by whole parts"
+      expect (yes (git.within "/src" "/src"))      "yes"
+      expect (yes (git.within "/src" "/src/shop")) "yes"
+      expect (yes (git.within "/src" "/srcs"))     "no"
+      expect (yes (git.within "/src" "/var"))      "no"
+      expect (yes (git.within "/"    "/var"))      "yes"
+    with it "leaves the branch and the repository when it climbs to the worktree root"
+      expect (
+        skipped "/src/shop" (in_shop "/src/shop/public/build")
+      ) "main.shop.localhost at /src/shop"
+      expect (
+        skipped "/src" (in_shop "/src/shop/public/build")
+      ) "main.shop.localhost at /src/shop"
+    with it "bounds what it reads"
+      expect "${git.pointer_limit}"     "4096"
+      expect "${git.config_limit}"      "1048576"
+      expect "${git.packed_refs_limit}" "67108864"
+      expect "${git.reftable_limit}"    "67108864"

@@ -1,0 +1,314 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.name, core.registry, core.server)
+let env.std.(list, list.(list), text, text.ascii)
+
+let {pub} pointer_limit : u64 := 4096
+
+let {pub} config_limit : u64 := 1048576
+
+let {pub} packed_refs_limit : u64 := 67108864
+
+let {pub} reftable_limit : u64 := 67108864
+
+let {pub} checked_out := (
+  | branch string
+  | detached
+  | unknown
+)
+
+let {pub} found := (
+  root   : string,
+  repo   : string,
+  branch : option string,
+)
+
+let {pub} refs := (
+  | loose
+  | tabled (option bool)
+  | stray_table
+  | packed string
+  | unpacked
+  | unreadable
+)
+
+let {pub} of_reference : str -> checked_out / alloc, fail oom :=
+  | reference -> match text.drop_start "refs/heads/" reference with
+    | some name -> branch "${name}"
+    | none      -> detached
+
+let {pub} of_head : str -> checked_out / alloc, fail oom :=
+  | head -> match text.drop_start "ref:" (text.trim head) with
+    | some reference -> of_reference (text.trim reference)
+    | none           -> detached
+
+let {pub} git_dir_of : str -> option str :=
+  | pointer -> match text.drop_start "gitdir:" (text.trim pointer) with
+    | some path -> some (text.trim path)
+    | none      -> none
+
+let {pub} under : str -> str -> string / alloc, fail oom :=
+  | base path -> match text.starts "/" path with
+    | true  -> "${path}"
+    | false -> "${base}/${path}"
+
+let search := (
+  | outside
+  | inside
+  | held string
+)
+
+let {pub} value : (str -> bool) -> str -> str -> option string / alloc, fail oom :=
+  | wanted key config -> match text.lines (seek wanted key) outside config with
+    | held known -> some known
+    | _          -> none
+
+let seek : (str -> bool) -> str -> search -> str -> search / alloc, fail oom :=
+  | _ _ (held known) _ -> held known
+  | wanted key at line -> (
+    let trimmed := text.trim line;
+    match (section_of trimmed, at) with
+      | (some section, _) -> match wanted (text.trim section) with
+        | true  -> inside
+        | false -> outside
+      | (none, inside)    -> match text.cut "=" trimmed with
+        | some (name, known) when ascii.same (text.trim name) key ->
+          held "${text.trim known}"
+        | _                                                       -> inside
+      | (none, _) -> outside
+  )
+
+let section_of : str -> option str :=
+  | line -> match text.drop_start "[" line with
+    | some rest -> text.drop_end "]" rest
+    | none      -> none
+
+let is_extensions : str -> bool :=
+  | section -> ascii.same section "extensions"
+
+let is_core : str -> bool :=
+  | section -> ascii.same section "core"
+
+let is_origin : str -> bool :=
+  | "remote \"origin\"" -> true
+  | "remote 'origin'"   -> true
+  | "remote.origin"     -> true
+  | _                   -> false
+
+let {pub} uses_reftable : str -> bool / alloc, fail oom :=
+  | config -> match value is_extensions "refstorage" config with
+    | some storage -> ascii.same (string.view storage) "reftable"
+    | none         -> false
+
+let {pub} origin_url : str -> option string / alloc, fail oom :=
+  | config -> value is_origin "url" config
+
+let {pub} core_worktree : str -> option string / alloc, fail oom :=
+  | config -> value is_core "worktree" config
+
+let {pub} packs : str -> str -> bool :=
+  | reference packed_refs -> text.lines (names reference) false packed_refs
+
+let names : str -> bool -> str -> bool :=
+  | _ true _ -> true
+  | reference false line -> match text.cut " " line with
+    | some (_, name) -> match text.drop_start "refs/heads/" name with
+      | some short -> decide_bool (short = reference)
+      | none       -> false
+    | none -> false
+
+let {pub} branch_is_gone : str -> ref refs -> bool :=
+  | _ loose                 -> false
+  | _ (tabled (some false)) -> true
+  | _ (tabled _)            -> false
+  | _ stray_table           -> false
+  | name (packed lines) -> match packs name (string.view lines) with
+    | true  -> false
+    | false -> true
+  | _ unpacked   -> true
+  | _ unreadable -> false
+
+let {pub} trusted : u32 -> ref (list u32) -> bool :=
+  | me owners -> list.all (is me) owners
+
+let is : u32 -> ref u32 -> bool :=
+  | me owner -> decide_bool (u32 owner = me)
+
+let {pub} missing : option u64 -> option u64 -> registry.presence :=
+  | (some recorded) (some now) when recorded = now -> registry.gone
+  | (some _) (some _) -> registry.unreachable
+  | _ _               -> registry.gone
+
+let {pub} kept : ref (option string) -> bool -> ref checked_out -> registry.presence :=
+  | (some wanted) true (branch mine) when string.view wanted = string.view mine ->
+    registry.present
+  | (some _) true _ -> registry.gone
+  | _ _ _           -> registry.present
+
+let unslashed : str -> str :=
+  | path -> shortened (str.len path) path
+
+let shortened : u32 -> str -> str :=
+  | 0 path    -> path
+  | _ "/"     -> "/"
+  | left path -> match text.drop_end "/" path with
+    | some shorter -> shortened (left - 1) shorter
+    | none         -> path
+
+let last : str -> option str :=
+  | path -> match text.cut_last "/" (unslashed path) with
+    | some (_, name) -> part name
+    | none           -> part path
+
+let part : str -> option str :=
+  | ""   -> none
+  | ".." -> none
+  | name -> some name
+
+let {pub} file_name : str -> string / alloc, fail oom :=
+  | path -> match last path with
+    | some name -> "${name}"
+    | none      -> "root"
+
+let {pub} parent : str -> option str :=
+  | path -> match text.cut_last "/" (unslashed path) with
+    | some (_,      "") -> none
+    | some ("",     _)  -> some "/"
+    | some (before, _)  -> some before
+    | none              -> none
+
+let {pub} main_worktree_name : str -> string / alloc, fail oom :=
+  | common -> match (last common, parent common) with
+    | (some ".git", some holder) -> file_name holder
+    | (some name, _)             -> "${bare name}"
+    | (none, _) -> "root"
+
+let bare : str -> str :=
+  | name -> match text.drop_end ".git" name with
+    | some short -> short
+    | none       -> name
+
+let {pub} repo_of : ref (option string) -> str -> string / alloc, fail oom :=
+  | (some url) common -> match name.repo_name_from_remote (string.view url) with
+    | some repo -> "${repo}"
+    | none      -> main_worktree_name common
+  | none common -> main_worktree_name common
+
+let {pub} place :
+  str -> option u64 -> option found -> server.placement / alloc, fail oom :=
+  | dir device none ->
+    server.placement (
+      worktree := none,
+      branch   := none,
+      dir      := "${dir}",
+      origin   := name.plain (file_name dir),
+      device   := device,
+    )
+  | dir device (some at) -> (
+    let worktree_dir := file_name (string.view at.root);
+    let subdir       := below (string.view at.root) dir;
+    let branch       := copied (ref at.branch);
+    let from         := name.checkout (
+      repo         := at.repo,
+      branch       := at.branch,
+      worktree_dir := worktree_dir,
+      subdir       := subdir,
+    );
+    server.placement (
+      worktree := some at.root,
+      branch   := branch,
+      dir      := "${dir}",
+      origin   := name.git from,
+      device   := device,
+    )
+  )
+
+let copied : ref (option string) -> option string / alloc, fail oom :=
+  | (some it) -> some "${it}"
+  | none      -> none
+
+let below : str -> str -> option string / alloc, fail oom :=
+  | root dir when root = dir -> none
+  | _ dir -> some (file_name dir)
+
+let is_serving : str -> bool :=
+  | path -> match last path with
+    | some "public" -> true
+    | some "dist"   -> true
+    | some "build"  -> true
+    | some "www"    -> true
+    | _             -> false
+
+let is_worktree : ref (option string) -> str -> bool :=
+  | (some root) dir -> decide_bool (string.view root = dir)
+  | none _          -> false
+
+let {pub} in_serving_dir : ref server.placement -> bool :=
+  | at -> match is_worktree (ref at.worktree) (string.view at.dir) with
+    | true  -> false
+    | false -> is_serving (string.view at.dir)
+
+let {pub} within : str -> str -> bool :=
+  | "/" _ -> true
+  | base path when base = path -> true
+  | base path -> match text.drop_start base path with
+    | some rest -> text.starts "/" rest
+    | none      -> false
+
+let is_top : ref server.placement -> str -> str -> bool :=
+  | _ command dir when command = dir -> true
+  | at _ dir -> is_worktree (ref at.worktree) dir
+
+let climbs : ref server.placement -> str -> str -> bool :=
+  | at command dir -> match is_top at command dir with
+    | true  -> false
+    | false -> is_serving dir
+
+let climb : ref server.placement -> str -> u32 -> str -> str :=
+  | at command left dir when (0 < left) ∧ (climbs at command dir = true) ->
+    match parent dir with
+      | some higher -> climb at command (left - 1) higher
+      | none        -> dir
+  | _ _ _ dir -> dir
+
+let {pub} skip_serving_dir :
+  str -> ref server.placement -> option server.placement / alloc, fail oom :=
+  | command at -> match within command (string.view at.dir) with
+    | false -> none
+    | true  -> (
+      let dir := climb at command (str.len (string.view at.dir)) (string.view at.dir);
+      match (decide_bool (dir = string.view at.dir), is_top at command dir) with
+        | (false, true) -> some (moved dir at)
+        | _             -> none
+    )
+
+let moved : str -> ref server.placement -> server.placement / alloc, fail oom :=
+  | dir at ->
+    server.placement (
+      worktree := copied (ref at.worktree),
+      branch   := copied (ref at.branch),
+      dir      := "${dir}",
+      origin   := renamed (ref at.worktree) dir (ref at.origin),
+      device   := at.device,
+    )
+
+let renamed :
+  ref (option string) -> str -> ref name.origin -> name.origin / alloc, fail oom :=
+  | _ dir (name.plain _)   -> name.plain (file_name dir)
+  | root dir (name.git it) -> name.git (
+    name.checkout (
+      repo         := "${it.repo}",
+      branch       := copied (ref it.branch),
+      worktree_dir := "${it.worktree_dir}",
+      subdir       := match is_worktree root dir with
+        | true  -> none
+        | false -> some (file_name dir),
+    )
+  )

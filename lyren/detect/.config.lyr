@@ -18,4 +18,10 @@ let page         := lib (name := "page",      deps := [compat])
 
 let protocol     := lib (name := "protocol",  deps := [learned, server])
 
-let {pub} detect := package (targets := [settle, candidate, page, protocol],)
+let name         := external (package := "core", name := "name")
+
+let registry     := external (package := "core", name := "registry")
+
+let git          := lib (name := "git", deps := [name, registry, server])
+
+let {pub} detect := package (targets := [settle, candidate, page, protocol, git],)
