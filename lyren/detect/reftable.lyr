@@ -117,7 +117,7 @@ let shape_of : bytes -> option shape :=
 let {pub} lookup : bytes -> str -> option record / alloc, fail oom :=
   | table key -> match shape_of table with
     | some form when form.footer ≤ slice.len table -> (
-      let it := reading (hash := form.hash);
+      let it := reading (hash := form.hash,);
       walk (ref it) table (str.bytes key) (slice.len table - form.footer) form.header (
         spot (at := form.header, mode := opening)
       )
