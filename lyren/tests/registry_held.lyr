@@ -1,0 +1,327 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(checkout, git, host),
+  core.registry.(
+    always_present, arriving, behind, came, create, down, gone, no_room, presence,
+    present, promising, reclaim, refused, registry, reservation, reserve_asking,
+    running, sweep_reserved, told, unreachable, up_asking
+  ),
+  core.server.(http, placement, server_id, upstream),
+  core.table,
+  core.table.(entry, from_records, key, process, record),
+  core.tld.(localhost),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  option,
+  testing.(expect, it, suite),
+  text,
+)
+
+let main :=
+  | () -> with suite
+    with it "drops a name held for a run that never listened when the run ends"
+      expect (
+        ended nobody (two_promises ())
+      ) "left main.shop.localhost stopped ran ruby server.rb, took laravel.main.shop.localhost, holding"
+      expect (
+        ended anybody (two_promises ())
+      ) "left main.shop.localhost stopped ran ruby server.rb; laravel.main.shop.localhost stopped ran pnpm dev, holding 3; 4"
+      expect (
+        ended (only 3) (two_promises ())
+      ) "left main.shop.localhost stopped ran ruby server.rb, took laravel.main.shop.localhost, holding 3"
+      expect (
+        ended (only 4) (two_promises ())
+      ) "left main.shop.localhost stopped ran ruby server.rb; laravel.main.shop.localhost stopped ran pnpm dev, holding 4"
+    with it "does not give a held name to a server started outside the run"
+      expect (
+        said (
+          (ruby_stopped () |> quiet)
+            |> hold 3 "ruby server.rb" "/src/shop" 3
+            |> go 4 9000 "/src/shop" 4
+            |> go_under 5 8001 3 "/src/shop" 5
+        )
+      ) "told main.shop.localhost; main-2.shop.localhost first changed; main.shop.localhost changed"
+    with it "leaves a borrowed row with the server outside the run that came back on it"
+      expect (
+        said (
+          (vite_stopped "pnpm dev" |> quiet)
+            |> hold 3 "pnpm dev" "/src/shop" 4
+            |> go 4 5174 "/src/shop" 5
+            |> go_under 5 5175 3 "/src/shop" 6
+        )
+      ) "told main.shop.localhost; main.shop.localhost changed; main-2.shop.localhost first changed"
+      expect (
+        live (
+          vite_stopped "pnpm dev"
+            |> hold 3 "pnpm dev" "/src/shop" 4
+            |> go 4 5174 "/src/shop" 5
+            |> go_under 5 5175 3 "/src/shop" 6
+        )
+      ) "4:5174 main.shop.localhost; 5:5175 main-2.shop.localhost"
+    with it "never holds a name that a kept row already has"
+      expect (
+        said (
+          begin ()
+            |> go 1 8001 "/src/shop" 1
+            |> stop 1 8001 2
+            |> hold 2 "pnpm dev" "/src/shop" 3
+        )
+      ) "main.shop.localhost first changed; last; told main-2.shop.localhost"
+      expect (
+        rows (
+          begin ()
+            |> go 1 8001 "/src/shop" 1
+            |> stop 1 8001 2
+            |> hold 2 "pnpm dev" "/src/shop" 3
+        )
+      ) "main.shop.localhost stopped; main-2.shop.localhost stopped ran pnpm dev"
+    with it "does not take a flag or a port added to a command for another dev server"
+      expect (
+        rows (rerun "php artisan serve" "php artisan serve --port=8001")
+      ) "main.shop.localhost running by 5 ran php artisan serve --port=8001"
+      expect (
+        said (rerun "php artisan serve" "php artisan serve --port=8001")
+      ) "told main.shop.localhost; main.shop.localhost changed"
+      expect (
+        said (rerun "ruby serve.rb 4599" "ruby serve.rb 4601 --quiet --other")
+      ) "told main.shop.localhost; main.shop.localhost changed"
+      expect (
+        said (rerun "python -m http.server 8000" "python -m http.server 8001")
+      ) "told main.shop.localhost; main.shop.localhost changed"
+      expect (
+        said (rerun "manage.py runserver 8200" "manage.py runserver 8300")
+      ) "told main.shop.localhost; main.shop.localhost changed"
+      expect (
+        said (rerun "pnpm dev" "pnpm storybook")
+      ) "told main-2.shop.localhost; main-2.shop.localhost first changed"
+    with it "keeps each of two dev servers in one directory on its own name"
+      expect (
+        said (
+          begin ()
+            |> hold 1 "php artisan serve --port=8001" "/src/shop/laravel" 1
+            |> hold 2 "pnpm dev --host" "/src/shop/laravel" 1
+            |> go_under 11 8001 1 "/src/shop/laravel" 2
+            |> go_under 12 5174 2 "/src/shop/laravel" 2
+            |> stop 11 8001 3
+            |> stop 12 5174 3
+            |> quiet
+            |> hold 3 "php artisan serve --port=8002" "/src/shop/laravel" 4
+            |> hold 4 "pnpm dev --host --open" "/src/shop/laravel" 4
+        )
+      ) "told laravel.main.shop.localhost; told laravel-2.main.shop.localhost"
+
+let ruby_stopped : () -> (registry, string) / alloc, fail oom :=
+  | () -> vite_stopped "ruby server.rb"
+
+let vite_stopped : str -> (registry, string) / alloc, fail oom :=
+  | command ->
+    begin ()
+      |> hold 1 command "/src/shop" 1
+      |> go_under 2 5174 1 "/src/shop" 2
+      |> stop 2 5174 3
+
+let two_promises : () -> (registry, string) / alloc, fail oom :=
+  | () ->
+    ruby_stopped ()
+      |> hold 3 "ruby server.rb" "/src/shop" 3
+      |> hold 4 "pnpm dev" "/src/shop/laravel" 3
+
+let rerun : str -> str -> (registry, string) / alloc, fail oom :=
+  | before after ->
+    (vite_stopped before |> quiet)
+      |> hold 4 after "/src/shop" 4
+      |> go_under 5 4601 4 "/src/shop" 5
+
+let ended : (process -> bool) -> (registry, string) -> string / alloc, fail oom :=
+  | alive (it, _) -> (
+    let (left, dropped) := sweep_reserved alive it;
+    let holding := spaced (list.look pledge "" left.promises);
+    "left ${rows (left, "")}${list.fold lost "" dropped}, holding${holding}"
+  )
+
+let spaced : string -> string / alloc, fail oom :=
+  | ""    -> ""
+  | found -> " ${found}"
+
+let nobody : process -> bool :=
+  | _ -> false
+
+let anybody : process -> bool :=
+  | _ -> true
+
+let only : u32 -> process -> bool :=
+  | pid it when it.pid = pid -> true
+  | _ _ -> false
+
+let quiet : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (it, "")
+
+let begin : () -> (registry, string) / alloc, fail oom :=
+  | () -> (create (table.empty ()), "")
+
+let sized : u32 -> (registry, string) / alloc, fail oom :=
+  | rows -> (create (table.create rows), "")
+
+let restarted : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (create (from_records 500 (table.records (ref it.names))), "")
+
+let go :
+  u32 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port dir now so_far ->
+    arrived always_present (some (run pid)) none pid port (shop "main" dir) now so_far
+
+let go_as :
+  u32 -> u64 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid started port branch now so_far ->
+    arrived always_present (
+      some (process (pid := pid, started_at := started))
+    ) none pid port (shop branch "/src/shop") now so_far
+
+let go_under :
+  u32 -> u16 -> u32 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port mark dir now so_far ->
+    arrived always_present (some (run pid)) (some (run mark)) pid port (
+      shop "main" dir
+    ) now so_far
+
+let arrived :
+  (ref key -> ref entry -> presence) -> option process -> option process -> u32 ->
+    u16 -> placement -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | ask by mark pid port from now (it, log) ->
+    heard log (
+      up_asking ask (
+        server_id (pid := pid, port := port)
+      ) (behind (run := mark, process := by)) from (
+        upstream (host := v4 0x7f000001, port := port, scheme := http)
+      ) "node" now it
+    )
+
+let heard : string -> arriving -> (registry, string) / alloc, fail oom :=
+  | log (no_room it)     -> (it, noted log "no room")
+  | log (came (it, how)) -> (
+    let entry :=
+      "${host localhost how.assigned.name}${flag " first" how.assigned.first}${flag " joined" how.joined}${flag " changed" how.changed}${list.fold lost "" how.assigned.reclaimed}";
+    (it, noted log entry)
+  )
+
+let hold :
+  u32 -> str -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | mark command dir now so_far ->
+    promised always_present mark command (shop "main" dir) now so_far
+
+let promised :
+  (ref key -> ref entry -> presence) -> u32 -> str -> placement -> u64 ->
+    (registry, string) -> (registry, string) / alloc, fail oom :=
+  | ask mark command from now (it, log) ->
+    match reserve_asking ask (run mark) command from now it with
+      | refused same -> (same, noted log "refused")
+      | told (next, given) -> (
+        next,
+        noted
+          log "told ${host localhost given.name}${list.fold lost "" given.reclaimed}"
+      )
+
+let stop :
+  u32 -> u16 -> u64 -> (registry, string) -> (registry, string) / alloc, fail oom :=
+  | pid port now (it, log) ->
+    match down (server_id (pid := pid, port := port)) now it with
+      | (next, none)     -> (next, noted log "not running")
+      | (next, some was) -> (next, noted log (lastness was.last))
+
+let lastness : bool -> string / alloc, fail oom :=
+  | true  -> "last"
+  | false -> "not last"
+
+let run : u32 -> process :=
+  | pid -> process (pid := pid, started_at := u64 pid)
+
+let shop : str -> str -> placement / alloc, fail oom :=
+  | branch dir -> placed "/src/shop" branch dir
+
+let moved : str -> placement / alloc, fail oom :=
+  | dir -> placed "/work/shop" "main" dir
+
+let placed : str -> str -> str -> placement / alloc, fail oom :=
+  | root branch dir ->
+    placement (
+      worktree := some "${root}",
+      branch   := some "${branch}",
+      dir      := "${dir}",
+      origin   := git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := below root dir,
+        )
+      ),
+      device := none,
+    )
+
+let below : str -> str -> option string / alloc, fail oom :=
+  | root dir ->
+    match text.drop_start root dir |> option.and_then (text.drop_start "/") with
+      | some rest -> some "${rest}"
+      | none      -> none
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
+
+let flag : str -> bool -> str :=
+  | shown true -> shown
+  | _ false    -> ""
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let said : (registry, string) -> string :=
+  | (_, log) -> log
+
+let rows : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> table.look line "" (ref it.names)
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${host localhost it.entry.name} ${state it.entry.running}${list.look holder "" it.entry.processes}${ran it.entry.run_command}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let pledges : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look pledge "" it.promises
+
+let pledge : string -> ref reservation -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.mark.pid}"
+
+let live : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look server "" it.servers
+
+let server : string -> ref running -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.id.pid}:${it.id.port} ${host localhost it.name}"

@@ -1,0 +1,491 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.devcmd
+let env.package.name
+let env.package.(
+  name.(name, origin),
+  server.(placement, server_id, upstream),
+  table.(
+    assigned, entry, for_run, full, key, on_port, place, process, record, table, took
+  ),
+)
+let env.package.table
+let env.std.(list, list.(cons, list, nil))
+
+let {pub} running := (
+  id           : server_id,
+  key          : key,
+  name         : name,
+  origin       : origin,
+  upstream     : upstream,
+  process_name : string,
+  process      : option process,
+  since        : u64,
+)
+
+let {pub} reservation := (
+  mark    : process,
+  key     : key,
+  first   : bool,
+  command : string,
+)
+
+let {pub} registry := (
+  names    : table,
+  servers  : list running,
+  promises : list reservation,
+)
+
+let {pub} behind := (
+  run     : option process,
+  process : option process,
+)
+
+let {pub} presence := (
+  | present
+  | unreachable
+  | gone
+)
+
+let {pub} arrival := (
+  assigned : assigned,
+  joined   : bool,
+  changed  : bool,
+)
+
+let {pub} arriving := (
+  | came    (registry, arrival)
+  | no_room registry
+)
+
+let {pub} reserved := (
+  name      : name,
+  reclaimed : list record,
+)
+
+let {pub} promising := (
+  | told    (registry, reserved)
+  | refused registry
+)
+
+let {pub} stopped := (
+  running : running,
+  last    : bool,
+)
+
+let {pub} create : table -> registry / alloc, fail oom :=
+  | rows -> registry (names := table.stop_all rows, servers := nil, promises := nil)
+
+let {pub} always_present : ref key -> ref entry -> presence :=
+  | _ _ -> present
+
+let {pub} up :
+  server_id -> behind -> placement -> upstream -> string -> u64 -> registry ->
+    arriving / alloc, fail oom :=
+  | id by from to process_name now it ->
+    up_asking always_present id by from to process_name now it
+
+let {pub} up_asking :
+  (ref key -> ref entry -> presence) -> server_id -> behind -> placement -> upstream ->
+    string -> u64 -> registry -> arriving / alloc, fail oom :=
+  | ask id by from to process_name now it ->
+    match list.look (name_at id) none it.servers with
+      | some called ->
+        came (
+          it,
+          arrival (
+            assigned := assigned (name := called, first := false, reclaimed := nil),
+            joined   := true,
+            changed  := false,
+          )
+        )
+      | none ->
+        arrive ask id by (
+          name.base_name (ref from.origin)
+        ) from to process_name now it.names it.servers it.promises
+
+let name_at :
+  server_id -> option name -> ref running -> option name / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | id none it -> match same_id id it.id with
+    | true  -> some (name.copy it.name)
+    | false -> none
+
+let same_id : server_id -> ref server_id -> bool :=
+  | one other -> decide_bool (one.pid = other.pid) ∧ decide_bool (one.port = other.port)
+
+let arrive :
+  (ref key -> ref entry -> presence) -> server_id -> behind -> name -> placement ->
+    upstream -> string -> u64 -> table -> list running -> list reservation ->
+    arriving / alloc, fail oom :=
+  | ask id by base from to process_name now rows servers promises -> (
+    let here := key (
+      place := place (
+        worktree := from.worktree,
+        branch   := from.branch,
+        dir      := from.dir
+      ),
+      slot := on_port id.port,
+    );
+    let at      := known by.process id.port (ref rows) here;
+    let joined  := list.any (on (ref at)) (ref servers);
+    let held    := pledged by.run (ref promises);
+    let has_row := table.has (ref at) (ref rows);
+    let idle    := usable has_row (ref servers) (ref held);
+    let source  := match (has_row, idle) with
+      | (true, _)     -> none
+      | (false, true) -> held_key (ref held)
+      | (false, false) ->
+        free_row_here ask (ref at) (ref base) (ref rows) (ref servers) (ref promises);
+    let moved := match source with
+      | some old -> table.rekey (ref old) (table.copy_key (ref at)) rows
+      | none     -> rows;
+    match table.assign_sparing (kept_for (ref promises)) (
+      table.copy_key (ref at)
+    ) (ref base) by.process now moved with
+      | full same ->
+        no_room (registry (names := same, servers := servers, promises := promises))
+      | took (next, granted) -> (
+        let settled := settle (ref held) (ref at) (
+          table.set_device (ref at) from.device next
+        );
+        let first   := granted.first ∨ (idle ∧ told_first (ref held));
+        let arrived := running (
+          id           := id,
+          key          := at,
+          name         := name.copy granted.name,
+          origin       := from.origin,
+          upstream     := to,
+          process_name := process_name,
+          process      := by.process,
+          since        := now,
+        );
+        let live := list.append (cons (arrived, nil)) servers;
+        came (
+          registry (
+            names    := settled,
+            servers  := live,
+            promises := without by.run promises,
+          ),
+          arrival (
+            assigned := assigned (
+              name      := granted.name,
+              first     := first,
+              reclaimed := granted.reclaimed,
+            ),
+            joined  := joined,
+            changed := true,
+          )
+        )
+      )
+  )
+
+let known : option process -> u16 -> ref table -> key -> key / alloc, fail oom :=
+  | none _ _ here -> here
+  | (some by) port rows here -> match table.held_by by port rows with
+    | some found -> found
+    | none       -> here
+
+let on : ref key -> ref running -> bool :=
+  | at it -> table.same_key at it.key
+
+let pledged :
+  option process -> ref (list reservation) -> option reservation / alloc, fail oom :=
+  | none _               -> none
+  | (some mark) promises -> list.look (made_by mark) none promises
+
+let made_by :
+  process -> option reservation -> ref reservation ->
+    option reservation / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | mark none it     -> match table.same_process mark it.mark with
+    | false -> none
+    | true  ->
+      some (
+        reservation (
+          mark    := mark,
+          key     := table.copy_key it.key,
+          first   := it.first,
+          command := "${it.command}",
+        )
+      )
+
+let usable : bool -> ref (list running) -> ref (option reservation) -> bool :=
+  | false servers (some held) -> match list.any (on held.key) servers with
+    | true  -> false
+    | false -> true
+  | _ _ _ -> false
+
+let held_key : ref (option reservation) -> option key / alloc, fail oom :=
+  | some held -> some (table.copy_key held.key)
+  | none      -> none
+
+let told_first : ref (option reservation) -> bool :=
+  | some held -> held.first
+  | none      -> false
+
+let kept_for : ref (list reservation) -> ref key -> bool :=
+  | promises row -> list.any (keeps row) promises
+
+let keeps : ref key -> ref reservation -> bool :=
+  | row it -> table.same_key row it.key
+
+let without :
+  option process -> list reservation -> list reservation / alloc, fail oom :=
+  | none all        -> all
+  | (some mark) all -> list.filter (other_run mark) all
+
+let other_run : process -> ref reservation -> bool :=
+  | mark it -> match table.same_process mark it.mark with
+    | true  -> false
+    | false -> true
+
+let settle : ref (option reservation) -> ref key -> table -> table / alloc, fail oom :=
+  | none _ rows -> rows
+  | (some held) at rows ->
+    drop_unused held.key (table.remember_run at (string.view held.command) rows)
+
+let drop_unused : ref key -> table -> table / alloc, fail oom :=
+  | held rows -> match held.slot with
+    | for_run _ -> (
+      let (left, _) := table.reclaim (table.same_key held) rows;
+      left
+    )
+    | _         -> rows
+
+let {pub} reserve :
+  process -> str -> placement -> u64 -> registry -> promising / alloc, fail oom :=
+  | mark command from now it -> reserve_asking always_present mark command from now it
+
+let {pub} reserve_asking :
+  (ref key -> ref entry -> presence) -> process -> str -> placement -> u64 ->
+    registry -> promising / alloc, fail oom :=
+  | ask mark command from now it ->
+    promise ask mark command (
+      name.base_name (ref from.origin)
+    ) from now it.names it.servers it.promises
+
+let promise :
+  (ref key -> ref entry -> presence) -> process -> str -> name -> placement -> u64 ->
+    table -> list running -> list reservation -> promising / alloc, fail oom :=
+  | ask mark command base from now rows servers promises -> (
+    let here := key (
+      place := place (
+        worktree := from.worktree,
+        branch   := from.branch,
+        dir      := from.dir
+      ),
+      slot := for_run mark,
+    );
+    match row_for_run ask (ref here) (ref base) command (ref rows) (ref servers) (
+      ref promises
+    ) with
+      | some (old, called) ->
+        told (
+          registry (
+            names    := rows,
+            servers  := servers,
+            promises := pledge mark old false command promises,
+          ),
+          reserved (name := called, reclaimed := nil)
+        )
+      | none ->
+        match table.reserve_sparing (kept_for (ref promises)) (
+          table.copy_key (ref here)
+        ) (ref base) command now rows with
+          | full same ->
+            refused (registry (names := same, servers := servers, promises := promises))
+          | took (next, granted) ->
+            told (
+              registry (
+                names    := next,
+                servers  := servers,
+                promises := pledge mark here granted.first command promises,
+              ),
+              reserved (name := granted.name, reclaimed := granted.reclaimed)
+            )
+  )
+
+let pledge :
+  process -> key -> bool -> str -> list reservation ->
+    list reservation / alloc, fail oom :=
+  | mark at first command promises -> (
+    let made := reservation (
+      mark    := mark,
+      key     := at,
+      first   := first,
+      command := "${command}"
+    );
+    let others := without (some mark) promises;
+    list.append (cons (made, nil)) others
+  )
+
+let {pub} sweep_reserved :
+  (process -> bool / e) -> registry -> (registry, list record) / e, alloc, fail oom :=
+  | alive it -> (
+    let (staying, ended) := list.fold (sorted alive) (nil, nil) it.promises;
+    let (rows, dropped) := table.reclaim (made_for (ref ended)) it.names;
+    (
+      registry (names := rows, servers := it.servers, promises := list.reverse staying),
+      dropped
+    )
+  )
+
+let sorted :
+  (process -> bool / e) -> (list reservation, list reservation) -> reservation ->
+    (list reservation, list reservation) / e, alloc, fail oom :=
+  | alive (staying, ended) it -> match alive it.mark with
+    | true  -> (cons (it, staying), ended)
+    | false -> (staying, cons (it, ended))
+
+let made_for : ref (list reservation) -> ref key -> bool :=
+  | ended row -> match row.slot with
+    | for_run _ -> list.any (keeps row) ended
+    | _         -> false
+
+let {pub} down :
+  server_id -> u64 -> registry -> (registry, option stopped) / alloc, fail oom :=
+  | id now it -> (
+    let (found, others) := list.fold (apart id) (none, nil) it.servers;
+    let rest := list.reverse others;
+    match found with
+      | none     -> (
+        registry (names := it.names, servers := rest, promises := it.promises),
+        none
+      )
+      | some was -> (
+        let released := match was.process with
+          | some by -> table.release (ref was.key) by it.names
+          | none    -> it.names;
+        match list.any (on (ref was.key)) (ref rest) with
+          | true  -> (
+            registry (names := released, servers := rest, promises := it.promises),
+            some (stopped (running := was, last := false))
+          )
+          | false -> (
+            registry (
+              names    := table.stop (ref was.key) now released,
+              servers  := rest,
+              promises := it.promises,
+            ),
+            some (stopped (running := was, last := true))
+          )
+      )
+  )
+
+let apart :
+  server_id -> (option running, list running) -> running ->
+    (option running, list running) / alloc, fail oom :=
+  | id (found, others) it -> match same_id id (ref it.id) with
+    | true  -> (some it, others)
+    | false -> (found, cons (it, others))
+
+let {pub} reclaim :
+  (ref key -> bool / e) -> registry -> (registry, list record) / e, alloc, fail oom :=
+  | away it -> reclaimed away it.names it.servers it.promises
+
+let reclaimed :
+  (ref key -> bool / e) -> table -> list running -> list reservation ->
+    (registry, list record) / e, alloc, fail oom :=
+  | away rows servers promises -> (
+    let (left, lost) := table.reclaim (unused away (ref servers) (ref promises)) rows;
+    (registry (names := left, servers := servers, promises := promises), lost)
+  )
+
+let unused :
+  (ref key -> bool / e) -> ref (list running) -> ref (list reservation) -> ref key ->
+    bool / e :=
+  | away servers promises row -> match in_use servers promises row with
+    | true  -> false
+    | false -> away row
+
+let in_use : ref (list running) -> ref (list reservation) -> ref key -> bool :=
+  | servers promises row -> list.any (on row) servers ∨ kept_for promises row
+
+let free_row_here :
+  (ref key -> ref entry -> presence) -> ref key -> ref name -> ref table ->
+    ref (list running) -> ref (list reservation) -> option key / alloc, fail oom :=
+  | ask at base rows servers promises -> (
+    let free := unused_row base servers promises;
+    match latest (both free (in_place at.place)) rows with
+      | some (here, _) -> some here
+      | none -> (
+        let left := both free (left_behind ask at.place);
+        match latest (both left (in_slot at.slot)) rows with
+          | some (old, _) -> some old
+          | none -> match latest left rows with
+            | some (old, _) -> some old
+            | none          -> none
+      )
+  )
+
+let row_for_run :
+  (ref key -> ref entry -> presence) -> ref key -> ref name -> str -> ref table ->
+    ref (list running) -> ref (list reservation) ->
+    option (key, name) / alloc, fail oom :=
+  | ask at base command rows servers promises -> (
+    let id   := devcmd.identity command;
+    let free := unused_row base servers promises;
+    match latest (both (both free (in_place at.place)) (ran (ref id))) rows with
+      | some here -> some here
+      | none -> (
+        let left := both free (left_behind ask at.place);
+        match latest (both left (ran (ref id))) rows with
+          | some old -> some old
+          | none     -> latest left rows
+      )
+  )
+
+let unused_row :
+  ref name -> ref (list running) -> ref (list reservation) -> ref record -> bool :=
+  | base servers promises row ->
+    match (name.same base row.entry.base, in_use servers promises row.key) with
+      | (true, false) -> true
+      | _             -> false
+
+let in_place : ref place -> ref record -> bool :=
+  | here row -> table.same_place here row.key.place
+
+let left_behind :
+  (ref key -> ref entry -> presence) -> ref place -> ref record -> bool :=
+  | ask here row -> match table.same_place here row.key.place with
+    | true  -> false
+    | false -> match ask row.key row.entry with
+      | gone -> true
+      | _    -> false
+
+let in_slot : ref table.slot -> ref record -> bool :=
+  | wanted row -> table.same_slot wanted row.key.slot
+
+let ran : ref (list string) -> ref record -> bool / alloc, fail oom :=
+  | id row -> match ref row.entry.run_command with
+    | some last -> name.same_labels (ref (devcmd.identity (string.view last))) id
+    | none      -> false
+
+let both :
+  (ref record -> bool / e) -> (ref record -> bool / e) -> ref record -> bool / e :=
+  | one other row -> one row ∧ other row
+
+let latest :
+  (ref record -> bool / e) -> ref table -> option (key, name) / e, alloc, fail oom :=
+  | wanted rows -> match table.look_kept (newer wanted) none rows with
+    | some (_, at, called) -> some (at, called)
+    | none                 -> none
+
+let newer :
+  (ref record -> bool / e) -> option (u64, key, name) -> ref record ->
+    option (u64, key, name) / e, alloc, fail oom :=
+  | wanted best row -> match wanted row with
+    | false -> best
+    | true  -> match best with
+      | some (used, at, called) when row.entry.last_used < used ->
+        some (used, at, called)
+      | _ ->
+        some (row.entry.last_used, table.copy_key row.key, name.copy row.entry.name)

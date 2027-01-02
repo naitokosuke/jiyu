@@ -140,6 +140,9 @@ let copy_device : ref (option u64) -> option u64 :=
   | some device -> some (u64 device)
   | none        -> none
 
+let {pub} has : ref key -> ref table -> bool :=
+  | at it -> list.any (keyed at) it.rows
+
 let keyed : ref key -> ref record -> bool :=
   | at it -> same_key at it.key
 
@@ -168,7 +171,7 @@ let {pub} same_process : process -> ref process -> bool :=
 let {pub} same_key : ref key -> ref key -> bool :=
   | one other -> same_slot one.slot other.slot ∧ same_place one.place other.place
 
-let same_slot : ref slot -> ref slot -> bool :=
+let {pub} same_slot : ref slot -> ref slot -> bool :=
   | (on_port one) (on_port other) -> decide_bool (u16 one = u16 other)
   | (nth     one) (nth     other) -> decide_bool (u32 one = u32 other)
   | (for_run one) (for_run other) -> same_process (held one) other
@@ -177,7 +180,7 @@ let same_slot : ref slot -> ref slot -> bool :=
 let held : ref process -> process :=
   | it -> process (pid := it.pid, started_at := it.started_at)
 
-let same_place : ref place -> ref place -> bool :=
+let {pub} same_place : ref place -> ref place -> bool :=
   | one other ->
     decide_bool (string.view one.dir = string.view other.dir)
       ∧ same_text one.branch other.branch

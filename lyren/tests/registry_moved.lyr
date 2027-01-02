@@ -1,0 +1,335 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(checkout, git, host),
+  core.registry.(
+    always_present, arriving, behind, came, create, down, gone, no_room, presence,
+    present, promising, reclaim, refused, registry, reservation, reserve_asking,
+    running, sweep_reserved, told, unreachable, up_asking
+  ),
+  core.server.(http, placement, server_id, upstream),
+  core.table,
+  core.table.(entry, from_records, key, process, record),
+  core.tld.(localhost),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  option,
+  testing.(expect, it, suite),
+  text,
+)
+
+let main :=
+  | () -> with suite
+    with it "keeps the URL of a worktree that moved"
+      expect (
+        said (one_stopped old_gone |> went old_gone 2 5174 (moved "/work/shop") 3)
+      ) "main.shop.localhost first changed; last; main.shop.localhost changed"
+      expect (
+        rows (one_stopped old_gone |> went old_gone 2 5174 (moved "/work/shop") 3)
+      ) "main.shop.localhost running by 2"
+    with it "moves each row a move left behind to the server on its port"
+      expect (
+        said (
+          (
+            begin ()
+              |> go 1 5173 "/src/shop" 1
+              |> go 2 3000 "/src/shop" 2
+              |> stop 1 5173 3
+              |> stop 2 3000 3
+              |> quiet
+          )
+            |> went old_gone 3 3000 (moved "/work/shop") 4
+            |> went old_gone 4 5173 (moved "/work/shop") 5
+        )
+      ) "main-2.shop.localhost changed; main.shop.localhost changed"
+    with it "takes over no row of a place that is only unreachable or still there"
+      expect (
+        said (
+          one_stopped old_unreachable
+            |> went old_unreachable 2 5174 (moved "/work/shop") 3
+        )
+      ) "main.shop.localhost first changed; last; main-2.shop.localhost first changed"
+      expect (
+        said (
+          one_stopped always_present
+            |> went always_present 2 5174 (moved "/work/shop") 3
+        )
+      ) "main.shop.localhost first changed; last; main-2.shop.localhost first changed"
+    with it "makes a name beside a row here that no command is recorded for"
+      expect (
+        said (
+          (one_stopped old_gone |> quiet)
+            |> promised old_gone 3 "pnpm dev" (shop "main" "/src/shop") 3
+        )
+      ) "told main-2.shop.localhost"
+    with it "tells a run in a worktree that moved the URL it had"
+      expect (
+        said (
+          (
+            begin ()
+              |> hold 1 "pnpm dev" "/src/shop" 1
+              |> go_under 2 5173 1 "/src/shop" 2
+              |> stop 2 5173 3
+              |> quiet
+          )
+            |> promised old_gone 4 "pnpm dev" (moved "/work/shop") 4
+            |> arrived old_gone (some (run 5)) (some (run 4)) 5 5174 (
+              moved "/work/shop"
+            ) 5
+        )
+      ) "told main.shop.localhost; main.shop.localhost changed"
+      expect (
+        said (
+          (
+            begin ()
+              |> hold 1 "pnpm dev" "/src/shop" 1
+              |> go_under 2 5173 1 "/src/shop" 2
+              |> stop 2 5173 3
+              |> quiet
+          ) |> promised old_unreachable 4 "pnpm dev" (moved "/work/shop") 4
+        )
+      ) "told main-2.shop.localhost"
+    with it "lets a run take a row left behind where no command was recorded"
+      expect (
+        rows (
+          one_stopped old_gone |> promised old_gone 3 "pnpm dev" (moved "/work/shop") 3
+        )
+      ) "main.shop.localhost stopped"
+      expect (
+        said (
+          one_stopped old_gone |> promised old_gone 3 "pnpm dev" (moved "/work/shop") 3
+        )
+      ) "main.shop.localhost first changed; last; told main.shop.localhost"
+    with it "keeps a row a move left behind while it is promised to a run"
+      expect (
+        cleared (
+          one_stopped old_gone |> promised old_gone 3 "pnpm dev" (moved "/work/shop") 3
+        )
+      ) "left main.shop.localhost stopped"
+      expect (cleared (one_stopped old_gone)) "left , took main.shop.localhost"
+      expect (
+        said (
+          (
+            one_stopped old_gone
+              |> promised old_gone 3 "pnpm dev" (moved "/work/shop") 3
+              |> quiet
+          ) |> arrived old_gone (some (run 4)) (some (run 3)) 4 5174 (
+            moved "/work/shop"
+          ) 4
+        )
+      ) "main.shop.localhost changed"
+    with it "does not give another command a kept row in a place that is still there"
+      expect (
+        said (
+          begin ()
+            |> went old_gone 1 8001 (moved "/work/shop") 1
+            |> stop 1 8001 2
+            |> promised old_gone 2 "pnpm dev" (moved "/work/shop") 3
+        )
+      ) "main.shop.localhost first changed; last; told main-2.shop.localhost"
+
+let one_stopped :
+  (ref key -> ref entry -> presence) -> (registry, string) / alloc, fail oom :=
+  | ask ->
+    begin ()
+      |> went ask 1 5173 (shop "main" "/src/shop") 1
+      |> stop 1 5173 2
+
+let went :
+  (ref key -> ref entry -> presence) -> u32 -> u16 -> placement -> u64 ->
+    (registry, string) -> (registry, string) / alloc, fail oom :=
+  | ask pid port from now so_far ->
+    arrived ask (some (run pid)) none pid port from now so_far
+
+let old_gone : ref key -> ref entry -> presence :=
+  | at _ -> match in_old_place at with
+    | true  -> gone
+    | false -> present
+
+let old_unreachable : ref key -> ref entry -> presence :=
+  | at _ -> match in_old_place at with
+    | true  -> unreachable
+    | false -> present
+
+let in_old_place : ref key -> bool :=
+  | at -> match ref at.place.worktree with
+    | some root when string.view root = "/src/shop" -> true
+    | _                                             -> false
+
+let cleared : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> (
+    let (left, taken) := reclaim in_old_place it;
+    "left ${rows (left, "")}${list.fold lost "" taken}"
+  )
+
+let quiet : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (it, "")
+
+let begin : () -> (registry, string) / alloc, fail oom :=
+  | () -> (create (table.empty ()), "")
+
+let sized : u32 -> (registry, string) / alloc, fail oom :=
+  | rows -> (create (table.create rows), "")
+
+let restarted : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (create (from_records 500 (table.records (ref it.names))), "")
+
+let go :
+  u32 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port dir now so_far ->
+    arrived always_present (some (run pid)) none pid port (shop "main" dir) now so_far
+
+let go_as :
+  u32 -> u64 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid started port branch now so_far ->
+    arrived always_present (
+      some (process (pid := pid, started_at := started))
+    ) none pid port (shop branch "/src/shop") now so_far
+
+let go_under :
+  u32 -> u16 -> u32 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port mark dir now so_far ->
+    arrived always_present (some (run pid)) (some (run mark)) pid port (
+      shop "main" dir
+    ) now so_far
+
+let arrived :
+  (ref key -> ref entry -> presence) -> option process -> option process -> u32 ->
+    u16 -> placement -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | ask by mark pid port from now (it, log) ->
+    heard log (
+      up_asking ask (
+        server_id (pid := pid, port := port)
+      ) (behind (run := mark, process := by)) from (
+        upstream (host := v4 0x7f000001, port := port, scheme := http)
+      ) "node" now it
+    )
+
+let heard : string -> arriving -> (registry, string) / alloc, fail oom :=
+  | log (no_room it)     -> (it, noted log "no room")
+  | log (came (it, how)) -> (
+    let entry :=
+      "${host localhost how.assigned.name}${flag " first" how.assigned.first}${flag " joined" how.joined}${flag " changed" how.changed}${list.fold lost "" how.assigned.reclaimed}";
+    (it, noted log entry)
+  )
+
+let hold :
+  u32 -> str -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | mark command dir now so_far ->
+    promised always_present mark command (shop "main" dir) now so_far
+
+let promised :
+  (ref key -> ref entry -> presence) -> u32 -> str -> placement -> u64 ->
+    (registry, string) -> (registry, string) / alloc, fail oom :=
+  | ask mark command from now (it, log) ->
+    match reserve_asking ask (run mark) command from now it with
+      | refused same -> (same, noted log "refused")
+      | told (next, given) -> (
+        next,
+        noted
+          log "told ${host localhost given.name}${list.fold lost "" given.reclaimed}"
+      )
+
+let stop :
+  u32 -> u16 -> u64 -> (registry, string) -> (registry, string) / alloc, fail oom :=
+  | pid port now (it, log) ->
+    match down (server_id (pid := pid, port := port)) now it with
+      | (next, none)     -> (next, noted log "not running")
+      | (next, some was) -> (next, noted log (lastness was.last))
+
+let lastness : bool -> string / alloc, fail oom :=
+  | true  -> "last"
+  | false -> "not last"
+
+let run : u32 -> process :=
+  | pid -> process (pid := pid, started_at := u64 pid)
+
+let shop : str -> str -> placement / alloc, fail oom :=
+  | branch dir -> placed "/src/shop" branch dir
+
+let moved : str -> placement / alloc, fail oom :=
+  | dir -> placed "/work/shop" "main" dir
+
+let placed : str -> str -> str -> placement / alloc, fail oom :=
+  | root branch dir ->
+    placement (
+      worktree := some "${root}",
+      branch   := some "${branch}",
+      dir      := "${dir}",
+      origin   := git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := below root dir,
+        )
+      ),
+      device := none,
+    )
+
+let below : str -> str -> option string / alloc, fail oom :=
+  | root dir ->
+    match text.drop_start root dir |> option.and_then (text.drop_start "/") with
+      | some rest -> some "${rest}"
+      | none      -> none
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
+
+let flag : str -> bool -> str :=
+  | shown true -> shown
+  | _ false    -> ""
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let said : (registry, string) -> string :=
+  | (_, log) -> log
+
+let rows : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> table.look line "" (ref it.names)
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${host localhost it.entry.name} ${state it.entry.running}${list.look holder "" it.entry.processes}${ran it.entry.run_command}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let pledges : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look pledge "" it.promises
+
+let pledge : string -> ref reservation -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.mark.pid}"
+
+let live : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look server "" it.servers
+
+let server : string -> ref running -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.id.pid}:${it.id.port} ${host localhost it.name}"

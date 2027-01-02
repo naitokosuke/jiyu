@@ -1,0 +1,294 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.name.(checkout, git, host),
+  core.registry.(
+    always_present, arriving, behind, came, create, down, gone, no_room, presence,
+    present, promising, reclaim, refused, registry, reservation, reserve_asking,
+    running, sweep_reserved, told, unreachable, up_asking
+  ),
+  core.server.(http, placement, server_id, upstream),
+  core.table,
+  core.table.(entry, from_records, key, process, record),
+  core.tld.(localhost),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  option,
+  testing.(expect, it, suite),
+  text,
+)
+
+let main :=
+  | () -> with suite
+    with it "makes room in a full table without the row promised to a run"
+      expect (said (crowded ())) "told r0.main.shop.localhost"
+      expect (
+        said (
+          crowded ()
+            |> go 9 7000 "/src/shop/other" 101
+            |> hold 3 "vite" "/src/shop/elsewhere" 102
+            |> go_under 2 5999 2 "/src/shop/r0" 103
+        )
+      ) "told r0.main.shop.localhost; other.main.shop.localhost first changed, took r1.main.shop.localhost; told elsewhere.main.shop.localhost, took r2.main.shop.localhost; r0.main.shop.localhost changed"
+    with it "has no room in a full table of running and promised rows"
+      expect (
+        said (
+          (
+            crowded ()
+              |> go 101 5001 "/src/shop/r1" 200
+              |> go 102 5002 "/src/shop/r2" 200
+              |> quiet
+          )
+            |> go 9 7000 "/src/shop/other" 201
+            |> hold 3 "vite" "/src/shop/elsewhere" 202
+        )
+      ) "no room; refused"
+      expect (
+        pledges (
+          crowded ()
+            |> go 101 5001 "/src/shop/r1" 200
+            |> go 102 5002 "/src/shop/r2" 200
+            |> go 9 7000 "/src/shop/other" 201
+            |> hold 3 "vite" "/src/shop/elsewhere" 202
+        )
+      ) "2"
+    with it "does not hand a promised name to another run when the table is full"
+      expect (
+        said (
+          sized 3
+            |> hold 1 "pnpm dev" "/src/shop" 1
+            |> go 101 3000 "/src/shop/a1" 2
+            |> go 102 3000 "/src/shop/a2" 2
+            |> hold 2 "pnpm storybook" "/src/shop" 3
+        )
+      ) "told main.shop.localhost; a1.main.shop.localhost first changed; a2.main.shop.localhost first changed; refused"
+    with it "does not promise another run the row a run that moved left"
+      expect (
+        said (
+          begin ()
+            |> hold 1 "pnpm dev" "/src/shop" 1
+            |> hold 1 "pnpm dev" "/src/shop/web" 2
+            |> hold 2 "pnpm dev" "/src/shop" 3
+            |> hold 1 "pnpm dev" "/src/shop" 4
+        )
+      ) "told main.shop.localhost; told web.main.shop.localhost; told main-2.shop.localhost; told main.shop.localhost"
+      expect (
+        pledges (
+          begin ()
+            |> hold 1 "pnpm dev" "/src/shop" 1
+            |> hold 1 "pnpm dev" "/src/shop/web" 2
+            |> hold 2 "pnpm dev" "/src/shop" 3
+            |> hold 1 "pnpm dev" "/src/shop" 4
+        )
+      ) "2; 1"
+    with it "keeps a run's promise when its server finds no room"
+      expect (
+        said (
+          sized 2
+            |> hold 1 "pnpm dev" "/src/shop" 1
+            |> go_under 2 5174 1 "/src/shop" 2
+            |> stop 2 5174 3
+            |> quiet
+            |> hold 3 "pnpm dev" "/src/shop" 4
+            |> go 4 5174 "/src/shop" 5
+            |> go 6 6000 "/src/shop/x" 5
+            |> go_under 5 5175 3 "/src/shop" 6
+        )
+      ) "told main.shop.localhost; main.shop.localhost changed; x.main.shop.localhost first changed; no room"
+      expect (
+        pledges (
+          sized 2
+            |> hold 1 "pnpm dev" "/src/shop" 1
+            |> go_under 2 5174 1 "/src/shop" 2
+            |> stop 2 5174 3
+            |> hold 3 "pnpm dev" "/src/shop" 4
+            |> go 4 5174 "/src/shop" 5
+            |> go 6 6000 "/src/shop/x" 5
+            |> go_under 5 5175 3 "/src/shop" 6
+        )
+      ) "3"
+
+let crowded : () -> (registry, string) / alloc, fail oom :=
+  | () -> (
+    sized 3
+      |> hold 1 "pnpm dev" "/src/shop/r0" 0
+      |> go_under 1 5000 1 "/src/shop/r0" 0
+      |> stop 1 5000 0
+      |> go 101 5001 "/src/shop/r1" 1
+      |> stop 101 5001 1
+      |> go 102 5002 "/src/shop/r2" 2
+      |> stop 102 5002 2
+      |> quiet
+  ) |> hold 2 "pnpm dev" "/src/shop/r0" 100
+
+let quiet : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (it, "")
+
+let begin : () -> (registry, string) / alloc, fail oom :=
+  | () -> (create (table.empty ()), "")
+
+let sized : u32 -> (registry, string) / alloc, fail oom :=
+  | rows -> (create (table.create rows), "")
+
+let restarted : (registry, string) -> (registry, string) / alloc, fail oom :=
+  | (it, _) -> (create (from_records 500 (table.records (ref it.names))), "")
+
+let go :
+  u32 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port dir now so_far ->
+    arrived always_present (some (run pid)) none pid port (shop "main" dir) now so_far
+
+let go_as :
+  u32 -> u64 -> u16 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid started port branch now so_far ->
+    arrived always_present (
+      some (process (pid := pid, started_at := started))
+    ) none pid port (shop branch "/src/shop") now so_far
+
+let go_under :
+  u32 -> u16 -> u32 -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | pid port mark dir now so_far ->
+    arrived always_present (some (run pid)) (some (run mark)) pid port (
+      shop "main" dir
+    ) now so_far
+
+let arrived :
+  (ref key -> ref entry -> presence) -> option process -> option process -> u32 ->
+    u16 -> placement -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | ask by mark pid port from now (it, log) ->
+    heard log (
+      up_asking ask (
+        server_id (pid := pid, port := port)
+      ) (behind (run := mark, process := by)) from (
+        upstream (host := v4 0x7f000001, port := port, scheme := http)
+      ) "node" now it
+    )
+
+let heard : string -> arriving -> (registry, string) / alloc, fail oom :=
+  | log (no_room it)     -> (it, noted log "no room")
+  | log (came (it, how)) -> (
+    let entry :=
+      "${host localhost how.assigned.name}${flag " first" how.assigned.first}${flag " joined" how.joined}${flag " changed" how.changed}${list.fold lost "" how.assigned.reclaimed}";
+    (it, noted log entry)
+  )
+
+let hold :
+  u32 -> str -> str -> u64 -> (registry, string) ->
+    (registry, string) / alloc, fail oom :=
+  | mark command dir now so_far ->
+    promised always_present mark command (shop "main" dir) now so_far
+
+let promised :
+  (ref key -> ref entry -> presence) -> u32 -> str -> placement -> u64 ->
+    (registry, string) -> (registry, string) / alloc, fail oom :=
+  | ask mark command from now (it, log) ->
+    match reserve_asking ask (run mark) command from now it with
+      | refused same -> (same, noted log "refused")
+      | told (next, given) -> (
+        next,
+        noted
+          log "told ${host localhost given.name}${list.fold lost "" given.reclaimed}"
+      )
+
+let stop :
+  u32 -> u16 -> u64 -> (registry, string) -> (registry, string) / alloc, fail oom :=
+  | pid port now (it, log) ->
+    match down (server_id (pid := pid, port := port)) now it with
+      | (next, none)     -> (next, noted log "not running")
+      | (next, some was) -> (next, noted log (lastness was.last))
+
+let lastness : bool -> string / alloc, fail oom :=
+  | true  -> "last"
+  | false -> "not last"
+
+let run : u32 -> process :=
+  | pid -> process (pid := pid, started_at := u64 pid)
+
+let shop : str -> str -> placement / alloc, fail oom :=
+  | branch dir -> placed "/src/shop" branch dir
+
+let moved : str -> placement / alloc, fail oom :=
+  | dir -> placed "/work/shop" "main" dir
+
+let placed : str -> str -> str -> placement / alloc, fail oom :=
+  | root branch dir ->
+    placement (
+      worktree := some "${root}",
+      branch   := some "${branch}",
+      dir      := "${dir}",
+      origin   := git (
+        checkout (
+          repo         := "shop",
+          branch       := some "${branch}",
+          worktree_dir := "shop",
+          subdir       := below root dir,
+        )
+      ),
+      device := none,
+    )
+
+let below : str -> str -> option string / alloc, fail oom :=
+  | root dir ->
+    match text.drop_start root dir |> option.and_then (text.drop_start "/") with
+      | some rest -> some "${rest}"
+      | none      -> none
+
+let noted : string -> string -> string / alloc, fail oom :=
+  | "" entry  -> entry
+  | log entry -> "${log}; ${entry}"
+
+let flag : str -> bool -> str :=
+  | shown true -> shown
+  | _ false    -> ""
+
+let lost : string -> record -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}, took ${host localhost it.entry.name}"
+
+let said : (registry, string) -> string :=
+  | (_, log) -> log
+
+let rows : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> table.look line "" (ref it.names)
+
+let line : string -> ref record -> string / alloc, fail oom :=
+  | so_far it ->
+    noted
+      so_far
+      "${host localhost it.entry.name} ${state it.entry.running}${list.look holder "" it.entry.processes}${ran it.entry.run_command}"
+
+let state : bool -> str :=
+  | true  -> "running"
+  | false -> "stopped"
+
+let holder : string -> ref process -> string / alloc, fail oom :=
+  | so_far it -> "${so_far} by ${it.pid}"
+
+let ran : ref (option string) -> string / alloc, fail oom :=
+  | some command -> " ran ${command}"
+  | none         -> ""
+
+let pledges : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look pledge "" it.promises
+
+let pledge : string -> ref reservation -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.mark.pid}"
+
+let live : (registry, string) -> string / alloc, fail oom :=
+  | (it, _) -> list.look server "" it.servers
+
+let server : string -> ref running -> string / alloc, fail oom :=
+  | so_far it -> noted so_far "${it.id.pid}:${it.id.port} ${host localhost it.name}"
