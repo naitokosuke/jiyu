@@ -27,6 +27,7 @@ let steps := [
   task (name := "judge",           action := test "tests/judge.lyr"),
   task (name := "devcmd",          action := test "tests/devcmd.lyr"),
   task (name := "table",           action := test "tests/table.lyr"),
+  task (name := "view",            action := test "tests/view.lyr"),
   task (name := "table_held",      action := test "tests/table_held.lyr"),
   task (name := "table_records",   action := test "tests/table_records.lyr"),
   task (name := "devcmd_identity", action := test "tests/devcmd_identity.lyr"),

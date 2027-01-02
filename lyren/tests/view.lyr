@@ -1,0 +1,137 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.health,
+  core.view.(
+    health_of, health_status, host_of, no_standard_ports, place, root, roots,
+    running_server, servers, status_of, stopped_name, table_full, why_not
+  ),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "says why no name could be held for a run"
+      expect "${why_not no_standard_ports}" "jiyu does not have ports 80 and 443"
+      expect
+        "${why_not table_full}"
+        "every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row"
+    with it "takes the worktree for the root of a place and the directory outside git"
+      expect (root (at (some "/src/shop") "/src/shop/apps/api")) "/src/shop"
+      expect (root (at none "/tmp/site")) "/tmp/site"
+      expect (text.join " " (roots (listing ()))) "/src/shop /tmp/site /src/blog"
+    with it "reads the host out of a url"
+      expect "${host_of "https://main.shop.localhost"}" "main.shop.localhost"
+      expect "${host_of "main.shop.localhost"}" "main.shop.localhost"
+    with it "finds the row of a part by its name"
+      expect (
+        row health.trust (listing ())
+      ) "trust: not trusted, fix with jiyu trust, lost"
+      expect (row health.autostart (listing ())) "start at login: ok"
+      expect (row health.network   (listing ())) "no row"
+    with it "writes a status as the row it is sent as"
+      expect (
+        sent health.standard_ports (health.failing "port 443 is taken") false
+      ) "standard ports: port 443 is taken, fix with jiyu doctor --fix"
+      expect (
+        sent health.standard_ports (health.failing "port 443 is taken") true
+      ) "standard ports: port 443 is taken, declined"
+      expect (sent health.trust health.working true) "trust: ok, declined"
+
+let at : option string -> string -> place :=
+  | worktree dir ->
+    place (worktree := worktree, repo := none, branch := none, dir := dir)
+
+let running_at : place -> running_server / alloc, fail oom :=
+  | where ->
+    running_server (
+      url             := "https://main.shop.localhost",
+      collides_with   := none,
+      branch_now      := none,
+      rejected        := none,
+      refused_upgrade := none,
+      network_url     := none,
+      place           := where,
+      pid             := 1,
+      pids            := nil,
+      port            := 5173,
+      process_name    := "node",
+    )
+
+let stopped_at : place -> stopped_name / alloc, fail oom :=
+  | where ->
+    stopped_name (url := "https://main.blog.localhost", place := where, last_used := 1)
+
+let listing : () -> servers / alloc, fail oom :=
+  | () ->
+    servers (
+      running := cons (
+        running_at (at (some "/src/shop") "/src/shop/apps/api"),
+        cons (running_at (at none "/tmp/site"), nil)
+      ),
+      stopped    := cons (stopped_at (at (some "/src/blog") "/src/blog"), nil),
+      excluded   := nil,
+      health     := cons (broken (), cons (fine (), nil)),
+      reserved   := nil,
+      reapprove  := nil,
+      unapproved := nil,
+      network    := none,
+    )
+
+let broken : () -> health_status / alloc, fail oom :=
+  | () ->
+    health_status (
+      item     := "trust",
+      ok       := false,
+      cause    := some "not trusted",
+      fix      := some "jiyu trust",
+      declined := false,
+      lost     := true,
+    )
+
+let fine : () -> health_status / alloc, fail oom :=
+  | () ->
+    health_status (
+      item     := "start at login",
+      ok       := true,
+      cause    := none,
+      fix      := none,
+      declined := false,
+      lost     := false,
+    )
+
+let row : health.item -> servers -> string / alloc, fail oom :=
+  | wanted it -> match health_of wanted it with
+    | some found -> written found
+    | none       -> "no row"
+
+let sent : health.item -> health.check -> bool -> string / alloc, fail oom :=
+  | part found declined ->
+    written (status_of (health.status_of part false declined found))
+
+let written : health_status -> string / alloc, fail oom :=
+  | it -> "${it.item}: ${state it}${mended it}${flags it}"
+
+let state : ref health_status -> string / alloc, fail oom :=
+  | it -> match (it.ok, ref it.cause) with
+    | (true, none)        -> "ok"
+    | (false, some cause) -> "${cause}"
+    | _                   -> "inconsistent"
+
+let mended : ref health_status -> string / alloc, fail oom :=
+  | it -> match ref it.fix with
+    | some command -> ", fix with ${command}"
+    | none         -> ""
+
+let flags : ref health_status -> str :=
+  | it -> match (it.declined, it.lost) with
+    | (false, false) -> ""
+    | (true,  false) -> ", declined"
+    | (false, true)  -> ", lost"
+    | (true,  true)  -> ", declined, lost"

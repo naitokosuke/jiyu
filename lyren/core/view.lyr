@@ -1,0 +1,213 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.health
+let env.package.table
+let env.std.(list, list.(cons, list, nil), text)
+
+let {pub} reserved := (
+  url  : string,
+  host : string,
+)
+
+let {pub} not_reserved := (
+  | no_standard_ports
+  | table_full
+)
+
+let {pub} why_not : not_reserved -> str :=
+  | no_standard_ports -> "jiyu does not have ports 80 and 443"
+  | table_full        -> table.full_reason
+
+let {pub} choice_change := (
+  items    : list health.item,
+  declined : bool,
+)
+
+let {pub} reclaim := (
+  | place_gone
+  | over_the_limit
+)
+
+let {pub} event := (
+  | assigned  (string, bool)
+  | stopped   string
+  | reclaimed (string, option reclaim)
+  | problem   (string, string)
+  | recovered string
+)
+
+let {pub} address_change := (
+  from : list string,
+  at   : u64,
+)
+
+let {pub} network := (
+  addresses : list string,
+  changed   : option address_change,
+)
+
+let {pub} reapproval := (
+  root : string,
+  file : string,
+)
+
+let {pub} holder := (
+  pid          : u32,
+  process_name : string,
+)
+
+let {pub} standing := (
+  | held
+  | taken (option holder)
+  | free
+  | lost  string
+)
+
+let {pub} reserved_port := (
+  port     : u16,
+  project  : string,
+  standing : standing,
+)
+
+let {pub} health_status := (
+  item     : string,
+  ok       : bool,
+  cause    : option string,
+  fix      : option string,
+  declined : bool,
+  lost     : bool,
+)
+
+let {pub} place := (
+  worktree : option string,
+  repo     : option string,
+  branch   : option string,
+  dir      : string,
+)
+
+let {pub} root : ref place -> string / alloc, fail oom :=
+  | it -> match ref it.worktree with
+    | some worktree -> "${worktree}"
+    | none          -> "${it.dir}"
+
+let {pub} branch_now := (
+  | on_branch string
+  | detached
+)
+
+let {pub} host_check := (
+  framework : string,
+  file      : string,
+  diff      : string,
+)
+
+let {pub} upgrade_refused := (status : u16,)
+
+let {pub} running_server  := (
+  url             : string,
+  collides_with   : option string,
+  branch_now      : option branch_now,
+  rejected        : option host_check,
+  refused_upgrade : option upgrade_refused,
+  network_url     : option string,
+  place           : place,
+  pid             : u32,
+  pids            : list u32,
+  port            : u16,
+  process_name    : string,
+)
+
+let {pub} stopped_name := (
+  url       : string,
+  place     : place,
+  last_used : u64,
+)
+
+let {pub} host_of : str -> str :=
+  | url -> match text.drop_start "https://" url with
+    | some host -> host
+    | none      -> url
+
+let {pub} whose := (
+  | user
+  | jiyu
+  | system
+)
+
+let {pub} excluded_server := (
+  pid          : u32,
+  port         : u16,
+  process_name : string,
+  reason       : string,
+  whose        : whose,
+)
+
+let {pub} servers := (
+  running    : list running_server,
+  stopped    : list stopped_name,
+  excluded   : list excluded_server,
+  health     : list health_status,
+  reserved   : list reserved_port,
+  reapprove  : list reapproval,
+  unapproved : list reapproval,
+  network    : option network,
+)
+
+let {pub} roots : ref servers -> list string / alloc, fail oom :=
+  | it -> (
+    let running := list.look running_root nil it.running;
+    list.reverse (list.look stopped_root running it.stopped)
+  )
+
+let running_root : list string -> ref running_server -> list string / alloc, fail oom :=
+  | so_far it -> cons (root it.place, so_far)
+
+let stopped_root : list string -> ref stopped_name -> list string / alloc, fail oom :=
+  | so_far it -> cons (root it.place, so_far)
+
+let {pub} health_of :
+  health.item -> ref servers -> option health_status / alloc, fail oom :=
+  | wanted it -> list.look (status_named (health.name wanted)) none it.health
+
+let status_named :
+  str -> option health_status -> ref health_status ->
+    option health_status / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | wanted none it when string.view it.item = wanted ->
+    some (
+      health_status (
+        item     := "${it.item}",
+        ok       := it.ok,
+        cause    := copy_text it.cause,
+        fix      := copy_text it.fix,
+        declined := it.declined,
+        lost     := it.lost,
+      )
+    )
+  | _ none _ -> none
+
+let copy_text : ref (option string) -> option string / alloc, fail oom :=
+  | some written -> some "${written}"
+  | none         -> none
+
+let {pub} status_of : ref health.status -> health_status / alloc, fail oom :=
+  | it ->
+    health_status (
+      item     := "${health.name (health.held (ref it.item))}",
+      ok       := it.ok,
+      cause    := copy_text it.cause,
+      fix      := remedy_text (health.remedy it),
+      declined := it.declined,
+      lost     := it.lost,
+    )
+
+let remedy_text : option str -> option string / alloc, fail oom :=
+  | some command -> some "${command}"
+  | none         -> none
