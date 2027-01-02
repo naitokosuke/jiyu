@@ -1,0 +1,35 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  text.(str, string),
+)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(list),
+  set,
+  set.(set),
+)
+
+let {pub} unknown := (keys : set string,)
+
+let {pub} empty : () -> unknown :=
+  | () -> unknown (keys := set.empty (),)
+
+let {pub} noted : ref (list string) -> str -> unknown -> unknown / alloc, fail oom :=
+  | claimed key it -> match list.any (is key) claimed with
+    | true  -> it
+    | false -> unknown (keys := set.insert by_text "${key}" it.keys,)
+
+let {pub} is_empty : ref unknown -> bool :=
+  | it -> decide_bool (set.size it.keys = 0)
+
+let {pub} look : (b -> ref string -> b / e) -> b -> ref unknown -> b / e :=
+  | step start it -> set.look step start it.keys
+
+let is : str -> ref string -> bool :=
+  | key field -> decide_bool (string.view field = key)
+
+let by_text := texts |> by (| (key : ref string) -> string.view key)

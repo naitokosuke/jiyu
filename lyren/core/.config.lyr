@@ -1,17 +1,19 @@
 let env.std.build.(lib, package)
 
-let ignore := lib (name := "ignore")
+let ignore  := lib (name := "ignore")
 
-let label  := lib (name := "label")
+let label   := lib (name := "label")
 
-let tld    := lib (name := "tld")
+let tld     := lib (name := "tld")
 
-let name   := lib (name := "name",   deps := [label, tld])
+let name    := lib (name := "name",   deps := [label, tld])
 
-let server := lib (name := "server", deps := [name])
+let server  := lib (name := "server", deps := [name])
 
-let routes := lib (name := "routes", deps := [server])
+let routes  := lib (name := "routes", deps := [server])
 
-let ports  := lib (name := "ports")
+let ports   := lib (name := "ports")
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports],)
+let unknown := lib (name := "unknown")
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown],)

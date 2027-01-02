@@ -1,0 +1,42 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  text.(str, string),
+)
+let env.deps.core.unknown.(empty, is_empty, look, noted, unknown)
+let env.std.(list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "keeps a key no field claimed by name"
+      expect (kept (read "port" "lan")) "lan"
+      expect "${is_empty (read "port" "lan")}" "false"
+    with it "keeps nothing of a table whose keys are all claimed"
+      expect (kept (read "port" "tld")) ""
+      expect "${is_empty (read "tld" "port")}" "true"
+      expect "${is_empty (empty ())}" "true"
+    with it "keeps each key once and in order"
+      expect (
+        kept (
+          read "zone" "lan"
+            |> noted (fields ()) "lan"
+            |> noted (fields ()) "api"
+        )
+      ) "api lan zone"
+
+let fields : () -> list string / alloc, fail oom :=
+  | () -> cons ("port", cons ("tld", nil))
+
+let read : str -> str -> unknown / alloc, fail oom :=
+  | first second ->
+    empty ()
+      |> noted (fields ()) first
+      |> noted (fields ()) second
+
+let kept : unknown -> string / alloc, fail oom :=
+  | it -> look spaced "" it
+
+let spaced : string -> ref string -> string / alloc, fail oom :=
+  | "" key   -> "${key}"
+  | seen key -> "${seen} ${key}"
