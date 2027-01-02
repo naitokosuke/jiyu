@@ -1,0 +1,108 @@
+let env.core.(
+  bool.(false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.health.(
+  all, by_name, check, every_seconds, everyone, failing, fix, autostart, interception,
+  interception_held, item, name, name_resolution, network, nobody, notifications,
+  on_event, own_resolver_browsers, reach, reach_when_broken, shell_hook, standard_ports,
+  title, trust, turned_off, watched, working, worse
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "sends only an item fix can always act on to fix"
+      expect "${fix network}"         "jiyu doctor"
+      expect "${fix interception}"    "jiyu doctor"
+      expect "${fix standard_ports}"  "jiyu doctor --fix"
+      expect "${fix autostart}"       "jiyu doctor --fix"
+      expect "${fix notifications}"   "jiyu doctor --fix"
+      expect "${fix shell_hook}"      "jiyu doctor --fix"
+      expect "${fix name_resolution}" "jiyu doctor --fix"
+      expect "${fix trust}" "jiyu trust"
+    with it "leads back from the name of a row to its item"
+      expect (
+        round_trips ()
+      ) "trust, standard ports, start at login, notifications, shell hook, name resolution, local network, interception"
+      expect (found "quantum entanglement") "nothing"
+    with it "calls each part what jiyu doctor calls it"
+      expect (
+        titles ()
+      ) "Trust, Standard ports, Daemon, Notifications, SSR trust, Name resolution, Local network, Interception"
+    with it "takes the urls away only with the ports and the names"
+      expect (
+        reaches ()
+      ) "everyone, nobody, everyone, everyone, everyone, own resolver browsers, everyone, everyone"
+    with it "picks the worse reach"
+      expect (worst (worse nobody own_resolver_browsers)) "nobody"
+      expect (worst (worse own_resolver_browsers nobody)) "nobody"
+      expect (worst (worse nobody   everyone)) "nobody"
+      expect (worst (worse everyone nobody))   "nobody"
+      expect (worst (worse own_resolver_browsers everyone)) "own resolver browsers"
+      expect (worst (worse everyone own_resolver_browsers)) "own resolver browsers"
+      expect (
+        worst (worse own_resolver_browsers own_resolver_browsers)
+      ) "own resolver browsers"
+      expect (worst (worse everyone everyone)) "everyone"
+    with it "watches every row"
+      expect (watches ()) "3600, event, 60, 60, 60, 60, 3, 3"
+    with it "holds interception as broken only when it was declared"
+      expect (
+        checked (interception_held "the port is taken" true)
+      ) "failing: the port is taken"
+      expect (
+        checked (interception_held "the port is taken" false)
+      ) "off: the port is taken"
+
+let joined : str -> string -> str -> string / alloc, fail oom :=
+  | _ "" next      -> "${next}"
+  | by so_far next -> "${so_far}${by}${next}"
+
+let found : str -> string / alloc, fail oom :=
+  | wanted -> match by_name wanted with
+    | some it -> "${name it}"
+    | none    -> "nothing"
+
+let round_trips : () -> string / alloc, fail oom :=
+  | () -> list.fold round_trip "" (all ())
+
+let round_trip : string -> item -> string / alloc, fail oom :=
+  | so_far it -> joined ", " so_far (string.view (found (name it)))
+
+let titles : () -> string / alloc, fail oom :=
+  | () -> list.fold titled "" (all ())
+
+let titled : string -> item -> string / alloc, fail oom :=
+  | so_far it -> joined ", " so_far (title it)
+
+let reaches : () -> string / alloc, fail oom :=
+  | () -> list.fold reaching "" (all ())
+
+let reaching : string -> item -> string / alloc, fail oom :=
+  | so_far it -> joined ", " so_far (reached (reach_when_broken it))
+
+let reached : reach -> str :=
+  | everyone              -> "everyone"
+  | own_resolver_browsers -> "own resolver browsers"
+  | nobody                -> "nobody"
+
+let watches : () -> string / alloc, fail oom :=
+  | () -> list.fold watching "" (all ())
+
+let watching : string -> item -> string / alloc, fail oom :=
+  | so_far it -> match watched it with
+    | every_seconds seconds -> joined ", " so_far (string.view "${seconds}")
+    | on_event              -> joined ", " so_far "event"
+
+let checked : check -> string / alloc, fail oom :=
+  | working          -> "ok"
+  | failing cause    -> "failing: ${cause}"
+  | turned_off cause -> "off: ${cause}"
+
+let worst : reach -> string / alloc, fail oom :=
+  | it -> "${reached it}"

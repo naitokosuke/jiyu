@@ -1,0 +1,265 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+  set,
+  set.(set),
+)
+
+let {pub} item := (
+  | trust
+  | standard_ports
+  | autostart
+  | notifications
+  | shell_hook
+  | name_resolution
+  | network
+  | interception
+)
+
+let {pub} all : () -> list item / alloc, fail oom :=
+  | () -> list.build 8 nth
+
+let nth : u32 -> item :=
+  | 0 -> trust
+  | 1 -> standard_ports
+  | 2 -> autostart
+  | 3 -> notifications
+  | 4 -> shell_hook
+  | 5 -> name_resolution
+  | 6 -> network
+  | _ -> interception
+
+let {pub} fix : item -> str :=
+  | trust        -> "jiyu trust"
+  | network      -> "jiyu doctor"
+  | interception -> "jiyu doctor"
+  | _            -> "jiyu doctor --fix"
+
+let {pub} name : item -> str :=
+  | trust           -> "trust"
+  | standard_ports  -> "standard ports"
+  | autostart       -> "start at login"
+  | notifications   -> "notifications"
+  | shell_hook      -> "shell hook"
+  | name_resolution -> "name resolution"
+  | network         -> "local network"
+  | interception    -> "interception"
+
+let {pub} title : item -> str :=
+  | trust           -> "Trust"
+  | standard_ports  -> "Standard ports"
+  | autostart       -> "Daemon"
+  | notifications   -> "Notifications"
+  | shell_hook      -> "SSR trust"
+  | name_resolution -> "Name resolution"
+  | network         -> "Local network"
+  | interception    -> "Interception"
+
+let {pub} by_name : str -> option item / alloc, fail oom :=
+  | wanted -> list.find (named wanted) (all ())
+
+let named : str -> ref item -> bool :=
+  | wanted it -> decide_bool (name (held it) = wanted)
+
+let {pub} reach := (
+  | everyone
+  | own_resolver_browsers
+  | nobody
+)
+
+let {pub} reach_when_broken : item -> reach :=
+  | standard_ports  -> nobody
+  | name_resolution -> own_resolver_browsers
+  | _               -> everyone
+
+let {pub} worse : reach -> reach -> reach :=
+  | everyone other -> other
+  | nobody _       -> nobody
+  | _ nobody       -> nobody
+  | _ _            -> own_resolver_browsers
+
+let {pub} watch := (
+  | every_seconds u32
+  | on_event
+)
+
+let {pub} watched : item -> watch :=
+  | trust          -> every_seconds 3600
+  | standard_ports -> on_event
+  | network        -> every_seconds 3
+  | interception   -> every_seconds 3
+  | _              -> every_seconds 60
+
+let {pub} check := (
+  | working
+  | failing    string
+  | turned_off string
+)
+
+let {pub} interception_held : string -> bool -> check :=
+  | cause true  -> failing cause
+  | cause false -> turned_off cause
+
+let {pub} history := (
+  was_ok   : bool,
+  notified : bool,
+)
+
+let {pub} status := (
+  item     : item,
+  ok       : bool,
+  cause    : option string,
+  declined : bool,
+  lost     : bool,
+)
+
+let {pub} notice := (
+  item  : item,
+  cause : string,
+)
+
+let {pub} health := (
+  history  : map item history,
+  current  : map item check,
+  declined : set item,
+)
+
+let {pub} empty : () -> health :=
+  | () -> restored (map.empty ()) (set.empty ())
+
+let {pub} restored : map item history -> set item -> health :=
+  | history declined ->
+    health (history := history, current := map.empty (), declined := declined)
+
+let {pub} is_declined : item -> ref health -> bool :=
+  | it all -> set.contains by_item it all.declined
+
+let {pub} set_declined : list item -> bool -> health -> health / alloc, fail oom :=
+  | items true it  ->
+    health (
+      history  := it.history,
+      current  := it.current,
+      declined := list.fold taken it.declined items,
+    )
+  | items false it ->
+    health (
+      history  := it.history,
+      current  := it.current,
+      declined := list.fold given_back it.declined items,
+    )
+
+let taken : set item -> item -> set item / alloc, fail oom :=
+  | so_far it -> set.insert by_item it so_far
+
+let given_back : set item -> item -> set item / alloc, fail oom :=
+  | so_far it -> set.remove by_item it so_far
+
+let {pub} report :
+  item -> check -> health -> (health, option notice) / alloc, fail oom :=
+  | it found all -> (
+    let before := remembered it all;
+    let (after, lost) := moved before (is_declined it all) found;
+    let told := announced it lost found;
+    (
+      health (
+        history  := map.put by_item it after all.history,
+        current  := map.put by_item it found all.current,
+        declined := all.declined,
+      ),
+      told
+    )
+  )
+
+let announced : item -> bool -> ref check -> option notice / alloc, fail oom :=
+  | it true (failing cause) -> some (notice (item := it, cause := "${cause}"))
+  | _ _ _ -> none
+
+let {pub} moved : history -> bool -> ref check -> (history, bool) :=
+  | _ _ working        -> (history (was_ok := true,  notified := false), false)
+  | _ _ (turned_off _) -> (history (was_ok := false, notified := false), false)
+  | before declined (failing _) -> match (before.was_ok, before.notified, declined) with
+    | (true, false, false) -> (history (was_ok := true, notified := true), true)
+    | _                    -> (before, false)
+
+let {pub} remembered : item -> ref health -> history :=
+  | it all -> match map.get by_item it all.history with
+    | some found -> history (was_ok := found.was_ok, notified := found.notified)
+    | none       -> history (was_ok := false,        notified := false)
+
+let {pub} is_ok : item -> ref health -> option bool :=
+  | it all -> match map.get by_item it all.current with
+    | none         -> none
+    | some working -> some true
+    | some _       -> some false
+
+let {pub} status_of : item -> bool -> bool -> ref check -> status / alloc, fail oom :=
+  | it _ declined working ->
+    status (item := it, ok := true, cause := none, declined := declined, lost := false)
+  | it was_ok false (failing cause) ->
+    status (
+      item     := it,
+      ok       := false,
+      cause    := some "${cause}",
+      declined := false,
+      lost     := was_ok,
+    )
+  | it _ _ (failing    cause) -> set_aside it cause
+  | it _ _ (turned_off cause) -> set_aside it cause
+
+let set_aside : item -> ref string -> status / alloc, fail oom :=
+  | it cause ->
+    status (
+      item     := it,
+      ok       := false,
+      cause    := some "${cause}",
+      declined := true,
+      lost     := false,
+    )
+
+let {pub} statuses : ref health -> list status / alloc, fail oom :=
+  | it -> list.reverse (list.fold (stated it) nil (all ()))
+
+let {pub} problems : ref health -> list status / alloc, fail oom :=
+  | it -> list.filter is_problem (statuses it)
+
+let is_problem : ref status -> bool :=
+  | it -> match remedy it with
+    | some _ -> true
+    | none   -> false
+
+let stated : ref health -> list status -> item -> list status / alloc, fail oom :=
+  | it so_far part -> match map.get by_item part it.current with
+    | none -> so_far
+    | some found -> (
+      let before := remembered part it;
+      cons (status_of part before.was_ok (is_declined part it) found, so_far)
+    )
+
+let {pub} remedy : ref status -> option str :=
+  | it -> match (it.ok, it.declined) with
+    | (false, false) -> some (fix (held (ref it.item)))
+    | _              -> none
+
+let {pub} held : ref item -> item :=
+  | trust           -> trust
+  | standard_ports  -> standard_ports
+  | autostart       -> autostart
+  | notifications   -> notifications
+  | shell_hook      -> shell_hook
+  | name_resolution -> name_resolution
+  | network         -> network
+  | interception    -> interception
+
+let by_item := texts |> by (| (key : ref item) -> name (held key))

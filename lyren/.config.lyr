@@ -3,13 +3,25 @@ let env.std.build.(full, lint, member, native, profile, task, test, workspace)
 let dev   := profile (name := "dev", backend := native)
 
 let steps := [
-  task (name := "lint",   action := lint),
-  task (name := "label",  action := test "tests/label.lyr"),
-  task (name := "tld",    action := test "tests/tld.lyr"),
-  task (name := "name",   action := test "tests/name.lyr"),
-  task (name := "ignore", action := test "tests/ignore.lyr"),
-  task (name := "routes", action := test "tests/routes.lyr"),
-  task (name := "ports",  action := test "tests/ports.lyr"),
+  task (name := "lint",        action := lint),
+  task (name := "label",       action := test "tests/label.lyr"),
+  task (name := "tld",         action := test "tests/tld.lyr"),
+  task (name := "name",        action := test "tests/name.lyr"),
+  task (name := "ignore",      action := test "tests/ignore.lyr"),
+  task (name := "routes",      action := test "tests/routes.lyr"),
+  task (name := "ports",       action := test "tests/ports.lyr"),
+  task (name := "unknown",     action := test "tests/unknown.lyr"),
+  task (name := "lan",         action := test "tests/lan.lyr"),
+  task (name := "probe",       action := test "tests/probe.lyr"),
+  task (name := "compat",      action := test "tests/compat.lyr"),
+  task (name := "paths",       action := test "tests/paths.lyr"),
+  task (name := "forward",     action := test "tests/forward.lyr"),
+  task (name := "rewrite",     action := test "tests/rewrite.lyr"),
+  task (name := "proxy",       action := test "tests/proxy.lyr"),
+  task (name := "unified",     action := test "tests/unified.lyr"),
+  task (name := "reserve",     action := test "tests/reserve.lyr"),
+  task (name := "health",      action := test "tests/health.lyr"),
+  task (name := "health_rows", action := test "tests/health_rows.lyr"),
 ]
 
 let {pub} root := workspace (

@@ -34,4 +34,6 @@ let unified := lib (name := "unified", deps := [paths, proxy])
 
 let reserve := lib (name := "reserve", deps := [rewrite])
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve],)
+let health  := lib (name := "health")
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy, unified, reserve, health],)

@@ -1,0 +1,266 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.health.(
+  all, autostart, by_name, check, empty, every_seconds, everyone, failing, fix, health,
+  history, interception, interception_held, is_declined, is_ok, item, moved, name,
+  name_resolution, network, nobody, notifications, on_event, own_resolver_browsers,
+  problems, reach, remembered, reach_when_broken, remedy, report, restored,
+  set_declined, shell_hook, standard_ports, status, statuses, title, trust, turned_off,
+  watched, working, worse
+)
+let env.std.(list, list.(cons, list, nil), set, testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "shows a part that never worked without announcing it"
+      expect (told trust (failing "not trusted") (empty ())) "nothing"
+      expect (
+        troubles (after trust (failing "not trusted") (empty ()))
+      ) "trust: not trusted, fix with jiyu trust"
+    with it "announces once a part that stops working"
+      expect (
+        told trust (failing "trust was removed") (trusted ())
+      ) "trust: trust was removed"
+      expect (
+        troubles (after trust (failing "trust was removed") (trusted ()))
+      ) "trust: trust was removed, fix with jiyu trust, lost"
+      expect (
+        told trust (failing "trust was removed") (
+          after trust (failing "trust was removed") (trusted ())
+        )
+      ) "nothing"
+    with it "announces it again after recovering and breaking again"
+      expect (
+        told trust (failing "gone again") (
+          trusted ()
+            |> after trust (failing "gone")
+            |> after trust working
+        )
+      ) "trust: gone again"
+    with it "keeps turning a part down and back on as the choice of the user"
+      expect (declined (without_autostart ())) "start at login"
+      expect (
+        declined (set_declined (cons (trust, nil)) true (without_autostart ()))
+      ) "trust, start at login"
+      expect (
+        declined (
+          without_autostart ()
+            |> set_declined (cons (trust, nil)) true
+            |> set_declined (cons (autostart, nil)) false
+        )
+      ) "trust"
+    with it "neither announces nor pushes a declined part"
+      expect (
+        told autostart (failing "not loaded") (
+          after autostart working (without_autostart ())
+        )
+      ) "nothing"
+      expect (
+        troubles (
+          without_autostart ()
+            |> after autostart working
+            |> after autostart (failing "not loaded")
+        )
+      ) ""
+      expect (
+        shown (
+          without_autostart ()
+            |> after autostart working
+            |> after autostart (failing "not loaded")
+        )
+      ) "start at login: not loaded, declined"
+      expect (
+        shown (after autostart working (without_autostart ()))
+      ) "start at login: ok, declined"
+    with it "reads a part a setting turns off as a choice only while the setting says so"
+      expect (told trust (turned_off "trust = false") (trusted ())) "nothing"
+      expect (troubles (switched_off ())) ""
+      expect (shown    (switched_off ())) "trust: trust = false, declined"
+      expect (declined (switched_off ())) ""
+      expect (told trust (failing "not trusted") (switched_off ())) "nothing"
+      expect (
+        troubles (after trust (failing "not trusted") (switched_off ()))
+      ) "trust: not trusted, fix with jiyu trust"
+    with it "leaves a turned off part reading as turned off when a decline is taken back"
+      expect (
+        shown (
+          intercepting ()
+            |> set_declined (cons (interception, nil)) true
+            |> set_declined (cons (interception, nil)) false
+        )
+      ) "interception: nothing to intercept, declined"
+      expect (
+        troubles (
+          intercepting ()
+            |> after interception (failing "the port is taken")
+            |> set_declined (cons (interception, nil)) true
+        )
+      ) ""
+      expect (
+        troubles (
+          intercepting ()
+            |> after interception (failing "the port is taken")
+            |> set_declined (cons (interception, nil)) true
+            |> set_declined (cons (interception, nil)) false
+        )
+      ) "interception: the port is taken, fix with jiyu doctor"
+    with it "says whether a part works once it was checked"
+      expect (worked trust (empty   ())) "unchecked"
+      expect (worked trust (trusted ())) "works"
+      expect (worked trust (after trust (failing "gone") (trusted ()))) "broken"
+      expect (worked trust (switched_off ())) "broken"
+      expect (worked network (trusted ())) "unchecked"
+    with it "lists every checked part in the order of the rows"
+      expect (
+        shown (
+          empty ()
+            |> after interception working
+            |> after network (failing "no address")
+            |> after trust working
+            |> after name_resolution working
+            |> after shell_hook working
+            |> after notifications working
+            |> after autostart working
+            |> after standard_ports (failing "port 443 is taken")
+        )
+      ) "trust: ok; standard ports: port 443 is taken, fix with jiyu doctor --fix; start at login: ok; notifications: ok; shell hook: ok; name resolution: ok; local network: no address, fix with jiyu doctor; interception: ok"
+    with it "remembers nothing of a part that never worked"
+      expect
+        "${past (remembered trust (after trust (failing "not trusted") (empty ())))}"
+        "new"
+      expect "${past (remembered trust (trusted ()))}" "ok"
+    with it "keeps announcements across a restart"
+      expect (
+        told standard_ports (failing "port 443 is taken") (restarted ())
+      ) "nothing"
+      expect (
+        troubles (after standard_ports (failing "port 443 is taken") (restarted ()))
+      ) "standard ports: port 443 is taken, fix with jiyu doctor --fix, lost"
+    with it "moves only along the designed transitions"
+      expect (
+        moves working
+      ) "ok quiet, ok quiet, ok quiet, ok quiet, ok quiet, ok quiet, ok quiet, ok quiet"
+      expect (
+        moves (turned_off "x")
+      ) "new quiet, new quiet, new quiet, new quiet, new quiet, new quiet, new quiet, new quiet"
+      expect (
+        moves (failing "x")
+      ) "new quiet, new quiet, told quiet, told quiet, told loud, ok quiet, told quiet, told quiet"
+
+let after : item -> check -> health -> health / alloc, fail oom :=
+  | it found all -> (
+    let (next, _) := report it found all;
+    next
+  )
+
+let told : item -> check -> health -> string / alloc, fail oom :=
+  | it found all -> match report it found all with
+    | (_, some said) -> "${name said.item}: ${said.cause}"
+    | (_, none)      -> "nothing"
+
+let trusted : () -> health / alloc, fail oom :=
+  | () -> after trust working (empty ())
+
+let switched_off : () -> health / alloc, fail oom :=
+  | () -> after trust (turned_off "trust = false") (trusted ())
+
+let intercepting : () -> health / alloc, fail oom :=
+  | () -> after interception (turned_off "nothing to intercept") (empty ())
+
+let without_autostart : () -> health / alloc, fail oom :=
+  | () -> set_declined (cons (autostart, nil)) true (empty ())
+
+let restarted : () -> health / alloc, fail oom :=
+  | () -> (
+    let before :=
+      empty ()
+        |> after standard_ports working
+        |> after standard_ports (failing "port 443 is taken");
+    restored before.history (set.empty ())
+  )
+
+let declined : ref health -> string / alloc, fail oom :=
+  | it -> list.fold (declining it) "" (all ())
+
+let declining : ref health -> string -> item -> string / alloc, fail oom :=
+  | all so_far it -> match is_declined it all with
+    | false -> so_far
+    | true  -> joined ", " so_far (name it)
+
+let joined : str -> string -> str -> string / alloc, fail oom :=
+  | _ "" next      -> "${next}"
+  | by so_far next -> "${so_far}${by}${next}"
+
+let worked : item -> health -> string / alloc, fail oom :=
+  | it all -> match is_ok it all with
+    | none       -> "unchecked"
+    | some true  -> "works"
+    | some false -> "broken"
+
+let shown : health -> string / alloc, fail oom :=
+  | it -> list.fold row "" (statuses it)
+
+let troubles : health -> string / alloc, fail oom :=
+  | it -> list.fold row "" (problems it)
+
+let row : string -> status -> string / alloc, fail oom :=
+  | so_far it ->
+    joined "; " so_far (
+      string.view "${name it.item}: ${state it}${mended it}${flags it}"
+    )
+
+let state : ref status -> string / alloc, fail oom :=
+  | it -> match (it.ok, ref it.cause) with
+    | (true, none)        -> "ok"
+    | (false, some cause) -> "${cause}"
+    | _                   -> "inconsistent"
+
+let mended : ref status -> string / alloc, fail oom :=
+  | it -> match remedy it with
+    | some command -> ", fix with ${command}"
+    | none         -> ""
+
+let flags : ref status -> str :=
+  | it -> match (it.declined, it.lost) with
+    | (false, false) -> ""
+    | (true,  false) -> ", declined"
+    | (false, true)  -> ", lost"
+    | (true,  true)  -> ", declined, lost"
+
+let moves : ref check -> string / alloc, fail oom :=
+  | found -> list.fold (moving found) "" (list.build 8 case)
+
+let case : u32 -> (bool, bool, bool) :=
+  | 0 -> (false, false, false)
+  | 1 -> (false, false, true)
+  | 2 -> (false, true,  false)
+  | 3 -> (false, true,  true)
+  | 4 -> (true, false, false)
+  | 5 -> (true, false, true)
+  | 6 -> (true, true,  false)
+  | _ -> (true, true,  true)
+
+let moving : ref check -> string -> (bool, bool, bool) -> string / alloc, fail oom :=
+  | found so_far (was_ok, notified, declined) -> (
+    let (next, loud) := moved (
+      history (was_ok := was_ok, notified := notified)
+    ) declined found;
+    joined ", " so_far (string.view "${past next} ${volume loud}")
+  )
+
+let past : history -> str :=
+  | it -> match (it.was_ok, it.notified) with
+    | (false, false) -> "new"
+    | (true,  false) -> "ok"
+    | (_, true)      -> "told"
+
+let volume : bool -> str :=
+  | true  -> "loud"
+  | false -> "quiet"
