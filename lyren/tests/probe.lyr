@@ -1,0 +1,68 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  num.(u32),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.(
+  core.probe.(
+    again, answer, answered, decided, fast_checks, fresh, known, next, other, pending,
+    reason, speaks_first, step, still_checking, unknown, web
+  ),
+  core.server.(http, https),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "asks every second for the first minute"
+      expect (waits 3 (fresh ())) "1 1 1 then 3 unanswered"
+      expect (waits 3 (pending (unanswered := 57,))) "1 1 1 then 60 unanswered"
+    with it "then doubles the interval to its cap"
+      expect (
+        waits 6 (pending (unanswered := fast_checks,))
+      ) "2 4 8 16 30 30 then 66 unanswered"
+    with it "gives the notice once at the end of the first minute"
+      expect (told (step (pending (unanswered := 58,)) unknown)) "again in 1"
+      expect (
+        told (step (pending (unanswered := 59,)) unknown)
+      ) "again in 1: has not answered HTTP yet; still checking"
+      expect (told (step (pending (unanswered := 60,)) unknown)) "again in 2"
+      expect "${still_checking}" "has not answered HTTP yet; still checking"
+    with it "gives each way of not being HTTP its own reason"
+      expect "${reason speaks_first}" "speaks first, so it is not HTTP"
+      expect "${reason answered}"     "answered, but not with HTTP"
+    with it "still asks again with a count that cannot grow any more"
+      expect (told (step (pending (unanswered := 4294967295,)) unknown)) "again in 30"
+      expect (
+        waits 1 (pending (unanswered := 4294967295,))
+      ) "30 then 4294967295 unanswered"
+      expect (told (step (pending (unanswered := 75,)) unknown)) "again in 30"
+      expect (told (step (pending (unanswered := 76,)) unknown)) "again in 30"
+    with it "decides by the kind of an answer alone"
+      expect (told (step (fresh ()) (known (web http)))) "web over http"
+      expect (
+        told (step (pending (unanswered := 90,)) (known (web https)))
+      ) "web over https"
+      expect (
+        told (step (fresh ()) (known (other speaks_first)))
+      ) "speaks first, so it is not HTTP"
+      expect (
+        told (step (pending (unanswered := 90,)) (known (other answered)))
+      ) "answered, but not with HTTP"
+
+let told : next -> string / alloc, fail oom :=
+  | decided (web   http)  -> "web over http"
+  | decided (web   https) -> "web over https"
+  | decided (other why)   -> "${reason why}"
+  | again wait -> match wait.notice with
+    | some notice -> "again in ${wait.after_seconds}: ${notice}"
+    | none        -> "again in ${wait.after_seconds}"
+
+let waits : u32 -> pending -> string / alloc, fail oom :=
+  | 0 it -> "then ${it.unanswered} unanswered"
+  | n it -> match step it unknown with
+    | again wait -> "${wait.after_seconds} ${waits (n - 1) wait.pending}"
+    | decided _  -> "decided"

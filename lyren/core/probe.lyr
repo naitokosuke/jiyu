@@ -1,0 +1,78 @@
+let env.core.(
+  num.(u32),
+  option.(none, option, some),
+  text.(str),
+)
+let env.package.server.(scheme)
+let env.std.num.u32
+
+let {pub} not_http := (
+  | speaks_first
+  | answered
+)
+
+let {pub} reason : not_http -> str :=
+  | speaks_first -> "speaks first, so it is not HTTP"
+  | answered     -> "answered, but not with HTTP"
+
+let {pub} verdict := (
+  | web   scheme
+  | other not_http
+)
+
+let {pub} answer := (
+  | known verdict
+  | unknown
+)
+
+let {pub} pending := (unanswered : u32,)
+
+let {pub} retry   := (
+  after_seconds : u32,
+  pending       : pending,
+  notice        : option str,
+)
+
+let {pub} next := (
+  | decided verdict
+  | again   retry
+)
+
+let {pub} fast_checks : u32 := 60
+
+let {pub} fast_interval : u32 := 1
+
+let {pub} max_interval : u32 := 30
+
+let {pub} still_checking : str := "has not answered HTTP yet; still checking"
+
+let {pub} fresh : () -> pending :=
+  | () -> pending (unanswered := 0,)
+
+let {pub} interval : pending -> u32 :=
+  | it -> doubled (u32.greatest it.unanswered fast_checks - fast_checks)
+
+let doubled : u32 -> u32 :=
+  | times when times < 5 -> fast_interval << times
+  | _                    -> max_interval
+
+let {pub} step : pending -> answer -> next :=
+  | _ (known found) -> decided found
+  | it unknown -> (
+    let waiting := pending (unanswered := one_more it.unanswered,);
+    again (
+      retry (
+        after_seconds := interval waiting,
+        pending       := waiting,
+        notice        := noticed waiting.unanswered,
+      )
+    )
+  )
+
+let one_more : u32 -> u32 :=
+  | 4294967295 -> 4294967295
+  | n          -> n + 1
+
+let noticed : u32 -> option str :=
+  | n when n = fast_checks -> some still_checking
+  | _                      -> none
