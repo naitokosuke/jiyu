@@ -9,6 +9,7 @@ let steps := [
   task (name := "name",   action := test "tests/name.lyr"),
   task (name := "ignore", action := test "tests/ignore.lyr"),
   task (name := "routes", action := test "tests/routes.lyr"),
+  task (name := "ports",  action := test "tests/ports.lyr"),
 ]
 
 let {pub} root := workspace (

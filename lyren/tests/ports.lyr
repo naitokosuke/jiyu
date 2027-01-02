@@ -1,0 +1,107 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.core.ports.(
+  add, apply, dir_of, empty, look, ports, remove, remove_all_in, size, tie, tied, untie,
+  untie_all
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "ties a port to one directory at a time"
+      expect (tying 5173 "/src/shop" (empty ())) "nothing"
+      expect (tying 5173 "/src/shop" (shop  ())) "nothing"
+      expect (tying 5173 "/src/blog" (shop  ())) "/src/shop"
+      expect (shown (retied ())) "5173:/src/blog"
+      expect (found 5173 (retied ())) "/src/blog"
+      expect (found 3000 (retied ())) "nothing"
+    with it "unties ports one by one"
+      expect (untying 3000 (three ())) "3000:/src/shop"
+      expect (untying 3000 (after_untying 3000 (three ()))) "nothing"
+      expect (shown (after_untying 3000 (three ()))) "5173:/src/shop 8080:/src/blog"
+      expect (
+        shown (after_untying 9 (three ()))
+      ) "3000:/src/shop 5173:/src/shop 8080:/src/blog"
+    with it "unties every port of a directory"
+      expect (clearing "/src/shop" (three ())) "3000:/src/shop 5173:/src/shop"
+      expect (shown (cleared "/src/shop" (three ()))) "8080:/src/blog"
+      expect (clearing "/src/docs" (three ())) ""
+      expect "${size (cleared "/src/docs" (three ()))}" "3"
+    with it "keeps ports in order"
+      expect (
+        shown (four ())
+      ) "3000:/src/shop 5173:/src/docs 8080:/src/blog 9000:/src/docs"
+    with it "applies a change"
+      expect (
+        shown (apply (tie (tied (port := 80, dir := "/src/docs"))) (three ()))
+      ) "80:/src/docs 3000:/src/shop 5173:/src/shop 8080:/src/blog"
+      expect (shown (apply (untie 5173) (three ()))) "3000:/src/shop 8080:/src/blog"
+      expect (shown (apply (untie_all "/src/shop") (three ()))) "8080:/src/blog"
+
+let put : u16 -> string -> ports -> ports / alloc, fail oom :=
+  | port dir it -> apply (tie (tied (port := port, dir := dir))) it
+
+let shop : () -> ports / alloc, fail oom :=
+  | () -> put 5173 "/src/shop" (empty ())
+
+let retied : () -> ports / alloc, fail oom :=
+  | () -> put 5173 "/src/blog" (shop ())
+
+let three : () -> ports / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put 3000 "/src/shop"
+      |> put 5173 "/src/shop"
+      |> put 8080 "/src/blog"
+
+let four : () -> ports / alloc, fail oom :=
+  | () ->
+    empty ()
+      |> put 8080 "/src/blog"
+      |> put 3000 "/src/shop"
+      |> put 5173 "/src/docs"
+      |> put 9000 "/src/docs"
+
+let tying : u16 -> string -> ports -> string / alloc, fail oom :=
+  | port dir it -> match add port dir it with
+    | (_, some was) -> was
+    | (_, none)     -> "nothing"
+
+let found : u16 -> ports -> string / alloc, fail oom :=
+  | port it -> match dir_of port it with
+    | some dir -> "${dir}"
+    | none     -> "nothing"
+
+let untying : u16 -> ports -> string / alloc, fail oom :=
+  | port it -> match remove port it with
+    | (_, some gone) -> "${gone.port}:${gone.dir}"
+    | (_, none)      -> "nothing"
+
+let after_untying : u16 -> ports -> ports / alloc, fail oom :=
+  | port it -> apply (untie port) it
+
+let clearing : string -> ports -> string / alloc, fail oom :=
+  | dir it -> (
+    let (_, gone) := remove_all_in (string.view dir) it;
+    list.look listed "" gone
+  )
+
+let cleared : string -> ports -> ports / alloc, fail oom :=
+  | dir it -> apply (untie_all dir) it
+
+let listed : string -> ref tied -> string / alloc, fail oom :=
+  | "" gone   -> "${gone.port}:${gone.dir}"
+  | seen gone -> "${seen} ${gone.port}:${gone.dir}"
+
+let shown : ports -> string / alloc, fail oom :=
+  | it -> look entry "" it
+
+let entry : string -> ref u16 -> ref string -> string / alloc, fail oom :=
+  | "" port dir   -> "${port}:${dir}"
+  | seen port dir -> "${seen} ${port}:${dir}"

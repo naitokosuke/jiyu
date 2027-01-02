@@ -1,0 +1,91 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.std.(
+  cmp.(ordering, words),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(added, map, missing, removed, replaced, under),
+)
+
+let {pub} tied := (
+  port : u16,
+  dir  : string,
+)
+
+let {pub} ports  := (held : map u16 string,)
+
+let {pub} change := (
+  | tie       tied
+  | untie     u16
+  | untie_all string
+)
+
+let {pub} empty : () -> ports :=
+  | () -> ports (held := map.empty (),)
+
+let {pub} dir_of : u16 -> ref {r} ports -> option (ref {r} string) :=
+  | port it -> map.get by_port port it.held
+
+let {pub} size : ref ports -> u32 :=
+  | it -> map.size it.held
+
+let {pub} look : (b -> ref u16 -> ref string -> b / e) -> b -> ref ports -> b / e :=
+  | step start it -> map.look step start it.held
+
+let {pub} add : u16 -> string -> ports -> (ports, option string) / alloc, fail oom :=
+  | port dir it -> match dir_of port it with
+    | some was when string.view was = string.view dir -> (it, none)
+    | _ -> match map.insert by_port port dir it.held with
+      | added next           -> (ports (held := next,), none)
+      | replaced (was, next) -> (ports (held := next,), some was)
+
+let {pub} remove : u16 -> ports -> (ports, option tied) / alloc, fail oom :=
+  | port it -> match map.remove by_port port it.held with
+    | missing next -> (ports (held := next,), none)
+    | removed (under (port, dir), next) -> (
+      ports (held := next,),
+      some (tied (port := port, dir := dir))
+    )
+
+let {pub} remove_all_in : str -> ports -> (ports, list tied) / alloc, fail oom :=
+  | dir it -> (
+    let (kept, gone) := map.look (parted dir) (empty (), nil) it.held;
+    (kept, list.reverse gone)
+  )
+
+let {pub} apply : change -> ports -> ports / alloc, fail oom :=
+  | (tie to) it     -> (
+    let (next, _) := add to.port to.dir it;
+    next
+  )
+  | (untie port) it -> (
+    let (next, _) := remove port it;
+    next
+  )
+  | (untie_all dir) it -> (
+    let (next, _) := remove_all_in (string.view dir) it;
+    next
+  )
+
+let parted :
+  str -> (ports, list tied) -> ref u16 -> ref string ->
+    (ports, list tied) / alloc, fail oom :=
+  | dir (kept, gone) port at when string.view at = dir -> (
+    kept,
+    cons (tied (port := u16 port, dir := "${at}"), gone)
+  )
+  | _ (kept, gone) port at -> (
+    ports (held := map.put by_port (u16 port) "${at}" kept.held,),
+    gone
+  )
+
+let by_port : ref u16 -> ref u16 -> ordering :=
+  | x y -> words (u32 x) (u32 y)
