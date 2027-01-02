@@ -49,7 +49,6 @@ let main :=
       ) "held https://main.shop.localhost as main.shop.localhost, nothing"
       expect (running (held_once ())) ""
       expect (stopped (held_once ())) "https://main.shop.localhost since 1"
-      expect (route "main.shop.localhost" (held_once ())) "stopped"
       expect (
         said (
           held_once ()

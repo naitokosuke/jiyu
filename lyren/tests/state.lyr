@@ -50,10 +50,6 @@ let main :=
       expect (
         running (under_test () |> go 1 3001 "main" 1)
       ) "https://main.shop.test by 1 of 1 on 3001"
-      expect (
-        route "main.shop.test" (under_test () |> go 1 3001 "main" 1)
-      ) "running 1 on 3001"
-      expect (route "main.shop.localhost" (under_test () |> go 1 3001 "main" 1)) "none"
     with it "announces only new URLs of servers started later"
       expect (
         said (

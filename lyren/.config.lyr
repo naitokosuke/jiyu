@@ -66,13 +66,15 @@ let steps := [
   task (name := "detect_git",       action := test "tests/detect_git.lyr"),
   task (name := "detect_reftable",  action := test "tests/detect_reftable.lyr"),
   task (name := "detect_reftable_blocks", action := test "tests/detect_reftable_blocks.lyr"),
-  task (name := "pki_terms",   action := test "tests/pki_terms.lyr"),
-  task (name := "pki_scope",   action := test "tests/pki_scope.lyr"),
-  task (name := "pki_cache",   action := test "tests/pki_cache.lyr"),
-  task (name := "pki_x509",    action := test "tests/pki_x509.lyr"),
-  task (name := "pki_issued",  action := test "tests/pki_issued.lyr"),
-  task (name := "pki_private", action := test "tests/pki_private.lyr"),
-  task (name := "pki_store",   action := test "tests/pki_store.lyr"),
+  task (name := "pki_terms",    action := test "tests/pki_terms.lyr"),
+  task (name := "pki_scope",    action := test "tests/pki_scope.lyr"),
+  task (name := "pki_cache",    action := test "tests/pki_cache.lyr"),
+  task (name := "pki_x509",     action := test "tests/pki_x509.lyr"),
+  task (name := "pki_issued",   action := test "tests/pki_issued.lyr"),
+  task (name := "pki_private",  action := test "tests/pki_private.lyr"),
+  task (name := "pki_store",    action := test "tests/pki_store.lyr"),
+  task (name := "state_routes", action := test "tests/state_routes.lyr"),
+  task (name := "state_tied",   action := test "tests/state_tied.lyr"),
 ]
 
 let {pub} root := workspace (

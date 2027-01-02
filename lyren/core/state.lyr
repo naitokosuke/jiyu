@@ -31,7 +31,14 @@ let env.package.registry
 let env.package.routes
 let env.package.table
 let env.package.view
-let env.std.(cmp, cmp.(ordering), list, list.(cons, list, nil))
+let env.std.(
+  cmp,
+  cmp.(ordering),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+)
 
 let {pub} withheld_reason :
   str := "jiyu does not have ports 80 and 443, so a URL for it would reach nothing"
@@ -416,7 +423,7 @@ let running_route :
 let {pub} view_of : ref state -> servers / alloc, fail oom :=
   | it ->
     servers (
-      running := list.reverse (table.look (running_row it) nil (ref it.servers.names)),
+      running := running_rows it,
       stopped := list.reverse (
         table.look (stopped_row it.under) nil (ref it.servers.names)
       ),
@@ -498,69 +505,101 @@ let place_of : ref key -> option string -> view.place / alloc, fail oom :=
       dir      := "${at.place.dir}",
     )
 
-let running_row :
-  ref state -> list running_server -> ref record ->
-    list running_server / alloc, fail oom :=
-  | it so_far row -> (
-    let order := list.sort by_start (
-      list.look (started row.key) nil it.servers.servers
-    );
-    match first_of (ref order) with
-      | none -> so_far
-      | some first -> (
-        let pids := pids_of order;
-        list.look (shown_server it row first (ref pids)) so_far it.servers.servers
-      )
+let holder := (key, u64, u32, u16, name, option string, string)
+
+let running_rows : ref state -> list running_server / alloc, fail oom :=
+  | it -> (
+    let holders := list.look grouped (map.empty ()) it.servers.servers;
+    list.reverse (table.look (running_row it (ref holders)) nil (ref it.servers.names))
   )
 
-let started :
-  ref key -> list (u64, u32) -> ref running -> list (u64, u32) / alloc, fail oom :=
-  | at so_far it -> match table.same_key at it.key with
-    | true  -> cons ((it.since, it.id.pid), so_far)
-    | false -> so_far
+let port_of : ref key -> u16 :=
+  | at -> match ref at.slot with
+    | table.on_port port -> u16 port
+    | _                  -> 0
 
-let by_start : ref (u64, u32) -> ref (u64, u32) -> ordering :=
-  | one other -> cmp.then by_pid by_since one other
+let by_port : ref u16 -> ref u16 -> ordering :=
+  | one other -> cmp.ord_u32.compare (u32 (u16 one)) (u32 (u16 other))
 
-let by_since : ref (u64, u32) -> ref (u64, u32) -> ordering :=
-  | (one, _) (other, _) -> cmp.ord_u64.compare one other
+let grouped :
+  map u16 (list holder) -> ref running -> map u16 (list holder) / alloc, fail oom :=
+  | so_far it -> (
+    let port := port_of it.key;
+    let one  := (
+      table.copy_key it.key,
+      it.since,
+      it.id.pid,
+      it.id.port,
+      name.copy it.name,
+      repo_of it.origin,
+      "${it.process_name}",
+    );
+    match map.remove by_port (ref port) so_far with
+      | map.missing rest -> map.put by_port port (cons (one, nil)) rest
+      | map.removed (map.under (_, others), rest) ->
+        map.put by_port port (cons (one, others)) rest
+  )
 
-let by_pid : ref (u64, u32) -> ref (u64, u32) -> ordering :=
-  | (_, one) (_, other) -> cmp.ord_u32.compare one other
+let running_row :
+  ref state -> ref (map u16 (list holder)) -> list running_server -> ref record ->
+    list running_server / alloc, fail oom :=
+  | it holders so_far row -> (
+    let port := port_of row.key;
+    match map.get by_port (ref port) holders with
+      | none -> so_far
+      | some sharing ->
+        shown it row so_far sharing (list.look (chosen row.key) (none, nil) sharing)
+  )
 
-let first_of : ref (list (u64, u32)) -> option u32 :=
-  | cons ((_, pid), _) -> some (u32 pid)
-  | nil                -> none
+let shown :
+  ref state -> ref record -> list running_server -> ref (list holder) ->
+    (option (u64, u32), list u32) -> list running_server / alloc, fail oom :=
+  | _ _ so_far _ (none, _) -> so_far
+  | it row so_far sharing (some (_, first), pids) ->
+    list.look (shown_server it row first (ref pids)) so_far sharing
 
-let pids_of : list (u64, u32) -> list u32 / alloc, fail oom :=
-  | order -> list.sort by_number (list.map second order)
+let placed : u32 -> list u32 -> list u32 / alloc, fail oom :=
+  | pid (cons (next, later)) when next < pid -> cons (next, placed pid later)
+  | pid later -> cons (pid, later)
 
-let second : (u64, u32) -> u32 :=
-  | (_, pid) -> pid
+let chosen :
+  ref key -> (option (u64, u32), list u32) -> ref holder ->
+    (option (u64, u32), list u32) / alloc, fail oom :=
+  | at (first, pids) (on, since, pid, _, _, _, _) -> match table.same_key at on with
+    | false -> (first, pids)
+    | true  -> (earliest first (u64 since) (u32 pid), placed (u32 pid) pids)
+
+let earliest : option (u64, u32) -> u64 -> u32 -> option (u64, u32) :=
+  | (some (least, by)) since pid
+    when (least < since) ∨ ((least = since) ∧ (by < pid)) -> some (least, by)
+  | _ since pid -> some (since, pid)
 
 let shown_server :
   ref state -> ref record -> u32 -> ref (list u32) -> list running_server ->
-    ref running -> list running_server / alloc, fail oom :=
-  | it row first pids so_far server ->
-    match table.same_key row.key server.key ∧ decide_bool (server.id.pid = first) with
+    ref holder -> list running_server / alloc, fail oom :=
+  | it row first pids so_far (on, _, pid, port, called, repo, process_name) ->
+    match table.same_key row.key on ∧ decide_bool (u32 pid = first) with
       | false -> so_far
       | true  ->
         cons (
           running_server (
-            url             := url it.under server.name,
-            collides_with   := collision it row.entry.base server.name,
+            url             := url it.under called,
+            collides_with   := collision it row.entry.base called,
             branch_now      := none,
             rejected        := none,
             refused_upgrade := none,
             network_url     := none,
-            place           := place_of server.key (repo_of server.origin),
+            place           := place_of on (copy_text repo),
             pid             := first,
             pids            := list.reverse (list.look again nil pids),
-            port            := server.id.port,
-            process_name    := "${server.process_name}",
+            port            := u16 port,
+            process_name    := "${process_name}",
           ),
           so_far,
         )
+
+let again : list u32 -> ref u32 -> list u32 / alloc, fail oom :=
+  | so_far pid -> cons (u32 pid, so_far)
 
 let repo_of : ref origin -> option string / alloc, fail oom :=
   | git from -> some "${from.repo}"
@@ -575,9 +614,3 @@ let collision : ref state -> ref name -> ref name -> option string / alloc, fail
 
 let named : ref name -> bool -> ref record -> bool :=
   | wanted found it -> found ∨ name.same wanted it.entry.name
-
-let again : list u32 -> ref u32 -> list u32 / alloc, fail oom :=
-  | so_far pid -> cons (u32 pid, so_far)
-
-let by_number : ref u32 -> ref u32 -> ordering :=
-  | one other -> cmp.ord_u32.compare one other

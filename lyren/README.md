@@ -41,7 +41,7 @@ lyr test --mutate tests/registry.lyr tests/registry_run.lyr
 ```
 
 `lyr task check` runs the lint and every suite
-A suite stays small: the native compiler takes about twelve tests in one file, and a suite that reaches `state` about four
+A suite stays small: the native compiler takes about twelve tests in one file, and a suite that reaches `state` about four, fewer when it reads the view and the routes of one state (`state_routes` holds the route cases of three suites for that reason)
 `detect_page_cap` and `detect_reftable_blocks` hold the cases too long for the evaluator that `--mutate` runs in
 `pki_x509`, `pki_issued`, `pki_private` and `pki_store` call C, so `lyr task check` needs `LYREN_LD="$PWD/pki/ld.sh"` in its environment on an Apple silicon Mac with Nix
 `ld.sh` builds the OpenSSL pinned by `flake.nix` (`nix build .#lyren-openssl`), compiles `pki/bridge.c` and links both into the program; Lyren has no other way to link a library that is not a framework

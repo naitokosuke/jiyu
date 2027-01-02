@@ -140,6 +140,23 @@ let main :=
             |> sent anybody (reclaim (cons (at 3000, nil))) 3
         )
       ) "https://main-2.shop.localhost by 2 of 2 on 3001"
+    with it "shows only the running one of two branches that used one port"
+      expect (
+        running (
+          begin ()
+            |> go 1 3000 "main" 1
+            |> stop 1 3000 2
+            |> go 2 3000 "fix" 3
+        )
+      ) "https://fix.shop.localhost by 2 of 2 on 3000"
+      expect (
+        stopped (
+          begin ()
+            |> go 1 3000 "main" 1
+            |> stop 1 3000 2
+            |> go 2 3000 "fix" 3
+        )
+      ) "https://main.shop.localhost since 2"
 
 let at : u16 -> key / alloc, fail oom :=
   | port ->

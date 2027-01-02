@@ -56,37 +56,6 @@ let main :=
       expect (
         parts (begin () |> check health.trust (failing "not trusted") 1)
       ) "trust broken because not trusted, fix with jiyu trust"
-    with it "answers a tied or untied port with what remains"
-      expect (
-        ties (cons (tie (tied (port := 5173, dir := "/src/shop")), nil))
-      ) "5173 to /src/shop"
-      expect (
-        ties (
-          cons (
-            tie (tied (port := 5173, dir := "/src/shop")),
-            cons (tie (tied (port := 3000, dir := "/src/blog")), nil),
-          )
-        )
-      ) "3000 to /src/blog; 5173 to /src/shop"
-      expect (
-        ties (
-          cons (
-            tie (tied (port := 5173, dir := "/src/shop")),
-            cons (
-              tie (tied (port := 3000, dir := "/src/blog")),
-              cons (untie 5173, nil),
-            ),
-          )
-        )
-      ) "3000 to /src/blog"
-      expect (
-        ties (
-          cons (
-            tie (tied (port := 3000, dir := "/src/blog")),
-            cons (untie_all "/src/blog", nil),
-          )
-        )
-      ) ""
 
 let project_at : str -> project / alloc, fail oom :=
   | digest -> project (root := "/src/shop", repository := none, digest := "${digest}")

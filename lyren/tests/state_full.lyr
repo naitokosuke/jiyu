@@ -52,9 +52,6 @@ let main :=
         )
       ) "nothing; every row of the name table is held by a running dev server; stop one you no longer use, and the next server to start gets its row, nothing"
       expect (
-        route "one-too-many.shop.localhost" (crowded () |> go 3 3000 "one-too-many" 3)
-      ) "none"
-      expect (
         running (crowded () |> go 3 3000 "one-too-many" 3)
       ) "https://b1.shop.localhost by 1 of 1 on 3000; https://b2.shop.localhost by 2 of 2 on 3000"
     with it "makes room for a name held for a run and says what it took back"
