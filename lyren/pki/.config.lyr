@@ -1,7 +1,17 @@
-let env.std.build.(lib, package)
+let env.std.build.(external, lib, package)
+
+let name      := external (package := "core", name := "name")
+
+let tld       := external (package := "core", name := "tld")
 
 let terms     := lib (name := "terms")
 
 let scope     := lib (name := "scope", deps := [terms])
 
-let {pub} pki := package (targets := [terms, scope],)
+let cache     := lib (name := "cache", deps := [name, tld, terms])
+
+let x509      := lib (name := "x509")
+
+let authority := lib (name := "authority", deps := [cache, scope, terms, x509])
+
+let {pub} pki := package (targets := [terms, scope, cache, x509, authority],)

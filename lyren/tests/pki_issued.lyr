@@ -1,0 +1,434 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(
+  pki.authority,
+  pki.authority.(authority, made),
+  pki.cache.(leaf),
+  pki.scope,
+)
+let env.std.(list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let now : u64 := 1800000000
+
+let one : str -> list string / alloc, fail oom :=
+  | name -> cons ("${name}", nil)
+
+let two : str -> str -> list string / alloc, fail oom :=
+  | first second -> cons ("${first}", one second)
+
+let failed : string -> made / alloc, fail oom :=
+  | why ->
+    made (root := "${why}", intermediate := "${why}", key := "${why}", permitted := why)
+
+let sure : result made string -> made / alloc, fail oom :=
+  | (ok it)   -> it
+  | (err why) -> failed why
+
+let machine : list string -> made / alloc, fail oom, state :=
+  | tlds -> sure (authority.machine (ref tlds) now)
+
+let local : () -> made / alloc, fail oom, state :=
+  | () -> machine (one "localhost")
+
+let loaded : ref made -> authority / alloc, fail oom, state :=
+  | it ->
+    match authority.load (
+      string.view it.root,
+      string.view it.intermediate,
+      string.view it.key,
+    ) (some (string.view it.permitted)) with
+      | ok found -> found
+      | err why  -> authority (root := "${why}", intermediate := "${why}", key := why)
+
+let leaf_at : ref made -> str -> u64 -> leaf / alloc, fail oom, state :=
+  | it host at -> (
+    let from := loaded it;
+    match authority.issue (ref from) host at with
+      | ok found -> found
+      | err why -> leaf (chain := "${why}", key := why, not_before := 0, not_after := 0)
+  )
+
+let issued : ref made -> str -> leaf / alloc, fail oom, state :=
+  | it host -> leaf_at it host now
+
+let about : str -> string / alloc, fail oom, state :=
+  | pem ->
+    "v${authority.told pem 14} ${authority.told pem 0}${authority.told pem 1}self ${authority.told pem 2}, ${authority.told pem 3}, ${authority.told pem 13}, ca ${authority.told pem 4}, usage ${authority.told pem 8}"
+
+let extensions : str -> string / alloc, fail oom, state :=
+  | pem -> "${authority.told pem 12}for ${authority.told pem 9}"
+
+let bounds : str -> string / alloc, fail oom, state :=
+  | pem -> "${authority.told pem 5}but ${authority.told pem 6}"
+
+let span : str -> string / alloc, fail oom, state :=
+  | pem -> "${authority.told pem 10} to ${authority.told pem 11}"
+
+let verdict : ref made -> ref leaf -> u64 -> str -> u32 :=
+  | it found at host ->
+    authority.vouched (
+      string.view found.chain,
+      string.view it.intermediate,
+      string.view it.root,
+    ) at host
+
+let tried : (str, str, str) -> u64 -> str -> string / alloc, fail oom :=
+  | files at host -> "${authority.vouched files at host}"
+
+let judged : ref made -> ref leaf -> u64 -> str -> string / alloc, fail oom :=
+  | it found at host -> "${verdict it found at host}"
+
+let served : ref made -> str -> str -> string / alloc, fail oom, state :=
+  | it host asked -> (
+    let found := issued it host;
+    judged it (ref found) now asked
+  )
+
+let yes : bool -> string / alloc, fail oom :=
+  | true  -> "true"
+  | false -> "false"
+
+let same : str -> str -> string / alloc, fail oom :=
+  | one other when one = other -> "true"
+  | _ _ -> "false"
+
+let chained : ref made -> str -> string / alloc, fail oom, state :=
+  | it host -> (
+    let found := issued it host;
+    match text.drop_end (string.view it.intermediate) (string.view found.chain) with
+      | some "" -> "only the intermediate"
+      | some _  -> "leaf then intermediate"
+      | none    -> "no intermediate"
+  )
+
+let refusal : ref authority -> str -> string / alloc, fail oom, state :=
+  | from host -> match authority.issue from host now with
+    | ok _    -> "issued"
+    | err why -> why
+
+let loading : (str, str, str) -> option str -> string / alloc, fail oom, state :=
+  | files permitted -> match authority.load files permitted with
+    | ok _    -> "loaded"
+    | err why -> why
+
+let rooted : list string -> str -> string / alloc, fail oom, state :=
+  | wanted pem -> match authority.check_root (ref wanted) pem with
+    | ok found -> "fine: ${scope.said (ref found)}"
+    | err why  -> why
+
+let loopback :
+  str :=
+  "ip:7f000001ffffffff\nip:00000000000000000000000000000001ffffffffffffffffffffffffffffffff\n"
+
+let everywhere :
+  str :=
+  "ip:0000000000000000\nip:0000000000000000000000000000000000000000000000000000000000000000\n"
+
+let ca_extensions : str := "2.5.29.19:1\n2.5.29.15:1\n2.5.29.30:1\n2.5.29.14:0\nfor "
+
+let signer_extensions :
+  str :=
+  "2.5.29.19:1\n2.5.29.15:1\n2.5.29.30:1\n2.5.29.37:0\n2.5.29.14:0\nfor 1.3.6.1.5.5.7.3.1\n"
+
+let main :=
+  | () -> with suite
+    with it "makes a machine root and intermediate for jiyu's names and loopback only"
+      let ca := local ()
+      expect (
+        about (string.view ca.root)
+      ) "v2 jiyu Local Root CA\njiyu\nself 1, ecdsa-with-SHA256, id-ecPublicKey prime256v1, ca 1 1, usage 6"
+      expect (
+        about (string.view ca.intermediate)
+      ) "v2 jiyu Local Intermediate CA\njiyu\nself 0, ecdsa-with-SHA256, id-ecPublicKey prime256v1, ca 1 0, usage 6"
+      expect (extensions (string.view ca.root))         "${ca_extensions}"
+      expect (extensions (string.view ca.intermediate)) "${signer_extensions}"
+      expect (bounds     (string.view ca.root))         "dns:localhost\n${loopback}but "
+      expect (bounds     (string.view ca.intermediate)) "dns:localhost\n${loopback}but "
+      expect (span       (string.view ca.root))         "1799996400 to 2115360000"
+      expect (span       (string.view ca.intermediate)) "1799996400 to 2115360000"
+      expect "${ca.permitted}" "dns:localhost\nip:127.0.0.1/32\nip:::1/128\n"
+      expect (
+        tried (
+          string.view ca.intermediate,
+          string.view ca.intermediate,
+          string.view ca.root,
+        ) now ""
+      ) "4294967295"
+    with it "makes a machine root for every tld asked"
+      let ca := machine (two "localhost" "test")
+      expect (bounds (string.view ca.root)) "dns:localhost\ndns:test\n${loopback}but "
+      expect (
+        bounds (string.view ca.intermediate)
+      ) "dns:localhost\ndns:test\n${loopback}but "
+      expect (served (ref ca) "main.shop.test" "main.shop.test") "0"
+      expect (served (ref ca) "main.shop.localhost" "main.shop.localhost") "0"
+    with it "names in a leaf exactly the host it was issued for"
+      let ca    := local ()
+      let found := issued (ref ca) "main.shop.localhost"
+      expect (
+        about (string.view found.chain)
+      ) "v2 main.shop.localhost\nself 0, ecdsa-with-SHA256, id-ecPublicKey prime256v1, ca 0 -1, usage 128"
+      expect (
+        extensions (string.view found.chain)
+      ) "2.5.29.17:0\n2.5.29.15:1\n2.5.29.37:0\nfor 1.3.6.1.5.5.7.3.1\n"
+      expect (authority.told (string.view found.chain) 7) "dns:main.shop.localhost\n"
+      expect (bounds (string.view found.chain)) "but "
+      expect (span   (string.view found.chain)) "1799996400 to 1800604800"
+      expect "${found.not_before} to ${found.not_after}" "1799996400 to 1800604800"
+      expect (chained (ref ca) "main.shop.localhost") "leaf then intermediate"
+    with it "verifies a leaf for its own name and for no other"
+      let ca := local ()
+      expect (served (ref ca) "main.shop.localhost" "main.shop.localhost")  "0"
+      expect (served (ref ca) "main.shop.localhost" "shop.localhost")       "62"
+      expect (served (ref ca) "main.shop.localhost" "other.shop.localhost") "62"
+      expect (served (ref ca) "main.shop.localhost" "main.shop.localhost.evil.com") "62"
+      expect (served (ref ca) "main.shop.localhost" "127.0.0.1") "64"
+    with it "accepts a leaf only within its seven days"
+      let ca    := local ()
+      let found := issued (ref ca) "main.shop.localhost"
+      expect (judged (ref ca) (ref found) 1799996400 "main.shop.localhost") "0"
+      expect (judged (ref ca) (ref found) 1799996399 "main.shop.localhost") "9"
+      expect (judged (ref ca) (ref found) 1800604799 "main.shop.localhost") "0"
+      expect (judged (ref ca) (ref found) 1800604800 "main.shop.localhost") "10"
+      expect (judged (ref ca) (ref found) 1800604801 "main.shop.localhost") "10"
+    with it "gives loopback addresses an address name that verifies"
+      let ca    := local ()
+      let found := issued (ref ca) "127.0.0.1"
+      expect (authority.told (string.view found.chain) 7) "ip:7f000001\n"
+      expect (authority.told (string.view found.chain) 0) "127.0.0.1\n"
+      expect (served (ref ca) "127.0.0.1" "127.0.0.1") "0"
+      expect (served (ref ca) "::1"       "::1")       "0"
+      expect (served (ref ca) "127.0.0.1" "127.0.0.2") "64"
+    with it "vouches for nothing outside the machine names"
+      let ca := local ()
+      expect (served (ref ca) "shop.example.com"   "shop.example.com")   "47"
+      expect (served (ref ca) "localhost.evil.com" "localhost.evil.com") "47"
+      expect (served (ref ca) "shop.test" "shop.test") "47"
+      expect (served (ref ca) "10.0.0.1"  "10.0.0.1")  "47"
+      expect (served (ref ca) "127.0.0.2" "127.0.0.2") "47"
+      expect (served (ref ca) "::2"       "::2")       "47"
+    with it "makes a network authority for local names and no address"
+      let ca := sure (authority.network now)
+      expect (
+        about (string.view ca.root)
+      ) "v2 jiyu Network Root CA\njiyu\nself 1, ecdsa-with-SHA256, id-ecPublicKey prime256v1, ca 1 1, usage 6"
+      expect (bounds (string.view ca.root)) "dns:local\nbut ${everywhere}"
+      expect (bounds (string.view ca.intermediate)) "dns:local\nbut ${everywhere}"
+      expect "${ca.permitted}" "dns:local\n"
+      expect (served (ref ca) "shop.local"     "shop.local")     "0"
+      expect (served (ref ca) "shop.local"     "other.local")    "62"
+      expect (served (ref ca) "shop.localhost" "shop.localhost") "47"
+      expect (served (ref ca) "192.168.1.5"    "192.168.1.5")    "48"
+      expect (served (ref ca) "127.0.0.1"      "127.0.0.1")      "48"
+    with it "keeps the network root apart from the machine root"
+      let ca    := local ()
+      let lan   := sure (authority.network now)
+      let found := issued (ref lan) "shop.local"
+      expect (judged (ref ca) (ref found) now "shop.local") "7"
+      expect (
+        tried (
+          string.view found.chain,
+          string.view lan.intermediate,
+          string.view ca.root,
+        ) now "shop.local"
+      ) "20"
+    with it "makes a browser authority without name constraints"
+      let ca := sure (authority.browser now)
+      expect (
+        about (string.view ca.root)
+      ) "v2 jiyu Browser Root CA\njiyu\nself 1, ecdsa-with-SHA256, id-ecPublicKey prime256v1, ca 1 1, usage 6"
+      expect (
+        extensions (string.view ca.root)
+      ) "2.5.29.19:1\n2.5.29.15:1\n2.5.29.14:0\nfor "
+      expect (bounds (string.view ca.root)) "but "
+      expect "${ca.permitted}" ""
+      expect (served (ref ca) "api.example.com" "api.example.com")  "0"
+      expect (served (ref ca) "api.example.com" "evil.example.com") "62"
+    with it "issues a new certificate with a new key each time"
+      let ca    := local ()
+      let first := issued (ref ca) "main.shop.localhost"
+      let again := issued (ref ca) "main.shop.localhost"
+      expect (same (string.view first.chain) (string.view again.chain)) "false"
+      expect (same (string.view first.key)   (string.view again.key))   "false"
+      expect (judged (ref ca) (ref first) now "main.shop.localhost") "0"
+      expect (judged (ref ca) (ref again) now "main.shop.localhost") "0"
+    with it "trusts no leaf of the authority it replaced"
+      let old    := local ()
+      let new    := local ()
+      let before := issued (ref old) "main.shop.localhost"
+      let after  := issued (ref new) "main.shop.localhost"
+      expect (same (string.view old.root) (string.view new.root)) "false"
+      expect (
+        same (string.view old.intermediate) (string.view new.intermediate)
+      ) "false"
+      expect (judged (ref new) (ref after)  now "main.shop.localhost") "0"
+      expect (judged (ref new) (ref before) now "main.shop.localhost") "7"
+      expect (
+        tried (
+          string.view after.chain,
+          string.view new.intermediate,
+          string.view old.root,
+        ) now "main.shop.localhost"
+      ) "7"
+    with it "refuses hosts that cannot be named"
+      let ca   := local ()
+      let from := loaded (ref ca)
+      expect (refusal (ref from) "caf\u{e9}.localhost") "creating a certificate failed"
+      expect (refusal (ref from) "") "creating a certificate failed"
+      expect (refusal (ref from) "shop localhost") "creating a certificate failed"
+      expect (refusal (ref from) "main.shop.localhost") "issued"
+    with it "keeps a long host whole in the names and short in the common name"
+      let ca := local ()
+      let host : str :=
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbb.localhost"
+      let found := issued (ref ca) host
+      expect (
+        authority.told (string.view found.chain) 0
+      ) "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbb\n"
+      expect (authority.told (string.view found.chain) 7) "dns:${host}\n"
+      expect (judged (ref ca) (ref found) now host) "0"
+    with it "loads only files that belong together"
+      let ca    := local ()
+      let other := local ()
+      let wide  := machine (two "localhost" "test")
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) (some "dns:localhost\nip:127.0.0.1/32\nip:::1/128\n")
+      ) "loaded"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) none
+      ) "loaded"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view other.key,
+        ) none
+      ) "intermediate.key is not the key of intermediate.pem"
+      expect (
+        loading (
+          string.view other.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) none
+      ) "root.pem did not sign intermediate.pem"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view other.intermediate,
+          string.view other.key,
+        ) none
+      ) "root.pem did not sign intermediate.pem"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) (some "dns:test\nip:127.0.0.1/32\nip:::1/128\n")
+      ) "the names root.pem may vouch for are not the ones permitted records"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) (some "dns:localhost\ndns:test\nip:127.0.0.1/32\nip:::1/128\n")
+      ) "the names root.pem may vouch for are not the ones permitted records"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) (some "")
+      ) "the names root.pem may vouch for are not the ones permitted records"
+      expect (
+        loading (
+          string.view wide.root,
+          string.view wide.intermediate,
+          string.view wide.key,
+        ) (some "dns:test\ndns:localhost\nip:127.0.0.1/32\nip:::1/128\n")
+      ) "the names root.pem may vouch for are not the ones permitted records"
+      expect (
+        loading (
+          string.view wide.root,
+          string.view wide.intermediate,
+          string.view wide.key,
+        ) (some "dns:localhost\ndns:test\nip:127.0.0.1/32\nip:::1/128\n")
+      ) "loaded"
+      expect (
+        loading (string.view ca.root, "not a certificate", string.view ca.key) none
+      ) "intermediate.pem is not a certificate"
+      expect (
+        loading ("", string.view ca.intermediate, string.view ca.key) none
+      ) "root.pem is not a certificate"
+      expect (
+        loading (
+          string.view ca.key,
+          string.view ca.intermediate,
+          string.view ca.key,
+        ) none
+      ) "root.pem is not a certificate"
+      expect (
+        loading (string.view ca.root, string.view ca.intermediate, "not a key") none
+      ) "intermediate.key is not a private key"
+      expect (
+        loading (
+          string.view ca.root,
+          string.view ca.intermediate,
+          string.view ca.root,
+        ) none
+      ) "intermediate.key is not a private key"
+    with it "pins an authority by the key of its intermediate"
+      let ca     := local ()
+      let other  := local ()
+      let first  := loaded (ref ca)
+      let again  := loaded (ref ca)
+      let second := loaded (ref other)
+      let pin    := authority.pin (ref first)
+      expect "${str.len (string.view pin)}" "44"
+      expect (same (string.view pin) (string.view (authority.pin (ref again))))  "true"
+      expect (same (string.view pin) (string.view (authority.pin (ref second)))) "false"
+      expect (yes (authority.is_the_ca_of (ref first) (ref again)))  "true"
+      expect (yes (authority.is_the_ca_of (ref first) (ref second))) "false"
+    with it "checks that a root is the one jiyu made for these names"
+      let ca   := local ()
+      let wide := machine (two "localhost" "test")
+      let lan  := sure (authority.network now)
+      expect (
+        rooted (one "localhost") (string.view ca.root)
+      ) "fine: names under .localhost and for the loopback addresses"
+      expect (
+        rooted (two "test" "localhost") (string.view wide.root)
+      ) "fine: names under .localhost and .test and for the loopback addresses"
+      expect (
+        rooted (one "test") (string.view ca.root)
+      ) "the root can vouch for names under .localhost and for the loopback addresses, not only for names under .test and for the loopback addresses"
+      expect (
+        rooted (one "localhost") (string.view wide.root)
+      ) "the root can vouch for names under .localhost and .test and for the loopback addresses, not only for names under .localhost and for the loopback addresses"
+      expect (
+        rooted (one "localhost") (string.view lan.root)
+      ) "the root is \"jiyu Network Root CA\", not jiyu's \"jiyu Local Root CA\""
+      expect (
+        rooted (one "localhost") (string.view ca.intermediate)
+      ) "the root is \"jiyu Local Intermediate CA\", not jiyu's \"jiyu Local Root CA\""
+      expect (
+        rooted (one "localhost") "not a certificate"
+      ) "the root is not a certificate"
+      expect (
+        rooted (one "localhost") (string.view ca.key)
+      ) "the root is not a certificate"

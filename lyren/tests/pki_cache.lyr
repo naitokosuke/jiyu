@@ -1,0 +1,287 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.tld.(localhost, test), pki.cache, pki.cache.(cache, entry, leaf))
+let env.std.(list, testing.(expect, it, suite))
+
+let issued : str -> u64 -> leaf / alloc, fail oom :=
+  | host until ->
+    leaf (
+      chain      := "chain of ${host}",
+      key        := "key of ${host}",
+      not_before := 0,
+      not_after  := until,
+    )
+
+let put : str -> cache -> cache / alloc, fail oom :=
+  | host it -> cache.kept it host (issued host 1000000)
+
+let stale : str -> cache -> cache / alloc, fail oom :=
+  | host it -> cache.kept it host (issued host 4600)
+
+let get : str -> cache -> cache / alloc, fail oom :=
+  | host it -> (
+    let (after, _) := cache.held it host 1000;
+    after
+  )
+
+let got : str -> cache -> string / alloc, fail oom :=
+  | host it -> match cache.held it host 1000 with
+    | (_, some found) ->
+      "${found.chain}, ${found.key}, ${found.not_before} to ${found.not_after}"
+    | (_, none) -> "nothing"
+
+let listed : string -> ref entry -> string / alloc, fail oom :=
+  | so_far it -> "${so_far}${it.host} "
+
+let names : cache -> string / alloc, fail oom :=
+  | it -> "${cache.size (ref it)}: ${list.look listed "" (ref it.entries)}"
+
+let said : cache.verdict -> str :=
+  | cache.keep   -> "keep"
+  | cache.once   -> "once"
+  | cache.refuse -> "refuse"
+
+let asked : u32 -> bool -> u64 -> cache -> cache :=
+  | 0 _ _ it -> it
+  | times assigned now it -> (
+    let (after, _) := cache.admit it assigned now;
+    asked (times - 1) assigned now after
+  )
+
+let answer : bool -> u64 -> cache -> string / alloc, fail oom :=
+  | assigned now it -> (
+    let (after, verdict) := cache.admit it assigned now;
+    "${said verdict} after ${after.issued} since ${after.opened}"
+  )
+
+let want : str -> string / alloc, fail oom :=
+  | host -> match cache.wanted localhost host with
+    | some name -> name
+    | none      -> "nothing"
+
+let main :=
+  | () -> with suite
+    with it "keeps the limits of the Rust resolver"
+      expect
+        "${cache.limit} ${cache.unassigned_per_window} ${cache.unassigned_window}"
+        "1024 30 10"
+    with it "reads a host without its case and trailing dots"
+      expect (want "main.shop.localhost")  "main.shop.localhost"
+      expect (want "Main.Shop.localhost.") "main.shop.localhost"
+      expect (want "shop.localhost...")    "shop.localhost"
+      expect (want "example.com")      "nothing"
+      expect (want "*.localhost")      "nothing"
+      expect (want "*.shop.localhost") "nothing"
+      expect (want "shop.test")        "nothing"
+      expect (want "localhost")        "nothing"
+      expect (want "")  "nothing"
+      expect (want ".") "nothing"
+      expect (
+        match cache.wanted test "Shop.TEST." with
+          | some name -> name
+          | none      -> "nothing"
+      ) "shop.test"
+    with it "starts empty"
+      expect (names (cache.empty 3 0)) "0: "
+      expect (got "a" (cache.empty 3 0)) "nothing"
+    with it "hands back a kept leaf"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> got "a"
+      ) "chain of a, key of a, 0 to 1000000"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> got "b"
+      ) "nothing"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> got "b"
+      ) "chain of b, key of b, 0 to 1000000"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> get "a"
+          |> names
+      ) "2: a b "
+    with it "keeps one leaf for a name"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "a"
+          |> names
+      ) "1: a "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "a"
+          |> names
+      ) "2: a b "
+    with it "does not hand back a leaf close to its end"
+      expect (
+        cache.empty 3 0
+          |> stale "a"
+          |> got "a"
+      ) "nothing"
+      expect (
+        cache.empty 3 0
+          |> stale "a"
+          |> get "a"
+          |> names
+      ) "1: a "
+      expect (
+        cache.empty 3 0
+          |> stale "a"
+          |> put "a"
+          |> got "a"
+      ) "chain of a, key of a, 0 to 1000000"
+    with it "stops at its limit and drops the least recently used"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "c"
+          |> names
+      ) "3: c b a "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "c"
+          |> put "d"
+          |> names
+      ) "3: d c b "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "c"
+          |> get "a"
+          |> put "d"
+          |> names
+      ) "3: d a c "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "c"
+          |> get "a"
+          |> get "b"
+          |> put "d"
+          |> names
+      ) "3: d b a "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> put "c"
+          |> put "b"
+          |> names
+      ) "3: b c a "
+      expect (
+        cache.empty 2 0
+          |> stale "a"
+          |> put "b"
+          |> get "a"
+          |> put "c"
+          |> names
+      ) "2: c b "
+      expect (
+        cache.empty 1 0
+          |> put "a"
+          |> put "b"
+          |> names
+      ) "1: b "
+      expect (
+        cache.empty 0 0
+          |> put "a"
+          |> names
+      ) "1: a "
+    with it "always keeps a leaf for an assigned name"
+      expect (answer true 5 (cache.empty 3 0)) "keep after 0 since 0"
+      expect (
+        answer true 50 (cache.empty 3 0 |> asked 40 false 5)
+      ) "keep after 30 since 0"
+    with it "limits the leaves for unassigned names in a window"
+      expect (answer false 5 (cache.empty 3 0)) "once after 1 since 0"
+      expect (
+        answer false 5 (cache.empty 3 0 |> asked 29 false 5)
+      ) "once after 30 since 0"
+      expect (
+        answer false 5 (cache.empty 3 0 |> asked 30 false 5)
+      ) "refuse after 30 since 0"
+      expect (
+        answer false 9 (cache.empty 3 0 |> asked 30 false 5)
+      ) "refuse after 30 since 0"
+      expect (
+        answer false 10 (cache.empty 3 0 |> asked 30 false 5)
+      ) "once after 1 since 10"
+      expect (
+        answer false 19 (
+          cache.empty 3 0
+            |> asked 30 false 5
+            |> asked 30 false 10
+        )
+      ) "refuse after 30 since 10"
+      expect (
+        answer false 20 (
+          cache.empty 3 0
+            |> asked 30 false 5
+            |> asked 30 false 10
+        )
+      ) "once after 1 since 20"
+      expect (
+        answer false 3 (cache.empty 3 7 |> asked 30 false 8)
+      ) "refuse after 30 since 7"
+      expect (
+        answer false 12 (cache.empty 3 7 |> asked 3 false 8)
+      ) "once after 4 since 7"
+    with it "forgets its leaves for a new authority and keeps counting"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> cache.cleared
+          |> names
+      ) "0: "
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> cache.cleared
+          |> put "b"
+          |> put "c"
+          |> put "d"
+          |> put "e"
+          |> names
+      ) "3: e d c "
+      expect (
+        answer false 5 (
+          cache.empty 3 0
+            |> asked 30 false 5
+            |> cache.cleared
+        )
+      ) "refuse after 30 since 0"
+      expect (
+        cache.empty 3 0
+          |> put "a"
+          |> put "b"
+          |> cache.cleared
+          |> put "c"
+          |> get "c"
+          |> put "d"
+          |> put "e"
+          |> put "f"
+          |> names
+      ) "3: f e d "

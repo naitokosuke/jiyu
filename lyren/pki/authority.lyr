@@ -1,0 +1,304 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.package.(
+  cache.(leaf),
+  scope.(facts),
+  x509.(cert, key),
+)
+let env.package.scope
+let env.package.terms
+let env.package.x509
+let env.std.(list, list.(cons, list, nil))
+
+let {pub} made := (
+  root         : string,
+  intermediate : string,
+  key          : string,
+  permitted    : string,
+)
+
+let {pub} authority := (
+  root         : string,
+  intermediate : string,
+  key          : string,
+)
+
+let writing : str -> terms.written / alloc, fail oom :=
+  | permitted -> (
+    let found := terms.constraints_for permitted;
+    terms.constraint_text (ref found)
+  )
+
+let is : string -> str -> bool :=
+  | found wanted -> decide_bool (string.view found = wanted)
+
+let so : bool -> bool -> bool :=
+  | true true -> true
+  | _ _       -> false
+
+let bounded : ref cert -> ref terms.written -> bool :=
+  | _ terms.unconstrained       -> true
+  | it (terms.constrained text) -> x509.extended it 3 (string.view text)
+  | _ (terms.unwritable _)      -> false
+
+let dressed :
+  ref cert -> (str, u32) -> ref terms.written -> u64 -> bool / alloc, fail oom :=
+  | it (name, path_len) bounds now -> (
+    let basic  := terms.ca_basic path_len;
+    let fresh  := x509.blank it;
+    let called := so (x509.named it 0 name) (x509.named it 1 terms.organization);
+    let timed  := so (x509.starts it (terms.starting now)) (
+      x509.ends it (now + terms.ca_lifetime)
+    );
+    let led := so (
+      x509.extended it 0 (string.view basic)
+    ) (x509.extended it 1 terms.ca_usage);
+    so (so fresh called) (so timed (so led (bounded it bounds)))
+  )
+
+let keyed : ref cert -> ref key -> ref cert -> ref key -> bool :=
+  | it own issuer signer -> (
+    let held   := x509.holds it own;
+    let known  := x509.extended it 5 terms.key_identifier;
+    let under  := x509.issued_by it issuer;
+    let signed := x509.sign it signer;
+    so (so held known) (so under signed)
+  )
+
+let whole : ref made -> bool :=
+  | it ->
+    match (string.view it.root, string.view it.intermediate, string.view it.key) with
+      | ("", _, _) -> false
+      | (_, "", _) -> false
+      | (_, _, "") -> false
+      | _          -> true
+
+let {pub} make : str -> str -> u64 -> result made string / alloc, fail oom, state :=
+  | root_name permitted now -> (
+    let bounds := writing permitted;
+    match ref bounds with
+      | terms.unwritable name ->
+        err "creating a certificate failed: ${name} cannot be a name constraint"
+      | _ -> (
+        let root_key   := x509.key_slot  ();
+        let root       := x509.cert_slot ();
+        let signer_key := x509.key_slot  ();
+        let signer     := x509.cert_slot ();
+        let keys := so (x509.generate (ref root_key)) (x509.generate (ref signer_key));
+        let top  := so (dressed (ref root) (root_name, 1) (ref bounds) now) (
+          keyed (ref root) (ref root_key) (ref root) (ref root_key)
+        );
+        let shaped := so (
+          dressed (ref signer) (terms.intermediate_name, 0) (ref bounds) now
+        ) (x509.extended (ref signer) 2 terms.server_only);
+        let below := so shaped (
+          keyed (ref signer) (ref signer_key) (ref root) (ref root_key)
+        );
+        let result := made (
+          root         := x509.cert_text (ref root),
+          intermediate := x509.cert_text (ref signer),
+          key          := x509.key_text  (ref signer_key),
+          permitted    := "${permitted}",
+        );
+        x509.free_key  root_key;
+        x509.free_cert root;
+        x509.free_key  signer_key;
+        x509.free_cert signer;
+        match so (so keys top) (so below (whole (ref result))) with
+          | true  -> ok result
+          | false -> err "creating a certificate failed"
+      )
+  )
+
+let {pub} machine :
+  ref (list string) -> u64 -> result made string / alloc, fail oom, state :=
+  | tlds now -> (
+    let permitted := terms.permitted_list tlds;
+    make terms.root_name (string.view permitted) now
+  )
+
+let {pub} network : u64 -> result made string / alloc, fail oom, state :=
+  | now -> make terms.network_root_name terms.network_list now
+
+let {pub} browser : u64 -> result made string / alloc, fail oom, state :=
+  | now -> make terms.browser_root_name "" now
+
+let vouching : ref cert -> string / alloc, fail oom, state :=
+  | it -> "${x509.said it 5}but\n${x509.said it 6}"
+
+let recorded : ref cert -> str -> bool / alloc, fail oom, state :=
+  | root permitted -> (
+    let bounds  := writing permitted;
+    let scratch := x509.cert_slot ();
+    let shaped  := so (x509.blank (ref scratch)) (bounded (ref scratch) (ref bounds));
+    let wanted  := vouching (ref scratch);
+    let found   := vouching root;
+    let same    := decide_bool (string.view wanted = string.view found);
+    x509.free_cert scratch;
+    so shaped same
+  )
+
+let kept : ref cert -> option str -> bool / alloc, fail oom, state :=
+  | _ none                -> true
+  | root (some permitted) -> recorded root permitted
+
+let {pub} load :
+  (str, str, str) -> option str -> result authority string / alloc, fail oom, state :=
+  | (root_pem, intermediate_pem, key_pem) permitted -> (
+    let root   := x509.cert_slot ();
+    let signer := x509.cert_slot ();
+    let own    := x509.key_slot  ();
+    let read   := (
+      x509.read_cert (ref signer) intermediate_pem,
+      x509.read_cert (ref root)   root_pem,
+      x509.read_key  (ref own)    key_pem,
+    );
+    let fitting := (
+      x509.key_is    (ref signer) (ref own),
+      x509.signed_by (ref signer) (ref root),
+      kept (ref root) permitted,
+    );
+    x509.free_cert root;
+    x509.free_cert signer;
+    x509.free_key  own;
+    match terms.unfit read fitting with
+      | some why -> err why
+      | none     ->
+        ok (
+          authority (
+            root         := "${root_pem}",
+            intermediate := "${intermediate_pem}",
+            key          := "${key_pem}",
+          )
+        )
+  )
+
+let {pub} is_the_ca_of : ref authority -> ref authority -> bool :=
+  | one other ->
+    so (decide_bool (string.view one.root = string.view other.root)) (
+      decide_bool (string.view one.intermediate = string.view other.intermediate)
+    )
+
+let {pub} pin : ref authority -> string / alloc, fail oom, state :=
+  | it -> (
+    let signer := x509.cert_slot ();
+    let _      := x509.read_cert (ref signer) (string.view it.intermediate);
+    let found  := x509.pin_of (ref signer);
+    x509.free_cert signer;
+    found
+  )
+
+let answering : ref cert -> str -> bool :=
+  | it host -> match terms.alternative_of host with
+    | terms.host_name    -> x509.answers_to it 0 host
+    | terms.host_address -> x509.answers_to it 1 host
+    | terms.unnameable   -> false
+
+let {pub} issue :
+  ref authority -> str -> u64 -> result leaf string / alloc, fail oom, state :=
+  | it host now -> (
+    let signer     := x509.cert_slot ();
+    let signer_key := x509.key_slot  ();
+    let own        := x509.key_slot  ();
+    let made       := x509.cert_slot ();
+    let common     := terms.short_name host;
+    let until      := now + terms.leaf_lifetime;
+    let read       := so (
+      x509.read_cert (ref signer) (string.view it.intermediate)
+    ) (x509.read_key (ref signer_key) (string.view it.key));
+    let fresh  := so (x509.generate (ref own)) (x509.blank (ref made));
+    let called := so (
+      x509.named (ref made) 0 (string.view common)
+    ) (answering (ref made) host);
+    let timed := so (
+      x509.starts (ref made) (terms.starting now)
+    ) (x509.ends (ref made) until);
+    let used := so (x509.extended (ref made) 1 terms.leaf_usage) (
+      x509.extended (ref made) 2 terms.server_only
+    );
+    let held := so (x509.holds (ref made) (ref own)) (
+      x509.issued_by (ref made) (ref signer)
+    );
+    let signed      := x509.sign (ref made) (ref signer_key);
+    let certificate := x509.cert_text (ref made);
+    let secret      := x509.key_text  (ref own);
+    x509.free_cert signer;
+    x509.free_key  signer_key;
+    x509.free_key  own;
+    x509.free_cert made;
+    match (
+      so (so read fresh) (so called timed),
+      so (so used held) signed,
+      string.view certificate,
+      string.view secret,
+    ) with
+      | (_, _, "", _) -> err "creating a certificate failed"
+      | (_, _, _, "") -> err "creating a certificate failed"
+      | (true, true, _, _) ->
+        ok (
+          leaf (
+            chain      := "${certificate}${it.intermediate}",
+            key        := secret,
+            not_before := terms.starting now,
+            not_after  := until,
+          )
+        )
+      | _                  -> err "creating a certificate failed"
+  )
+
+let {pub} told : str -> u32 -> string / alloc, fail oom, state :=
+  | pem what -> (
+    let it    := x509.cert_slot ();
+    let _     := x509.read_cert (ref it) pem;
+    let found := x509.said (ref it) what;
+    x509.free_cert it;
+    found
+  )
+
+let {pub} vouched : (str, str, str) -> u64 -> str -> u32 :=
+  | (leaf_pem, intermediate_pem, root_pem) at host -> (
+    let made    := x509.cert_slot ();
+    let signer  := x509.cert_slot ();
+    let root    := x509.cert_slot ();
+    let _       := x509.read_cert (ref made)   leaf_pem;
+    let _       := x509.read_cert (ref signer) intermediate_pem;
+    let _       := x509.read_cert (ref root)   root_pem;
+    let verdict := x509.checked (ref made, ref signer, ref root) at host;
+    x509.free_cert made;
+    x509.free_cert signer;
+    x509.free_cert root;
+    verdict
+  )
+
+let {pub} root_facts : str -> option facts / alloc, fail oom, state :=
+  | pem -> (
+    let it    := x509.cert_slot ();
+    let read  := x509.read_cert (ref it) pem;
+    let found := facts (
+      common_names  := x509.said (ref it) 0,
+      organizations := x509.said (ref it) 1,
+      self_issued   := is (x509.said (ref it) 2) "1",
+      algorithm     := "${x509.said (ref it) 3} ${x509.said (ref it) 13}",
+      self_signed   := x509.signed_by (ref it) (ref it),
+      authority     := is (x509.said (ref it) 4) "1 1",
+      permitted     := x509.said (ref it) 5,
+    );
+    x509.free_cert it;
+    match read with
+      | true  -> some found
+      | false -> none
+  )
+
+let {pub} check_root :
+  ref (list string) -> str -> result scope.scope string / alloc, fail oom, state :=
+  | wanted pem -> match root_facts pem with
+    | some found -> scope.check wanted (ref found)
+    | none       -> err "the root is not a certificate"

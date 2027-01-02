@@ -64,6 +64,11 @@ let kind : str -> string / alloc, fail oom :=
     | terms.host_address -> "address"
     | terms.unnameable   -> "neither"
 
+let fit : (bool, bool, bool) -> (bool, bool, bool) -> string / alloc, fail oom :=
+  | read fitting -> match terms.unfit read fitting with
+    | some why -> why
+    | none     -> "fits"
+
 let main :=
   | () -> with suite
     with it "names the files and the authorities as the Rust crate does"
@@ -194,3 +199,63 @@ let main :=
       expect (kind "shop\tlocalhost")     "neither"
       expect (kind "shop\u{7f}localhost") "neither"
       expect (kind "Shop_1.localhost")    "name"
+    with it "starts a certificate an hour before now"
+      expect "${terms.starting 1800000000}" "1799996400"
+      expect "${terms.starting 3601}"       "1"
+      expect "${terms.starting 3600}"       "0"
+      expect "${terms.starting 3599}"       "0"
+      expect "${terms.starting 0}" "0"
+    with it "keeps the first 64 characters of a host as the common name"
+      expect (terms.short_name "main.shop.localhost") "main.shop.localhost"
+      expect (terms.short_name "") ""
+      expect (
+        terms.short_name
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ) "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      expect (
+        terms.short_name
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+      ) "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      expect (
+        terms.short_name
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{e9}"
+      ) ""
+      expect (
+        terms.short_name
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{e9}b"
+      ) "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{e9}"
+    with it "says why files do not make an authority, first reason first"
+      expect (fit (true, true, true) (true, true, true)) "fits"
+      expect (
+        fit (false, true, true) (true, true, true)
+      ) "intermediate.pem is not a certificate"
+      expect (
+        fit (true, false, true) (true, true, true)
+      ) "root.pem is not a certificate"
+      expect (
+        fit (true, true, false) (true, true, true)
+      ) "intermediate.key is not a private key"
+      expect (
+        fit (true, true, true) (false, true, true)
+      ) "intermediate.key is not the key of intermediate.pem"
+      expect (
+        fit (true, true, true) (true, false, true)
+      ) "root.pem did not sign intermediate.pem"
+      expect (
+        fit (true, true, true) (true, true, false)
+      ) "the names root.pem may vouch for are not the ones permitted records"
+      expect (
+        fit (false, false, false) (false, false, false)
+      ) "intermediate.pem is not a certificate"
+      expect (
+        fit (true, false, false) (false, false, false)
+      ) "root.pem is not a certificate"
+      expect (
+        fit (true, true, false) (false, false, false)
+      ) "intermediate.key is not a private key"
+      expect (
+        fit (true, true, true) (false, false, false)
+      ) "intermediate.key is not the key of intermediate.pem"
+      expect (
+        fit (true, true, true) (true, false, false)
+      ) "root.pem did not sign intermediate.pem"

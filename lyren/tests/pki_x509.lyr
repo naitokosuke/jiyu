@@ -1,0 +1,40 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  text.(str, string),
+)
+let env.deps.(pki.x509)
+let env.std.(testing.(expect, it, suite), text)
+
+let yes : bool -> str :=
+  | true  -> "yes"
+  | false -> "no"
+
+let made : () -> string / alloc, fail oom, state :=
+  | () -> (
+    let own  := x509.key_slot  ();
+    let root := x509.cert_slot ();
+    let a    := yes (x509.generate (ref own));
+    let b    := yes (x509.blank    (ref root));
+    let c    := yes (x509.named (ref root) 0 "probe");
+    let d    := yes (x509.holds     (ref root) (ref own));
+    let e    := yes (x509.issued_by (ref root) (ref root));
+    let f    := yes (x509.starts (ref root) 1000);
+    let g    := yes (x509.ends   (ref root) 2000);
+    let h    := yes (x509.extended (ref root) 0 "critical,CA:TRUE,pathlen:1");
+    let i    := yes (x509.sign (ref root) (ref own));
+    let j    := yes (x509.signed_by (ref root) (ref root));
+    let said :=
+      "${x509.said (ref root) 0}${x509.said (ref root) 10} ${x509.said (ref root) 11} ${x509.said (ref root) 4}";
+    x509.free_cert root;
+    x509.free_key  own;
+    "${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${i} ${j} ${said}"
+  )
+
+let main :=
+  | () -> with suite
+    with it "makes and reads back a certificate through OpenSSL"
+      expect (made ()) "yes yes yes yes yes yes yes yes yes yes probe\n1000 2000 1 1"

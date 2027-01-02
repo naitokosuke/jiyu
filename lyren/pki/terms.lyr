@@ -13,7 +13,7 @@ let env.std.(
   list.(cons, list, nil),
   net.address,
   net.address.(address, v4, v6),
-  num.u16, num.u32, slice, text, text.ascii,
+  encoding.utf8, num.u16, num.u32, num.u64, slice, text, text.ascii,
 )
 
 let {pub} root_file : str := "root.pem"
@@ -211,3 +211,27 @@ let printed : ref u8 -> bool :=
     | ascii.control -> false
     | ascii.blank   -> false
     | _             -> true
+
+let {pub} starting : u64 -> u64 :=
+  | now -> now - u64.least now backdated
+
+let {pub} short_name : str -> string / alloc, fail oom :=
+  | host -> (
+    let size := u32.least common_name_limit (str.len host);
+    match utf8.decode (slice.take size (str.bytes host)) with
+      | ok start -> "${start}"
+      | err _    -> ""
+  )
+
+let {pub} unfit :
+  (bool, bool, bool) -> (bool, bool, bool) -> option string / alloc, fail oom :=
+  | (false, _, _) _ -> some "${intermediate_file} is not a certificate"
+  | (_, false, _) _ -> some "${root_file} is not a certificate"
+  | (_, _, false) _ -> some "${intermediate_key_file} is not a private key"
+  | _ (false, _, _) ->
+    some "${intermediate_key_file} is not the key of ${intermediate_file}"
+  | _ (_, false, _) -> some "${root_file} did not sign ${intermediate_file}"
+  | _ (_, _, false) ->
+    some
+      "the names ${root_file} may vouch for are not the ones ${permitted_file} records"
+  | _ _ -> none

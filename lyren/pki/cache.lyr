@@ -1,0 +1,163 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.name, core.tld.(tld))
+let env.package.terms
+let env.std.(list, list.(cons, list, nil), text, text.ascii)
+
+let {pub} limit : u32 := 1024
+
+let {pub} unassigned_per_window : u32 := 30
+
+let {pub} unassigned_window : u64 := 10
+
+let {pub} leaf := (
+  chain      : string,
+  key        : string,
+  not_before : u64,
+  not_after  : u64,
+)
+
+let {pub} entry := (
+  host : string,
+  leaf : leaf,
+)
+
+let {pub} cache := (
+  entries : list entry,
+  room    : u32,
+  opened  : u64,
+  issued  : u32,
+)
+
+let {pub} verdict := (
+  | keep
+  | once
+  | refuse
+)
+
+let {pub} empty : u32 -> u64 -> cache :=
+  | room now -> cache (entries := nil, room := room, opened := now, issued := 0)
+
+let {pub} size : ref cache -> u32 :=
+  | it -> list.size (ref it.entries)
+
+let undotted : u32 -> str -> str :=
+  | 0 host    -> host
+  | left host -> match text.drop_end "." host with
+    | some shorter -> undotted (left - 1) shorter
+    | none         -> host
+
+let {pub} wanted : tld -> str -> option string / alloc, fail oom :=
+  | under host -> (
+    let small := ascii.lower (undotted (str.len host) host);
+    match name.is_within under (string.view small) with
+      | true  -> some small
+      | false -> none
+  )
+
+let again : ref leaf -> leaf / alloc, fail oom :=
+  | it ->
+    leaf (
+      chain      := "${it.chain}",
+      key        := "${it.key}",
+      not_before := it.not_before,
+      not_after  := it.not_after,
+    )
+
+let sought :
+  (str, u64) -> (list entry, option entry) -> entry ->
+    (list entry, option entry) / alloc, fail oom :=
+  | (host, now) (seen, none) it when string.view it.host = host ->
+    match terms.still_good it.leaf.not_before it.leaf.not_after now with
+      | true  -> (seen, some it)
+      | false -> (cons (it, seen), none)
+  | _ (seen, found) it -> (cons (it, seen), found)
+
+let {pub} held : cache -> str -> u64 -> (cache, option leaf) / alloc, fail oom :=
+  | it host now -> match list.fold (sought (host, now)) (nil, none) it.entries with
+    | (seen, some found) -> (
+      let handed := again (ref found.leaf);
+      (
+        cache (
+          entries := cons (found, list.reverse seen),
+          room    := it.room,
+          opened  := it.opened,
+          issued  := it.issued,
+        ),
+        some handed,
+      )
+    )
+    | (seen, none) -> (
+      cache (
+        entries := list.reverse seen,
+        room    := it.room,
+        opened  := it.opened,
+        issued  := it.issued,
+      ),
+      none,
+    )
+
+let {pub} admit : cache -> bool -> u64 -> (cache, verdict) :=
+  | it true  _   -> (it, keep)
+  | it false now -> (
+    let (opened, issued) := window (it.opened, it.issued) now;
+    counted it opened issued
+  )
+
+let window : (u64, u32) -> u64 -> (u64, u32) :=
+  | (opened, _) now when opened + unassigned_window ≤ now -> (now, 0)
+  | still _ -> still
+
+let counted : cache -> u64 -> u32 -> (cache, verdict) :=
+  | it opened issued -> match decide_bool (issued < unassigned_per_window) with
+    | true  -> (
+      cache (
+        entries := it.entries,
+        room    := it.room,
+        opened  := opened,
+        issued  := issued + 1,
+      ),
+      once,
+    )
+    | false -> (
+      cache (
+        entries := it.entries,
+        room    := it.room,
+        opened  := opened,
+        issued  := issued,
+      ),
+      refuse,
+    )
+
+let others : str -> list entry -> entry -> list entry / alloc, fail oom :=
+  | host kept it when string.view it.host = host -> kept
+  | _ kept it -> cons (it, kept)
+
+let fitted : u32 -> list entry -> list entry / alloc, fail oom :=
+  | room oldest_first when list.size (ref oldest_first) < room ->
+    list.reverse oldest_first
+  | _ (cons (_, newer)) -> list.reverse newer
+  | _ nil               -> nil
+
+let {pub} kept : cache -> str -> leaf -> cache / alloc, fail oom :=
+  | it host issued -> (
+    let oldest_first := list.fold (others host) nil it.entries;
+    let newest       := entry (host := "${host}", leaf := issued);
+    cache (
+      entries := cons (newest, fitted it.room oldest_first),
+      room    := it.room,
+      opened  := it.opened,
+      issued  := it.issued,
+    )
+  )
+
+let {pub} cleared : cache -> cache :=
+  | it ->
+    cache (entries := nil, room := it.room, opened := it.opened, issued := it.issued)

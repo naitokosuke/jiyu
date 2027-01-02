@@ -25,6 +25,11 @@ The Rust crates beside this directory stay as they are until the rewrite can rep
 * `page`, `protocol` (Rust's `probe`)
 * `git`, `reftable`
 
+`pki/` is the package `pki`: the certificates of the Rust crate `jiyu-pki`, as values
+
+* `terms`, `scope` (Rust's `root`), `cache` (the decisions of Rust's `resolver`)
+* `x509`, `authority` (Rust's `ca` without its files), and `bridge.c` with `ld.sh`
+
 ## Check it
 
 Build the Lyren toolchain from a checkout of Lyren with `./x boot`, then from this directory
@@ -37,6 +42,9 @@ lyr test --mutate tests/registry.lyr tests/registry_run.lyr
 `lyr task check` runs the lint and every suite
 A suite stays small: the native compiler takes about twelve tests in one file, and a suite that reaches `state` about four
 `detect_page_cap` and `detect_reftable_blocks` hold the cases too long for the evaluator that `--mutate` runs in
+`pki_x509` and `pki_issued` call OpenSSL, so `lyr task check` needs `LYREN_LD="$PWD/pki/ld.sh"` in its environment on an Apple silicon Mac with Nix
+`ld.sh` builds the OpenSSL pinned by `flake.nix` (`nix build .#lyren-openssl`), compiles `pki/bridge.c` and links both into the program; Lyren has no other way to link a library that is not a framework
+The evaluator cannot call C, so `--mutate` covers `terms`, `scope` and `cache`, and the two suites above run natively only
 
 ## Where it differs from the Rust crate
 
@@ -63,6 +71,18 @@ A suite stays small: the native compiler takes about twelve tests in one file, a
 * `reftable.lookup` walks a table one byte at a time and compares each name with the wanted one as it is read, so it builds no name; `layered` and `concluded` fold a stack, newest table first
 * No index into a table is taken without a bound, so what Rust tests by cutting and scribbling on a table (`a_table_cut_short_or_scribbled_on_never_panics`) the compiler shows
 
+## Where pki differs
+
+* OpenSSL makes, signs, reads and verifies every key and certificate; `bridge.c` only passes values to it, and each decision (names, lifetimes, extensions, name constraints, which key signs, what is refused) is in Lyren
+* A certificate has what the Rust one has: P-256 keys, SHA-256 signatures, the same names, lifetimes, critical basic constraints, key usage and name constraints, server authentication only, one DNS or IP name in a leaf; `tests/pki_issued.lyr` follows `tests/issued.rs`. A CA also carries a subject key identifier
+* `authority` works on values: `machine`, `network` and `browser` return the PEM texts of a new CA, `load` takes the texts and says why they do not belong together, `issue` returns a leaf with its chain and key as PEM. No function reads or writes a file, and the time is an argument
+* A handle to an OpenSSL object is a typed slot (`x509.key`, `x509.cert`) that C checks before use; no handle outlives the function that made it, and each is freed there. Running out of memory in between leaves them unfreed
+* `load` compares the name constraints of the root with those the `permitted` record gives by putting the recorded ones in a scratch certificate, as Rust does
+* A name constraint goes to OpenSSL as configuration text, so a DNS subtree may hold lowercase letters, digits, dots and hyphens only; anything else is refused before a key is made. The name in a leaf is set directly and needs no such limit
+* `issue` refuses a host that is empty or holds a blank, a control or a non-ASCII character
+* `scope.check` takes the facts OpenSSL read from a root and keeps the checks and the messages of Rust's `root::check`; bytes after a certificate are refused where it is read, in `bridge.c`
+* `cache` is a value: `wanted`, `held`, `admit`, `kept` and `cleared` are the steps of Rust's `leaf_for` and `adopt`, and the caller issues in between. It keeps its leaves in order of last use, so it needs no clock to find the oldest; the window for unassigned names counts seconds and does not restart when the clock goes back
+
 ## What Lyren does not have yet
 
 Checked against lyren-lang/lyren at b0a9775e on 2027-01-02, by building and running, since `lyren/std/surface.md` still lists C calls as missing
@@ -75,9 +95,9 @@ Checked against lyren-lang/lyren at b0a9775e on 2027-01-02, by building and runn
 * An HTTP client, which `jiyu-proxy` needs to reach the dev servers; the standard library has a server only
 * TOML, and decoding a record from text without writing the decoder by hand, which the config and the store need
 
-So `jiyu-pki`, `jiyu-proxy`, `jiyu-platform` and the daemon in `jiyu` wait for these
+So `jiyu-proxy`, `jiyu-platform`, the daemon in `jiyu` and the files of `jiyu-pki` wait for these
 
-A trial on 2027-01-02 (not in this branch) served one HTTPS request from a Lyren program: OpenSSL 3.5 from the nixpkgs of `flake.lock`, behind a small C file that passes ciphertext and plaintext through memory buffers, so Lyren needs no callback
+A trial on 2027-01-02 (not in this branch; `pki` uses the same way of calling OpenSSL) served one HTTPS request from a Lyren program: OpenSSL 3.5 from the nixpkgs of `flake.lock`, behind a small C file that passes ciphertext and plaintext through memory buffers, so Lyren needs no callback
 TLS 1.3 and 1.2 both connected and the certificate verified; the sockets had to be blocking ones opened in C, for the reason above
 
 `jiyu-detect` still needs, before its modules can run against a machine
@@ -87,3 +107,10 @@ TLS 1.3 and 1.2 both connected and the certificate verified; the sockets had to 
 * Opening a file without following a link and without blocking on a pipe (`O_NOFOLLOW`, `O_NONBLOCK`), which the bounded reads of `git` rely on
 * The listening sockets of the system and the process behind each (`jiyu-platform`), which feed `candidate`
 * TLS for the second half of `protocol` and for `page` over HTTPS; the plain half can be driven with `net.tcp` and is not written yet
+
+`jiyu-pki` still needs, before it can replace the Rust crate
+
+* Creating a file with its permissions already set and locking a directory: `fs.create_new` then `fs.set_permissions` would leave a private key readable for a moment, so writing, renewing and removing the CA files (`generate`, `renew`, `remove`, the lock) are not ported
+* The Secure Enclave key of the intermediate (`jiyu-platform`), which needs Security framework calls and a signing callback
+* `outbound` and `loopback`, the TLS client side, which need an HTTP client and TLS in one program with `net`
+* Choosing a leaf during a handshake (`ResolvesServerCert`): the pieces are `cache` and `authority.issue`, and the server that would call them waits for `foreign` and `net` in one program

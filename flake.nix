@@ -39,6 +39,16 @@
       '';
     in
     {
+      packages = forAllSystems (pkgs: {
+        lyren-openssl = pkgs.symlinkJoin {
+          name = "jiyu-lyren-openssl";
+          paths = [
+            pkgs.openssl.dev
+            pkgs.openssl.out
+          ];
+        };
+      });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell ({
           packages = [

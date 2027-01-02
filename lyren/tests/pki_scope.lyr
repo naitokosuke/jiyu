@@ -87,7 +87,7 @@ let jiyus : str -> facts / alloc, fail oom :=
       "jiyu Local Root CA\n",
       "jiyu\n",
       true,
-      "ecdsa-with-SHA256",
+      "ecdsa-with-SHA256 id-ecPublicKey prime256v1",
       true,
       true,
       permitted,
@@ -95,7 +95,15 @@ let jiyus : str -> facts / alloc, fail oom :=
 
 let named : (str, str) -> facts / alloc, fail oom :=
   | (name, organization) ->
-    root (name, organization, true, "ecdsa-with-SHA256", true, true, local)
+    root (
+      name,
+      organization,
+      true,
+      "ecdsa-with-SHA256 id-ecPublicKey prime256v1",
+      true,
+      true,
+      local,
+    )
 
 let made : (bool, str, bool, bool, str) -> string / alloc, fail oom :=
   | (self_issued, algorithm, self_signed, authority, permitted) ->
@@ -245,16 +253,16 @@ let main :=
       ) "the root is \"\", not jiyu's \"jiyu Local Root CA\""
     with it "refuses a root made another way, first reason first"
       expect (
-        made (false, "ecdsa-with-SHA256", true, true, local)
+        made (false, "ecdsa-with-SHA256 id-ecPublicKey prime256v1", true, true, local)
       ) "the root is not self-issued"
       expect (
         made (true, "ecdsa-with-SHA384", true, true, local)
       ) "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots"
       expect (
-        made (true, "ecdsa-with-SHA256", false, true, local)
+        made (true, "ecdsa-with-SHA256 id-ecPublicKey prime256v1", false, true, local)
       ) "the root is not signed by its own key"
       expect (
-        made (true, "ecdsa-with-SHA256", true, false, local)
+        made (true, "ecdsa-with-SHA256 id-ecPublicKey prime256v1", true, false, local)
       ) "the root is not a CA certificate"
       expect (
         made (false, "rsa", false, false, "other:4\n")
@@ -263,13 +271,31 @@ let main :=
         made (true, "rsa", false, false, "other:4\n")
       ) "the root is not signed with ECDSA P-256 and SHA-256, as jiyu signs its roots"
       expect (
-        made (true, "ecdsa-with-SHA256", false, false, "other:4\n")
+        made (
+          true,
+          "ecdsa-with-SHA256 id-ecPublicKey prime256v1",
+          false,
+          false,
+          "other:4\n",
+        )
       ) "the root is not signed by its own key"
       expect (
-        made (true, "ecdsa-with-SHA256", true, false, "other:4\n")
+        made (
+          true,
+          "ecdsa-with-SHA256 id-ecPublicKey prime256v1",
+          true,
+          false,
+          "other:4\n",
+        )
       ) "the root is not a CA certificate"
       expect (
-        made (true, "ecdsa-with-SHA256", true, true, "other:4\n")
+        made (
+          true,
+          "ecdsa-with-SHA256 id-ecPublicKey prime256v1",
+          true,
+          true,
+          "other:4\n",
+        )
       ) "the root's name constraints permit other:4"
     with it "refuses a root that vouches for more or less than asked"
       expect (

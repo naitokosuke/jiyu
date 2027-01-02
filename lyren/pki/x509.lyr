@@ -1,0 +1,293 @@
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(u8, u32, u64),
+  ptr.(unsafe),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.std.(encoding.utf8, slice, vec)
+
+let apple := (
+  target     := "aarch64-macos",
+  convention := "aapcs64",
+  failure    := "infallible",
+)
+
+let c_now : () -> u64 / unsafe := foreign (symbol := "jiyu_pki_now", ..apple)
+
+let c_slot : () -> u64 / unsafe := foreign (symbol := "jiyu_pki_slot", ..apple)
+
+let c_free : u64 -> u32 / unsafe := foreign (symbol := "jiyu_pki_free", ..apple)
+
+let c_key_new : u64 -> u32 / unsafe := foreign (symbol := "jiyu_pki_key_new", ..apple)
+
+let c_key_read : u64 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_key_read",
+  ..apple
+)
+
+let c_key_pem : mut (slice u8) -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_key_pem",
+  ..apple
+)
+
+let c_cert_new : u64 -> u32 / unsafe := foreign (symbol := "jiyu_pki_cert_new", ..apple)
+
+let c_cert_read : u64 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_read",
+  ..apple
+)
+
+let c_cert_pem : mut (slice u8) -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_pem",
+  ..apple
+)
+
+let c_named : u64 -> u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_named",
+  ..apple
+)
+
+let c_issued_by : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_issued_by",
+  ..apple
+)
+
+let c_starts : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_starts",
+  ..apple
+)
+
+let c_ends : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_ends",
+  ..apple
+)
+
+let c_holds : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_holds",
+  ..apple
+)
+
+let c_extended : u64 -> u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_extended",
+  ..apple
+)
+
+let c_answers_to : u64 -> u32 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_answers_to",
+  ..apple
+)
+
+let c_sign : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_sign",
+  ..apple
+)
+
+let c_signed_by : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_signed_by",
+  ..apple
+)
+
+let c_key_is : u64 -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_key_is",
+  ..apple
+)
+
+let c_pin : mut (slice u8) -> u64 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_pin",
+  ..apple
+)
+
+let c_says : mut (slice u8) -> u64 -> u32 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_cert_says",
+  ..apple
+)
+
+let c_checked : u64 -> u64 -> u64 -> u64 -> slice u8 -> u32 / unsafe := foreign (
+  symbol := "jiyu_pki_checked",
+  ..apple
+)
+
+let {pub} key  := (slot : u64,)
+
+let {pub} cert := (slot : u64,)
+
+let {pub} now : () -> u64 :=
+  | () -> with unsafe
+    c_now ()
+
+let {pub} key_slot : () -> key :=
+  | () -> key (
+    slot := with unsafe
+      c_slot (),
+  )
+
+let {pub} cert_slot : () -> cert :=
+  | () -> cert (
+    slot := with unsafe
+      c_slot (),
+  )
+
+let done : u32 -> bool :=
+  | 1 -> true
+  | _ -> false
+
+let {pub} free_key : key -> () :=
+  | it -> (
+    let _ := with unsafe
+      c_free it.slot;
+    ()
+  )
+
+let {pub} free_cert : cert -> () :=
+  | it -> (
+    let _ := with unsafe
+      c_free it.slot;
+    ()
+  )
+
+let {pub} generate : ref key -> bool :=
+  | it -> done (
+    with unsafe
+      c_key_new it.slot
+  )
+
+let {pub} read_key : ref key -> str -> bool :=
+  | it pem -> done (
+    with unsafe
+      c_key_read it.slot (str.bytes pem)
+  )
+
+let {pub} blank : ref cert -> bool :=
+  | it -> done (
+    with unsafe
+      c_cert_new it.slot
+  )
+
+let {pub} read_cert : ref cert -> str -> bool :=
+  | it pem -> done (
+    with unsafe
+      c_cert_read it.slot (str.bytes pem)
+  )
+
+let {pub} named : ref cert -> u32 -> str -> bool :=
+  | it field value -> done (
+    with unsafe
+      c_named it.slot field (str.bytes value)
+  )
+
+let {pub} issued_by : ref cert -> ref cert -> bool :=
+  | it issuer -> done (
+    with unsafe
+      c_issued_by it.slot issuer.slot
+  )
+
+let {pub} starts : ref cert -> u64 -> bool :=
+  | it at -> done (
+    with unsafe
+      c_starts it.slot at
+  )
+
+let {pub} ends : ref cert -> u64 -> bool :=
+  | it at -> done (
+    with unsafe
+      c_ends it.slot at
+  )
+
+let {pub} holds : ref cert -> ref key -> bool :=
+  | it its -> done (
+    with unsafe
+      c_holds it.slot its.slot
+  )
+
+let {pub} extended : ref cert -> u32 -> str -> bool :=
+  | it which value -> done (
+    with unsafe
+      c_extended it.slot which (str.bytes value)
+  )
+
+let {pub} answers_to : ref cert -> u32 -> str -> bool :=
+  | it kind value -> done (
+    with unsafe
+      c_answers_to it.slot kind (str.bytes value)
+  )
+
+let {pub} sign : ref cert -> ref key -> bool :=
+  | it with_key -> done (
+    with unsafe
+      c_sign it.slot with_key.slot
+  )
+
+let {pub} signed_by : ref cert -> ref cert -> bool :=
+  | it issuer -> done (
+    with unsafe
+      c_signed_by it.slot issuer.slot
+  )
+
+let {pub} key_is : ref cert -> ref key -> bool :=
+  | it its -> done (
+    with unsafe
+      c_key_is it.slot its.slot
+  )
+
+let {pub} checked : (ref cert, ref cert, ref cert) -> u64 -> str -> u32 :=
+  | (leaf, intermediate, root) at host -> with unsafe
+    c_checked leaf.slot intermediate.slot root.slot at (str.bytes host)
+
+let room : u32 := 16384
+
+let zeroed : u32 -> mut (vec u8) -> () / alloc, fail oom, state :=
+  | 0 _ -> ()
+  | left data -> match vec.push (u8 0) data with
+    | ok _  -> zeroed (left - 1) data
+    | err _ -> fail (oom ())
+
+let wanted := (
+  | key_pem
+  | cert_pem
+  | pin
+  | says u32
+)
+
+let filled : mut (slice u8) -> u64 -> wanted -> u32 :=
+  | out slot key_pem  -> with unsafe
+    c_key_pem out slot
+  | out slot cert_pem -> with unsafe
+    c_cert_pem out slot
+  | out slot pin -> with unsafe
+    c_pin out slot
+  | out slot (says what) -> with unsafe
+    c_says out slot what
+
+let written : u64 -> wanted -> string / alloc, fail oom, state :=
+  | slot what -> (
+    let desk := arena 70000;
+    let out  := mut (vec.empty_in desk ());
+    zeroed room out;
+    drawn slot what out
+  )
+
+let drawn : u64 -> wanted -> mut (vec u8) -> string / alloc, fail oom :=
+  | slot what out when room ≤ vec.len out ->
+    match filled (mut out[0..room]) slot what with
+      | n when n ≤ room -> match utf8.decode (slice.take n (vec.view out)) with
+        | ok text -> "${text}"
+        | err _   -> ""
+      | _               -> ""
+  | _ _ _ -> ""
+
+let {pub} key_text : ref key -> string / alloc, fail oom, state :=
+  | it -> written it.slot key_pem
+
+let {pub} cert_text : ref cert -> string / alloc, fail oom, state :=
+  | it -> written it.slot cert_pem
+
+let {pub} pin_of : ref cert -> string / alloc, fail oom, state :=
+  | it -> written it.slot pin
+
+let {pub} said : ref cert -> u32 -> string / alloc, fail oom, state :=
+  | it what -> written it.slot (says what)

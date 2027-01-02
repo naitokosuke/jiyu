@@ -33,7 +33,7 @@ let {pub} facts := (
   permitted     : string,
 )
 
-let {pub} jiyus_signature : str := "ecdsa-with-SHA256"
+let {pub} jiyus_signature : str := "ecdsa-with-SHA256 id-ecPublicKey prime256v1"
 
 let copied : list string -> ref string -> list string / alloc, fail oom :=
   | so_far item -> cons ("${item}", so_far)
