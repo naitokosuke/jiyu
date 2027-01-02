@@ -1,0 +1,150 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u64),
+  option.(none, option, some),
+)
+let env.deps.core.server.(server_id)
+let env.std.(
+  num.u64, cmp,
+  cmp.(ordering),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+)
+
+let {pub} wait : u64 := 500
+
+let {pub} change := (
+  | appeared server_id
+  | vanished server_id
+)
+
+let {pub} stage := (
+  | appearing u64
+  | reported
+  | vanishing u64
+)
+
+let {pub} settler := (
+  wait  : u64,
+  known : map server_id stage,
+)
+
+let {pub} create : u64 -> settler :=
+  | wait -> settler (wait := wait, known := map.empty ())
+
+let by_pid : ref server_id -> ref server_id -> ordering :=
+  | one other -> cmp.ord_u32.compare one.pid other.pid
+
+let by_port : ref server_id -> ref server_id -> ordering :=
+  | one other -> cmp.ord_u16.compare one.port other.port
+
+let by_id : ref server_id -> ref server_id -> ordering :=
+  | one other -> cmp.then by_port by_pid one other
+
+let same : ref server_id -> ref server_id -> bool :=
+  | one other -> decide_bool ((one.pid = other.pid) ∧ (one.port = other.port))
+
+let held : ref server_id -> server_id :=
+  | it -> server_id (pid := it.pid, port := it.port)
+
+let lasted : u64 -> u64 -> u64 -> bool :=
+  | wait since now -> decide_bool (since + wait ≤ now)
+
+let stage_of : ref server_id -> ref (map server_id stage) -> option stage :=
+  | id known -> match map.get by_id id known with
+    | some (appearing since) -> some (appearing since)
+    | some reported          -> some reported
+    | some (vanishing since) -> some (vanishing since)
+    | none -> none
+
+let scan := (map server_id stage, list change)
+
+let {pub} observe :
+  u64 -> list server_id -> settler -> (settler, list change) / alloc, fail oom :=
+  | now seen (wait := wait, known := known) -> (
+    let present := list.sort by_id seen;
+    let (came, news) := list.look (arrive wait now) (known, nil) present;
+    let (left, heard) := map.look (leave wait now present) (map.empty (), news) came;
+    (settler (wait := wait, known := left), list.reverse heard)
+  )
+
+let arrive : u64 -> u64 -> scan -> ref server_id -> scan / alloc, fail oom :=
+  | wait now (known, news) id -> (
+    let was := stage_of id known;
+    arrived wait now was (held id) known news
+  )
+
+let arrived :
+  u64 -> u64 -> option stage -> server_id -> map server_id stage -> list change ->
+    scan / alloc, fail oom :=
+  | wait now none id known news when lasted wait now now -> (
+    map.put by_id (held id) reported known,
+    cons (appeared id, news)
+  )
+  | _ now none id known news -> (map.put by_id id (appearing now) known, news)
+  | wait now (some (appearing since)) id known news when lasted wait since now -> (
+    map.put by_id (held id) reported known,
+    cons (appeared id, news)
+  )
+  | _ _ (some (vanishing _)) id known news -> (map.put by_id id reported known, news)
+  | _ _ _ _ known news -> (known, news)
+
+let leave :
+  u64 -> u64 -> ref (list server_id) -> scan -> ref server_id -> ref stage ->
+    scan / alloc, fail oom :=
+  | wait now present (next, news) id at -> match list.any (same id) present with
+    | true  -> (map.put by_id (held id) (kept at) next, news)
+    | false -> left wait now (kept at) (held id) next news
+
+let kept : ref stage -> stage :=
+  | appearing since -> appearing since
+  | reported        -> reported
+  | vanishing since -> vanishing since
+
+let left :
+  u64 -> u64 -> stage -> server_id -> map server_id stage -> list change ->
+    scan / alloc, fail oom :=
+  | _ _ (appearing _) _ next news -> (next, news)
+  | wait now reported id next news when lasted wait now now -> (
+    next,
+    cons (vanished id, news)
+  )
+  | _ now reported id next news -> (map.put by_id id (vanishing now) next, news)
+  | wait now (vanishing since) id next news when lasted wait since now -> (
+    next,
+    cons (vanished id, news)
+  )
+  | _ _ (vanishing since) id next news -> (
+    map.put by_id id (vanishing since) next,
+    news
+  )
+
+let {pub} is_reported : ref server_id -> ref settler -> bool :=
+  | id it -> match stage_of id it.known with
+    | some reported      -> true
+    | some (vanishing _) -> true
+    | _                  -> false
+
+let {pub} forget : ref server_id -> settler -> settler / alloc, fail oom :=
+  | id (wait := wait, known := known) -> match map.remove by_id id known with
+    | map.missing rest      -> settler (wait := wait, known := rest)
+    | map.removed (_, rest) -> settler (wait := wait, known := rest)
+
+let {pub} next_deadline : ref settler -> option u64 :=
+  | it -> match map.look soonest none it.known with
+    | some since -> some (since + it.wait)
+    | none       -> none
+
+let soonest : option u64 -> ref server_id -> ref stage -> option u64 :=
+  | so_far _ reported          -> so_far
+  | so_far _ (appearing since) -> earlier so_far since
+  | so_far _ (vanishing since) -> earlier so_far since
+
+let earlier : option u64 -> u64 -> option u64 :=
+  | (some first) since -> some (u64.least first since)
+  | none since         -> some since

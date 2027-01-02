@@ -1,0 +1,254 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.server.(server_id), detect.settle, detect.settle.(settler))
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let a : () -> server_id :=
+  | () -> server_id (pid := 1, port := 5173)
+
+let b : () -> server_id :=
+  | () -> server_id (pid := 2, port := 3000)
+
+let log := (settler, list string)
+
+let begin : u64 -> log :=
+  | wait -> (settle.create wait, nil)
+
+let none_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now nil it
+
+let a_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now (cons (a (), nil)) it
+
+let b_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now (cons (b (), nil)) it
+
+let other_port_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now (cons (server_id (pid := 1, port := 8080), nil)) it
+
+let other_pid_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now (cons (server_id (pid := 3, port := 5173), nil)) it
+
+let both_at : u64 -> log -> log / alloc, fail oom :=
+  | now it -> at now (cons (b (), cons (a (), cons (b (), nil)))) it
+
+let at : u64 -> list server_id -> log -> log / alloc, fail oom :=
+  | now seen (state, said) -> (
+    let (next, news) := settle.observe now seen state;
+    (next, cons (told news, said))
+  )
+
+let told : list settle.change -> string / alloc, fail oom :=
+  | nil  -> "-"
+  | news -> text.join " " (list.map spelled news)
+
+let spelled : settle.change -> string / alloc, fail oom :=
+  | settle.appeared id -> "+${id.pid}"
+  | settle.vanished id -> "-${id.pid}"
+
+let due : log -> log / alloc, fail oom :=
+  | (state, said) -> match settle.next_deadline state with
+    | some till -> (state, cons ("due ${till}", said))
+    | none      -> (state, cons ("idle", said))
+
+let knows : server_id -> log -> log / alloc, fail oom :=
+  | id (state, said) -> match settle.is_reported id state with
+    | true  -> (state, cons ("yes", said))
+    | false -> (state, cons ("no",  said))
+
+let forget_a : log -> log / alloc, fail oom :=
+  | (state, said) -> (settle.forget (a ()) state, said)
+
+let said : log -> string / alloc, fail oom :=
+  | (_, lines) -> text.join ", " (list.reverse lines)
+
+let main :=
+  | () -> with suite
+    with it "reports a server once it has lasted"
+      expect (
+        said (
+          begin settle.wait
+            |> a_at 0
+            |> due
+            |> a_at 500
+            |> a_at 1500
+        )
+      ) "-, due 500, +1, -"
+    with it "ignores a server that vanishes before settling"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> none_at 300
+            |> none_at 1000
+            |> due
+        )
+      ) "-, -, -, idle"
+    with it "keeps a server through a brief gap"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> a_at 500
+            |> none_at 1000
+            |> a_at 1200
+            |> a_at 2000
+        )
+      ) "-, +1, -, -, -"
+    with it "makes a server back from a gap be gone a whole wait again"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> a_at 500
+            |> none_at 1000
+            |> a_at 1200
+            |> due
+            |> none_at 1300
+            |> none_at 1600
+            |> none_at 1800
+        )
+      ) "-, +1, -, -, idle, -, -, -1"
+    with it "starts the wait over for a server that comes back before settling"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> none_at 300
+            |> a_at 400
+            |> a_at 600
+            |> due
+            |> a_at 900
+        )
+      ) "-, -, -, -, due 900, +1"
+    with it "takes the soonest of everything pending for the next deadline"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> a_at 500
+            |> b_at 600
+            |> due
+            |> both_at 700
+            |> due
+            |> b_at 1100
+            |> due
+        )
+      ) "-, +1, -, due 1100, -, due 1100, +2, due 1600"
+    with it "reports appearing and vanishing in one scan"
+      expect (
+        said (
+          begin 0
+            |> a_at 7
+            |> b_at 7
+        )
+      ) "+1, +2 -1"
+    with it "reports a server gone for long enough"
+      expect (
+        said (
+          begin 500
+            |> both_at 0
+            |> both_at 500
+            |> b_at 1000
+            |> b_at 1500
+        )
+      ) "-, +1 +2, -, -1"
+    with it "reports at once without a wait"
+      expect (
+        said (
+          begin 0
+            |> a_at 7
+            |> none_at 7
+        )
+      ) "+1, -1"
+    with it "counts a server as reported only between appearing and vanishing"
+      expect (
+        said (
+          begin 500
+            |> knows (a ())
+            |> a_at 0
+            |> knows (a ())
+            |> a_at 500
+            |> knows (a ())
+            |> knows (b ())
+            |> none_at 1000
+            |> knows (a ())
+            |> none_at 1500
+            |> knows (a ())
+        )
+      ) "no, -, no, +1, yes, no, -, yes, -1, no"
+    with it "reports a forgotten server as appearing again"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> a_at 500
+            |> a_at 1000
+            |> forget_a
+            |> knows (a ())
+            |> a_at 1500
+            |> a_at 2000
+        )
+      ) "-, +1, -, no, -, +1"
+    with it "drops what was pending for a forgotten server"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> a_at 500
+            |> none_at 1000
+            |> due
+            |> forget_a
+            |> due
+            |> none_at 2000
+        )
+      ) "-, +1, -, due 1500, idle, -"
+    with it "tells servers apart by both the process and the port"
+      expect (
+        said (
+          begin 0
+            |> a_at 7
+            |> other_port_at 7
+        )
+      ) "+1, +1 -1"
+      expect (
+        said (
+          begin 0
+            |> a_at 7
+            |> other_pid_at 7
+        )
+      ) "+1, +3 -1"
+    with it "takes the soonest deadline whichever server comes first"
+      expect (
+        said (
+          begin 500
+            |> a_at 0
+            |> both_at 100
+            |> due
+        )
+      ) "-, -, due 500"
+      expect (
+        said (
+          begin 500
+            |> b_at 0
+            |> both_at 100
+            |> due
+        )
+      ) "-, -, due 500"
+    with it "forgets a server it never saw"
+      expect (
+        said (
+          begin 500
+            |> forget_a
+            |> due
+            |> a_at 0
+            |> a_at 500
+        )
+      ) "idle, -, +1"

@@ -1,0 +1,7 @@
+let env.std.build.(external, lib, package)
+
+let server       := external (package := "core", name := "server")
+
+let settle       := lib (name := "settle", deps := [server])
+
+let {pub} detect := package (targets := [settle],)
