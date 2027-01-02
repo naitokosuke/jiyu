@@ -1,0 +1,118 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.package.paths
+let env.package.proxy
+let env.package.proxy.(added, changed, kept, not_sent, outcome, presented, record)
+let env.std.(list, list.(list), text, text.ascii)
+
+let {pub} route := (
+  | by_path
+  | by_domain
+)
+
+let {pub} unified_origin := (
+  origin    : option string,
+  route     : route,
+  paths     : list string,
+  callbacks : list string,
+)
+
+let {pub} origin_of : ref unified_origin -> option str :=
+  | it -> match ref it.origin with
+    | some written -> some (paths.unslashed (string.view written))
+    | none         -> none
+
+let {pub} applies : str -> ref unified_origin -> bool :=
+  | path it -> match (it.route, ref it.origin) with
+    | (by_path, some _) -> list.any (leads path) it.paths
+    | _                 -> false
+
+let leads : str -> ref string -> bool :=
+  | path prefix -> paths.covers (string.view prefix) path
+
+let {pub} from_a_page_jiyu_serves :
+  (str -> bool / e) -> option str -> option str -> option str -> bool / e :=
+  | serves origin referer site -> match (proxy.provenance origin referer, site) with
+    | (some from, _)            -> serves from
+    | (none, some "cross-site") -> false
+    | (none, _)                 -> true
+
+let {pub} present :
+  str -> option str -> option str -> option presented / alloc, fail oom :=
+  | written sent_origin sent_referer -> (
+    let origin := paths.unslashed written;
+    proxy.presented_of (
+      record (
+        origin  := shown_origin  origin sent_origin,
+        referer := shown_referer origin sent_referer
+      )
+    )
+  )
+
+let shown_origin : str -> option str -> outcome / alloc, fail oom :=
+  | origin none        -> added "${origin}"
+  | origin (some sent) -> moved sent "${origin}"
+
+let shown_referer : str -> option str -> outcome / alloc, fail oom :=
+  | _ none             -> not_sent
+  | origin (some sent) -> moved sent "${origin}${path_of sent}"
+
+let moved : str -> string -> outcome / alloc, fail oom :=
+  | sent now when sent = string.view now -> kept now
+  | sent now -> changed ("${sent}", now)
+
+let path_of : str -> string / alloc, fail oom :=
+  | url -> match text.cut "://" url with
+    | none -> "/"
+    | some (_, rest) -> match text.cut "/" rest with
+      | some (_, below) -> "/${below}"
+      | none            -> "/"
+
+let flags := (
+  domain : bool,
+  cross  : bool,
+  secure : bool,
+)
+
+let {pub} cookie : str -> option string / alloc, fail oom :=
+  | set_cookie -> match text.cut ";" set_cookie with
+    | none -> none
+    | some (pair, attributes) ->
+      match text.split ";" noted (
+        flags (domain := false, cross := false, secure := false)
+      ) attributes with
+        | (domain := _, cross := true, secure := false) ->
+          some "${text.split ";" keeping "${pair}" attributes}; Secure"
+        | (domain := true, cross := _, secure := _)     ->
+          some (text.split ";" keeping "${pair}" attributes)
+        | _                                             -> none
+
+let noted : flags -> str -> flags :=
+  | seen attribute ->
+    flags (
+      domain := seen.domain ∨ named "domain" attribute,
+      cross  := seen.cross ∨ allows_any_site attribute,
+      secure := seen.secure ∨ named "secure" attribute,
+    )
+
+let keeping : string -> str -> string / alloc, fail oom :=
+  | so_far attribute -> match named "domain" attribute with
+    | true  -> so_far
+    | false -> "${so_far};${attribute}"
+
+let named : str -> str -> bool :=
+  | wanted attribute -> match text.cut "=" attribute with
+    | some (name, _) -> ascii.same (text.trim name) wanted
+    | none           -> ascii.same (text.trim attribute) wanted
+
+let allows_any_site : str -> bool :=
+  | attribute -> match text.cut "=" attribute with
+    | some (name, value) ->
+      ascii.same (text.trim name) "samesite" ∧ ascii.same (text.trim value) "none"
+    | none -> false

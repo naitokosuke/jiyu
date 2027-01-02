@@ -1,0 +1,169 @@
+let env.core.(
+  bool.(bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.proxy.(
+    added, apply, changed, kept, not_sent, of, origin_header, outcome, referer_header
+  ),
+  core.unified.(
+    applies, by_domain, by_path, cookie, from_a_page_jiyu_serves, origin_of, present,
+    route, unified_origin
+  ),
+)
+let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
+
+let main :=
+  | () -> with suite
+    with it "converts only the paths that lead to the API"
+      expect "${applies "/api" (api ())}"        "true"
+      expect "${applies "/api/cart" (api ())}"   "true"
+      expect "${applies "/auth/login" (api ())}" "true"
+      expect "${applies "/auth" (api ())}"       "true"
+      expect "${applies "/" (api ())}"         "false"
+      expect "${applies "/apis" (api ())}"     "false"
+      expect "${applies "/cart/api" (api ())}" "false"
+      expect "${applies "/_next/data" (api ())}" "false"
+      expect "${applies "/anything" (unified (cons ("/", nil)))}"         "true"
+      expect "${applies "/" (unified (cons ("", cons ("api", nil))))}"    "false"
+      expect "${applies "/api" (unified (cons ("", cons ("api", nil))))}" "false"
+      expect "${applies "/_next/data" (unified (cons ("", cons ("api", nil))))}" "false"
+      expect "${applies "/api" (unified nil)}" "false"
+    with it "converts no path on the domain route or without a declared origin"
+      expect
+        "${applies "/api" (declared (some "http://localhost:3000") by_domain)}" "false"
+      expect "${applies "/api" (declared none by_path)}" "false"
+      expect
+        "${applies "/api" (declared (some "http://localhost:3000") by_path)}" "true"
+    with it "writes the origin as a browser writes it"
+      expect (
+        origin (declared (some "http://localhost:3000/") by_path)
+      ) "http://localhost:3000"
+      expect (origin (declared none by_path)) "none"
+      expect (
+        shown "http://localhost:3000/" (some "https://main.shop.localhost") none
+      ) "origin https://main.shop.localhost to http://localhost:3000, referer not sent"
+    with it "gives a same-origin GET the origin and moves its referer with it"
+      expect (
+        presented none (some "https://main.shop.localhost/cart?x=1")
+      ) "origin added http://localhost:3000, referer https://main.shop.localhost/cart?x=1 to http://localhost:3000/cart?x=1"
+      expect (
+        presented (some "https://fix.shop.localhost") (
+          some "https://fix.shop.localhost"
+        )
+      ) "origin https://fix.shop.localhost to http://localhost:3000, referer https://fix.shop.localhost to http://localhost:3000/"
+      expect (
+        presented none (some "about:blank")
+      ) "origin added http://localhost:3000, referer about:blank to http://localhost:3000/"
+      expect (
+        presented none none
+      ) "origin added http://localhost:3000, referer not sent"
+    with it "leaves a request already from the unified origin alone"
+      expect (
+        presented (some "http://localhost:3000") (some "http://localhost:3000/")
+      ) "nothing"
+      expect (
+        presented (some "http://localhost:3000") (some "http://localhost:3000/cart")
+      ) "nothing"
+      expect (presented (some "http://localhost:3000") none) "nothing"
+    with it "does not convert a request from another site"
+      expect
+        "${from_jiyu (some "https://main.shop.localhost") none (some "same-origin")}"
+        "true"
+      expect
+        "${from_jiyu none (some "https://main.shop.localhost/cart") (some "same-origin")}"
+        "true"
+      expect "${from_jiyu none none (some "same-origin")}" "true"
+      expect "${from_jiyu none none (some "none")}" "true"
+      expect "${from_jiyu none none none}" "true"
+      expect
+        "${from_jiyu (some "https://evil.example.com") (some "https://main.shop.localhost/") (some "cross-site")}"
+        "false"
+      expect
+        "${from_jiyu none (some "https://evil.example.com/") (some "cross-site")}"
+        "false"
+      expect "${from_jiyu none none (some "cross-site")}" "false"
+      expect "${from_jiyu (some "null") none none}" "false"
+      expect
+        "${from_jiyu (some "https://main.shop.localhost") none (some "cross-site")}"
+        "true"
+    with it "makes a cookie for the domain of the API one of the worktree"
+      expect (
+        converted "sid=1; Domain=.example.com; Path=/; HttpOnly"
+      ) "sid=1; Path=/; HttpOnly"
+      expect (
+        converted "sid=1; domain=localhost; SameSite=None"
+      ) "sid=1; SameSite=None; Secure"
+      expect (converted "sid=1; Path=/; SameSite=Lax")  "unchanged"
+      expect (converted "sid=1; SameSite=None; Secure") "unchanged"
+      expect (converted "sid=a=b") "unchanged"
+      expect (converted "sid=1; samesite = none ") "sid=1; samesite = none ; Secure"
+      expect (
+        converted "sid=1; SameSite=None; secure ; Domain"
+      ) "sid=1; SameSite=None; secure "
+      expect (converted "sid=1; SameSite; Path=none") "unchanged"
+      expect (converted "domain=1; Path=/") "unchanged"
+      expect (converted "sid=1; Secure=1; SameSite=None") "unchanged"
+      expect (converted "sid=1; Path=domain") "unchanged"
+      expect (
+        converted "sid=1; Max-Age=1; DOMAIN = x; SameSite=None"
+      ) "sid=1; Max-Age=1; SameSite=None; Secure"
+
+let unified : list string -> unified_origin / alloc, fail oom :=
+  | prefixes ->
+    unified_origin (
+      origin    := some "http://localhost:3000",
+      route     := by_path,
+      paths     := prefixes,
+      callbacks := nil
+    )
+
+let api : () -> unified_origin / alloc, fail oom :=
+  | () -> unified (cons ("/api", cons ("/auth/", nil)))
+
+let declared : option string -> route -> unified_origin / alloc, fail oom :=
+  | origin how ->
+    unified_origin (
+      origin    := origin,
+      route     := how,
+      paths     := cons ("/api", nil),
+      callbacks := nil
+    )
+
+let origin : unified_origin -> string / alloc, fail oom :=
+  | it -> match origin_of it with
+    | some written -> "${written}"
+    | none         -> "none"
+
+let told : ref outcome -> string / alloc, fail oom :=
+  | not_sent           -> "not sent"
+  | kept was           -> "kept ${was}"
+  | changed (was, now) -> "${was} to ${now}"
+  | added now          -> "added ${now}"
+
+let shown : str -> option str -> option str -> string / alloc, fail oom :=
+  | unified_to sent_origin sent_referer ->
+    match present unified_to sent_origin sent_referer with
+      | none -> "nothing"
+      | some ready -> (
+        let done := apply ready;
+        "origin ${told (of origin_header done)}, referer ${told (of referer_header done)}"
+      )
+
+let presented : option str -> option str -> string / alloc, fail oom :=
+  | sent_origin sent_referer -> shown "http://localhost:3000" sent_origin sent_referer
+
+let jiyu : str -> bool :=
+  | from -> text.has ".shop.localhost" from
+
+let from_jiyu : option str -> option str -> option str -> bool :=
+  | origin referer site -> from_a_page_jiyu_serves jiyu origin referer site
+
+let converted : str -> string / alloc, fail oom :=
+  | set_cookie -> match cookie set_cookie with
+    | some now -> now
+    | none     -> "unchanged"
