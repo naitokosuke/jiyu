@@ -28,4 +28,6 @@ let forward := lib (name := "forward", deps := [paths])
 
 let rewrite := lib (name := "rewrite", deps := [forward])
 
-let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite],)
+let proxy   := lib (name := "proxy",   deps := [rewrite])
+
+let {pub} core := package (targets := [ignore, label, tld, name, server, routes, ports, unknown, lan, probe, compat, paths, forward, rewrite, proxy],)

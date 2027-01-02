@@ -1,0 +1,277 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(
+  core.proxy.(
+    added, allow, allowance, answer, apply, changed, changes, connect_address, header,
+    headers, is_navigation, kept, not_sent, of, origin_header, origin_host, outcome,
+    outcome_of, page_host, preflight, present, presented_of, provenance, record,
+    referer_header, reflect, revalidation, shown
+  ),
+  core.rewrite.(rewrite),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address,
+  net.address.(address, v4, v6),
+  testing.(expect, it, suite),
+)
+
+let main :=
+  | () -> with suite
+    with it "allows the page itself with what its preflight asked"
+      expect (
+        headers listed "" (asking (some "authorization, content-type"))
+      ) " access-control-allow-origin=https://main.shop.localhost access-control-allow-credentials=true access-control-allow-methods=PUT access-control-allow-headers=authorization, content-type"
+      expect "${(answer (asking none)).preflight}" "true"
+      expect (
+        headers listed "" (asking none)
+      ) " access-control-allow-origin=https://main.shop.localhost access-control-allow-credentials=true access-control-allow-methods=PUT"
+      expect (
+        headers listed "" (asking (some "  "))
+      ) " access-control-allow-origin=https://main.shop.localhost access-control-allow-credentials=true access-control-allow-methods=PUT"
+      expect (
+        headers listed "" (allow "https://main.shop.localhost" none)
+      ) " access-control-allow-origin=https://main.shop.localhost access-control-allow-credentials=true"
+      expect
+        "${(answer (allow "https://main.shop.localhost" none)).origin}"
+        "https://main.shop.localhost"
+      expect "${(answer (allow "https://main.shop.localhost" none)).preflight}" "false"
+      expect "${(answer (asking none)).origin}" "https://main.shop.localhost"
+    with it "reaches a wildcard listener on loopback, and IPv4 first"
+      expect (reached (cons (v6 (0, 0, 0, 0), cons (v4 0, nil)))) "127.0.0.1"
+      expect (reached (cons (v6 (0, 0, 0, 0), nil))) "::1"
+      expect (reached (cons (v4 0xc0a80105, nil))) "192.168.1.5"
+      expect (reached nil) "nothing"
+    with it "reaches a listener on another loopback address there"
+      expect (reached (cons (v4 0x7f000002, nil))) "127.0.0.2"
+      expect (reached (cons (v4 0x0a000005, cons (v4 0x7f000002, nil)))) "127.0.0.2"
+      expect (reached (cons (v4 0x7f000002, cons (v4 0x7f000001, nil)))) "127.0.0.1"
+      expect (reached (cons (v4 0x7f000002, cons (v6 (0, 0, 0, 1), nil)))) "::1"
+      expect (reached (cons (v4 0x7f000002, cons (v4 0x7f000003, nil)))) "127.0.0.2"
+      expect (reached (cons (v4 0x0a000005, cons (v4 0x0a000006, nil)))) "10.0.0.5"
+      expect (reached (cons (v6 (0, 0, 0, 2), cons (v4 0x7e000001, nil)))) "::2"
+      expect (
+        reached (
+          cons (
+            v4 0x80000001,
+            cons (v6 (1, 0, 0, 1), cons (v6 (0, 1, 0, 0), cons (v6 (0, 0, 1, 1), nil)))
+          )
+        )
+      ) "128.0.0.1"
+      expect (reached (cons (v6 (0, 0, 0, 1), cons (v4 0x7f000001, nil)))) "127.0.0.1"
+    with it "reads the host of an origin or a referer"
+      expect (host "https://api.main.shop.localhost/cart?x=1") "api.main.shop.localhost"
+      expect (host "http://Shop.localhost:8443") "shop.localhost"
+      expect (host "http://[::1]:3000/") "[::1]"
+      expect (host "http://[::1]/") "[::1]"
+      expect (host "http://shop.localhost:")    "shop.localhost:"
+      expect (host "http://shop.localhost:80a") "shop.localhost:80a"
+      expect (host "http://shop.localhost:/0")  "shop.localhost:"
+      expect (host "http://shop.localhost:09:") "shop.localhost:09:"
+      expect (host "null")     "none"
+      expect (host "https://") "none"
+    with it "takes a page on HTTPS to be one of jiyu on any port"
+      expect (page 0 "https://Main.Shop.localhost") "main.shop.localhost"
+      expect (page 0 "https://main.shop.localhost:8443/cart") "main.shop.localhost"
+      expect (page 0  "https://") "none"
+      expect (page 80 "null")     "none"
+      expect (page 80 "ftp://main.shop.localhost") "none"
+    with it "takes a page on plain HTTP to be one of jiyu only on a port jiyu serves pages on"
+      expect (page 8480 "http://Main.Shop.localhost:8480") "main.shop.localhost"
+      expect (
+        page 8480 "http://main.shop.localhost:8480/cart?x=1"
+      ) "main.shop.localhost"
+      expect (page 8480  "http://main.shop.localhost:9999")  "none"
+      expect (page 8480  "http://main.shop.localhost")       "none"
+      expect (page 34463 "http://main.shop.localhost:99999") "none"
+      expect (page 65535 "http://main.shop.localhost:65535") "main.shop.localhost"
+      expect (page 0     "http://main.shop.localhost:65536") "none"
+      expect (page 8480 "http://:8480") "none"
+      expect (page 80 "http://main.shop.localhost/")    "main.shop.localhost"
+      expect (page 80 "http://main.shop.localhost:80")  "main.shop.localhost"
+      expect (page 80 "http://main.shop.localhost:080") "main.shop.localhost"
+      expect (host "http://shop.localhost:8:") "shop.localhost:8:"
+      expect (host "http://shop.localhost:8/") "shop.localhost"
+      expect (host "http://shop.localhost:0/") "shop.localhost"
+      expect (host "http://shop.localhost:9")  "shop.localhost"
+      expect (page 80 "http://[::1]") "[::1]"
+      expect (page 80 "http://[::1]:8480") "none"
+    with it "says a request comes from its origin and otherwise from its referer"
+      expect (
+        from (some "https://shop.localhost") (some "https://shop.localhost/cart")
+      ) "https://shop.localhost"
+      expect (from (some "https://shop.localhost") none) "https://shop.localhost"
+      expect (
+        from none (some "https://shop.localhost/cart")
+      ) "https://shop.localhost/cart"
+      expect (from none none) "none"
+    with it "presents only a header the browser sent"
+      expect (
+        told (some "http://localhost:1111") (some "http://localhost:1111/") none (
+          some "https://shop.localhost/cart"
+        )
+      ) "origin not sent, referer https://shop.localhost/cart to http://localhost:1111/; sets referer=http://localhost:1111/"
+    with it "keeps a header sent as the upstream wants it"
+      expect (
+        told (some "http://localhost:1111") none (some "http://localhost:1111") (
+          some "https://shop.localhost/"
+        )
+      ) "nothing"
+      expect (
+        outcome_told (
+          outcome_of (some "http://localhost:1111") (some "http://localhost:1111")
+        )
+      ) "kept http://localhost:1111"
+      expect (
+        outcome_told (outcome_of none (some "http://localhost:1111"))
+      ) "kept http://localhost:1111"
+      expect (outcome_told (outcome_of (some "http://localhost:1111") none)) "not sent"
+      expect (
+        presented_as (
+          outcome_of (some "http://localhost:1111") (some "http://localhost:1111")
+        )
+      ) "nothing"
+      expect (
+        presented_as (
+          outcome_of (some "http://localhost:1111") (some "https://shop.localhost")
+        )
+      ) "http://localhost:1111"
+      expect (presented_as (added "http://localhost:1111")) "http://localhost:1111"
+      expect (presented_as not_sent) "nothing"
+    with it "presents nothing for a rewrite that changes nothing"
+      expect (told none none (some "https://shop.localhost") none) "nothing"
+    with it "sets each value and records the same changes"
+      expect (
+        told (some "http://localhost:1111") none (some "https://shop.localhost") none
+      ) "origin https://shop.localhost to http://localhost:1111, referer not sent; sets origin=http://localhost:1111"
+      expect (
+        told (some "http://localhost:1111") (some "http://localhost:1111/") (
+          some "https://shop.localhost"
+        ) (some "https://shop.localhost/")
+      ) "origin https://shop.localhost to http://localhost:1111, referer https://shop.localhost/ to http://localhost:1111/; sets origin=http://localhost:1111 referer=http://localhost:1111/"
+      expect (
+        recorded (
+          record (origin := added "https://api.example.com", referer := not_sent)
+        )
+      ) "origin added https://api.example.com, referer not sent; sets origin=https://api.example.com"
+      expect (
+        recorded (
+          record (origin := not_sent, referer := added "https://api.example.com/")
+        )
+      ) "origin not sent, referer added https://api.example.com/; sets referer=https://api.example.com/"
+      expect (recorded (record (origin := kept "a", referer := kept "b"))) "nothing"
+    with it "reflects the answer only where it allows an origin"
+      expect (reflected false (cons ("Origin", nil))) "nothing"
+      expect (
+        reflected true (cons ("Accept-Encoding", cons (" origin ", nil)))
+      ) "https://shop.localhost, vary as it is"
+      expect (reflected true nil) "https://shop.localhost, add vary"
+      expect (
+        reflected true (cons ("Accept-Encoding", nil))
+      ) "https://shop.localhost, add vary"
+    with it "tells a navigation by fetch metadata and then by accept"
+      expect "${is_navigation (some "navigate") none}" "true"
+      expect "${is_navigation (some "cors") (some "text/html")}" "false"
+      expect "${is_navigation none (some "text/html,application/xhtml+xml")}" "true"
+      expect "${is_navigation none (some "application/json")}" "false"
+      expect "${is_navigation none none}" "false"
+    with it "asks a navigation to revalidate unless the answer says how to keep it"
+      expect (kept_fresh true nil) "no-cache"
+      expect (kept_fresh true (cons ("content-type",  nil))) "no-cache"
+      expect (kept_fresh true (cons ("Cache-Control", nil))) "nothing"
+      expect (kept_fresh true (cons ("content-type", cons ("EXPIRES", nil)))) "nothing"
+      expect (kept_fresh false nil) "nothing"
+
+let asking : option string -> allowance / alloc, fail oom :=
+  | names ->
+    allow "https://main.shop.localhost" (
+      some (preflight (method := "PUT", headers := names))
+    )
+
+let listed : string -> str -> str -> string / alloc, fail oom :=
+  | seen name value -> "${seen} ${name}=${value}"
+
+let reached : list address -> string / alloc, fail oom :=
+  | found -> match connect_address found with
+    | some ip -> address.text ip
+    | none    -> "nothing"
+
+let host : str -> string / alloc, fail oom :=
+  | url -> match origin_host url with
+    | some name -> name
+    | none      -> "none"
+
+let on : u16 -> u16 -> bool :=
+  | served port -> decide_bool (port = served)
+
+let page : u16 -> str -> string / alloc, fail oom :=
+  | served url -> match page_host (on served) url with
+    | some name -> name
+    | none      -> "none"
+
+let from : option str -> option str -> string / alloc, fail oom :=
+  | origin referer -> match provenance origin referer with
+    | some found -> "${found}"
+    | none       -> "none"
+
+let outcome_told : outcome -> string / alloc, fail oom :=
+  | not_sent           -> "not sent"
+  | kept was           -> "kept ${was}"
+  | changed (was, now) -> "${was} to ${now}"
+  | added now          -> "added ${now}"
+
+let presented_as : outcome -> string / alloc, fail oom :=
+  | it -> match shown it with
+    | some now -> "${now}"
+    | none     -> "nothing"
+
+let set : string -> header -> str -> string / alloc, fail oom :=
+  | seen origin_header  value -> "${seen} origin=${value}"
+  | seen referer_header value -> "${seen} referer=${value}"
+
+let copied : ref outcome -> outcome / alloc, fail oom :=
+  | not_sent           -> not_sent
+  | kept was           -> kept "${was}"
+  | changed (was, now) -> changed ("${was}", "${now}")
+  | added now          -> added "${now}"
+
+let recorded : record -> string / alloc, fail oom :=
+  | it -> match presented_of it with
+    | none -> "nothing"
+    | some ready -> (
+      let done := apply ready;
+      "origin ${outcome_told (copied (of origin_header done))}, referer ${outcome_told (copied (of referer_header done))}; sets${changes set "" done}"
+    )
+
+let told :
+  option string -> option string -> option str -> option str ->
+    string / alloc, fail oom :=
+  | origin referer sent_origin sent_referer ->
+    match present (
+      rewrite (origin := origin, referer := referer)
+    ) sent_origin sent_referer with
+      | none -> "nothing"
+      | some ready -> (
+        let done := apply ready;
+        "origin ${outcome_told (copied (of origin_header done))}, referer ${outcome_told (copied (of referer_header done))}; sets${changes set "" done}"
+      )
+
+let reflected : bool -> list string -> string / alloc, fail oom :=
+  | allows vary -> match reflect "https://shop.localhost" allows vary with
+    | none -> "nothing"
+    | some found -> match found.add_vary with
+      | true  -> "${found.allow_origin}, add vary"
+      | false -> "${found.allow_origin}, vary as it is"
+
+let kept_fresh : bool -> list string -> string / alloc, fail oom :=
+  | navigation fields -> match revalidation navigation fields with
+    | some how -> "${how}"
+    | none     -> "nothing"

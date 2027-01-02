@@ -1,0 +1,271 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u8, u16, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.package.rewrite.(rewrite)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(address, v4, v6),
+  num.u16, option, slice, text, text.ascii,
+)
+
+let {pub} connect_address : ref (list address) -> option address :=
+  | found -> match list.look nearer nowhere found with
+    | any_v4  -> some (v4 0x7f000001)
+    | any_v6  -> some (v6 (0, 0, 0, 1))
+    | near ip -> some ip
+    | far ip  -> some ip
+    | nowhere -> none
+
+let reach := (
+  | nowhere
+  | far  address
+  | near address
+  | any_v6
+  | any_v4
+)
+
+let place := (
+  | local_v4
+  | local_v6
+  | loopback
+  | elsewhere
+)
+
+let nearer : reach -> ref address -> reach :=
+  | best ip -> match (best, place_of ip) with
+    | (any_v4, _)          -> any_v4
+    | (_, local_v4)        -> any_v4
+    | (any_v6, _)          -> any_v6
+    | (_, local_v6)        -> any_v6
+    | (near first, _)      -> near first
+    | (_, loopback)        -> near (held ip)
+    | (far first, _)       -> far first
+    | (nowhere, elsewhere) -> far (held ip)
+
+let place_of : ref address -> place :=
+  | v4 0x7f000001   -> local_v4
+  | v4 0            -> local_v4
+  | v6 (0, 0, 0, 1) -> local_v6
+  | v6 (0, 0, 0, 0) -> local_v6
+  | v4 word when word >> 24 = 127 -> loopback
+  | _                             -> elsewhere
+
+let held : ref address -> address :=
+  | v4 word         -> v4 word
+  | v6 (a, b, c, d) -> v6 (a, b, c, d)
+
+let {pub} is_navigation : option str -> option str -> bool :=
+  | (some mode) _      -> decide_bool (mode = "navigate")
+  | none (some accept) -> text.has "text/html" accept
+  | none none          -> false
+
+let {pub} origin_host : str -> option string / alloc, fail oom :=
+  | url -> match split_origin url with
+    | none              -> none
+    | some (_, "",   _) -> none
+    | some (_, host, _) -> some (ascii.lower host)
+
+let {pub} page_host : (u16 -> bool / e) -> str -> option string / alloc, fail oom, e :=
+  | serves url -> match split_origin url with
+    | none -> none
+    | some (_,     "",   _)    -> none
+    | some (true,  host, _)    -> some (ascii.lower host)
+    | some (false, host, none) -> served serves 80 host
+    | some (false, host, some port) -> match u16.parse port with
+      | ok number -> served serves number host
+      | err _     -> none
+
+let served : (u16 -> bool / e) -> u16 -> str -> option string / alloc, fail oom, e :=
+  | serves port host -> match serves port with
+    | true  -> some (ascii.lower host)
+    | false -> none
+
+let split_origin : str -> option (bool, str, option str) :=
+  | url -> match (text.drop_start "https://" url, text.drop_start "http://" url) with
+    | (some rest, _)    -> some (with_port true  (authority rest))
+    | (none, some rest) -> some (with_port false (authority rest))
+    | (none, none)      -> none
+
+let authority : str -> str :=
+  | rest -> match text.cut "/" rest with
+    | some (first, _) -> first
+    | none            -> rest
+
+let with_port : bool -> str -> (bool, str, option str) :=
+  | https written -> match text.cut_last ":" written with
+    | some (_, "") -> (https, written, none)
+    | some (host, port) when slice.all digit (str.bytes port) -> (
+      https,
+      host,
+      some port
+    )
+    | _                                                       -> (https, written, none)
+
+let digit : ref u8 -> bool :=
+  | byte -> match ascii.class_of (u8 byte) with
+    | ascii.digit -> true
+    | _           -> false
+
+let {pub} provenance : option str -> option str -> option str :=
+  | (some origin) _ -> some origin
+  | none referer    -> referer
+
+let {pub} header := (
+  | origin_header
+  | referer_header
+)
+
+let {pub} outcome := (
+  | not_sent
+  | kept    string
+  | changed (string, string)
+  | added   string
+)
+
+let {pub} record := (
+  origin  : outcome,
+  referer : outcome,
+)
+
+let {pub} presented := (
+  | presenting record
+)
+
+let {pub} outcome_of : option str -> option str -> outcome / alloc, fail oom :=
+  | _ none -> not_sent
+  | (some wanted) (some sent) when wanted = sent -> kept "${sent}"
+  | (some wanted) (some sent) -> changed ("${sent}", "${wanted}")
+  | none (some sent)          -> kept "${sent}"
+
+let {pub} shown : ref {r} outcome -> option (ref {r} string) :=
+  | changed (_, now) -> some now
+  | added now        -> some now
+  | _                -> none
+
+let {pub} of : header -> ref {r} record -> ref {r} outcome :=
+  | origin_header it  -> it.origin
+  | referer_header it -> it.referer
+
+let {pub} changes : (b -> header -> str -> b / e) -> b -> ref record -> b / e :=
+  | step start it -> (
+    let first := change step origin_header start it.origin;
+    change step referer_header first it.referer
+  )
+
+let change : (b -> header -> str -> b / e) -> header -> b -> ref outcome -> b / e :=
+  | step name so_far (changed (_, now)) -> step so_far name (string.view now)
+  | step name so_far (added now)        -> step so_far name (string.view now)
+  | _ _ so_far _ -> so_far
+
+let {pub} present :
+  ref rewrite -> option str -> option str -> option presented / alloc, fail oom :=
+  | wanted sent_origin sent_referer ->
+    presented_of (
+      record (
+        origin  := outcome_of (viewed wanted.origin)  sent_origin,
+        referer := outcome_of (viewed wanted.referer) sent_referer,
+      )
+    )
+
+let {pub} presented_of : record -> option presented :=
+  | it -> match changes changing false it with
+    | false -> none
+    | true  -> some (presenting it)
+
+let changing : bool -> header -> str -> bool :=
+  | _ _ _ -> true
+
+let {pub} apply : presented -> record :=
+  | presenting it -> it
+
+let {pub} reflection := (
+  allow_origin : string,
+  add_vary     : bool,
+)
+
+let {pub} reflect :
+  str -> bool -> ref (list string) -> option reflection / alloc, fail oom :=
+  | _ false _ -> none
+  | browser_origin true vary ->
+    some (reflection (allow_origin := "${browser_origin}", add_vary := unvaried vary))
+
+let unvaried : ref (list string) -> bool :=
+  | vary -> match list.any by_origin vary with
+    | true  -> false
+    | false -> true
+
+let by_origin : ref string -> bool :=
+  | field -> ascii.same (text.trim (string.view field)) "origin"
+
+let {pub} revalidation : bool -> ref (list string) -> option str :=
+  | false _     -> none
+  | true fields -> match list.any says_how_to_keep fields with
+    | true  -> none
+    | false -> some "no-cache"
+
+let says_how_to_keep : ref string -> bool :=
+  | field ->
+    ascii.same (string.view field) "cache-control"
+      ∨ ascii.same (string.view field) "expires"
+
+let {pub} preflight := (
+  method  : string,
+  headers : option string,
+)
+
+let {pub} granted := (
+  origin    : string,
+  preflight : bool,
+)
+
+let {pub} allowance := (
+  asked   : option preflight,
+  granted : granted,
+)
+
+let {pub} allow : str -> option preflight -> allowance / alloc, fail oom :=
+  | browser_origin (some asked) ->
+    allowance (
+      asked   := some asked,
+      granted := granted (origin := "${browser_origin}", preflight := true)
+    )
+  | browser_origin none ->
+    allowance (
+      asked   := none,
+      granted := granted (origin := "${browser_origin}", preflight := false)
+    )
+
+let {pub} headers : (b -> str -> str -> b / e) -> b -> ref allowance -> b / e :=
+  | step start it -> (
+    let origin := step start "access-control-allow-origin" (
+      string.view it.granted.origin
+    );
+    let shared := step origin "access-control-allow-credentials" "true";
+    match ref it.asked with
+      | none -> shared
+      | some asked -> (
+        let methods := step shared "access-control-allow-methods" (
+          string.view asked.method
+        );
+        match ref asked.headers with
+          | none -> methods
+          | some names -> match text.trim (string.view names) with
+            | "" -> methods
+            | _  -> step methods "access-control-allow-headers" (string.view names)
+      )
+  )
+
+let {pub} answer : allowance -> granted :=
+  | it -> it.granted
+
+let viewed : ref (option string) -> option str :=
+  | some written -> some (string.view written)
+  | none         -> none
