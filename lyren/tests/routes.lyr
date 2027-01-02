@@ -1,0 +1,92 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16),
+  option.(none, some),
+  text.(string),
+)
+let env.deps.(
+  core.routes.(
+    backend, backend_of, empty, find, from, is_empty, look, route, routes, running,
+    running_hosts, size, stopped
+  ),
+  core.server.(http, upstream),
+)
+let env.std.(
+  list,
+  list.(cons, list, nil),
+  net.address.(v4),
+  testing.(expect, it, suite),
+  text,
+)
+
+let main :=
+  | () -> with suite
+    with it "lists running hosts in order and leaves stopped ones out"
+      expect (
+        text.join " " (running_hosts (shop ()))
+      ) "api.main.shop.localhost main.shop.localhost"
+      expect (reached "old.shop.localhost" (shop ())) "nothing"
+      expect (kept    "old.shop.localhost" (shop ())) "stopped"
+      expect "${size (shop ())}"     "3"
+      expect "${is_empty (shop ())}" "false"
+      expect (
+        look every "" (shop ())
+      ) " api.main.shop.localhost main.shop.localhost old.shop.localhost"
+    with it "answers a running name with its dev server and the process behind it"
+      expect (reached "main.shop.localhost"  (shop ())) "port 5173 of process 1"
+      expect (kept    "main.shop.localhost"  (shop ())) "running"
+      expect (reached "never.shop.localhost" (shop ())) "nothing"
+      expect (kept    "never.shop.localhost" (shop ())) "nothing"
+    with it "is empty without a row and not with one"
+      expect "${is_empty (empty ())}" "true"
+      expect "${size (empty ())}"     "0"
+      expect "${list.size (running_hosts (empty ()))}" "0"
+      expect "${is_empty (from (cons (("main.shop.localhost", stopped), nil)))}" "false"
+    with it "keeps the last row of a host given twice"
+      expect (
+        reached "main.shop.localhost" (
+          from (
+            cons (
+              ("main.shop.localhost", stopped),
+              cons (("main.shop.localhost", served 3000), nil)
+            )
+          )
+        )
+      ) "port 3000 of process 1"
+
+let served : u16 -> route :=
+  | port ->
+    running (
+      backend (
+        upstream := upstream (host := v4 0x7f000001, port := port, scheme := http),
+        pid      := 1
+      )
+    )
+
+let shop : () -> routes / alloc, fail oom :=
+  | () ->
+    from (
+      cons (
+        ("main.shop.localhost", served 5173),
+        cons (
+          ("api.main.shop.localhost", served 3000),
+          cons (("old.shop.localhost", stopped), nil)
+        )
+      )
+    )
+
+let reached : string -> routes -> string / alloc, fail oom :=
+  | host it -> match backend_of host it with
+    | some to -> "port ${to.upstream.port} of process ${to.pid}"
+    | none    -> "nothing"
+
+let kept : string -> routes -> string / alloc, fail oom :=
+  | host it -> match find host it with
+    | some (running _) -> "running"
+    | some stopped     -> "stopped"
+    | none             -> "nothing"
+
+let every : string -> ref string -> ref route -> string / alloc, fail oom :=
+  | seen host _ -> "${seen} ${host}"

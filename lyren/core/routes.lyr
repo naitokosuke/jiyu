@@ -1,0 +1,72 @@
+let env.core.(
+  bool.(bool, decide_bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(string),
+)
+let env.package.server.(upstream)
+let env.std.(
+  cmp.(by, texts),
+  list,
+  list.(cons, list, nil),
+  map,
+  map.(map),
+)
+
+let {pub} backend := (
+  upstream : upstream,
+  pid      : u32,
+)
+
+let {pub} route := (
+  | running backend
+  | stopped
+)
+
+let {pub} routes := (
+  hosts : map string route,
+  live  : list string,
+)
+
+let {pub} empty : () -> routes :=
+  | () -> routes (hosts := map.empty (), live := nil)
+
+let {pub} from : list (string, route) -> routes / alloc, fail oom :=
+  | rows -> (
+    let hosts := list.fold placed (map.empty ()) rows;
+    let live  := list.reverse (map.look listed nil hosts);
+    routes (hosts := hosts, live := live)
+  )
+
+let {pub} find : ref string -> ref {r} routes -> option (ref {r} route) :=
+  | host it -> map.get by_host host it.hosts
+
+let {pub} backend_of : ref string -> ref routes -> option backend :=
+  | host it -> match find host it with
+    | some (running to) -> some to
+    | _                 -> none
+
+let {pub} running_hosts : ref {r} routes -> ref {r} (list string) :=
+  | it -> it.live
+
+let {pub} look : (b -> ref string -> ref route -> b / e) -> b -> ref routes -> b / e :=
+  | step start it -> map.look step start it.hosts
+
+let {pub} size : ref routes -> u32 :=
+  | it -> map.size it.hosts
+
+let {pub} is_empty : ref routes -> bool :=
+  | it -> decide_bool (size it = 0)
+
+let placed :
+  map string route -> (string, route) -> map string route / alloc, fail oom :=
+  | hosts (host, to) -> map.put by_host host to hosts
+
+let listed : list string -> ref string -> ref route -> list string / alloc, fail oom :=
+  | found host (running _) -> cons ("${host}", found)
+  | found _ stopped        -> found
+
+let by_host := texts |> by (| (host : ref string) -> string.view host)
