@@ -14,7 +14,7 @@ let env.deps.(
     forget_ended, from_records, full, full_reason, get, held_by, holders, invariant,
     is_empty, key, look, look_kept, nth, on_port, place, process, reclaim, record,
     rekey, release, remember_run, reserve, reserve_sparing, same_key, same_process,
-    set_device, size, stop, stop_all, table, taking, took
+    set_device, size, stop, stop_all, table, taking, took,
   ),
   core.tld.(localhost),
 )
@@ -219,7 +219,7 @@ let run_key : () -> key / alloc, fail oom :=
       place := place (
         worktree := some "/src/shop",
         branch   := some "main",
-        dir      := "/src/shop"
+        dir      := "/src/shop",
       ),
       slot := for_run (process (pid := 8100, started_at := 1789000000000000)),
     )
@@ -269,7 +269,7 @@ let at : str -> str -> u16 -> key / alloc, fail oom :=
       place := place (
         worktree := some "/src/shop",
         branch   := some "${branch}",
-        dir      := "${dir}"
+        dir      := "${dir}",
       ),
       slot := on_port here,
     )

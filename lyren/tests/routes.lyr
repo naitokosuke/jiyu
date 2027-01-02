@@ -9,7 +9,7 @@ let env.core.(
 let env.deps.(
   core.routes.(
     backend, backend_of, empty, find, from, is_empty, look, route, routes, running,
-    running_hosts, size, stopped
+    running_hosts, size, stopped,
   ),
   core.server.(http, upstream),
 )
@@ -50,7 +50,7 @@ let main :=
           from (
             cons (
               ("main.shop.localhost", stopped),
-              cons (("main.shop.localhost", served 3000), nil)
+              cons (("main.shop.localhost", served 3000), nil),
             )
           )
         )
@@ -61,7 +61,7 @@ let served : u16 -> route :=
     running (
       backend (
         upstream := upstream (host := v4 0x7f000001, port := port, scheme := http),
-        pid      := 1
+        pid      := 1,
       )
     )
 
@@ -72,8 +72,8 @@ let shop : () -> routes / alloc, fail oom :=
         ("main.shop.localhost", served 5173),
         cons (
           ("api.main.shop.localhost", served 3000),
-          cons (("old.shop.localhost", stopped), nil)
-        )
+          cons (("old.shop.localhost", stopped), nil),
+        ),
       )
     )
 

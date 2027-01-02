@@ -9,7 +9,7 @@ let env.core.(
 let env.deps.(
   core.probe.(
     again, answer, answered, decided, fast_checks, fresh, known, next, other, pending,
-    reason, speaks_first, step, still_checking, unknown, web
+    reason, speaks_first, step, still_checking, unknown, web,
   ),
   core.server.(http, https),
 )

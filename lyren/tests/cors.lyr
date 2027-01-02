@@ -11,7 +11,7 @@ let env.deps.core.cors.(
   allowed, api_of, api_url, diagnose, exchange, explain, first, first_within,
   no_allowed_origin, no_credentials, nothing_told, notified, notified_limit,
   other_origin, preflight_status, reason, refusal, refused, several_origins, unknown,
-  verdict, wildcard
+  verdict, wildcard,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
 

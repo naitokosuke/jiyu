@@ -84,12 +84,12 @@ let arrived :
     scan / alloc, fail oom :=
   | wait now none id known news when lasted wait now now -> (
     map.put by_id (held id) reported known,
-    cons (appeared id, news)
+    cons (appeared id, news),
   )
   | _ now none id known news -> (map.put by_id id (appearing now) known, news)
   | wait now (some (appearing since)) id known news when lasted wait since now -> (
     map.put by_id (held id) reported known,
-    cons (appeared id, news)
+    cons (appeared id, news),
   )
   | _ _ (some (vanishing _)) id known news -> (map.put by_id id reported known, news)
   | _ _ _ _ known news -> (known, news)
@@ -112,16 +112,16 @@ let left :
   | _ _ (appearing _) _ next news -> (next, news)
   | wait now reported id next news when lasted wait now now -> (
     next,
-    cons (vanished id, news)
+    cons (vanished id, news),
   )
   | _ now reported id next news -> (map.put by_id id (vanishing now) next, news)
   | wait now (vanishing since) id next news when lasted wait since now -> (
     next,
-    cons (vanished id, news)
+    cons (vanished id, news),
   )
   | _ _ (vanishing since) id next news -> (
     map.put by_id id (vanishing since) next,
-    news
+    news,
   )
 
 let {pub} is_reported : ref server_id -> ref settler -> bool :=

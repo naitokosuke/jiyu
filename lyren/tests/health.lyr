@@ -13,7 +13,7 @@ let env.deps.core.health.(
   name_resolution, network, nobody, notifications, on_event, own_resolver_browsers,
   problems, reach, remembered, reach_when_broken, remedy, report, restored,
   set_declined, shell_hook, standard_ports, status, statuses, title, trust, turned_off,
-  watched, working, worse
+  watched, working, worse,
 )
 let env.std.(list, list.(cons, list, nil), set, testing.(expect, it, suite))
 

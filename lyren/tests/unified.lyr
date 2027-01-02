@@ -8,11 +8,11 @@ let env.core.(
 )
 let env.deps.(
   core.proxy.(
-    added, apply, changed, kept, not_sent, of, origin_header, outcome, referer_header
+    added, apply, changed, kept, not_sent, of, origin_header, outcome, referer_header,
   ),
   core.unified.(
     applies, by_domain, by_path, cookie, from_a_page_jiyu_serves, origin_of, present,
-    route, unified_origin
+    route, unified_origin,
   ),
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
@@ -119,7 +119,7 @@ let unified : list string -> unified_origin / alloc, fail oom :=
       origin    := some "http://localhost:3000",
       route     := by_path,
       paths     := prefixes,
-      callbacks := nil
+      callbacks := nil,
     )
 
 let api : () -> unified_origin / alloc, fail oom :=
@@ -131,7 +131,7 @@ let declared : option string -> route -> unified_origin / alloc, fail oom :=
       origin    := origin,
       route     := how,
       paths     := cons ("/api", nil),
-      callbacks := nil
+      callbacks := nil,
     )
 
 let origin : unified_origin -> string / alloc, fail oom :=

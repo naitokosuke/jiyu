@@ -105,7 +105,7 @@ let with_port : bool -> str -> (bool, str, option str) :=
     | some (host, port) when slice.all digit (str.bytes port) -> (
       https,
       host,
-      some port
+      some port,
     )
     | _                                                       -> (https, written, none)
 
@@ -235,12 +235,12 @@ let {pub} allow : str -> option preflight -> allowance / alloc, fail oom :=
   | browser_origin (some asked) ->
     allowance (
       asked   := some asked,
-      granted := granted (origin := "${browser_origin}", preflight := true)
+      granted := granted (origin := "${browser_origin}", preflight := true),
     )
   | browser_origin none ->
     allowance (
       asked   := none,
-      granted := granted (origin := "${browser_origin}", preflight := false)
+      granted := granted (origin := "${browser_origin}", preflight := false),
     )
 
 let {pub} headers : (b -> str -> str -> b / e) -> b -> ref allowance -> b / e :=

@@ -12,7 +12,7 @@ let env.deps.(
     added, allow, allowance, answer, apply, changed, changes, connect_address, header,
     headers, is_navigation, kept, not_sent, of, origin_header, origin_host, outcome,
     outcome_of, page_host, preflight, present, presented_of, provenance, record,
-    referer_header, reflect, revalidation, shown
+    referer_header, reflect, revalidation, shown,
   ),
   core.rewrite.(rewrite),
 )
@@ -62,7 +62,7 @@ let main :=
         reached (
           cons (
             v4 0x80000001,
-            cons (v6 (1, 0, 0, 1), cons (v6 (0, 1, 0, 0), cons (v6 (0, 0, 1, 1), nil)))
+            cons (v6 (1, 0, 0, 1), cons (v6 (0, 1, 0, 0), cons (v6 (0, 0, 1, 1), nil))),
           )
         )
       ) "128.0.0.1"

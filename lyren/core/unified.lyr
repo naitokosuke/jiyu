@@ -50,7 +50,7 @@ let {pub} present :
     proxy.presented_of (
       record (
         origin  := shown_origin  origin sent_origin,
-        referer := shown_referer origin sent_referer
+        referer := shown_referer origin sent_referer,
       )
     )
   )

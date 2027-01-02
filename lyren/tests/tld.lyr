@@ -6,7 +6,7 @@ let env.core.(
   text.(string),
 )
 let env.deps.core.tld.(
-  browsers_resolve, covers, explain, localhost, parse, test, text_of
+  browsers_resolve, covers, explain, localhost, parse, test, text_of,
 )
 let env.std.(testing.(expect, it, suite), text)
 

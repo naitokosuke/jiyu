@@ -21,7 +21,7 @@ let env.package.(
   view.(
     assigned, event, excluded_server, health_status, no_standard_ports, over_the_limit,
     place_gone, problem, reclaimed, recovered, running_server, servers, stopped_name,
-    table_full, user, whose
+    table_full, user, whose,
   ),
 )
 let env.package.health
@@ -332,7 +332,7 @@ let assign_withheld :
     let (after, heard, saved) := list.fold (assign_next ask now) (
       next,
       so_far,
-      false
+      false,
     ) waiting;
     let all := mut heard;
     all.persist := saved;
@@ -389,7 +389,7 @@ let announced :
       announcement (
         url      := url under called,
         host     := name.host under called,
-        upstream := to
+        upstream := to,
       )
     ) so_far
 
@@ -445,7 +445,7 @@ let refused_one :
         reason       := "${it.reason}",
         whose        := held_whose it.whose,
       ),
-      so_far
+      so_far,
     )
 
 let held_whose : ref whose -> whose :=
@@ -464,7 +464,7 @@ let waiting :
         reason       := "${withheld_reason}",
         whose        := user,
       ),
-      so_far
+      so_far,
     )
 
 let stopped_row :
@@ -478,7 +478,7 @@ let stopped_row :
           place     := place_of it.key (kept_repo it),
           last_used := it.entry.last_used,
         ),
-        so_far
+        so_far,
       )
 
 let kept_repo : ref record -> option string / alloc, fail oom :=
@@ -559,7 +559,7 @@ let shown_server :
             port            := server.id.port,
             process_name    := "${server.process_name}",
           ),
-          so_far
+          so_far,
         )
 
 let repo_of : ref origin -> option string / alloc, fail oom :=

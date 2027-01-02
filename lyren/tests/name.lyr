@@ -9,7 +9,7 @@ let env.core.(
 let env.deps.(
   core.name.(
     base_name, checkout, copy, git, host, is_within, name, origin, plain,
-    repo_name_from_remote, same, with_suffix
+    repo_name_from_remote, same, with_suffix,
   ),
   core.tld.(localhost, test),
 )

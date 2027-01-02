@@ -14,7 +14,7 @@ let env.deps.(
     for_run, forget_ended, from_records, full, full_reason, get, held_by, holders,
     invariant, is_empty, key, look, look_kept, nth, on_port, place, process, reclaim,
     record, records, rekey, release, remember_run, reserve, reserve_sparing, same_key,
-    same_process, set_device, size, slot, stop, stop_all, table, taking, took
+    same_process, set_device, size, slot, stop, stop_all, table, taking, took,
   ),
   core.tld.(localhost),
 )
@@ -149,7 +149,7 @@ let shared : u64 -> u64 -> table / alloc, fail oom :=
     table (
       rows := cons (
         written (at "a" "/src/shop" 0) first nil,
-        cons (written (at "b" "/src/shop" 0) second nil, nil)
+        cons (written (at "b" "/src/shop" 0) second nil, nil),
       ),
       limit := 500,
     )
@@ -159,7 +159,7 @@ let doubled : () -> table / alloc, fail oom :=
     table (
       rows := cons (
         written (at "a" "/src/shop" 0) 1 nil,
-        cons (written (at "a" "/src/shop" 0) 1 nil, nil)
+        cons (written (at "a" "/src/shop" 0) 1 nil, nil),
       ),
       limit := 500,
     )
@@ -206,7 +206,7 @@ let at : str -> str -> u16 -> key / alloc, fail oom :=
       place := place (
         worktree := some "/src/shop",
         branch   := some "${branch}",
-        dir      := "${dir}"
+        dir      := "${dir}",
       ),
       slot := on_port here,
     )

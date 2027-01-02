@@ -178,7 +178,7 @@ let {pub} report :
         current  := map.put by_item it found all.current,
         declined := all.declined,
       ),
-      told
+      told,
     )
   )
 

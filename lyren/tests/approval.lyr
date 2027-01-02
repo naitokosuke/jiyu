@@ -9,7 +9,7 @@ let env.core.(
 )
 let env.deps.core.approval.(
   apply, approval, approvals, approve, approve_within, approved, approves, changed,
-  empty, limit, project, rewritten, size, standing, standing_of, unapproved
+  empty, limit, project, rewritten, size, standing, standing_of, unapproved,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
 

@@ -52,7 +52,7 @@ let {pub} remove : u16 -> ports -> (ports, option tied) / alloc, fail oom :=
     | missing next -> (ports (held := next,), none)
     | removed (under (port, dir), next) -> (
       ports (held := next,),
-      some (tied (port := port, dir := dir))
+      some (tied (port := port, dir := dir)),
     )
 
 let {pub} remove_all_in : str -> ports -> (ports, list tied) / alloc, fail oom :=
@@ -80,11 +80,11 @@ let parted :
     (ports, list tied) / alloc, fail oom :=
   | dir (kept, gone) port at when string.view at = dir -> (
     kept,
-    cons (tied (port := u16 port, dir := "${at}"), gone)
+    cons (tied (port := u16 port, dir := "${at}"), gone),
   )
   | _ (kept, gone) port at -> (
     ports (held := map.put by_port (u16 port) "${at}" kept.held,),
-    gone
+    gone,
   )
 
 let by_port : ref u16 -> ref u16 -> ordering :=

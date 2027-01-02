@@ -48,9 +48,9 @@ let main :=
               "/nix/store/x-nodejs-slim-26.12.1/bin/node --no-warnings /src/shop/node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/wrangler-dist/cli.js dev --local --port 8799",
               cons (
                 "node /src/shop/worker/node_modules/.bin/../../../node_modules/.pnpm/wrangler@4.156.0/node_modules/wrangler/bin/wrangler.js dev --local --port 8799",
-                nil
-              )
-            )
+                nil,
+              ),
+            ),
           )
         )
       ) "2 wrangler dev"

@@ -18,8 +18,8 @@ let main :=
             "/nix/store/x-bun/bin/bun --watch server.ts",
             cons (
               "sh -c bun --watch server.ts",
-              cons ("/nix/store/x-vite-plus/bin/vp run dev", cons ("-zsh", nil))
-            )
+              cons ("/nix/store/x-vite-plus/bin/vp run dev", cons ("-zsh", nil)),
+            ),
           )
         )
       ) "2 vp run dev"
@@ -27,7 +27,7 @@ let main :=
         traced (
           cons (
             "/nix/store/x-nodejs/bin/node /src/shop/node_modules/vite/bin/vite.js",
-            cons ("sh -c vite", cons ("/nix/store/x-vite-plus/bin/vp run dev", nil))
+            cons ("sh -c vite", cons ("/nix/store/x-vite-plus/bin/vp run dev", nil)),
           )
         )
       ) "0 vite"
@@ -44,8 +44,8 @@ let main :=
             "/src/jiyu/target/debug/deps/detection-0af0bb06e2a413a0 --exact helper_http_server",
             cons (
               "/src/jiyu/target/debug/deps/detection-0af0bb06e2a413a0",
-              cons ("/nix/store/x-cargo/bin/cargo test -p jiyu --test detection", nil)
-            )
+              cons ("/nix/store/x-cargo/bin/cargo test -p jiyu --test detection", nil),
+            ),
           )
         )
       ) "nothing"

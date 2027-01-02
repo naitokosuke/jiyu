@@ -39,7 +39,7 @@ let quiet : () -> scene :=
       processes := nil,
       own_pid   := daemon,
       own_uid   := me,
-      held      := nil
+      held      := nil,
     )
 
 let hears : u32 -> str -> address -> u16 -> scene -> scene / alloc, fail oom :=
@@ -119,7 +119,7 @@ let whole : list string -> ref candidate -> list string / alloc, fail oom :=
   | so_far it ->
     cons (
       "${it.id.pid}:${it.id.port} ${it.process_name} ${it.executable} in ${place it.cwd} since ${start it.started_at}",
-      so_far
+      so_far,
     )
 
 let place : ref (option string) -> str :=

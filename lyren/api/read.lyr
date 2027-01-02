@@ -11,7 +11,7 @@ let env.core.(
 let env.deps.(core.approval, core.cors, core.health, core.ports, core.table, core.view)
 let env.package.doc.(
   count, count_at, every, flag_at, mistyped, need, perhaps, pid_at, pid_of, port_at,
-  port_of, real_at, some_of, text_at, texts_at, truth, unreadable, words
+  port_of, real_at, some_of, text_at, texts_at, truth, unreadable, words,
 )
 let env.package.wire
 let env.std.(
@@ -76,7 +76,7 @@ let granted : str -> ref json -> approval.approval / alloc, fail oom, fail unrea
   | _ doc ->
     approval.approval (
       project := project "project" (need "project" doc),
-      at      := count_at "at" doc
+      at      := count_at "at" doc,
     )
 
 let {pub} approvals :

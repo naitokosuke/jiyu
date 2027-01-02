@@ -8,7 +8,8 @@ let env.core.(
 )
 let env.deps.core.cors
 let env.package.doc.(
-  every, flag_at, mistyped, need, perhaps, port_at, text_at, texts_at, truth, unreadable
+  every, flag_at, mistyped, need, perhaps, port_at, text_at, texts_at, truth,
+  unreadable,
 )
 let env.std.(encoding.json, encoding.json.(json, text), list.(list))
 

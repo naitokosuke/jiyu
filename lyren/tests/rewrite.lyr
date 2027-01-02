@@ -10,7 +10,7 @@ let env.deps.(
   core.rewrite.(
     allows_cors, approved, approved_by_host, approved_from, approves_nothing, for_host,
     forward_for, from, is_empty, look, look_hosts, project_of, rewrite, rewrite_for,
-    rewrites, says_nothing
+    rewrites, says_nothing,
   ),
 )
 let env.std.(
@@ -92,7 +92,7 @@ let pins : () -> rewrites / alloc, fail oom :=
     from (
       cons (
         ("shop", to_origin "http://localhost:1111"),
-        cons (("blog", silent ()), nil)
+        cons (("blog", silent ()), nil),
       )
     )
 
@@ -129,7 +129,7 @@ let only : list (string, rewrite) -> list string -> approved / alloc, fail oom :
     approved (
       rewrites   := list.fold placed (map.empty ()) rows,
       allow_cors := cors,
-      forwards   := map.empty ()
+      forwards   := map.empty (),
     )
 
 let forwarding : () -> approved / alloc, fail oom :=
@@ -137,32 +137,32 @@ let forwarding : () -> approved / alloc, fail oom :=
     approved (
       rewrites   := map.empty (),
       allow_cors := nil,
-      forwards   := map.put by_text "/api" "https://dev-api.example.com" (map.empty ())
+      forwards   := map.put by_text "/api" "https://dev-api.example.com" (map.empty ()),
     )
 
 let settings : () -> approved_by_host / alloc, fail oom :=
   | () -> (
     let api : (string, approved) := (
       "api.main.shop.localhost",
-      only (cons (("api", to_origin "http://localhost:3000"), nil)) (cons ("api", nil))
+      only (cons (("api", to_origin "http://localhost:3000"), nil)) (cons ("api", nil)),
     );
     let main_ : (string, approved) := (
       "main.shop.localhost",
-      only (cons (("/api", silent ()), nil)) nil
+      only (cons (("/api", silent ()), nil)) nil,
     );
     let auth : (string, approved) := (
       "auth.main.shop.localhost",
-      only (cons (("auth", to_referer "http://localhost:3000/"), nil)) nil
+      only (cons (("auth", to_referer "http://localhost:3000/"), nil)) nil,
     );
     let quiet : (string, approved) := (
       "quiet.shop.localhost",
       only (
         cons (("api", silent ()), cons (("web", to_origin "http://localhost:1"), nil))
-      ) nil
+      ) nil,
     );
     let cors : (string, approved) := (
       "cors.main.shop.localhost",
-      only nil (cons ("api", nil))
+      only nil (cons ("api", nil)),
     );
     approved_from (
       cons (api, cons (main_, cons (auth, cons (quiet, cons (cors, nil)))))

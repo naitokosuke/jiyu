@@ -10,7 +10,7 @@ let env.core.(
 let env.deps.core.judge.(
   ask_what_started_it, debugger_at, dev_server, excluded, exclusion, explain, facts,
   ignored_by_project, is_docker, is_known_service, judge, judgement, linux_ephemeral,
-  macos_ephemeral, not_registered, range, service_at, started
+  macos_ephemeral, not_registered, range, service_at, started,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
 
@@ -127,8 +127,8 @@ let main :=
             "com.docker.backend",
             cons (
               "com.docker.vpnkit",
-              cons ("vpnkit", cons ("docker-proxy", cons ("docker", nil)))
-            )
+              cons ("vpnkit", cons ("docker-proxy", cons ("docker", nil))),
+            ),
           )
         )
       ) "docker docker docker docker other"

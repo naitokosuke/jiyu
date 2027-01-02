@@ -52,7 +52,7 @@ let keeping :
       | true  -> (names, taken)
       | false -> (
         map.put by_text "${host}" "${name}" names,
-        set.insert by_text "${name}" taken
+        set.insert by_text "${name}" taken,
       )
 
 let naming :

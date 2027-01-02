@@ -330,7 +330,7 @@ let unextended : str -> option str :=
     match (
       text.drop_end ".js"  file,
       text.drop_end ".cjs" file,
-      text.drop_end ".mjs" file
+      text.drop_end ".mjs" file,
     ) with
       | (some stem, _, _)       -> some stem
       | (none, some stem, _)    -> some stem

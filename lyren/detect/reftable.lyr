@@ -99,7 +99,7 @@ let four :
     slice.at at data,
     slice.at (at + 1) data,
     slice.at (at + 2) data,
-    slice.at (at + 3) data
+    slice.at (at + 3) data,
   )
 
 let shape_of : bytes -> option shape :=
@@ -227,9 +227,9 @@ let suffixed : bytes -> u32 -> u32 -> option (u64, u32) -> option (named, u32) :
               prefix := prefix,
               from   := from,
               until  := until,
-              kind   := rem packed 8
+              kind   := rem packed 8,
             ),
-            at_value
+            at_value,
           )
         | none -> none
       | none -> none

@@ -9,7 +9,7 @@ let env.core.(
 )
 let env.deps.core.login.(
   choose, deliver, deliver_posted, delivery, empty, guide, limit, logins, navigated,
-  navigated_within, start, sight, started, started_within, to, window_ms
+  navigated_within, start, sight, started, started_within, to, window_ms,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
 

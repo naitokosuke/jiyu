@@ -22,7 +22,7 @@ let {pub} limits := (
 let {pub} usual : limits := limits (
   head    := 65536,
   body    := compat.max_body,
-  interim := 16
+  interim := 16,
 )
 
 let {pub} answer := (
@@ -94,7 +94,7 @@ let ends_head : bytes -> u32 -> bool :=
       slice.at i data,
       slice.at (i + 1) data,
       slice.at (i + 2) data,
-      slice.at (i + 3) data
+      slice.at (i + 3) data,
     ) with
       | (some 13, some 10, some 13, some 10) -> true
       | _                                    -> false

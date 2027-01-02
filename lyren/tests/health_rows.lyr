@@ -10,7 +10,7 @@ let env.deps.core.health.(
   all, by_name, check, every_seconds, everyone, failing, fix, autostart, interception,
   interception_held, item, name, name_resolution, network, nobody, notifications,
   on_event, own_resolver_browsers, reach, reach_when_broken, shell_hook, standard_ports,
-  title, trust, turned_off, watched, working, worse
+  title, trust, turned_off, watched, working, worse,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
 

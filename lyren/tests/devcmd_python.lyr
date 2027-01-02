@@ -20,8 +20,8 @@ let main :=
             cons (
               argv
                 "/nix/store/x-python3-3.14.7/bin/python3.14 /nix/store/x-uvicorn/bin/.uvicorn-wrapped main:app --reload",
-              nil
-            )
+              nil,
+            ),
           )
         )
       ) "1 uvicorn"
@@ -71,7 +71,7 @@ let main :=
           cons (
             argv
               "/nix/store/x-php-with-extensions-8.4.25/bin/php -S 127.0.0.1:8001 /src/shop/vendor/laravel/framework/src/Illuminate/Foundation/Console/../resources/server.php",
-            cons (argv "php artisan serve --port=8001", cons (argv "-zsh", nil))
+            cons (argv "php artisan serve --port=8001", cons (argv "-zsh", nil)),
           )
         )
       ) "1 php artisan serve"

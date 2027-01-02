@@ -13,7 +13,7 @@ let env.deps.(
     aborted, another, bad_request, broken_pipe, classification, classify, ended,
     exchanged, filled, greeted, handshake_ms, heard, hung_up, left, other, plain_http,
     quiet, reset, settled_plain, spoke, spoke_http, timed_out, timeouts, unexpected_end,
-    unshaken, usual, waited, went_away
+    unshaken, usual, waited, went_away,
   ),
 )
 
@@ -51,7 +51,7 @@ let learned : classification -> string / alloc, fail oom :=
 let fast : timeouts := timeouts (
   greeting_ms            := 50,
   answer_ms              := 300,
-  handshake_after_400_ms := 200
+  handshake_after_400_ms := 200,
 )
 
 let main :=

@@ -8,7 +8,7 @@ let env.core.(
 )
 let env.deps.core.ports.(
   add, apply, dir_of, empty, look, ports, remove, remove_all_in, size, tie, tied, untie,
-  untie_all
+  untie_all,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite))
 

@@ -10,7 +10,7 @@ let env.deps.(
   core.health,
   core.view.(
     health_of, health_status, host_of, no_standard_ports, place, root, roots,
-    running_server, servers, status_of, stopped_name, table_full, why_not
+    running_server, servers, status_of, stopped_name, table_full, why_not,
   ),
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
@@ -73,7 +73,7 @@ let listing : () -> servers / alloc, fail oom :=
     servers (
       running := cons (
         running_at (at (some "/src/shop") "/src/shop/apps/api"),
-        cons (running_at (at none "/tmp/site"), nil)
+        cons (running_at (at none "/tmp/site"), nil),
       ),
       stopped    := cons (stopped_at (at (some "/src/blog") "/src/blog"), nil),
       excluded   := nil,

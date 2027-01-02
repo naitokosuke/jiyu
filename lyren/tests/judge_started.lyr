@@ -11,7 +11,7 @@ let env.deps.(
   core.devcmd,
   core.judge.(
     ask_what_started_it, debugger, dev_server, excluded, explain, facts, internal,
-    judge, macos_ephemeral, started
+    judge, macos_ephemeral, started,
   ),
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
@@ -55,8 +55,8 @@ let of_cli : () -> list (list string) / alloc, fail oom :=
         "/nix/store/jgyjf44yzvph1ds7hyixlkjj9spzb3w1-nodejs-slim-26.13.0/bin/node --no-warnings /src/hello-worker/node_modules/wrangler/wrangler-dist/cli.js dev",
       cons (
         words "node ./node_modules/.bin/wrangler dev",
-        one "/bin/zsh -c ./node_modules/.bin/wrangler dev"
-      )
+        one "/bin/zsh -c ./node_modules/.bin/wrangler dev",
+      ),
     )
 
 let proxy : () -> list string / alloc, fail oom :=

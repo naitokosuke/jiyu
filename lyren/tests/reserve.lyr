@@ -56,8 +56,8 @@ let main :=
                   ("shop", "http://localhost:3000"),
                   cons (
                     ("blog", "https://api.example.com"),
-                    cons (("docs", "http://127.0.0.1:4000"), nil)
-                  )
+                    cons (("docs", "http://127.0.0.1:4000"), nil),
+                  ),
                 )
               )
             )
@@ -74,8 +74,8 @@ let main :=
                   ("shop", "http://localhost:3000"),
                   cons (
                     ("admin", "http://localhost:3000"),
-                    cons (("docs", "http://localhost:3000"), nil)
-                  )
+                    cons (("docs", "http://localhost:3000"), nil),
+                  ),
                 )
               )
             )
@@ -92,9 +92,9 @@ let main :=
                 ("admin", "http://localhost:3000"),
                 cons (
                   ("shop", "http://localhost:3000"),
-                  cons (("admin", "http://localhost:3000"), nil)
-                )
-              )
+                  cons (("admin", "http://localhost:3000"), nil),
+                ),
+              ),
             )
           )
         )
@@ -109,9 +109,9 @@ let main :=
                 ("admin", "http://localhost:4000"),
                 cons (
                   ("docs", "http://localhost:4000"),
-                  cons (("blog", "http://localhost:3000"), nil)
-                )
-              )
+                  cons (("blog", "http://localhost:3000"), nil),
+                ),
+              ),
             )
           )
         )
@@ -121,7 +121,7 @@ let main :=
           declared (
             cons (
               ("shop", "http://localhost:3000"),
-              cons (("shop", "http://localhost:4000"), nil)
+              cons (("shop", "http://localhost:4000"), nil),
             )
           )
         )

@@ -9,7 +9,7 @@ let env.core.(
 )
 let env.deps.core.compat.(
   by_name, change_for, could_be_a_rejection, detect, diff, diff_for, django, entry_for,
-  file, framework, held, known, name, rails, setting, vite, webpack
+  file, framework, held, known, name, rails, setting, vite, webpack,
 )
 let env.std.(list, list.(cons, list, nil), testing.(expect, it, suite), text)
 

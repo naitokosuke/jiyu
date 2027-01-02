@@ -13,7 +13,7 @@ let env.package.(
   name.(name, origin),
   server.(placement, server_id, upstream),
   table.(
-    assigned, entry, for_run, full, key, on_port, place, process, record, table, took
+    assigned, entry, for_run, full, key, on_port, place, process, record, table, took,
   ),
 )
 let env.package.table
@@ -104,7 +104,7 @@ let {pub} up_asking :
             assigned := assigned (name := called, first := false, reclaimed := nil),
             joined   := true,
             changed  := false,
-          )
+          ),
         )
       | none ->
         arrive ask id by (
@@ -130,7 +130,7 @@ let arrive :
       place := place (
         worktree := from.worktree,
         branch   := from.branch,
-        dir      := from.dir
+        dir      := from.dir,
       ),
       slot := on_port id.port,
     );
@@ -182,7 +182,7 @@ let arrive :
             ),
             joined  := joined,
             changed := true,
-          )
+          ),
         )
       )
   )
@@ -281,7 +281,7 @@ let promise :
       place := place (
         worktree := from.worktree,
         branch   := from.branch,
-        dir      := from.dir
+        dir      := from.dir,
       ),
       slot := for_run mark,
     );
@@ -295,7 +295,7 @@ let promise :
             servers  := servers,
             promises := pledge mark old false command promises,
           ),
-          reserved (name := called, reclaimed := nil)
+          reserved (name := called, reclaimed := nil),
         )
       | none ->
         match table.reserve_sparing (kept_for (ref promises)) (
@@ -310,7 +310,7 @@ let promise :
                 servers  := servers,
                 promises := pledge mark here granted.first command promises,
               ),
-              reserved (name := granted.name, reclaimed := granted.reclaimed)
+              reserved (name := granted.name, reclaimed := granted.reclaimed),
             )
   )
 
@@ -322,7 +322,7 @@ let pledge :
       mark    := mark,
       key     := at,
       first   := first,
-      command := "${command}"
+      command := "${command}",
     );
     let others := without (some mark) promises;
     list.append (cons (made, nil)) others
@@ -335,7 +335,7 @@ let {pub} sweep_reserved :
     let (rows, dropped) := table.reclaim (made_for (ref ended)) it.names;
     (
       registry (names := rows, servers := it.servers, promises := list.reverse staying),
-      dropped
+      dropped,
     )
   )
 
@@ -359,7 +359,7 @@ let {pub} down :
     match found with
       | none     -> (
         registry (names := it.names, servers := rest, promises := it.promises),
-        none
+        none,
       )
       | some was -> (
         let released := match was.process with
@@ -368,7 +368,7 @@ let {pub} down :
         match list.any (on (ref was.key)) (ref rest) with
           | true  -> (
             registry (names := released, servers := rest, promises := it.promises),
-            some (stopped (running := was, last := false))
+            some (stopped (running := was, last := false)),
           )
           | false -> (
             registry (
@@ -376,7 +376,7 @@ let {pub} down :
               servers  := rest,
               promises := it.promises,
             ),
-            some (stopped (running := was, last := true))
+            some (stopped (running := was, last := true)),
           )
       )
   )

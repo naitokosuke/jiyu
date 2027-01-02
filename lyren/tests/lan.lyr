@@ -42,7 +42,7 @@ let main :=
             hosts (
               cons (
                 "${text.repeat 61 "a"}-2.localhost",
-                cons ("${text.repeat 61 "a"}.2.localhost", nil)
+                cons ("${text.repeat 61 "a"}.2.localhost", nil),
               )
             )
           )
@@ -90,7 +90,7 @@ let three : () -> set string / alloc, fail oom :=
     hosts (
       cons (
         "fix-cart.shop.localhost",
-        cons ("api.main.shop.localhost", cons ("site.localhost", nil))
+        cons ("api.main.shop.localhost", cons ("site.localhost", nil)),
       )
     )
 
@@ -104,8 +104,8 @@ let four : () -> set string / alloc, fail oom :=
         "a-b.c.localhost",
         cons (
           "a.b-c.localhost",
-          cons ("a.b.c.localhost", cons ("a-b-c.localhost", nil))
-        )
+          cons ("a.b.c.localhost", cons ("a-b-c.localhost", nil)),
+        ),
       )
     )
 
@@ -138,7 +138,7 @@ let lent : () -> routes.routes / alloc, fail oom :=
       routes.from (
         cons (
           ("main.shop.localhost", stopped),
-          cons (("old.shop.localhost", stopped), nil)
+          cons (("old.shop.localhost", stopped), nil),
         )
       )
     ) (fresh (one ()))

@@ -12,7 +12,7 @@ let env.deps.(
   core.registry.(
     always_present, arriving, behind, came, create, down, gone, no_room, presence,
     present, promising, reclaim, refused, registry, reservation, reserve_asking,
-    running, sweep_reserved, told, unreachable, up_asking
+    running, sweep_reserved, told, unreachable, up_asking,
   ),
   core.server.(http, placement, server_id, upstream),
   core.table,
@@ -201,7 +201,7 @@ let promised :
       | told (next, given) -> (
         next,
         noted
-          log "told ${host localhost given.name}${list.fold lost "" given.reclaimed}"
+          log "told ${host localhost given.name}${list.fold lost "" given.reclaimed}",
       )
 
 let stop :

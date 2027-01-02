@@ -272,7 +272,7 @@ let take :
       let granted := assigned (
         name      := name.copy found.name,
         first     := false,
-        reclaimed := nil
+        reclaimed := nil,
       );
       let rows := list.map (used_at (ref at) by running now) it.rows;
       took (table (rows := rows, limit := it.limit), granted)
@@ -296,7 +296,7 @@ let take :
         let rows := list.append (cons (fresh, nil)) roomy.rows;
         took (
           table (rows := rows, limit := roomy.limit),
-          assigned (name := given, first := true, reclaimed := reclaimed)
+          assigned (name := given, first := true, reclaimed := reclaimed),
         )
       )
 

@@ -22,7 +22,7 @@ let env.deps.(
   core.state.(
     announcement, approve, change_ports, checked, create, declined, down, effects,
     excluded, held, msg, reclaim, reserve, routes_of, seen, state, step, unheld, up,
-    view_of
+    view_of,
   ),
   core.table,
   core.table.(key, on_port, place, process, record),
@@ -31,7 +31,7 @@ let env.deps.(
   core.view,
   core.view.(
     assigned, event, excluded_server, health_status, over_the_limit, place_gone,
-    problem, reclaimed, recovered, running_server, stopped_name
+    problem, reclaimed, recovered, running_server, stopped_name,
   ),
 )
 let env.std.(
@@ -100,7 +100,7 @@ let up_on_device : u64 -> msg / alloc, fail oom :=
         run          := none,
         process      := some (run 1),
       ),
-      true
+      true,
     )
   )
 
@@ -120,7 +120,7 @@ let sized : u32 -> (state, string) / alloc, fail oom :=
     create (
       registry.create (table.create rows)
     ) (health.empty ()) (ports.empty ()) (approval.empty ()) localhost,
-    ""
+    "",
   )
 
 let sent :
@@ -146,7 +146,7 @@ let go_under :
       up (
         server_id (pid := pid, port := port),
         saw pid port branch (some (run mark)),
-        true
+        true,
       )
     ) now so_far
 
@@ -167,7 +167,7 @@ let hold :
     match reserve always_present alive (run mark) "pnpm dev" from now it with
       | (next, held given, did) -> (
         next,
-        noted log "held ${given.url} as ${given.host}, ${done did}"
+        noted log "held ${given.url} as ${given.host}, ${done did}",
       )
       | (next, unheld why, did) -> (next, noted log "${view.why_not why}, ${done did}")
   )

@@ -8,7 +8,7 @@ let env.core.(
   text.(string),
 )
 let env.deps.core.label.(
-  count_labels, fallback, is_label, max_len, normalize, with_suffix
+  count_labels, fallback, is_label, max_len, normalize, with_suffix,
 )
 let env.std.(testing.(expect, it, suite), text)
 
