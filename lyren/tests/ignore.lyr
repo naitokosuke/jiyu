@@ -1,0 +1,50 @@
+let env.core.(
+  bool.(bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  num.(u16),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.ignore.(ignore, matches, rule_for, told)
+let env.std.(list.(cons, nil), option, testing.(expect, it, suite))
+
+let main :=
+  | () -> with suite
+    with it "finds a pattern anywhere in the line"
+      expect "${found "storybook"}"  "true"
+      expect "${found "dev -p"}"     "true"
+      expect "${found "6006"}"       "true"
+      expect "${found "story*6006"}" "true"
+      expect "${found "*"}" "true"
+      expect "${found "s*k d*"}" "true"
+    with it "finds no pattern that is not there, and no blank one"
+      expect "${found "Storybook"}" "false"
+      expect "${found "6006*storybook"}" "false"
+      expect "${found "vite"}" "false"
+      expect "${found ""}"     "false"
+      expect "${found "  "}"   "false"
+    with it "names the entry by a port, then a process, then a pattern"
+      expect (named 6006 "storybook" (some "mock-server")) "port 6006"
+      expect (named 3000 "storybook" (some "mock-server")) "process storybook"
+      expect (
+        named 3000 "node" (some "mock-server --port 3000")
+      ) "pattern `mock-server`"
+      expect (named 3000 "node" none) "none"
+      expect (named 3000 "node" (some "vite")) "none"
+
+let found : string -> bool :=
+  | pattern -> matches (string.view pattern) "storybook dev -p 6006"
+
+let named : u16 -> str -> option str -> string / alloc, fail oom :=
+  | port process command -> (
+    let rules := ignore (
+      ports     := cons (6006, nil),
+      processes := cons ("storybook", nil),
+      patterns  := cons ("mock-server", nil),
+    );
+    match rule_for port process command rules with
+      | some rule -> told rule
+      | none      -> "none"
+  )

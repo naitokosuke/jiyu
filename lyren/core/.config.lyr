@@ -1,7 +1,9 @@
 let env.std.build.(lib, package)
 
-let label := lib (name := "label")
+let ignore := lib (name := "ignore")
 
-let tld   := lib (name := "tld")
+let label  := lib (name := "label")
 
-let {pub} core := package (targets := [label, tld, lib (name := "name", deps := [label, tld])],)
+let tld    := lib (name := "tld")
+
+let {pub} core := package (targets := [ignore, label, tld, lib (name := "name", deps := [label, tld])],)

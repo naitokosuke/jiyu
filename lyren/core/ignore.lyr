@@ -1,0 +1,64 @@
+let env.core.(
+  bool.(bool, decide_bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u16, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.std.(list, list.(list), option, text)
+
+let {pub} ignore := (
+  ports     : list u16,
+  processes : list string,
+  patterns  : list string,
+)
+
+let {pub} rule := (
+  | by_port    u16
+  | by_process string
+  | by_pattern string
+)
+
+let {pub} rule_for :
+  u16 -> str -> option str -> ref ignore -> option rule / alloc, fail oom :=
+  | port _ _ it when list.any (is_port port) it.ports -> some (by_port port)
+  | _ name _ it when list.any (is_named name) it.processes ->
+    some (by_process "${name}")
+  | _ _ (some command) it ->
+    list.look (matching command) none it.patterns |> option.map by_pattern
+  | _ _ none _ -> none
+
+let {pub} told : ref rule -> string / alloc, fail oom :=
+  | by_port n       -> "port ${n}"
+  | by_process name -> "process ${name}"
+  | by_pattern glob -> "pattern `${glob}`"
+
+let {pub} matches : str -> str -> bool :=
+  | pattern line -> match text.trim pattern with
+    | "" -> false
+    | _  -> match text.split "*" (behind line) (some 0) pattern with
+      | some _ -> true
+      | none   -> false
+
+let behind : str -> option u32 -> str -> option u32 :=
+  | line (some at) piece -> match str.slice at (str.len line) line with
+    | ok rest -> text.find piece rest |> option.map (past at piece)
+    | err _   -> none
+  | _ none _ -> none
+
+let past : u32 -> str -> u32 -> u32 :=
+  | at piece found -> at + found + str.len piece
+
+let is_port : u16 -> ref u16 -> bool :=
+  | wanted port -> decide_bool (u16 port = wanted)
+
+let is_named : str -> ref string -> bool :=
+  | wanted name -> decide_bool (string.view name = wanted)
+
+let matching : str -> option string -> ref string -> option string / alloc, fail oom :=
+  | _ (some found) _ -> some found
+  | command none glob when matches (string.view glob) command -> some "${glob}"
+  | _ none _ -> none
