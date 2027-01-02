@@ -473,10 +473,11 @@ let fits :
 
 let unused_row :
   ref name -> ref (list running) -> ref (list reservation) -> ref record -> bool :=
-  | base servers promises row ->
-    match (name.same base row.entry.base, in_use servers promises row.key) with
-      | (true, false) -> true
-      | _             -> false
+  | base servers promises row -> match name.same base row.entry.base with
+    | false -> false
+    | true  -> match in_use servers promises row.key with
+      | true  -> false
+      | false -> true
 
 let on_side :
   (ref key -> ref entry -> presence / e) -> ref place -> side -> ref record ->

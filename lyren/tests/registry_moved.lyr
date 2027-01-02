@@ -137,6 +137,30 @@ let main :=
             |> promised old_gone 2 "pnpm dev" (moved "/work/shop") 3
         )
       ) "main.shop.localhost first changed; last; told main-2.shop.localhost"
+    with it "leaves a free row here to the name it was made for"
+      expect (
+        said (one_stopped always_present |> went always_present 2 5174 (store ()) 3)
+      ) "main.shop.localhost first changed; last; main.store.localhost first changed"
+      expect (
+        rows (one_stopped always_present |> went always_present 2 5174 (store ()) 3)
+      ) "main.shop.localhost stopped; main.store.localhost running by 2"
+
+let store : () -> placement / alloc, fail oom :=
+  | () ->
+    placement (
+      worktree := some "${"/src/shop"}",
+      branch   := some "${"main"}",
+      dir      := "${"/src/shop"}",
+      origin   := git (
+        checkout (
+          repo         := "${"store"}",
+          branch       := some "${"main"}",
+          worktree_dir := "${"shop"}",
+          subdir       := none,
+        )
+      ),
+      device := none,
+    )
 
 let one_stopped :
   (ref key -> ref entry -> presence) -> (registry, string) / alloc, fail oom :=
