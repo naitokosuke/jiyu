@@ -1,0 +1,50 @@
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  option.(none, some),
+  text.(str, string),
+)
+let env.deps.core.paths.(below, covers, under, unslashed)
+let env.std.testing.(expect, it, suite)
+
+let main :=
+  | () -> with suite
+    with it "drops the slashes a prefix ends with"
+      expect "${unslashed "/api/"}"  "/api"
+      expect "${unslashed "/api//"}" "/api"
+      expect "${unslashed "/api"}"   "/api"
+      expect "${unslashed "/a/b"}"   "/a/b"
+      expect "${unslashed "/"}"      ""
+      expect "${unslashed ""}"       ""
+    with it "holds a path under a prefix of whole segments"
+      expect "${under "/api" "/api"}"       "true"
+      expect "${under "/api" "/api/"}"      "true"
+      expect "${under "/api" "/api/cart"}"  "true"
+      expect "${under "/api/" "/api/cart"}" "true"
+      expect "${under "/api/" "/api"}"      "true"
+      expect "${under "/" "/cart"}"         "true"
+      expect "${under "" "/cart"}" "true"
+      expect "${under "api" "api/cart"}" "true"
+    with it "holds no path that only starts with the letters of the prefix"
+      expect "${under "/api" "/apis"}"  "false"
+      expect "${under "/api" "/"}"      "false"
+      expect "${under "/api" "/x/api"}" "false"
+      expect "${under "/api" ""}"       "false"
+    with it "says what of a path is below its prefix"
+      expect (rest "/api"  "/api/cart") "/cart"
+      expect (rest "/api/" "/api/cart") "/cart"
+      expect (rest "/api"  "/api")      ""
+      expect (rest "/"     "/cart")     "/cart"
+      expect (rest "/api"  "/apis")     "none"
+    with it "covers a path only by a prefix that starts with a slash"
+      expect "${covers "/api" "/api/cart"}" "true"
+      expect "${covers "/" "/cart"}"        "true"
+      expect "${covers "api" "api/cart"}"   "false"
+      expect "${covers "" "/cart"}"         "false"
+      expect "${covers "/api" "/apis"}"     "false"
+
+let rest : str -> str -> string / alloc, fail oom :=
+  | prefix path -> match below prefix path with
+    | some found -> "${found}"
+    | none       -> "none"

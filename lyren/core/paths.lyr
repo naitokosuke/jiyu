@@ -1,0 +1,35 @@
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  num.(u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str),
+)
+let env.std.text
+
+let {pub} unslashed : str -> str :=
+  | written ->
+    match str.slice 0 (kept (str.bytes written) (str.len written)) written with
+      | ok cut -> cut
+      | err _  -> written
+
+let {pub} below : str -> str -> option str :=
+  | prefix path -> match text.drop_start (unslashed prefix) path with
+    | some "" -> some ""
+    | some rest when text.starts "/" rest -> some rest
+    | _                                   -> none
+
+let {pub} under : str -> str -> bool :=
+  | prefix path -> match below prefix path with
+    | some _ -> true
+    | none   -> false
+
+let {pub} covers : str -> str -> bool :=
+  | prefix path -> text.starts "/" prefix ∧ under prefix path
+
+let kept : bytes -> u32 -> u32 :=
+  | data end when (0 < end) ∧ (end ≤ slice.len data) -> match data[end - 1] with
+    | 47 -> kept data (end - 1)
+    | _  -> end
+  | _ end -> end
