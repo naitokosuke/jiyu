@@ -1,0 +1,121 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.doc, api.doc.(unreadable), api.listing, api.write)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let servers : string -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.servers (listing.servers (opened (string.view source)))))
+    )
+
+let running : string -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (
+        write.sent (
+          write.running (listing.running "running" (opened (string.view source)))
+        )
+      )
+    )
+
+let network : string -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (
+        write.sent (write.network (listing.lan "network" (opened (string.view source))))
+      )
+    )
+
+let place : () -> str :=
+  | () -> "{'worktree':'/src/shop','repo':'shop','branch':'main','dir':'/src/shop/web'}"
+
+let full_running : () -> string / alloc, fail oom :=
+  | () ->
+    "{'url':'https://main.shop-2.localhost','collides_with':'https://main.shop.localhost','branch_now':{'kind':'branch','name':'fix-cart'},'rejected':{'framework':'Vite','file':'vite.config.ts','diff':'+ allowedHosts: [.localhost]'},'refused_upgrade':{'status':403},'network_url':'https://main-shop.local','place':${place ()},'pid':100,'pids':[100,101],'port':5173,'process_name':'node'}"
+
+let full : () -> string / alloc, fail oom :=
+  | () ->
+    "{'running':[${full_running ()}],'stopped':[{'url':'https://blog.localhost','place':{'worktree':null,'repo':null,'branch':null,'dir':'/tmp/blog'},'last_used':1700000000}],'excluded':[{'pid':7,'port':9229,'process_name':'node','reason':'port 9229','whose':'user'},{'pid':8,'port':8481,'process_name':'jiyu','reason':'the jiyu daemon itself','whose':'jiyu'},{'pid':9,'port':5000,'process_name':'ControlCenter','reason':'not started by a dev command','whose':'system'}],'health':[{'item':'trust','ok':false,'cause':'the root CA is not trusted','fix':'jiyu trust','declined':false,'lost':true}],'reserved':[{'port':3000,'project':'shop','standing':{'kind':'held'}},{'port':3001,'project':'blog','standing':{'kind':'taken','by':{'pid':4242,'process_name':'nginx'}}},{'port':3002,'project':'docs','standing':{'kind':'taken','by':null}},{'port':3003,'project':'wiki','standing':{'kind':'free'}},{'port':3000,'project':'cart','standing':{'kind':'lost','to':'shop'}}],'reapprove':[{'root':'/src/shop','file':'/src/shop/jiyu.toml'}],'unapproved':[{'root':'/src/blog','file':'/src/blog/jiyu.json'}],'network':{'addresses':['192.168.1.20'],'changed':{'from':['10.0.0.5'],'at':1700000100}}}"
+
+let main :=
+  | () -> with suite
+    with it "pins the servers field by field"
+      expect (servers (full ())) (full ())
+    with it "pins empty servers"
+      expect (
+        servers
+          "{'running':[],'stopped':[],'excluded':[],'health':[],'reserved':[],'reapprove':[],'unapproved':[],'network':null}"
+      ) "{'running':[],'stopped':[],'excluded':[],'health':[],'reserved':[],'reapprove':[],'unapproved':[],'network':null}"
+    with it "pins a running server with nothing optional"
+      expect (
+        running
+          "{'url':'https://shop.localhost','collides_with':null,'branch_now':{'kind':'detached'},'rejected':null,'refused_upgrade':null,'network_url':null,'place':${place ()},'pid':1,'pids':[],'port':3000,'process_name':'ruby'}"
+      ) "{'url':'https://shop.localhost','collides_with':null,'branch_now':{'kind':'detached'},'rejected':null,'refused_upgrade':null,'network_url':null,'place':${place ()},'pid':1,'pids':[],'port':3000,'process_name':'ruby'}"
+    with it "still reads servers from an older daemon"
+      expect (
+        servers
+          "{'running':[{'url':'https://main.shop.localhost','place':${place ()},'pid':100,'port':5173,'process_name':'node'}],'stopped':[],'excluded':[{'pid':7,'port':9229,'process_name':'node','reason':'port 9229'}]}"
+      ) "{'running':[{'url':'https://main.shop.localhost','collides_with':null,'branch_now':null,'rejected':null,'refused_upgrade':null,'network_url':null,'place':${place ()},'pid':100,'pids':[],'port':5173,'process_name':'node'}],'stopped':[],'excluded':[{'pid':7,'port':9229,'process_name':'node','reason':'port 9229','whose':'user'}],'health':[],'reserved':[],'reapprove':[],'unapproved':[],'network':null}"
+      expect (network "{'addresses':[]}") "{'addresses':[],'changed':null}"
+    with it "refuses servers that are not what they should be"
+      expect (servers "{'running':[],'stopped':[]}") "excluded is missing"
+      expect (
+        servers "{'running':{},'stopped':[],'excluded':[]}"
+      ) "running is not what it should be"
+      expect (
+        servers "{'running':[],'stopped':[],'excluded':[],'health':null}"
+      ) "health is not what it should be"
+      expect (
+        servers
+          "{'running':[],'stopped':[],'excluded':[{'pid':7,'port':70000,'process_name':'node','reason':'x'}]}"
+      ) "port is not what it should be"
+      expect (
+        servers
+          "{'running':[],'stopped':[],'excluded':[{'pid':7,'port':80,'process_name':'node','reason':'x','whose':'them'}]}"
+      ) "whose is not what it should be"
+      expect (
+        servers
+          "{'running':[],'stopped':[],'excluded':[],'reserved':[{'port':80,'project':'shop','standing':{'kind':'gone'}}]}"
+      ) "standing is not what it should be"
+      expect (
+        servers
+          "{'running':[],'stopped':[],'excluded':[],'reserved':[{'port':80,'project':'shop','standing':{'kind':'lost'}}]}"
+      ) "to is missing"
+      expect (
+        running
+          "{'url':'https://shop.localhost','branch_now':{'kind':'tag'},'place':${place ()},'pid':1,'port':3000,'process_name':'ruby'}"
+      ) "branch_now is not what it should be"
+      expect (
+        running
+          "{'url':'https://shop.localhost','place':{'dir':7},'pid':1,'port':3000,'process_name':'ruby'}"
+      ) "dir is not what it should be"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

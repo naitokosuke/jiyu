@@ -1,0 +1,88 @@
+let env.core.(
+  bool.(bool, false, true),
+  mem.(ref),
+  num.(f64, u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.approval, core.table, core.view)
+let env.std.list.(list)
+
+let {pub} version : u32 := 1
+
+let {pub} status_path : str := "/v1/status"
+
+let {pub} servers_path : str := "/v1/servers"
+
+let {pub} events_path : str := "/v1/events"
+
+let {pub} ports_path : str := "/v1/ports"
+
+let {pub} choices_path : str := "/v1/choices"
+
+let {pub} reserve_path : str := "/v1/reserve"
+
+let {pub} approvals_path : str := "/v1/approvals"
+
+let {pub} log_path : str := "/v1/log"
+
+let {pub} log_follow_path : str := "/v1/log/follow"
+
+let {pub} take_path : str := "/v1/reserved/take"
+
+let {pub} cors_path : str := "/v1/cors"
+
+let {pub} lagged_event : str := "lagged"
+
+let {pub} take := (
+  port : u16,
+  stop : option u32,
+)
+
+let {pub} taking := (
+  | held
+  | in_use (option view.holder)
+  | undeclared
+)
+
+let {pub} tail := (
+  path     : option string,
+  lines    : list string,
+  previous : option string,
+  end      : option u64,
+)
+
+let {pub} reserve := (
+  process : table.process,
+  dir     : string,
+  command : string,
+)
+
+let {pub} approve := (
+  project        : approval.project,
+  rewritten_from : option string,
+)
+
+let {pub} streamed := (
+  | told   view.event
+  | lagged u64
+)
+
+let {pub} usage := (
+  uptime_seconds        : f64,
+  cpu_seconds           : f64,
+  resident_memory_bytes : u64,
+  peak_memory_bytes     : u64,
+)
+
+let {pub} status := (
+  daemon_version : string,
+  api_version    : u32,
+  usage          : option usage,
+  pid            : option u32,
+  browser_proxy  : option string,
+)
+
+let {pub} cpu_share : ref usage -> f64 :=
+  | it when it.uptime_seconds ≤ 0.0 -> 0.0
+  | it -> it.cpu_seconds / it.uptime_seconds * 100.0

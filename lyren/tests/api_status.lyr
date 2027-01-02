@@ -1,0 +1,117 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.doc, api.doc.(unreadable), api.read, api.wire, api.write)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let status : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.status (read.status (opened source))))
+    )
+
+let share : str -> string / alloc, fail oom :=
+  | source -> told (with (attempt unreadable) (shared (read.status (opened source))))
+
+let shared : wire.status -> string / alloc, fail oom :=
+  | it -> match ref it.usage with
+    | some usage -> "${wire.cpu_share usage}"
+    | none       -> "no usage"
+
+let main :=
+  | () -> with suite
+    with it "pins the version and the paths"
+      expect "${wire.version}" "1"
+      expect
+        "${wire.status_path} ${wire.servers_path} ${wire.events_path} ${wire.ports_path} ${wire.choices_path} ${wire.reserve_path}"
+        "/v1/status /v1/servers /v1/events /v1/ports /v1/choices /v1/reserve"
+      expect
+        "${wire.approvals_path} ${wire.log_path} ${wire.log_follow_path} ${wire.take_path} ${wire.cors_path} ${wire.lagged_event}"
+        "/v1/approvals /v1/log /v1/log/follow /v1/reserved/take /v1/cors lagged"
+    with it "pins the status"
+      expect (
+        status
+          "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':120.5,'cpu_seconds':1.25,'resident_memory_bytes':10485760,'peak_memory_bytes':20971520},'pid':321,'browser_proxy':'127.0.0.1:8444'}"
+      ) "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':120.5,'cpu_seconds':1.25,'resident_memory_bytes':10485760,'peak_memory_bytes':20971520},'pid':321,'browser_proxy':'127.0.0.1:8444'}"
+      expect (
+        status
+          "{'daemon_version':'0.1.0','api_version':1,'usage':null,'pid':null,'browser_proxy':null}"
+      ) "{'daemon_version':'0.1.0','api_version':1,'usage':null,'pid':null,'browser_proxy':null}"
+    with it "still reads a status from an older daemon"
+      expect (
+        status "{'daemon_version':'0.0.1','api_version':1}"
+      ) "{'daemon_version':'0.0.1','api_version':1,'usage':null,'pid':null,'browser_proxy':null}"
+      expect (
+        status
+          "{'daemon_version':'0.0.1','api_version':1,'usage':{'uptime_seconds':1.0,'cpu_seconds':0.5,'peak_memory_bytes':9},'pid':5}"
+      ) "{'daemon_version':'0.0.1','api_version':1,'usage':{'uptime_seconds':1.0,'cpu_seconds':0.5,'resident_memory_bytes':0,'peak_memory_bytes':9},'pid':5,'browser_proxy':null}"
+      expect (
+        status
+          "{'daemon_version':'0.0.1','api_version':1,'usage':{'uptime_seconds':2,'cpu_seconds':1,'peak_memory_bytes':9}}"
+      ) "{'daemon_version':'0.0.1','api_version':1,'usage':{'uptime_seconds':2.0,'cpu_seconds':1.0,'resident_memory_bytes':0,'peak_memory_bytes':9},'pid':null,'browser_proxy':null}"
+    with it "still reads a status from a newer daemon with more fields"
+      expect (
+        status "{'daemon_version':'9.0.0','api_version':1,'binary_digest':'abc'}"
+      ) "{'daemon_version':'9.0.0','api_version':1,'usage':null,'pid':null,'browser_proxy':null}"
+    with it "refuses a status that is not one"
+      expect (status "{'daemon_version':'0.0.1'}") "api_version is missing"
+      expect (
+        status "{'daemon_version':7,'api_version':1}"
+      ) "daemon_version is not what it should be"
+      expect (
+        status "{'daemon_version':'0.0.1','api_version':-1}"
+      ) "api_version is not what it should be"
+      expect (
+        status "{'daemon_version':'0.0.1','api_version':4294967296}"
+      ) "api_version is not what it should be"
+      expect (
+        status "{'daemon_version':'0.0.1','api_version':1,'pid':'7'}"
+      ) "pid is not what it should be"
+      expect (
+        status
+          "{'daemon_version':'0.0.1','api_version':1,'usage':{'uptime_seconds':'1'}}"
+      ) "uptime_seconds is not what it should be"
+      expect (status "[]") "daemon_version is missing"
+      expect (status "{'daemon_version':'0.0.1'") "the text ends too early at offset 25"
+    with it "takes the share of one core from the seconds"
+      expect (
+        share
+          "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':200.0,'cpu_seconds':50.0,'peak_memory_bytes':9}}"
+      ) "25"
+      expect (
+        share
+          "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':0.0,'cpu_seconds':50.0,'peak_memory_bytes':9}}"
+      ) "0"
+      expect (
+        share
+          "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':-1.0,'cpu_seconds':50.0,'peak_memory_bytes':9}}"
+      ) "0"
+      expect (
+        share
+          "{'daemon_version':'0.1.0','api_version':1,'usage':{'uptime_seconds':0.5,'cpu_seconds':0.25,'peak_memory_bytes':9}}"
+      ) "50"
+      expect (share "{'daemon_version':'0.1.0','api_version':1}") "no usage"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

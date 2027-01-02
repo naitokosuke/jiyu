@@ -1,0 +1,75 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.crossing, api.doc, api.doc.(unreadable), api.write)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let refusals : string -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.refusals (crossing.refusals (opened (string.view source)))))
+    )
+
+let reason : str -> string / alloc, fail oom :=
+  | wire -> match crossing.cors_reason wire with
+    | some found -> "${write.cors_reason found}"
+    | none       -> "no reason"
+
+let refused : str -> str -> string / alloc, fail oom :=
+  | why more ->
+    "[{'project':'shop','api':'api.example.com','host':'main.shop.localhost','path':'/cart','method':'POST','origin':'https://main.shop.localhost','status':200,'preflight':true,'reason':'${why}','allowed':['http://localhost:3000']${more}}]"
+
+let main :=
+  | () -> with suite
+    with it "pins the reasons"
+      expect (reason "preflight_status")  "preflight_status"
+      expect (reason "no_allowed_origin") "no_allowed_origin"
+      expect (reason "other_origin")      "other_origin"
+      expect (reason "wildcard")        "wildcard"
+      expect (reason "no_credentials")  "no_credentials"
+      expect (reason "several_origins") "several_origins"
+      expect (reason "blocked")         "no reason"
+    with it "pins the refusals"
+      expect (
+        refusals (refused "other_origin" ",'intercepted':true")
+      ) (refused "other_origin" ",'intercepted':true")
+      expect (refusals "[]") "[]"
+    with it "still reads a refusal from an older daemon"
+      expect (refusals (refused "preflight_status" "")) (
+        refused "preflight_status" ",'intercepted':false"
+      )
+    with it "refuses a refusal that is not one"
+      expect (refusals (refused "blocked" "")) "reason is not what it should be"
+      expect (
+        refusals (refused "wildcard" ",'intercepted':1")
+      ) "intercepted is not what it should be"
+      expect (
+        refusals
+          "[{'project':'shop','api':'/api','host':'h','path':'/','method':'GET','origin':'o','status':500,'preflight':false,'reason':7,'allowed':[]}]"
+      ) "reason is not what it should be"
+      expect (refusals "[{'project':'shop'}]") "api is missing"
+      expect (refusals "{}") "refusals is not what it should be"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

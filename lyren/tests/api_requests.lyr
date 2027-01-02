@@ -1,0 +1,155 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.doc, api.doc.(unreadable), api.read, api.write, core.health)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let change : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.port_change (read.port_change (opened source))))
+    )
+
+let tied : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.tied_ports (read.tied_ports (opened source))))
+    )
+
+let choice : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.choice_change (read.choice_change (opened source))))
+    )
+
+let reserve : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.reserve (read.reserve (opened source))))
+    )
+
+let reserved : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.reserved (read.reserved (opened source))))
+    )
+
+let not_reserved : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.not_reserved (read.not_reserved (opened source))))
+    )
+
+let spelled : str -> string / alloc, fail oom :=
+  | wire -> match read.item wire with
+    | some found -> "${health.name found} as ${write.item found}"
+    | none       -> "no item"
+
+let main :=
+  | () -> with suite
+    with it "pins the port changes and the tied ports"
+      expect (
+        change "{'do':'tie','port':8080,'dir':'/src/api'}"
+      ) "{'do':'tie','port':8080,'dir':'/src/api'}"
+      expect (change "{'do':'untie','port':8080}") "{'do':'untie','port':8080}"
+      expect (
+        change "{'do':'untie_all','dir':'/src/api'}"
+      ) "{'do':'untie_all','dir':'/src/api'}"
+      expect (
+        tied "[{'port':8080,'dir':'/src/api'}]"
+      ) "[{'port':8080,'dir':'/src/api'}]"
+      expect (tied "[]") "[]"
+    with it "refuses a port change that is not one"
+      expect (change "{'do':'move','port':8080}") "do is not what it should be"
+      expect (change "{'port':8080}") "do is missing"
+      expect (
+        change "{'do':'tie','port':70000,'dir':'/src/api'}"
+      ) "port is not what it should be"
+      expect (change "{'do':'tie','port':8080}")     "dir is missing"
+      expect (change "{'do':'untie','port':'8080'}") "port is not what it should be"
+      expect (change "{'do':'untie_all'}") "dir is missing"
+      expect (tied "{}") "ports is not what it should be"
+    with it "pins a choice change with every item spelled"
+      expect (
+        choice
+          "{'items':['trust','standard-ports','autostart','notifications','shell-hook','name-resolution','network','interception'],'declined':true}"
+      ) "{'items':['trust','standard-ports','autostart','notifications','shell-hook','name-resolution','network','interception'],'declined':true}"
+      expect (choice "{'items':[],'declined':false}") "{'items':[],'declined':false}"
+      expect (
+        choice "{'items':['standard ports'],'declined':false}"
+      ) "items is not what it should be"
+      expect (choice "{'items':[7],'declined':false}") "items is not what it should be"
+      expect (choice "{'items':[]}") "declined is missing"
+      expect (choice "{'items':[],'declined':0}") "declined is not what it should be"
+    with it "spells each item on the wire apart from its name"
+      expect (spelled "trust") "trust as trust"
+      expect (spelled "standard-ports")  "standard ports as standard-ports"
+      expect (spelled "autostart")       "start at login as autostart"
+      expect (spelled "notifications")   "notifications as notifications"
+      expect (spelled "shell-hook")      "shell hook as shell-hook"
+      expect (spelled "name-resolution") "name resolution as name-resolution"
+      expect (spelled "network")         "local network as network"
+      expect (spelled "interception")    "interception as interception"
+      expect (spelled "shell hook")      "no item"
+    with it "pins reserving a name"
+      expect (
+        reserve
+          "{'process':{'pid':900,'started_at':1700000000123},'dir':'/src/shop','command':'pnpm dev'}"
+      ) "{'process':{'pid':900,'started_at':1700000000123},'dir':'/src/shop','command':'pnpm dev'}"
+      expect (
+        reserved "{'url':'https://main.shop.localhost','host':'main.shop.localhost'}"
+      ) "{'url':'https://main.shop.localhost','host':'main.shop.localhost'}"
+      expect (not_reserved "'no_standard_ports'") "'no_standard_ports'"
+      expect (not_reserved "'table_full'") "'table_full'"
+    with it "refuses a reservation that is not one"
+      expect (
+        reserve "{'process':{'pid':900},'dir':'/src/shop','command':'pnpm dev'}"
+      ) "started_at is missing"
+      expect (
+        reserve "{'process':7,'dir':'/src/shop','command':'pnpm dev'}"
+      ) "pid is missing"
+      expect (reserve "{'dir':'/src/shop','command':'pnpm dev'}") "process is missing"
+      expect (
+        reserve
+          "{'process':{'pid':900,'started_at':1.5},'dir':'/src/shop','command':'pnpm dev'}"
+      ) "started_at is not what it should be"
+      expect (
+        reserve "{'process':{'pid':900,'started_at':1},'dir':'/src/shop'}"
+      ) "command is missing"
+      expect (reserved "{'url':'https://main.shop.localhost'}") "host is missing"
+      expect (not_reserved "'full'") "not_reserved is not what it should be"
+      expect (not_reserved "7") "not_reserved is not what it should be"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

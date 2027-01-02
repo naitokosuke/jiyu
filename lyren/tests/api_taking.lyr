@@ -1,0 +1,69 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.doc, api.doc.(unreadable), api.listing, api.write)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let take : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (attempt unreadable) (write.sent (write.take (listing.take (opened source))))
+    )
+
+let taking : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.taking (listing.taking (opened source))))
+    )
+
+let main :=
+  | () -> with suite
+    with it "pins taking a port"
+      expect (take "{'port':3000,'stop':4242}") "{'port':3000,'stop':4242}"
+      expect (take "{'port':3000,'stop':null}") "{'port':3000,'stop':null}"
+      expect (take "{'port':3000}") "{'port':3000,'stop':null}"
+      expect (
+        take "{'port':65535,'stop':4294967295}"
+      ) "{'port':65535,'stop':4294967295}"
+    with it "refuses a port or a process that no number of its kind holds"
+      expect (take "{'port':70000}")  "port is not what it should be"
+      expect (take "{'port':65536}")  "port is not what it should be"
+      expect (take "{'port':-1}")     "port is not what it should be"
+      expect (take "{'port':3000.5}") "port is not what it should be"
+      expect (take "{'port':3000,'stop':4294967296}") "stop is not what it should be"
+      expect (take "{'stop':1}") "port is missing"
+    with it "pins what came of taking a port"
+      expect (taking "{'kind':'held'}") "{'kind':'held'}"
+      expect (
+        taking "{'kind':'in_use','by':{'pid':4242,'process_name':'nginx'}}"
+      ) "{'kind':'in_use','by':{'pid':4242,'process_name':'nginx'}}"
+      expect (taking "{'kind':'in_use','by':null}") "{'kind':'in_use','by':null}"
+      expect (taking "{'kind':'in_use'}")     "{'kind':'in_use','by':null}"
+      expect (taking "{'kind':'undeclared'}") "{'kind':'undeclared'}"
+      expect (taking "{'kind':'free'}")       "kind is not what it should be"
+      expect (taking "{'kind':'in_use','by':{'pid':4242}}") "process_name is missing"
+      expect (taking "{}") "kind is missing"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

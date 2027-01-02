@@ -52,10 +52,16 @@ let steps := [
   task (name := "devcmd_own",       action := test "tests/devcmd_own.lyr"),
   task (name := "login_start",      action := test "tests/login_start.lyr"),
   task (name := "health_rows",      action := test "tests/health_rows.lyr"),
+  task (name := "api_status",       action := test "tests/api_status.lyr"),
+  task (name := "api_servers",      action := test "tests/api_servers.lyr"),
+  task (name := "api_requests",     action := test "tests/api_requests.lyr"),
+  task (name := "api_answers",      action := test "tests/api_answers.lyr"),
+  task (name := "api_taking",       action := test "tests/api_taking.lyr"),
+  task (name := "api_cors",         action := test "tests/api_cors.lyr"),
 ]
 
 let {pub} root := workspace (
-  members  := [member (name := "core", path := "core")],
+  members := [member (name := "api", path := "api"), member (name := "core", path := "core")],
   profiles := [dev, profile (name := "release", backend := native)],
   tasks    := [task (name := "check", after := steps), ..steps],
   dialect  := full,

@@ -1,0 +1,441 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(f64, i64, u16, u32, u64),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.(core.approval, core.cors, core.health, core.ports, core.table, core.view)
+let env.package.wire
+let env.std.(
+  encoding.json,
+  encoding.json.(flag, items, json, members, null, number, text, whole),
+  list,
+  list.(cons, list, nil),
+  num.f64,
+)
+
+let {pub} sent : ref json -> string / alloc, fail oom :=
+  | it -> json.encode it
+
+let fields := list (string, json)
+
+let open : () -> fields :=
+  | () -> nil
+
+let put : str -> json -> fields -> fields / alloc, fail oom :=
+  | name value so_far -> cons (("${name}", value), so_far)
+
+let made : fields -> json / alloc, fail oom :=
+  | it -> members (list.reverse it)
+
+let word : str -> json / alloc, fail oom :=
+  | spelled -> text "${spelled}"
+
+let words : ref string -> json / alloc, fail oom :=
+  | it -> text "${it}"
+
+let count : u64 -> json / alloc, fail oom :=
+  | n when n ≤ 9223372036854775807 -> whole (i64 n)
+  | n -> number (f64.of_u64 n)
+
+let pid_of : ref u32 -> json / alloc, fail oom :=
+  | it -> count (u64 it)
+
+let size_of : ref u64 -> json / alloc, fail oom :=
+  | it -> count (u64 it)
+
+let perhaps : (ref a -> json / e) -> ref (option a) -> json / e :=
+  | _ none         -> null
+  | one (some has) -> one has
+
+let each : (ref a -> json / e) -> ref (list a) -> json / e, alloc, fail oom :=
+  | one xs -> items (list.reverse (list.look (another one) nil xs))
+
+let another :
+  (ref a -> json / e) -> list json -> ref a -> list json / e, alloc, fail oom :=
+  | one so_far x -> cons (one x, so_far)
+
+let {pub} holder : ref view.holder -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "pid" (count (u64 it.pid))
+      |> put "process_name" (words it.process_name)
+      |> made
+
+let {pub} take : ref wire.take -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "port" (count (u64 it.port))
+      |> put "stop" (perhaps pid_of it.stop)
+      |> made
+
+let {pub} taking : ref wire.taking -> json / alloc, fail oom :=
+  | wire.held ->
+    open ()
+      |> put "kind" (word "held")
+      |> made
+  | wire.in_use by  ->
+    open ()
+      |> put "kind" (word "in_use")
+      |> put "by" (perhaps holder by)
+      |> made
+  | wire.undeclared ->
+    open ()
+      |> put "kind" (word "undeclared")
+      |> made
+
+let {pub} tail : ref wire.tail -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "path" (perhaps words it.path)
+      |> put "lines" (each words it.lines)
+      |> put "previous" (perhaps words it.previous)
+      |> put "end" (perhaps size_of it.end)
+      |> made
+
+let process : ref table.process -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "pid" (count (u64 it.pid))
+      |> put "started_at" (count it.started_at)
+      |> made
+
+let {pub} reserve : ref wire.reserve -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "process" (process it.process)
+      |> put "dir" (words it.dir)
+      |> put "command" (words it.command)
+      |> made
+
+let {pub} reserved : ref view.reserved -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "url" (words it.url)
+      |> put "host" (words it.host)
+      |> made
+
+let {pub} not_reserved : view.not_reserved -> json / alloc, fail oom :=
+  | view.no_standard_ports -> word "no_standard_ports"
+  | view.table_full        -> word "table_full"
+
+let project : ref approval.project -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "root" (words it.root)
+      |> put "repository" (perhaps words it.repository)
+      |> put "digest" (words it.digest)
+      |> made
+
+let {pub} approve : ref wire.approve -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "project" (project it.project)
+      |> put "rewritten_from" (perhaps words it.rewritten_from)
+      |> made
+
+let {pub} approved : approval.standing -> json / alloc, fail oom :=
+  | approval.approved   -> word "approved"
+  | approval.changed    -> word "changed"
+  | approval.unapproved -> word "unapproved"
+
+let granted : ref approval.approval -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "project" (project it.project)
+      |> put "at" (count it.at)
+      |> made
+
+let {pub} approvals : ref approval.approvals -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "approvals" (each granted it.made)
+      |> made
+
+let {pub} lagged : u64 -> json / alloc, fail oom :=
+  | missed ->
+    open ()
+      |> put "missed" (count missed)
+      |> made
+
+let {pub} usage : ref wire.usage -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "uptime_seconds" (number it.uptime_seconds)
+      |> put "cpu_seconds" (number it.cpu_seconds)
+      |> put "resident_memory_bytes" (count it.resident_memory_bytes)
+      |> put "peak_memory_bytes" (count it.peak_memory_bytes)
+      |> made
+
+let {pub} status : ref wire.status -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "daemon_version" (words it.daemon_version)
+      |> put "api_version" (count (u64 it.api_version))
+      |> put "usage" (perhaps usage it.usage)
+      |> put "pid" (perhaps pid_of it.pid)
+      |> put "browser_proxy" (perhaps words it.browser_proxy)
+      |> made
+
+let place : ref view.place -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "worktree" (perhaps words it.worktree)
+      |> put "repo" (perhaps words it.repo)
+      |> put "branch" (perhaps words it.branch)
+      |> put "dir" (words it.dir)
+      |> made
+
+let branch_now : ref view.branch_now -> json / alloc, fail oom :=
+  | view.on_branch name ->
+    open ()
+      |> put "kind" (word "branch")
+      |> put "name" (words name)
+      |> made
+  | view.detached ->
+    open ()
+      |> put "kind" (word "detached")
+      |> made
+
+let host_check : ref view.host_check -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "framework" (words it.framework)
+      |> put "file" (words it.file)
+      |> put "diff" (words it.diff)
+      |> made
+
+let upgrade_refused : ref view.upgrade_refused -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "status" (count (u64 it.status))
+      |> made
+
+let {pub} running : ref view.running_server -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "url" (words it.url)
+      |> put "collides_with" (perhaps words it.collides_with)
+      |> put "branch_now" (perhaps branch_now it.branch_now)
+      |> put "rejected" (perhaps host_check it.rejected)
+      |> put "refused_upgrade" (perhaps upgrade_refused it.refused_upgrade)
+      |> put "network_url" (perhaps words it.network_url)
+      |> put "place" (place it.place)
+      |> put "pid" (count (u64 it.pid))
+      |> put "pids" (each pid_of it.pids)
+      |> put "port" (count (u64 it.port))
+      |> put "process_name" (words it.process_name)
+      |> made
+
+let stopped : ref view.stopped_name -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "url" (words it.url)
+      |> put "place" (place it.place)
+      |> put "last_used" (count it.last_used)
+      |> made
+
+let whose : view.whose -> str :=
+  | view.user   -> "user"
+  | view.jiyu   -> "jiyu"
+  | view.system -> "system"
+
+let excluded : ref view.excluded_server -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "pid" (count (u64 it.pid))
+      |> put "port" (count (u64 it.port))
+      |> put "process_name" (words it.process_name)
+      |> put "reason" (words it.reason)
+      |> put "whose" (word (whose it.whose))
+      |> made
+
+let health_status : ref view.health_status -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "item" (words it.item)
+      |> put "ok" (flag it.ok)
+      |> put "cause" (perhaps words it.cause)
+      |> put "fix" (perhaps words it.fix)
+      |> put "declined" (flag it.declined)
+      |> put "lost" (flag it.lost)
+      |> made
+
+let standing : ref view.standing -> json / alloc, fail oom :=
+  | view.held     ->
+    open ()
+      |> put "kind" (word "held")
+      |> made
+  | view.taken by ->
+    open ()
+      |> put "kind" (word "taken")
+      |> put "by" (perhaps holder by)
+      |> made
+  | view.free     ->
+    open ()
+      |> put "kind" (word "free")
+      |> made
+  | view.lost to  ->
+    open ()
+      |> put "kind" (word "lost")
+      |> put "to" (words to)
+      |> made
+
+let reserved_port : ref view.reserved_port -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "port" (count (u64 it.port))
+      |> put "project" (words it.project)
+      |> put "standing" (standing it.standing)
+      |> made
+
+let reapproval : ref view.reapproval -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "root" (words it.root)
+      |> put "file" (words it.file)
+      |> made
+
+let address_change : ref view.address_change -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "from" (each words it.from)
+      |> put "at" (count it.at)
+      |> made
+
+let {pub} network : ref view.network -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "addresses" (each words it.addresses)
+      |> put "changed" (perhaps address_change it.changed)
+      |> made
+
+let {pub} servers : ref view.servers -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "running" (each running it.running)
+      |> put "stopped" (each stopped it.stopped)
+      |> put "excluded" (each excluded it.excluded)
+      |> put "health" (each health_status it.health)
+      |> put "reserved" (each reserved_port it.reserved)
+      |> put "reapprove" (each reapproval it.reapprove)
+      |> put "unapproved" (each reapproval it.unapproved)
+      |> put "network" (perhaps network it.network)
+      |> made
+
+let reclaim : view.reclaim -> str :=
+  | view.place_gone     -> "place_gone"
+  | view.over_the_limit -> "over_the_limit"
+
+let {pub} event : ref view.event -> json / alloc, fail oom :=
+  | view.assigned (url, first) ->
+    open ()
+      |> put "kind" (word "assigned")
+      |> put "url" (words url)
+      |> put "first" (flag first)
+      |> made
+  | view.stopped url ->
+    open ()
+      |> put "kind" (word "stopped")
+      |> put "url" (words url)
+      |> made
+  | view.reclaimed (url, none)     ->
+    open ()
+      |> put "kind" (word "reclaimed")
+      |> put "url" (words url)
+      |> made
+  | view.reclaimed (url, some why) ->
+    open ()
+      |> put "kind" (word "reclaimed")
+      |> put "url" (words url)
+      |> put "why" (word (reclaim why))
+      |> made
+  | view.problem (item, cause)     ->
+    open ()
+      |> put "kind" (word "problem")
+      |> put "item" (words item)
+      |> put "cause" (words cause)
+      |> made
+  | view.recovered item ->
+    open ()
+      |> put "kind" (word "recovered")
+      |> put "item" (words item)
+      |> made
+
+let {pub} port_change : ref ports.change -> json / alloc, fail oom :=
+  | ports.tie to     ->
+    open ()
+      |> put "do" (word "tie")
+      |> put "port" (count (u64 to.port))
+      |> put "dir" (words to.dir)
+      |> made
+  | ports.untie port ->
+    open ()
+      |> put "do" (word "untie")
+      |> put "port" (count (u64 port))
+      |> made
+  | ports.untie_all dir ->
+    open ()
+      |> put "do" (word "untie_all")
+      |> put "dir" (words dir)
+      |> made
+
+let tied : ref ports.tied -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "port" (count (u64 it.port))
+      |> put "dir" (words it.dir)
+      |> made
+
+let {pub} tied_ports : ref (list ports.tied) -> json / alloc, fail oom :=
+  | it -> each tied it
+
+let {pub} item : health.item -> str :=
+  | health.trust           -> "trust"
+  | health.standard_ports  -> "standard-ports"
+  | health.autostart       -> "autostart"
+  | health.notifications   -> "notifications"
+  | health.shell_hook      -> "shell-hook"
+  | health.name_resolution -> "name-resolution"
+  | health.network         -> "network"
+  | health.interception    -> "interception"
+
+let chosen : ref health.item -> json / alloc, fail oom :=
+  | it -> word (item (health.held it))
+
+let {pub} choice_change : ref view.choice_change -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "items" (each chosen it.items)
+      |> put "declined" (flag it.declined)
+      |> made
+
+let {pub} cors_reason : cors.reason -> str :=
+  | cors.preflight_status  -> "preflight_status"
+  | cors.no_allowed_origin -> "no_allowed_origin"
+  | cors.other_origin      -> "other_origin"
+  | cors.wildcard          -> "wildcard"
+  | cors.no_credentials    -> "no_credentials"
+  | cors.several_origins   -> "several_origins"
+
+let refusal : ref cors.refusal -> json / alloc, fail oom :=
+  | it ->
+    open ()
+      |> put "project" (words it.project)
+      |> put "api" (words it.api)
+      |> put "host" (words it.host)
+      |> put "path" (words it.path)
+      |> put "method" (words it.method)
+      |> put "origin" (words it.origin)
+      |> put "status" (count (u64 it.status))
+      |> put "preflight" (flag it.preflight)
+      |> put "reason" (word (cors_reason it.reason))
+      |> put "allowed" (each words it.allowed)
+      |> put "intercepted" (flag it.intercepted)
+      |> made
+
+let {pub} refusals : ref (list cors.refusal) -> json / alloc, fail oom :=
+  | it -> each refusal it

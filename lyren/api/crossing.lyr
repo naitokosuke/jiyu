@@ -1,0 +1,49 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.deps.core.cors
+let env.package.doc.(
+  every, flag_at, mistyped, need, perhaps, port_at, text_at, texts_at, truth, unreadable
+)
+let env.std.(encoding.json, encoding.json.(json, text), list.(list))
+
+let {pub} cors_reason : str -> option cors.reason :=
+  | spelled when spelled = "preflight_status"  -> some cors.preflight_status
+  | spelled when spelled = "no_allowed_origin" -> some cors.no_allowed_origin
+  | spelled when spelled = "other_origin"      -> some cors.other_origin
+  | spelled when spelled = "wildcard"          -> some cors.wildcard
+  | spelled when spelled = "no_credentials"    -> some cors.no_credentials
+  | spelled when spelled = "several_origins"   -> some cors.several_origins
+  | _                                          -> none
+
+let reason : str -> ref json -> cors.reason / alloc, fail oom, fail unreadable :=
+  | name (text has) -> match cors_reason (string.view has) with
+    | some found -> found
+    | none       -> fail (mistyped "${name}")
+  | name _ -> fail (mistyped "${name}")
+
+let {pub} refusal :
+  str -> ref json -> cors.refusal / alloc, fail oom, fail unreadable :=
+  | _ doc -> cors.refusal (
+    project     := text_at "project" doc,
+    api         := text_at "api"     doc,
+    host        := text_at "host"    doc,
+    path        := text_at "path"    doc,
+    method      := text_at "method"  doc,
+    origin      := text_at "origin"  doc,
+    status      := port_at "status" doc,
+    preflight   := flag_at "preflight" doc,
+    reason      := reason "reason" (need "reason" doc),
+    allowed     := texts_at "allowed" doc,
+    intercepted := match perhaps truth "intercepted" doc with
+      | some was -> was
+      | none     -> false,
+  )
+
+let {pub} refusals : ref json -> list cors.refusal / alloc, fail oom, fail unreadable :=
+  | doc -> every refusal "refusals" doc

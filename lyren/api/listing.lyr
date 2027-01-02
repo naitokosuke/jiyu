@@ -1,0 +1,171 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(f64, i64, u16, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.deps.core.view
+let env.package.wire
+let env.package.doc.(
+  count, count_at, every, flag_at, mistyped, need, perhaps, pid_at, pid_of, port_at,
+  port_of, real_at, some_of, text_at, texts_at, truth, unreadable, words
+)
+let env.std.(
+  encoding.json,
+  encoding.json.(flag, items, json, members, null, number, text, whole),
+  list,
+  list.(cons, list, nil),
+)
+
+let {pub} holder : str -> ref json -> view.holder / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.holder (pid := pid_at "pid" doc, process_name := text_at "process_name" doc)
+
+let place : str -> ref json -> view.place / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.place (
+      worktree := perhaps words "worktree" doc,
+      repo     := perhaps words "repo"     doc,
+      branch   := perhaps words "branch"   doc,
+      dir      := text_at "dir" doc,
+    )
+
+let branch_now :
+  str -> ref json -> view.branch_now / alloc, fail oom, fail unreadable :=
+  | name doc -> branch_of (string.view (text_at "kind" doc)) doc
+
+let branch_of : str -> ref json -> view.branch_now / alloc, fail oom, fail unreadable :=
+  | kind doc when kind = "branch"   -> view.on_branch (text_at "name" doc)
+  | kind _   when kind = "detached" -> view.detached
+  | _ _ -> fail (mistyped "branch_now")
+
+let host_check :
+  str -> ref json -> view.host_check / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.host_check (
+      framework := text_at "framework" doc,
+      file      := text_at "file"      doc,
+      diff      := text_at "diff"      doc,
+    )
+
+let upgrade_refused :
+  str -> ref json -> view.upgrade_refused / alloc, fail oom, fail unreadable :=
+  | _ doc -> view.upgrade_refused (status := port_at "status" doc,)
+
+let {pub} running :
+  str -> ref json -> view.running_server / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.running_server (
+      url             := text_at "url" doc,
+      collides_with   := perhaps words      "collides_with" doc,
+      branch_now      := perhaps branch_now "branch_now"    doc,
+      rejected        := perhaps host_check "rejected"      doc,
+      refused_upgrade := perhaps upgrade_refused "refused_upgrade" doc,
+      network_url     := perhaps words "network_url" doc,
+      place           := place "place" (need "place" doc),
+      pid             := pid_at "pid" doc,
+      pids            := some_of pid_of "pids" doc,
+      port            := port_at "port" doc,
+      process_name    := text_at "process_name" doc,
+    )
+
+let stopped : str -> ref json -> view.stopped_name / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.stopped_name (
+      url       := text_at "url" doc,
+      place     := place "place" (need "place" doc),
+      last_used := count_at "last_used" doc,
+    )
+
+let whose : str -> ref json -> view.whose / alloc, fail oom, fail unreadable :=
+  | _ (text has) when string.view has = "user"   -> view.user
+  | _ (text has) when string.view has = "jiyu"   -> view.jiyu
+  | _ (text has) when string.view has = "system" -> view.system
+  | name _ -> fail (mistyped "${name}")
+
+let excluded :
+  str -> ref json -> view.excluded_server / alloc, fail oom, fail unreadable :=
+  | _ doc -> view.excluded_server (
+    pid          := pid_at "pid" doc,
+    port         := port_at "port" doc,
+    process_name := text_at "process_name" doc,
+    reason       := text_at "reason" doc,
+    whose        := match perhaps whose "whose" doc with
+      | some owner -> owner
+      | none       -> view.user,
+  )
+
+let health_status :
+  str -> ref json -> view.health_status / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.health_status (
+      item     := text_at "item" doc,
+      ok       := flag_at "ok" doc,
+      cause    := perhaps words "cause" doc,
+      fix      := perhaps words "fix"   doc,
+      declined := flag_at "declined" doc,
+      lost     := flag_at "lost"     doc,
+    )
+
+let standing : str -> ref json -> view.standing / alloc, fail oom, fail unreadable :=
+  | name doc -> standing_of (string.view (text_at "kind" doc)) doc
+
+let standing_of : str -> ref json -> view.standing / alloc, fail oom, fail unreadable :=
+  | kind _   when kind = "held"  -> view.held
+  | kind doc when kind = "taken" -> view.taken (perhaps holder "by" doc)
+  | kind _   when kind = "free"  -> view.free
+  | kind doc when kind = "lost"  -> view.lost (text_at "to" doc)
+  | _ _ -> fail (mistyped "standing")
+
+let reserved_port :
+  str -> ref json -> view.reserved_port / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.reserved_port (
+      port     := port_at "port" doc,
+      project  := text_at "project" doc,
+      standing := standing "standing" (need "standing" doc),
+    )
+
+let reapproval :
+  str -> ref json -> view.reapproval / alloc, fail oom, fail unreadable :=
+  | _ doc -> view.reapproval (root := text_at "root" doc, file := text_at "file" doc)
+
+let address_change :
+  str -> ref json -> view.address_change / alloc, fail oom, fail unreadable :=
+  | _ doc -> view.address_change (from := texts_at "from" doc, at := count_at "at" doc)
+
+let {pub} lan : str -> ref json -> view.network / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    view.network (
+      addresses := texts_at "addresses" doc,
+      changed   := perhaps address_change "changed" doc,
+    )
+
+let {pub} servers : ref json -> view.servers / alloc, fail oom, fail unreadable :=
+  | doc ->
+    view.servers (
+      running    := every running  "running"  (need "running"  doc),
+      stopped    := every stopped  "stopped"  (need "stopped"  doc),
+      excluded   := every excluded "excluded" (need "excluded" doc),
+      health     := some_of health_status "health"     doc,
+      reserved   := some_of reserved_port "reserved"   doc,
+      reapprove  := some_of reapproval    "reapprove"  doc,
+      unapproved := some_of reapproval    "unapproved" doc,
+      network    := perhaps lan "network" doc,
+    )
+
+let {pub} take : ref json -> wire.take / alloc, fail oom, fail unreadable :=
+  | doc -> wire.take (port := port_at "port" doc, stop := perhaps pid_of "stop" doc)
+
+let {pub} taking : ref json -> wire.taking / alloc, fail oom, fail unreadable :=
+  | doc -> taking_of (string.view (text_at "kind" doc)) doc
+
+let taking_of : str -> ref json -> wire.taking / alloc, fail oom, fail unreadable :=
+  | kind _   when kind = "held"       -> wire.held
+  | kind doc when kind = "in_use"     -> wire.in_use (perhaps holder "by" doc)
+  | kind _   when kind = "undeclared" -> wire.undeclared
+  | _ _ -> fail (mistyped "kind")

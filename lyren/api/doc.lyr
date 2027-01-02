@@ -1,0 +1,115 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(f64, i64, u16, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.std.(
+  encoding.json,
+  encoding.json.(flag, items, json, members, null, number, text, whole),
+  list,
+  list.(cons, list, nil),
+  num.f64,
+)
+
+let {pub} unreadable := (
+  | malformed string
+  | missing   string
+  | mistyped  string
+)
+
+let {pub} explain : ref unreadable -> string / alloc, fail oom :=
+  | malformed why -> "the text ${why}"
+  | missing name  -> "${name} is missing"
+  | mistyped name -> "${name} is not what it should be"
+
+let {pub} parsed : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> match with (attempt json.problem) (json.parse source) with
+    | ok doc  -> doc
+    | err why -> fail (malformed (json.message why))
+
+let {pub} need :
+  str -> ref {r} json -> ref {r} json / alloc, fail oom, fail unreadable :=
+  | name doc -> match json.member name doc with
+    | some found -> found
+    | none       -> fail (missing "${name}")
+
+let {pub} perhaps : (str -> ref json -> a / e) -> str -> ref json -> option a / e :=
+  | one name doc -> match json.member name doc with
+    | none      -> none
+    | some null -> none
+    | some has  -> some (one name has)
+
+let {pub} every :
+  (str -> ref json -> a / e) -> str -> ref json ->
+    list a / e, alloc, fail oom, fail unreadable :=
+  | one name (items xs) -> list.reverse (list.look (another one name) nil xs)
+  | _ name _            -> fail (mistyped "${name}")
+
+let another :
+  (str -> ref json -> a / e) -> str -> list a -> ref json ->
+    list a / e, alloc, fail oom :=
+  | one name so_far x -> cons (one name x, so_far)
+
+let {pub} some_of :
+  (str -> ref json -> a / e) -> str -> ref json ->
+    list a / e, alloc, fail oom, fail unreadable :=
+  | one name doc -> match json.member name doc with
+    | none     -> nil
+    | some has -> every one name has
+
+let {pub} words : str -> ref json -> string / alloc, fail oom, fail unreadable :=
+  | _ (text has) -> "${has}"
+  | name _       -> fail (mistyped "${name}")
+
+let {pub} texts : str -> ref json -> list string / alloc, fail oom, fail unreadable :=
+  | name doc -> every words name doc
+
+let {pub} truth : str -> ref json -> bool / alloc, fail oom, fail unreadable :=
+  | _ (flag has) -> has
+  | name _       -> fail (mistyped "${name}")
+
+let {pub} count : str -> ref json -> u64 / alloc, fail oom, fail unreadable :=
+  | _ (whole n) when 0 ≤ n -> u64 n
+  | name _                 -> fail (mistyped "${name}")
+
+let {pub} pid_of : str -> ref json -> u32 / alloc, fail oom, fail unreadable :=
+  | name x -> match count name x with
+    | n when n ≤ 4294967295 -> u32 n
+    | _                     -> fail (mistyped "${name}")
+
+let {pub} port_of : str -> ref json -> u16 / alloc, fail oom, fail unreadable :=
+  | name x -> match count name x with
+    | n when n ≤ 65535 -> u16 n
+    | _                -> fail (mistyped "${name}")
+
+let {pub} real : str -> ref json -> f64 / alloc, fail oom, fail unreadable :=
+  | _ (number x) -> x
+  | _ (whole n)  -> f64.of_i64 n
+  | name _       -> fail (mistyped "${name}")
+
+let {pub} text_at : str -> ref json -> string / alloc, fail oom, fail unreadable :=
+  | name doc -> words name (need name doc)
+
+let {pub} texts_at :
+  str -> ref json -> list string / alloc, fail oom, fail unreadable :=
+  | name doc -> texts name (need name doc)
+
+let {pub} flag_at : str -> ref json -> bool / alloc, fail oom, fail unreadable :=
+  | name doc -> truth name (need name doc)
+
+let {pub} count_at : str -> ref json -> u64 / alloc, fail oom, fail unreadable :=
+  | name doc -> count name (need name doc)
+
+let {pub} pid_at : str -> ref json -> u32 / alloc, fail oom, fail unreadable :=
+  | name doc -> pid_of name (need name doc)
+
+let {pub} port_at : str -> ref json -> u16 / alloc, fail oom, fail unreadable :=
+  | name doc -> port_of name (need name doc)
+
+let {pub} real_at : str -> ref json -> f64 / alloc, fail oom, fail unreadable :=
+  | name doc -> real name (need name doc)

@@ -1,0 +1,27 @@
+let env.std.build.(external, lib, package)
+
+let approval := external (package := "core", name := "approval")
+
+let cors     := external (package := "core", name := "cors")
+
+let health   := external (package := "core", name := "health")
+
+let ports    := external (package := "core", name := "ports")
+
+let table    := external (package := "core", name := "table")
+
+let view     := external (package := "core", name := "view")
+
+let wire     := lib (name := "wire", deps := [approval, table, view])
+
+let writer := lib (name := "write", deps := [wire, approval, cors, health, ports, table, view])
+
+let doc      := lib (name := "doc")
+
+let listing  := lib (name := "listing",  deps := [doc, wire, view])
+
+let crossing := lib (name := "crossing", deps := [doc, cors])
+
+let reader := lib (name := "read", deps := [doc, wire, approval, health, ports, table, view])
+
+let {pub} api := package (targets := [wire, writer, doc, listing, crossing, reader],)

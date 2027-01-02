@@ -1,0 +1,160 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.(api.doc, api.doc.(unreadable), api.read, api.write)
+let env.std.(
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  testing.(expect, it, suite),
+  text,
+)
+
+let approve : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.approve (read.approve (opened source))))
+    )
+
+let approved : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.approved (read.approved (opened source))))
+    )
+
+let approvals : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.approvals (read.approvals (opened source))))
+    )
+
+let tail : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (attempt unreadable) (write.sent (write.tail (read.tail (opened source))))
+    )
+
+let event : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (attempt unreadable) (write.sent (write.event (read.event (opened source))))
+    )
+
+let lagged : str -> string / alloc, fail oom :=
+  | source ->
+    told (
+      with (
+        attempt unreadable
+      ) (write.sent (write.lagged (read.lagged (opened source))))
+    )
+
+let main :=
+  | () -> with suite
+    with it "pins approving"
+      expect (
+        approve
+          "{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'},'rewritten_from':'cd34'}"
+      ) "{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'},'rewritten_from':'cd34'}"
+      expect (
+        approve
+          "{'project':{'root':'/src/shop','repository':null,'digest':'ab12'},'rewritten_from':null}"
+      ) "{'project':{'root':'/src/shop','repository':null,'digest':'ab12'},'rewritten_from':null}"
+      expect (
+        approve
+          "{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'}}"
+      ) "{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'},'rewritten_from':null}"
+      expect (approve "{'project':{'root':'/src/shop'}}") "digest is missing"
+      expect (approve "{'rewritten_from':'cd34'}") "project is missing"
+      expect (approved "'approved'")   "'approved'"
+      expect (approved "'changed'")    "'changed'"
+      expect (approved "'unapproved'") "'unapproved'"
+      expect (approved "'refused'")    "standing is not what it should be"
+    with it "pins the approvals answer"
+      expect (
+        approvals
+          "{'approvals':[{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'},'at':1700000000}]}"
+      ) "{'approvals':[{'project':{'root':'/src/shop','repository':'/src/shop/.git','digest':'ab12'},'at':1700000000}]}"
+      expect (approvals "{'approvals':[]}") "{'approvals':[]}"
+      expect (approvals "{}") "approvals is missing"
+      expect (
+        approvals "{'approvals':[{'project':{'root':'/src/shop','digest':'ab12'}}]}"
+      ) "at is missing"
+    with it "pins the log"
+      expect (
+        tail
+          "{'path':'/state/jiyu/daemon.log','lines':['one','two'],'previous':'/state/jiyu/daemon.log.1','end':8}"
+      ) "{'path':'/state/jiyu/daemon.log','lines':['one','two'],'previous':'/state/jiyu/daemon.log.1','end':8}"
+      expect (
+        tail "{'path':null,'lines':[],'previous':null,'end':null}"
+      ) "{'path':null,'lines':[],'previous':null,'end':null}"
+      expect (tail "{'path':null}")         "lines is missing"
+      expect (tail "{'lines':['one',2]}")   "lines is not what it should be"
+      expect (tail "{'lines':[],'end':-1}") "end is not what it should be"
+    with it "pins the events"
+      expect (
+        event "{'kind':'assigned','url':'https://shop.localhost','first':true}"
+      ) "{'kind':'assigned','url':'https://shop.localhost','first':true}"
+      expect (
+        event "{'kind':'stopped','url':'https://shop.localhost'}"
+      ) "{'kind':'stopped','url':'https://shop.localhost'}"
+      expect (
+        event "{'kind':'reclaimed','url':'https://shop.localhost'}"
+      ) "{'kind':'reclaimed','url':'https://shop.localhost'}"
+      expect (
+        event
+          "{'kind':'reclaimed','url':'https://shop.localhost','why':'over_the_limit'}"
+      ) "{'kind':'reclaimed','url':'https://shop.localhost','why':'over_the_limit'}"
+      expect (
+        event "{'kind':'reclaimed','url':'https://shop.localhost','why':'place_gone'}"
+      ) "{'kind':'reclaimed','url':'https://shop.localhost','why':'place_gone'}"
+      expect (
+        event "{'kind':'problem','item':'trust','cause':'lost'}"
+      ) "{'kind':'problem','item':'trust','cause':'lost'}"
+      expect (
+        event "{'kind':'recovered','item':'trust'}"
+      ) "{'kind':'recovered','item':'trust'}"
+    with it "refuses an event that is not one"
+      expect (
+        event "{'kind':'started','url':'https://shop.localhost'}"
+      ) "kind is not what it should be"
+      expect (event "{'url':'https://shop.localhost'}") "kind is missing"
+      expect (
+        event "{'kind':'assigned','url':'https://shop.localhost'}"
+      ) "first is missing"
+      expect (event "{'kind':'stopped'}") "url is missing"
+      expect (
+        event "{'kind':'reclaimed','url':'https://shop.localhost','why':'old'}"
+      ) "why is not what it should be"
+      expect (event "{'kind':'problem','item':'trust'}") "cause is missing"
+      expect (event "{'kind':'recovered'}") "item is missing"
+    with it "pins how many events a slow reader missed"
+      expect (lagged "{'missed':12}") "{'missed':12}"
+      expect (lagged "{'missed':0}")  "{'missed':0}"
+      expect (lagged "{'missed':9223372036854775807}") "{'missed':9223372036854775807}"
+      expect (
+        write.sent (write.lagged 18446744073709551615)
+      ) "{\"missed\":18446744073709552000.0}"
+      expect (lagged "{'missed':-1}") "missed is not what it should be"
+      expect (lagged "{}") "missed is missing"
+
+let quoted : str -> string / alloc, fail oom :=
+  | source -> text.replace "'" "\"" source
+
+let told : result string unreadable -> string / alloc, fail oom :=
+  | ok back -> text.replace "\"" "'" (string.view back)
+  | err why -> doc.explain why
+
+let opened : str -> json / alloc, fail oom, fail unreadable :=
+  | source -> doc.parsed (string.view (quoted source))

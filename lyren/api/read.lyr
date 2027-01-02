@@ -1,0 +1,167 @@
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(f64, i64, u16, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.deps.(core.approval, core.cors, core.health, core.ports, core.table, core.view)
+let env.package.doc.(
+  count, count_at, every, flag_at, mistyped, need, perhaps, pid_at, pid_of, port_at,
+  port_of, real_at, some_of, text_at, texts_at, truth, unreadable, words
+)
+let env.package.wire
+let env.std.(
+  encoding.json,
+  encoding.json.(flag, items, json, members, null, number, text, whole),
+  list,
+  list.(cons, list, nil),
+)
+
+let {pub} tail : ref json -> wire.tail / alloc, fail oom, fail unreadable :=
+  | doc ->
+    wire.tail (
+      path     := perhaps words "path" doc,
+      lines    := texts_at "lines" doc,
+      previous := perhaps words "previous" doc,
+      end      := perhaps count "end" doc,
+    )
+
+let process : str -> ref json -> table.process / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    table.process (pid := pid_at "pid" doc, started_at := count_at "started_at" doc)
+
+let {pub} reserve : ref json -> wire.reserve / alloc, fail oom, fail unreadable :=
+  | doc ->
+    wire.reserve (
+      process := process "process" (need "process" doc),
+      dir     := text_at "dir"     doc,
+      command := text_at "command" doc,
+    )
+
+let {pub} reserved : ref json -> view.reserved / alloc, fail oom, fail unreadable :=
+  | doc -> view.reserved (url := text_at "url" doc, host := text_at "host" doc)
+
+let {pub} not_reserved :
+  ref json -> view.not_reserved / alloc, fail oom, fail unreadable :=
+  | text has when string.view has = "no_standard_ports" -> view.no_standard_ports
+  | text has when string.view has = "table_full"        -> view.table_full
+  | _ -> fail (mistyped "not_reserved")
+
+let project : str -> ref json -> approval.project / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    approval.project (
+      root       := text_at "root" doc,
+      repository := perhaps words "repository" doc,
+      digest     := text_at "digest" doc,
+    )
+
+let {pub} approve : ref json -> wire.approve / alloc, fail oom, fail unreadable :=
+  | doc ->
+    wire.approve (
+      project        := project "project" (need "project" doc),
+      rewritten_from := perhaps words "rewritten_from" doc,
+    )
+
+let {pub} approved : ref json -> approval.standing / alloc, fail oom, fail unreadable :=
+  | text has when string.view has = "approved"   -> approval.approved
+  | text has when string.view has = "changed"    -> approval.changed
+  | text has when string.view has = "unapproved" -> approval.unapproved
+  | _                                            -> fail (mistyped "standing")
+
+let granted : str -> ref json -> approval.approval / alloc, fail oom, fail unreadable :=
+  | _ doc ->
+    approval.approval (
+      project := project "project" (need "project" doc),
+      at      := count_at "at" doc
+    )
+
+let {pub} approvals :
+  ref json -> approval.approvals / alloc, fail oom, fail unreadable :=
+  | doc ->
+    approval.approvals (made := every granted "approvals" (need "approvals" doc),)
+
+let {pub} lagged : ref json -> u64 / alloc, fail oom, fail unreadable :=
+  | doc -> count_at "missed" doc
+
+let usage : str -> ref json -> wire.usage / alloc, fail oom, fail unreadable :=
+  | _ doc -> wire.usage (
+    uptime_seconds        := real_at "uptime_seconds" doc,
+    cpu_seconds           := real_at "cpu_seconds"    doc,
+    resident_memory_bytes := match perhaps count "resident_memory_bytes" doc with
+      | some bytes -> bytes
+      | none       -> 0,
+    peak_memory_bytes := count_at "peak_memory_bytes" doc,
+  )
+
+let {pub} status : ref json -> wire.status / alloc, fail oom, fail unreadable :=
+  | doc ->
+    wire.status (
+      daemon_version := text_at "daemon_version" doc,
+      api_version    := pid_at "api_version" doc,
+      usage          := perhaps usage  "usage" doc,
+      pid            := perhaps pid_of "pid"   doc,
+      browser_proxy  := perhaps words "browser_proxy" doc,
+    )
+
+let reclaim : str -> ref json -> view.reclaim / alloc, fail oom, fail unreadable :=
+  | _ (text has) when string.view has = "place_gone"     -> view.place_gone
+  | _ (text has) when string.view has = "over_the_limit" -> view.over_the_limit
+  | name _ -> fail (mistyped "${name}")
+
+let {pub} event : ref json -> view.event / alloc, fail oom, fail unreadable :=
+  | doc -> event_of (string.view (text_at "kind" doc)) doc
+
+let event_of : str -> ref json -> view.event / alloc, fail oom, fail unreadable :=
+  | kind doc when kind = "assigned"  ->
+    view.assigned (text_at "url" doc, flag_at "first" doc)
+  | kind doc when kind = "stopped"   -> view.stopped (text_at "url" doc)
+  | kind doc when kind = "reclaimed" ->
+    view.reclaimed (text_at "url" doc, perhaps reclaim "why" doc)
+  | kind doc when kind = "problem"   ->
+    view.problem (text_at "item" doc, text_at "cause" doc)
+  | kind doc when kind = "recovered" -> view.recovered (text_at "item" doc)
+  | _ _ -> fail (mistyped "kind")
+
+let {pub} port_change : ref json -> ports.change / alloc, fail oom, fail unreadable :=
+  | doc -> change_of (string.view (text_at "do" doc)) doc
+
+let change_of : str -> ref json -> ports.change / alloc, fail oom, fail unreadable :=
+  | what doc when what = "tie"       -> ports.tie       (tied    "tie"  doc)
+  | what doc when what = "untie"     -> ports.untie     (port_at "port" doc)
+  | what doc when what = "untie_all" -> ports.untie_all (text_at "dir"  doc)
+  | _ _ -> fail (mistyped "do")
+
+let tied : str -> ref json -> ports.tied / alloc, fail oom, fail unreadable :=
+  | _ doc -> ports.tied (port := port_at "port" doc, dir := text_at "dir" doc)
+
+let {pub} tied_ports : ref json -> list ports.tied / alloc, fail oom, fail unreadable :=
+  | doc -> every tied "ports" doc
+
+let {pub} item : str -> option health.item :=
+  | spelled when spelled = "trust"           -> some health.trust
+  | spelled when spelled = "standard-ports"  -> some health.standard_ports
+  | spelled when spelled = "autostart"       -> some health.autostart
+  | spelled when spelled = "notifications"   -> some health.notifications
+  | spelled when spelled = "shell-hook"      -> some health.shell_hook
+  | spelled when spelled = "name-resolution" -> some health.name_resolution
+  | spelled when spelled = "network"         -> some health.network
+  | spelled when spelled = "interception"    -> some health.interception
+  | _                                        -> none
+
+let chosen : str -> ref json -> health.item / alloc, fail oom, fail unreadable :=
+  | name (text has) -> match item (string.view has) with
+    | some found -> found
+    | none       -> fail (mistyped "${name}")
+  | name _ -> fail (mistyped "${name}")
+
+let {pub} choice_change :
+  ref json -> view.choice_change / alloc, fail oom, fail unreadable :=
+  | doc ->
+    view.choice_change (
+      items    := every chosen "items" (need "items" doc),
+      declined := flag_at "declined" doc,
+    )
