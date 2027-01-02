@@ -1,0 +1,35 @@
+let env.core.(
+  num.(u16, u32, u64),
+  option.(option),
+  text.(str, string),
+)
+let env.package.name.(origin)
+let env.std.net.address.(address)
+
+let {pub} server_id := (
+  pid  : u32,
+  port : u16,
+)
+
+let {pub} scheme := (
+  | http
+  | https
+)
+
+let {pub} scheme_text : scheme -> str :=
+  | http  -> "http"
+  | https -> "https"
+
+let {pub} upstream := (
+  host   : address,
+  port   : u16,
+  scheme : scheme,
+)
+
+let {pub} placement := (
+  worktree : option string,
+  branch   : option string,
+  dir      : string,
+  origin   : origin,
+  device   : option u64,
+)
